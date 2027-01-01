@@ -221,6 +221,59 @@ resolvconf_merge(
 }
 
 /*
+ * Takes the servers and domains of an interface's DHCPv4 lease (PART) out
+ * of the file's text, when the first line says that the file carries that
+ * interface's lease; the other sources' entries and the other lines stay.
+ * Returns 1 with the text to write in OUTPUT, or with EMPTY set when the
+ * file says nothing more and is to be removed; 0 when the file is another's
+ * or the part gives nothing; or -1 when the text does not fit.
+ */
+int
+resolvconf_withdraw(
+	const char *current,
+	size_t length,
+	const char *interface,
+	const struct resolvconf_part *part,
+	char *output,
+	size_t capacity,
+	int *empty)
+{
+	struct resolvconf_change change;
+	struct resolvconf_result result;
+	char owner[RESOLVCONF_SERVER_TEXT];
+	int status;
+	int differs;
+
+	/* Nothing to take out. */
+	*empty = 0;
+	status = resolvconf_part_empty(part);
+	if (status)
+		return 0;
+
+	/* The file carries another interface's lease, or none. */
+	status = resolvconf_dhcp_owner(current, length, owner, sizeof(owner));
+	if (status == 0)
+		return 0;
+	differs = strcmp(owner, interface);
+	if (differs != 0)
+		return 0;
+
+	/* The lease's entries go, and the first line names no interface any more. */
+	memset(&change, 0, sizeof(change));
+	change.before = part;
+	change.before_count = 1U;
+	change.place = RESOLVCONF_FIRST;
+	change.head = RESOLVCONF_DHCP_NO_LEASE;
+	status = resolvconf_merge(current, length, &change, output, capacity, &result);
+	if (status < 0)
+		return -1;
+
+	/* Succeeded: says whether anything is left to write. */
+	*empty = result.empty;
+	return status;
+}
+
+/*
  * Tells which interface's DHCPv4 lease the file's first servers are, as
  * its first line says.  Returns 1 with the name in INTERFACE, or 0 when
  * the first line does not name one.

@@ -23,8 +23,6 @@
 
 #include "userland/base/networkd/managed-wlan-state.h"
 
-#define NETWORKD_MANAGED_RESOLVER_MAX	1024U
-
 enum networkd_managed_wlan_action {
 	NETWORKD_WLAN_ACTION_NONE,
 	NETWORKD_WLAN_ACTION_RECOVER,
@@ -48,18 +46,11 @@ struct networkd_managed_l3 {
 	int default_route_present;
 	int default_route_owned;
 	struct networkd_managed_route default_route;
-	int resolver_present;
-	/* An oversized external file is present, but never an owned byte token. */
-	int resolver_oversized;
-	int resolver_owned;
-	size_t resolver_length;
-	unsigned char resolver[NETWORKD_MANAGED_RESOLVER_MAX];
 };
 
 struct networkd_managed_l3_cleanup {
 	int clear_ipv4;
 	int delete_default_route;
-	int unlink_resolver;
 	int degraded;
 };
 

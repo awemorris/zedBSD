@@ -258,7 +258,7 @@ networkd_managed_wlan_track_l3(
 		return -1;
 	}
 
-	/* Validates the complete L3 token before retaining resolver contents. */
+	/* Validates the complete L3 token before retaining it. */
 	if (!managed_l3_valid(snapshot)) {
 		errno = EINVAL;
 		return -1;
@@ -345,7 +345,6 @@ networkd_managed_wlan_plan_l3_cleanup(
 	struct networkd_managed_l3_cleanup *cleanup)
 {
 	const struct networkd_managed_wlan_connection *connection;
-	int resolver_equal;
 	int route_equal;
 
 	/* Initializes a fail-closed plan before inspecting live state. */
@@ -411,22 +410,6 @@ networkd_managed_wlan_plan_l3_cleanup(
 		} else {
 			cleanup->degraded = 1;
 		}
-	}
-
-	/* Unlinks only an owned resolver file with byte-identical contents. */
-	if (connection->l3.resolver_owned) {
-		resolver_equal = current->resolver_present && !current->resolver_oversized &&
-		    current->resolver_length == connection->l3.resolver_length;
-		if (resolver_equal && current->resolver_length != 0U) {
-			resolver_equal = memcmp(
-				current->resolver,
-				connection->l3.resolver,
-				current->resolver_length) == 0;
-		}
-		if (resolver_equal)
-			cleanup->unlink_resolver = 1;
-		else
-			cleanup->degraded = 1;
 	}
 
 	/* Reports partial preservation as a degraded cleanup result. */
@@ -589,9 +572,8 @@ static int
 managed_l3_valid(
 	const struct networkd_managed_l3 *snapshot)
 {
-	/* Rejects inconsistent optional objects and oversized file contents. */
-	if (snapshot == NULL ||
-	    snapshot->resolver_length > NETWORKD_MANAGED_RESOLVER_MAX)
+	/* Rejects a missing snapshot and inconsistent optional objects. */
+	if (snapshot == NULL)
 		return 0;
 	if (!snapshot->default_route_present &&
 	    (snapshot->default_route.flags != 0U ||
@@ -602,15 +584,6 @@ managed_l3_valid(
 		return 0;
 	if (snapshot->default_route_owned &&
 	    !snapshot->default_route_present)
-		return 0;
-	if (!snapshot->resolver_present && snapshot->resolver_length != 0U)
-		return 0;
-	if (snapshot->resolver_owned && !snapshot->resolver_present)
-		return 0;
-
-	/* Oversized external contents cannot authorize deletion or byte comparison. */
-	if (snapshot->resolver_oversized && (!snapshot->resolver_present ||
-	    snapshot->resolver_owned || snapshot->resolver_length != 0U))
 		return 0;
 
 	/* Accepts one internally consistent bounded snapshot. */

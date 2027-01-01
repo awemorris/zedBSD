@@ -319,6 +319,16 @@ static uint64_t lease_order_next;
 static uint64_t wifi_lease_order;
 
 /*
+ * What the Wi-Fi connection's lease gave the resolver (empty without a
+ * connection), for the network preference and the connection's retirement.
+ */
+static struct resolvconf_part wifi_resolver;
+
+/* The text of /etc/resolv.conf read last, and the text to put in its place. */
+static char resolver_current[RESOLVCONF_FILE_MAX];
+static char resolver_output[RESOLVCONF_FILE_MAX + 1024U];
+
+/*
  * The interface that carries the default route and the resolver, as last
  * chosen; empty when none was.  The choice is made again whenever a lease
  * or a link changes, and only a different answer moves the route.
@@ -620,6 +630,9 @@ static int prefer_route(int, const struct networkd_managed_route *);
 static int withdraw_route(int, const struct networkd_managed_route *);
 static int route_present_exact(int, const struct networkd_managed_route *);
 static int prefer_resolver(const char *, const struct resolvconf_part *);
+static void withdraw_resolver(const char *, const struct resolvconf_part *);
+static int resolver_file_read(size_t *);
+static int resolver_file_replace(void);
 static void resolver_write_failed(const char *);
 static void lan_configure(const struct networkd_lan_work *);
 static void lan_configure_steps(const struct networkd_lan_work *);
@@ -781,8 +794,9 @@ static const char *managed_state_name(enum networkd_managed_wlan_state);
 static int append_managed_status(char *, size_t, size_t *);
 static int snapshot_interface_l3(const char *, uint32_t *, struct networkd_managed_l3 *);
 static int snapshot_managed_l3(const struct networkd_managed_wlan *, struct networkd_managed_l3 *);
-static int snapshot_resolver(struct networkd_managed_l3 *);
-static void identify_l3_ownership(const char *, const struct networkd_managed_l3 *, struct networkd_managed_l3 *);
+static void wifi_resolver_record(void);
+static void wifi_resolver_withdraw(void);
+static void identify_l3_ownership(const struct networkd_managed_l3 *, struct networkd_managed_l3 *);
 static int clear_interface_l3(struct networkd_managed_wlan *);
 static int find_interface_default(int, uint32_t, struct networkd_managed_l3 *);
 static int delete_interface_default_exact(int, const struct networkd_managed_route *);
@@ -790,7 +804,6 @@ static int route_matches_owned(const struct rtentry *, const struct networkd_man
 static int managed_routes_equal(const struct networkd_managed_route *, const struct networkd_managed_route *);
 static int get_interface_ipv4(int, const char *, unsigned long, uint32_t *);
 static int set_interface_ipv4(int, const char *, unsigned long, uint32_t);
-static int unlink_owned_resolver(const struct networkd_managed_wlan *);
 static int run_command_until(char *const [], unsigned, uint64_t,
 	char [CHILD_OUTPUT_MAX]);
 static int run_command_status(char *const arguments[], unsigned timeout_seconds, uint64_t deadline, char diagnostic[CHILD_OUTPUT_MAX], int *exit_status);
@@ -2539,7 +2552,9 @@ lan_l3_route_from_lease(
  *
  * When the interface is taken down its route is withdrawn too: the kernel
  * keeps a route through a device that is down, and such a route could still
- * be chosen ahead of a working interface.
+ * be chosen ahead of a working interface.  The lease's name servers and
+ * search list are taken out of /etc/resolv.conf; the caller decides the
+ * preference again.
  */
 static void
 lan_l3_forget(
@@ -2562,6 +2577,9 @@ lan_l3_forget(
 			(void)close(descriptor);
 		}
 	}
+
+	/* Takes the lease's name servers out of the resolver file. */
+	withdraw_resolver(interface, &record->resolver);
 
 	/* Frees the slot. */
 	networkd_protocol_clear(record, sizeof(*record));
@@ -3326,10 +3344,7 @@ decide_network_preference(
 	struct networkd_route_candidate candidates[NETWORKD_LAN_MAX + 1U];
 	struct networkd_lan_l3 *records[NETWORKD_LAN_MAX];
 	const struct networkd_managed_l3 *wifi;
-	struct dhcp_lease wifi_lease;
-	struct resolvconf_part wifi_part;
 	const char *chosen_name;
-	uint64_t obtained;
 	size_t count;
 	size_t total;
 	size_t index;
@@ -3337,7 +3352,6 @@ decide_network_preference(
 	int chosen;
 	int descriptor;
 	int differs;
-	int recorded;
 
 	/* Describes each wired lease. */
 	count = 0U;
@@ -3401,24 +3415,8 @@ decide_network_preference(
 		}
 	} else {
 		(void)prefer_route(descriptor, &wifi->default_route);
-		if (wifi->resolver_owned) {
-			memset(&wifi_lease, 0, sizeof(wifi_lease));
-			recorded = dhcp_record_read(managed_wlan.connection.interface,
-						    &wifi_lease,
-						    &obtained);
-			if (recorded == 0) {
-				resolvconf_part_ipv4(&wifi_part,
-						     wifi_lease.dns_servers,
-						     wifi_lease.dns_count,
-						     wifi_lease.search);
-				networkd_protocol_clear(&wifi_lease,
-							sizeof(wifi_lease));
-				if (!resolvconf_part_empty(&wifi_part)) {
-					(void)prefer_resolver(managed_wlan.connection.interface,
-							      &wifi_part);
-				}
-			}
-		}
+		if (!resolvconf_part_empty(&wifi_resolver))
+			(void)prefer_resolver(managed_wlan.connection.interface, &wifi_resolver);
 	}
 	(void)close(descriptor);
 
@@ -3767,8 +3765,6 @@ prefer_resolver(
 	const char *interface,
 	const struct resolvconf_part *chosen)
 {
-	static char current[RESOLVCONF_FILE_MAX];
-	static char output[RESOLVCONF_FILE_MAX + 1024U];
 	struct resolvconf_part before[NETWORKD_LAN_MAX + 2U];
 	struct resolvconf_part part;
 	struct resolvconf_change change;
@@ -3776,57 +3772,18 @@ prefer_resolver(
 	struct dhcp_lease lease;
 	char owner[IFNAMSIZ];
 	char head[sizeof(RESOLVCONF_DHCP_HEAD) + IFNAMSIZ];
-	const char *temporary;
 	uint64_t obtained;
 	size_t length;
 	size_t index;
-	size_t offset;
-	size_t output_length;
 	unsigned before_count;
-	ssize_t count;
-	int descriptor;
 	int head_length;
 	int has_owner;
 	int status;
-	int error;
-	int saved;
 
-	/* Reads the resolver file in effect without truncating an oversized file. */
-	length = 0U;
-	descriptor = open("/etc/resolv.conf", O_RDONLY | O_CLOEXEC);
-	if (descriptor < 0) {
-		if (errno != ENOENT) {
-			resolver_write_failed("/etc/resolv.conf");
-			return -1;
-		}
-	} else {
-		for (;;) {
-			if (length >= sizeof(current)) {
-				(void)close(descriptor);
-				errno = EFBIG;
-				resolver_write_failed("/etc/resolv.conf");
-				return -1;
-			}
-			count = read(descriptor, current + length,
-				     sizeof(current) - length);
-			if (count < 0 && errno == EINTR)
-				continue;
-			if (count < 0) {
-				saved = errno;
-				(void)close(descriptor);
-				errno = saved;
-				resolver_write_failed("/etc/resolv.conf");
-				return -1;
-			}
-			if (count == 0)
-				break;
-			length += (size_t)count;
-		}
-		if (close(descriptor) != 0) {
-			resolver_write_failed("/etc/resolv.conf");
-			return -1;
-		}
-	}
+	/* Reads the resolver file in effect. */
+	status = resolver_file_read(&length);
+	if (status != 0)
+		return -1;
 
 	/* Collects every prior DHCPv4 part that may need to be replaced. */
 	before_count = 0U;
@@ -3839,24 +3796,11 @@ prefer_resolver(
 	}
 
 	/* Includes the current Wi-Fi lease when one is connected. */
-	if (managed_wlan.connection.interface[0] != '\0') {
-		memset(&lease, 0, sizeof(lease));
-		status = dhcp_record_read(managed_wlan.connection.interface,
-					  &lease,
-					  &obtained);
-		if (status == 0) {
-			resolvconf_part_ipv4(&part,
-					     lease.dns_servers,
-					     lease.dns_count,
-					     lease.search);
-			networkd_protocol_clear(&lease, sizeof(lease));
-			if (!resolvconf_part_empty(&part))
-				before[before_count++] = part;
-		}
-	}
+	if (!resolvconf_part_empty(&wifi_resolver))
+		before[before_count++] = wifi_resolver;
 
 	/* Includes the file's current DHCPv4 owner so a forgotten interface is cleaned up. */
-	has_owner = resolvconf_dhcp_owner(current, length, owner, sizeof(owner));
+	has_owner = resolvconf_dhcp_owner(resolver_current, length, owner, sizeof(owner));
 	if (has_owner == 1) {
 		memset(&lease, 0, sizeof(lease));
 		status = dhcp_record_read(owner, &lease, &obtained);
@@ -3887,11 +3831,11 @@ prefer_resolver(
 	change.after = chosen;
 	change.place = RESOLVCONF_FIRST;
 	change.head = head;
-	status = resolvconf_merge(current,
+	status = resolvconf_merge(resolver_current,
 				  length,
 				  &change,
-				  output,
-				  sizeof(output),
+				  resolver_output,
+				  sizeof(resolver_output),
 				  &result);
 	if (status < 0) {
 		errno = EOVERFLOW;
@@ -3903,6 +3847,143 @@ prefer_resolver(
 	if (status == 0)
 		return 0;
 
+	/* Puts the merged text in place of the file. */
+	status = resolver_file_replace();
+	if (status != 0)
+		return -1;
+
+	/* Succeeded: the preferred interface's resolver is in effect. */
+	return 0;
+}
+
+/*
+ * Takes the name servers and search list of an interface's ended lease out
+ * of /etc/resolv.conf, when the file carries that lease.  The file is
+ * removed when nothing else is left in it.  A file that cannot be written
+ * is logged and does not hold up the caller.
+ */
+static void
+withdraw_resolver(
+	const char *interface,
+	const struct resolvconf_part *part)
+{
+	size_t length;
+	int status;
+	int empty;
+	int error;
+
+	/* A lease that gave nothing left nothing in the file. */
+	status = resolvconf_part_empty(part);
+	if (status)
+		return;
+
+	/* Reads the resolver file in effect. */
+	status = resolver_file_read(&length);
+	if (status != 0)
+		return;
+
+	/* Takes the lease's entries out of the text. */
+	status = resolvconf_withdraw(resolver_current,
+				     length,
+				     interface,
+				     part,
+				     resolver_output,
+				     sizeof(resolver_output),
+				     &empty);
+	if (status < 0) {
+		errno = EOVERFLOW;
+		resolver_write_failed("/etc/resolv.conf");
+		return;
+	}
+
+	/* The file carries no entry of this lease. */
+	if (status == 0)
+		return;
+
+	/* Removes a file that says nothing any more. */
+	if (empty) {
+		error = unlink("/etc/resolv.conf");
+		if (error != 0 && errno != ENOENT)
+			resolver_write_failed("/etc/resolv.conf");
+		return;
+	}
+
+	/* Succeeded: what the other sources gave stays. */
+	(void)resolver_file_replace();
+}
+
+/*
+ * Reads /etc/resolv.conf into resolver_current and gives its length in
+ * LENGTH; a missing file has the length 0.  A file that cannot be read
+ * whole is logged and reported with -1.
+ */
+static int
+resolver_file_read(
+	size_t *length)
+{
+	size_t used;
+	ssize_t count;
+	int descriptor;
+	int saved;
+
+	/* Reads the resolver file in effect without truncating an oversized file. */
+	used = 0U;
+	descriptor = open("/etc/resolv.conf", O_RDONLY | O_CLOEXEC);
+	if (descriptor < 0) {
+		if (errno != ENOENT) {
+			resolver_write_failed("/etc/resolv.conf");
+			return -1;
+		}
+	} else {
+		for (;;) {
+			if (used >= sizeof(resolver_current)) {
+				(void)close(descriptor);
+				errno = EFBIG;
+				resolver_write_failed("/etc/resolv.conf");
+				return -1;
+			}
+			count = read(descriptor, resolver_current + used,
+				     sizeof(resolver_current) - used);
+			if (count < 0 && errno == EINTR)
+				continue;
+			if (count < 0) {
+				saved = errno;
+				(void)close(descriptor);
+				errno = saved;
+				resolver_write_failed("/etc/resolv.conf");
+				return -1;
+			}
+			if (count == 0)
+				break;
+			used += (size_t)count;
+		}
+		if (close(descriptor) != 0) {
+			resolver_write_failed("/etc/resolv.conf");
+			return -1;
+		}
+	}
+
+	/* Succeeded: the whole file is in resolver_current. */
+	*length = used;
+	return 0;
+}
+
+/*
+ * Puts the text in resolver_output in place of /etc/resolv.conf.  A file
+ * that cannot be written is logged and reported with -1.
+ */
+static int
+resolver_file_replace(
+	void)
+{
+	const char *temporary;
+	size_t offset;
+	size_t output_length;
+	ssize_t count;
+	int descriptor;
+	int error;
+	int saved;
+
 	/* Writes the merged text to a sibling temporary file and flushes it. */
 	temporary = "/etc/resolv.conf.networkd";
 	descriptor = open(temporary, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC,
@@ -3911,10 +3992,10 @@ prefer_resolver(
 		resolver_write_failed(temporary);
 		return -1;
 	}
-	output_length = strlen(output);
+	output_length = strlen(resolver_output);
 	offset = 0U;
 	while (offset < output_length) {
-		count = write(descriptor, output + offset,
+		count = write(descriptor, resolver_output + offset,
 			      output_length - offset);
 		if (count < 0 && errno == EINTR)
 			continue;
@@ -3948,7 +4029,7 @@ prefer_resolver(
 		return -1;
 	}
 
-	/* Succeeded: the preferred interface's resolver is in effect. */
+	/* Succeeded: the new text is in effect. */
 	return 0;
 }
 
@@ -4768,34 +4849,19 @@ retire_removed_connection(
 	enum networkd_managed_wlan_state next_state)
 {
 	struct networkd_managed_wlan_connection *connection;
-	struct networkd_managed_l3 current;
-	int saved;
+	int status;
 
+	/* A DHCP cut short by the removal may have written the resolver file. */
 	connection = &managed_wlan.connection;
-	/* Interface resources vanished; a partial DHCP resolver file may remain. */
-	if (connection->l3_pending) {
-		memset(&current, 0, sizeof(current));
-		if (snapshot_resolver(&current) != 0) {
-			saved = errno;
-			networkd_protocol_clear(&current, sizeof(current));
-			schedule_retirement_retry();
-			errno = saved;
-			return -1;
-		}
-		identify_l3_ownership(connection->interface, &connection->l3_before,
-		    &current);
-		(void)networkd_managed_wlan_track_l3(&managed_wlan, &current);
-		networkd_protocol_clear(&current, sizeof(current));
-	}
-	if (connection->owns_l3 && connection->l3.resolver_owned &&
-	    unlink_owned_resolver(&managed_wlan) != 0 &&
-	    errno != ESTALE && errno != ENOENT) {
-		saved = errno != 0 ? errno : EIO;
-		schedule_retirement_retry();
-		errno = saved;
-		return -1;
-	}
-	return networkd_managed_wlan_finish_connection(&managed_wlan, next_state);
+	if (connection->l3_pending)
+		wifi_resolver_record();
+
+	/* The address and the route went with the device; the name servers are still in the file. */
+	wifi_resolver_withdraw();
+
+	/* The connection is over. */
+	status = networkd_managed_wlan_finish_connection(&managed_wlan, next_state);
+	return status;
 }
 
 /* Clears policy only after bounded normalization succeeds; failures retain ownership. */
@@ -10649,9 +10715,13 @@ acquire_managed_l3(
 		result = -1;
 	}
 	if (result == 0) {
-		identify_l3_ownership(interface, &before, &after);
+		identify_l3_ownership(&before, &after);
 		result = networkd_managed_wlan_commit_l3(&managed_wlan, &after);
 	}
+
+	/* What the lease gave the resolver is kept for its end. */
+	if (result == 0)
+		wifi_resolver_record();
 
 	/* The connection's lease is the latest one. */
 	if (result == 0) {
@@ -10688,17 +10758,22 @@ reconcile_pending_l3(
 	memset(&current, 0, sizeof(current));
 	result = snapshot_managed_l3(&managed_wlan, &current);
 	if (result == 0) {
-		identify_l3_ownership(managed_wlan.connection.interface,
-		    &managed_wlan.connection.l3_before, &current);
+		identify_l3_ownership(&managed_wlan.connection.l3_before, &current);
 		result = networkd_managed_wlan_track_l3(&managed_wlan, &current);
 	}
+
+	/* What the partial lease gave the resolver is kept for its end. */
+	if (result == 0)
+		wifi_resolver_record();
+
+	/* Releases the working copy and keeps the cause of a failure. */
 	saved = errno;
 	networkd_protocol_clear(&current, sizeof(current));
 	errno = saved;
 	return result;
 }
 
-/* Captures one interface's exact current IPv4, route, and resolver state. */
+/* Captures one interface's exact current IPv4 and route state. */
 static int
 snapshot_interface_l3(
 	const char *interface,
@@ -10736,15 +10811,6 @@ snapshot_interface_l3(
 		return -1;
 	}
 	if (close(descriptor) != 0) {
-		saved = errno;
-		networkd_protocol_clear(snapshot, sizeof(*snapshot));
-		*ifindex = 0U;
-		errno = saved;
-		return -1;
-	}
-
-	/* Adds the bounded byte-exact resolver snapshot. */
-	if (snapshot_resolver(snapshot) != 0) {
 		saved = errno;
 		networkd_protocol_clear(snapshot, sizeof(*snapshot));
 		*ifindex = 0U;
@@ -10790,102 +10856,53 @@ snapshot_managed_l3(
 	return -1;
 }
 
-/* Captures bounded resolver contents while preserving other L3 fields. */
-static int
-snapshot_resolver(
-	struct networkd_managed_l3 *snapshot)
+/*
+ * Keeps the name servers and search list of the lease dhcpc recorded for
+ * the Wi-Fi connection's interface.  The record may be gone or replaced
+ * when the connection is retired, so they are kept from when the lease is
+ * had.  Without a record what was kept before stays.
+ */
+static void
+wifi_resolver_record(
+	void)
 {
-	unsigned char extra;
-	ssize_t count;
-	size_t used;
-	int descriptor;
-	int saved;
+	struct dhcp_lease lease;
+	uint64_t obtained;
+	int error;
 
-	/* Clears prior resolver ownership before reading current file state. */
-	if (snapshot == NULL) {
-		errno = EINVAL;
-		return -1;
-	}
-	snapshot->resolver_present = 0;
-	snapshot->resolver_oversized = 0;
-	snapshot->resolver_owned = 0;
-	snapshot->resolver_length = 0U;
-	networkd_protocol_clear(snapshot->resolver, sizeof(snapshot->resolver));
+	/* The lease dhcpc recorded. */
+	memset(&lease, 0, sizeof(lease));
+	error = dhcp_record_read(managed_wlan.connection.interface, &lease, &obtained);
+	if (error != 0)
+		return;
 
-	/* Treats absence as a complete and exact resolver snapshot. */
-	descriptor = open("/etc/resolv.conf", O_RDONLY | O_CLOEXEC);
-	if (descriptor < 0) {
-		if (errno == ENOENT)
-			return 0;
-		return -1;
-	}
+	/* Succeeded: what it gives the resolver is kept. */
+	resolvconf_part_ipv4(&wifi_resolver, lease.dns_servers, lease.dns_count, lease.search);
+	networkd_protocol_clear(&lease, sizeof(lease));
+}
 
-	/* Reads the complete file without silently truncating ownership data. */
-	used = 0U;
-	while (used < sizeof(snapshot->resolver)) {
-		count = read(descriptor, snapshot->resolver + used,
-		    sizeof(snapshot->resolver) - used);
-		if (count < 0 && errno == EINTR)
-			continue;
-		if (count < 0) {
-			saved = errno;
-			(void)close(descriptor);
-			networkd_protocol_clear(snapshot->resolver,
-			    sizeof(snapshot->resolver));
-			errno = saved;
-			return -1;
-		}
-		if (count == 0)
-			break;
-		used += (size_t)count;
-	}
-	if (used == sizeof(snapshot->resolver)) {
-		do {
-			count = read(descriptor, &extra, sizeof(extra));
-		} while (count < 0 && errno == EINTR);
-		if (count < 0) {
-			saved = errno;
-			(void)close(descriptor);
-			networkd_protocol_clear(snapshot->resolver,
-			    sizeof(snapshot->resolver));
-			errno = saved;
-			return -1;
-		}
+/*
+ * Takes what the Wi-Fi connection's lease gave out of /etc/resolv.conf as
+ * the connection ends, and puts the remaining interfaces' in.
+ */
+static void
+wifi_resolver_withdraw(
+	void)
+{
+	/* The Wi-Fi entries go, when the file carries them. */
+	withdraw_resolver(managed_wlan.connection.interface, &wifi_resolver);
+	memset(&wifi_resolver, 0, sizeof(wifi_resolver));
 
-		/* Preserve oversized external files without blocking unrelated L3 work. */
-		if (count > 0) {
-			snapshot->resolver_oversized = 1;
-			used = 0U;
-			networkd_protocol_clear(snapshot->resolver,
-			    sizeof(snapshot->resolver));
-		}
-	}
-	if (close(descriptor) != 0) {
-		saved = errno;
-		networkd_protocol_clear(snapshot->resolver,
-		    sizeof(snapshot->resolver));
-		errno = saved;
-		return -1;
-	}
-	snapshot->resolver_present = 1;
-	snapshot->resolver_length = used;
-
-	/* Reports exact bytes, absence, or an explicitly unowned oversized file. */
-	return 0;
+	/* A wired interface's are put in at once when it takes over. */
+	apply_network_preference();
 }
 
 /* Marks only post-DHCP values which differ from the saved pre-state. */
 static void
 identify_l3_ownership(
-	const char *interface,
 	const struct networkd_managed_l3 *previous,
 	struct networkd_managed_l3 *committed)
 {
-	char marker[80];
-	size_t marker_length;
-	int changed;
-	int length;
-
 	/* Owns an IPv4 tuple only when DHCP changed at least one exact value. */
 	committed->ipv4_owned =
 	    previous->address != committed->address ||
@@ -10897,33 +10914,6 @@ identify_l3_ownership(
 	    (!previous->default_route_present ||
 	    !managed_routes_equal(&previous->default_route,
 	    &committed->default_route));
-
-	/* Owns resolver data only when dhcpc replaced the preexisting file. */
-	committed->resolver_owned = 0;
-
-	/* An unbounded file can never become a bounded ownership token. */
-	if (committed->resolver_oversized)
-		return;
-	changed = previous->resolver_present != committed->resolver_present ||
-	    previous->resolver_oversized != committed->resolver_oversized ||
-	    previous->resolver_length != committed->resolver_length;
-	if (!changed && committed->resolver_length != 0U)
-		changed = memcmp(previous->resolver, committed->resolver,
-		    committed->resolver_length) != 0;
-	if (!changed || !committed->resolver_present)
-		return;
-
-	/* Requires the exact interface-specific dhcpc marker. */
-	length = snprintf(marker, sizeof(marker),
-	    "# Generated by dhcpc for %s\n", interface);
-	if (length < 0 || (size_t)length >= sizeof(marker))
-		return;
-	marker_length = (size_t)length;
-	if (committed->resolver_length < marker_length)
-		return;
-	if (memcmp(committed->resolver, marker, marker_length) != 0)
-		return;
-	committed->resolver_owned = 1;
 }
 
 /* Clears only L3 resources still equal to one managed ownership token. */
@@ -10965,8 +10955,6 @@ clear_interface_l3(
 			connection->l3.ipv4_owned = 0;
 		if (!cleanup.delete_default_route)
 			connection->l3.default_route_owned = 0;
-		if (!cleanup.unlink_resolver)
-			connection->l3.resolver_owned = 0;
 		fprintf(stderr, "networkd: preserved externally changed Wi-Fi L3 state\n");
 	}
 	first_error = 0;
@@ -11030,18 +11018,10 @@ clear_interface_l3(
 	if (descriptor >= 0 && close(descriptor) != 0 && first_error == 0)
 		first_error = errno;
 
-	/* Unlinks only byte-identical resolver data after identity revalidation. */
-	if (cleanup.unlink_resolver) {
-		if (interface_index_name_matches(connection->ifindex,
-		    connection->interface) != 0 ||
-		    unlink_owned_resolver(record) != 0) {
-			if (errno == ESTALE || errno == ENOENT)
-				connection->l3.resolver_owned = 0;
-			else if (first_error == 0)
-				first_error = errno;
-		} else
-			connection->l3.resolver_owned = 0;
-	}
+	/* Takes the lease's name servers out of the resolver file. */
+	wifi_resolver_withdraw();
+
+	/* Drops the working copies. */
 	networkd_protocol_clear(&current, sizeof(current));
 	networkd_protocol_clear(&cleanup, sizeof(cleanup));
 
@@ -11228,45 +11208,6 @@ set_interface_ipv4(
 	address->sin_family = AF_INET;
 	address->sin_addr.s_addr = value;
 	return ioctl(descriptor, command, &request);
-}
-
-/* Unlinks only a resolver file still equal to the owned bounded contents. */
-static int
-unlink_owned_resolver(
-	const struct networkd_managed_wlan *record)
-{
-	const struct networkd_managed_wlan_connection *connection;
-	struct networkd_managed_l3 current;
-	int equal;
-	int result;
-	int saved;
-
-	/* Re-reads the complete file immediately before the destructive step. */
-	if (record == NULL) {
-		errno = EINVAL;
-		return -1;
-	}
-	connection = &record->connection;
-	memset(&current, 0, sizeof(current));
-	if (snapshot_resolver(&current) != 0)
-		return -1;
-	equal = current.resolver_present && !current.resolver_oversized &&
-	    current.resolver_length == connection->l3.resolver_length;
-	if (equal && current.resolver_length != 0U)
-		equal = memcmp(current.resolver, connection->l3.resolver,
-		    current.resolver_length) == 0;
-	if (!equal) {
-		networkd_protocol_clear(&current, sizeof(current));
-		errno = ESTALE;
-		return -1;
-	}
-
-	/* Removes only the file whose full content passed the second check. */
-	result = unlink("/etc/resolv.conf");
-	saved = errno;
-	networkd_protocol_clear(&current, sizeof(current));
-	errno = saved;
-	return result;
 }
 
 /*
