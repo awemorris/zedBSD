@@ -119,6 +119,7 @@ static int encode_plane(const struct drv_bcm2711_boot_screen *extent, const stru
 static const struct hvs6_version_words *version_words(const struct bcm2711_display *display);
 static bool console_hidden(const struct bcm2711_display *display, const struct bcm2711_flip_primary *primary, const struct bcm2711_flip_overlay *overlays);
 static uint32_t required_clock(const struct bcm2711_display *display, const struct bcm2711_flip_primary *primary, const struct bcm2711_flip_overlay *overlays);
+static uint64_t bandwidth_budget(const struct bcm2711_display *display);
 static uint64_t read_bandwidth(const struct bcm2711_display *display, const struct bcm2711_flip_primary *primary, const struct bcm2711_flip_overlay *overlays);
 static bool picture_load_fits(const struct bcm2711_display *display, const struct bcm2711_flip_primary *primary, const struct bcm2711_flip_overlay *overlays);
 static int view_changes_locked(struct bcm2711_display *display, struct bcm2711_flip_change *changes, uint32_t count, struct bcm2711_flip_primary *primary, struct bcm2711_flip_overlay *overlays, uint32_t *retired);
@@ -634,6 +635,7 @@ bcm2711_display_flip_commit(
 	unsigned long enabled;
 	uint64_t generation;
 	uint64_t bandwidth;
+	uint64_t budget;
 	uint32_t required;
 	uint32_t retired;
 	uint32_t attempt;
@@ -681,7 +683,8 @@ bcm2711_display_flip_commit(
 
 		/* The HVS cannot read more than its budget, nor the clock run faster than its ceiling. */
 		bandwidth = read_bandwidth(display, &primary, overlays);
-		if (bandwidth > FLIP_BANDWIDTH_BUDGET)
+		budget = bandwidth_budget(display);
+		if (bandwidth > budget)
 			return ENOSPC;
 		if (!picture_load_fits(display, &primary, overlays))
 			return ENOSPC;
@@ -1618,6 +1621,29 @@ required_clock(
 
 	/* Succeeded: the firmware's rate. */
 	return display->console_core_hz;
+}
+
+/*
+ * Tells the bytes per second a commit's planes may read.
+ *
+ * It is never less than one page over the whole output, which the HVS reads
+ * for the console at this mode already: a mode whose page alone passes the
+ * provisional budget still shows pages, without room for an overlay.
+ */
+static uint64_t
+bandwidth_budget(
+	const struct bcm2711_display *display)
+{
+	uint64_t page;
+
+	/* One page, four bytes a pixel at the mode's refresh rate. */
+	page = (uint64_t)display->screen.width * display->screen.height * 4U;
+	page = page * display->refresh_millihz / 1000U;
+	if (page > FLIP_BANDWIDTH_BUDGET)
+		return page;
+
+	/* Succeeded: the provisional budget. */
+	return FLIP_BANDWIDTH_BUDGET;
 }
 
 /*
