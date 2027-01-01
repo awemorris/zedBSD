@@ -389,6 +389,10 @@ enum ufs_stage {
 #define J3_ORDERED_FLUSH_SECTORS	65536U
 /* The magic numbers of the header, a descriptor, a commit record, the locator and the request. */
 #define J3_HEADER_MAGIC		0x334a555aU	/* "ZUJ3" */
+/* Marks a header whose slots the disk refused a write of ("ZUJX"): the next mount makes the journal again. */
+#define J3_HEADER_REFUSED	0x584a555aU
+/* Where the mark lies in the header: past the checked words, zero in a header without it. */
+#define J3_HEADER_MARK		56U
 #define J3_DESC_MAGIC		0x33444a5aU	/* "ZJD3" */
 #define J3_COMMIT_MAGIC		0x33434a5aU	/* "ZJC3" */
 #define J3_LOCATOR_MAGIC	0x4c334a5aU	/* "ZJ3L" */
@@ -787,6 +791,8 @@ struct ufs_j3 {
 	int active;
 	/* The volume has a v3 journal: a locator names a valid header. */
 	int present;
+	/* The disk refused a write of a slot; the header says so, for the next mount. */
+	int refused;
 	/* The journal's own handling of its file may look the name up. */
 	int creating;
 	/* Serializes the running transaction and its commit. */
@@ -2005,6 +2011,7 @@ static void j3_flush_counts(struct disk *disk, uint64_t counts[3]);
 static void j3_unpin_ranges(struct mount *mountp, const struct ufs_j3_range *ranges, unsigned count, uint64_t pin);
 static int j3_home_direct(struct mount *mountp, struct ufs_j3 *j3, const struct ufs_j3_range *range, uint64_t cursor);
 static int j3_close_transaction(struct ufs_mount_state *ms, struct mount *mountp, int *closed);
+static void j3_header_mark(struct mount *mountp, struct ufs_j3 *j3);
 static int j3_finish_commit(struct ufs_mount_state *ms, struct mount *mountp);
 static int j3_error_passes(int error);
 static void j3_commit_failed(struct mount *mountp, struct ufs_j3 *j3, const char *reason, int error);
@@ -29080,6 +29087,10 @@ j3_write_header(
 	sum = checksum(header, 52);
 	put32(header + 52, sum);
 
+	/* Keeps the mark of a refused slot through every rewrite, a replay's included. */
+	if (j3->refused)
+		put32(header + J3_HEADER_MARK, J3_HEADER_REFUSED);
+
 	/* Writes the header where the journal's first sectors lie. */
 	error = j3_io(mountp, j3, 0, j3->header_sectors, header, 1);
 
@@ -29632,6 +29643,10 @@ j3_close_transaction(
 	 */
 	buf_reserve_enter(&use, j3->reserve, BUF_RESERVE_COMMIT);
 	error = j3_commit_payload(mountp, j3, descriptor, desc_sectors);
+
+	/* A slot the disk refused is marked before the volume stops or goes on. */
+	if (error == EIO)
+		j3_header_mark(mountp, j3);
 	buf_reserve_leave(&use);
 	if (error != 0) {
 		j3_commit_failed(mountp, j3, "a j3 transaction could not be committed", error);
@@ -29708,6 +29723,39 @@ j3_close_transaction(
 }
 
 /*
+ * Marks the header of a journal whose slot the disk refused a write of, and
+ * makes the mark durable, so that the next mount makes the journal again
+ * instead of committing into the same sectors.  A mark that cannot be
+ * written changes nothing but a line in the log.
+ */
+static void
+j3_header_mark(
+	struct mount *mountp,
+	struct ufs_j3 *j3)
+{
+	int error;
+
+	/* Writes the mark once: a second failure has nothing new to say. */
+	if (j3->refused)
+		return;
+	j3->refused = 1;
+
+	/* Rewrites the header with the mark, and brings it to the disk. */
+	error = j3_write_header(mountp, j3);
+	if (error == 0)
+		error = j3_writeback(mountp, j3, 0, j3->header_sectors);
+	if (error == 0)
+		error = bio_flush(mountp->m_disk);
+
+	/* Says that the next mount will not know. */
+	if (error != 0) {
+		kern_logf("ufs: %s: the batched journal could not be marked as refused (error %d)\n",
+			  mountp->m_disk->d_name,
+			  error);
+	}
+}
+
+/*
  * Seals the closed transaction and lets its sectors go home (ws073-p051).
  * Runs with neither the mount lock nor the journal lock, so that the
  * device's flushes hold up no lookup or change of the volume; the closed
@@ -29749,8 +29797,13 @@ j3_finish_commit(
 	start = clock_ticks();
 	error = j3_ordered_seal_prepare(ms, mountp);
 	prepared = clock_ticks();
-	if (error == 0)
+	if (error == 0) {
 		error = j3_commit_seal(mountp, j3, j3->closed_descriptor, j3->closed_desc_sectors, j3->closed_sequence);
+
+		/* Marks a slot the disk refused; a file's data refused above is none of the journal's. */
+		if (error == EIO)
+			j3_header_mark(mountp, j3);
+	}
 	recorded = clock_ticks();
 
 	/*
@@ -31748,6 +31801,7 @@ j3_load(
 	uint32_t block_sectors;
 	uint32_t count;
 	uint32_t slot_sectors;
+	uint32_t mark;
 	int error;
 
 	/* Takes a buffer for the first block of the file, which is the header. */
@@ -31780,6 +31834,12 @@ j3_load(
 		j3->block_sectors = block_sectors;
 		j3->header_sectors = block_sectors;
 		j3->sequence = j3->applied + 1U;
+
+		/* Takes the mark of a slot the disk refused a write of. */
+		mark = get32(header + J3_HEADER_MARK);
+		j3->refused = 0;
+		if (mark == J3_HEADER_REFUSED)
+			j3->refused = 1;
 	}
 
 	/* The extents cover exactly the sectors the journal has. */
