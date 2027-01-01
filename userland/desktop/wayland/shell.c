@@ -359,16 +359,6 @@ static uint32_t desktop_key_eaten;
 #define WISEVIEW_RADIUS		16.0f
 #define WISEVIEW_WINDOWS	64U
 
-/*
- * The application IDs whose window bodies keep square corners (ws035-p134,
- * p136, the user's requests of 2026-09-29): a terminal's text runs into its
- * corners, where the rounding would cut it.  Their floating title bars stay
- * rounded.  Another (an X terminal) is one more line here.
- */
-static const char *const shell_square_apps[] = {
-	"terminal"
-};
-
 /* Wiseview's shade over its blurred ground, a little darker (premultiplied by the shape: straight colour and opacity). */
 static const float wiseview_shade[4] = { 0.0f, 0.02f, 0.06f, 0.08f };
 
@@ -450,7 +440,6 @@ static enum glass_hole mark_hole(struct kwl_server *server);
 static void draw_letter_mark(struct kwl_server *server, struct kwl_list *command, struct kwl_object *surface, const char *title, int32_t x, int32_t middle);
 static int32_t title_end(struct kwl_server *server, struct kwl_object *surface, int32_t limit);
 static const char *mark_name(const char *app_id);
-static unsigned window_square(const struct kwl_object *surface);
 static int glass_crowd(struct kwl_server *server, struct kwl_object *surface, int32_t x, int32_t y, int32_t width, int32_t height);
 static void glass_clear_edges(struct kwl_server *server, int32_t width, int32_t height, int32_t *x, int32_t *y);
 static int glass_top(struct kwl_server *server, struct kwl_object *surface, int32_t *x, int32_t *y);
@@ -4299,7 +4288,7 @@ draw_window_blurred(
 	if (!decorated)
 		return;
 
-	/* A floating title bar's glass (rounded even on a window whose body keeps square corners). */
+	/* A floating title bar's glass (rounded as its body is). */
 	floating_title(&body, &panel);
 	glass_shape_init(&shape, (float)panel.x, (float)panel.y, (float)panel.width, (float)panel.height);
 	shape.mode = MODE_GLASS;
@@ -4471,7 +4460,6 @@ draw_body_part(
 	int32_t height;
 	float soft;
 	float radius;
-	unsigned square;
 	int whole;
 	int decorated;
 	float scale_x;
@@ -4542,11 +4530,8 @@ draw_body_part(
 		kwl_panels_draw(server, command, surface, place, server->window_opacity, 1U);
 	}
 
-	/* The corners: rounded, or square for a window that keeps them (window_square). */
+	/* The corners are rounded. */
 	radius = GLASS_RADIUS;
-	square = window_square(surface);
-	if (square)
-		radius = 0.0f;
 
 	/*
 	 * A fullscreen window (not while it animates) is its image alone, as
@@ -4988,25 +4973,6 @@ draw_letter_mark(
 		letter[0] = (char)(letter[0] - 'a' + 'A');
 	width = glass_text_width(server, SIZE_BAR, letter);
 	glass_draw_text(server, command, SIZE_BAR, x + 10 - width / 2, middle + 5, letter, 20, white);
-}
-
-/* Tells whether a window's body keeps square corners (its application ID is in shell_square_apps). */
-static unsigned
-window_square(
-	const struct kwl_object *surface)
-{
-	unsigned index;
-	int same;
-
-	/* Each application ID of the list. */
-	for (index = 0; index < sizeof(shell_square_apps) / sizeof(shell_square_apps[0]); index++) {
-		same = strcmp(surface->app_id, shell_square_apps[index]);
-		if (same == 0)
-			return 1U;
-	}
-
-	/* Succeeded: the window's corners are rounded. */
-	return 0U;
 }
 
 /*
@@ -9851,17 +9817,13 @@ draw_tile(
 	float appear;
 	float radius;
 	unsigned holes;
-	unsigned square;
 	int decorated;
 
 	/* The glow's colour: the accent the user chose, for the overview's darkened ground. */
 	kwl_accent_colour(server, 1, KWL_ACCENT_FILL, 0.45f, glow);
 
-	/* The tile's corners: rounded, or square for a window that keeps them (window_square). */
+	/* The tile's corners are rounded. */
 	radius = WISEVIEW_RADIUS;
-	square = window_square(surface);
-	if (square)
-		radius = 0.0f;
 
 	/* The shadow, or a glow of the accent for the chosen window, fainter for one only under the pointer. */
 	glass_shape_init(&shape, (float)tile->x, (float)tile->y + 6.0f, (float)tile->width, (float)tile->height);
@@ -12267,7 +12229,6 @@ cover_window_holes(
 	int32_t height;
 	int decorated;
 	int centred;
-	unsigned square;
 
 	/* Room for the title bar's and the body's holes. */
 	if (room < 2U)
@@ -12319,9 +12280,6 @@ cover_window_holes(
 
 	/* Otherwise its body: opaque frosted glass under a see-through body, or an opaque image (draw_body_part's corners). */
 	radius = GLASS_RADIUS;
-	square = window_square(surface);
-	if (square)
-		radius = 0.0f;
 	window_size(surface, &width, &height);
 	if (width <= 0 || height <= 0) {
 		width = (int32_t)image->width;
