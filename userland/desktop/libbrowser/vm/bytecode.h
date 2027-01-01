@@ -353,12 +353,14 @@ struct vm_code {
 	uint32_t source_end;
 	/*
 	 * The inline caches of the property, define and global variable
-	 * instructions, made when the code first runs one: a table of
-	 * cache_mask + 1 entries, where vm_code_cache alone says which is an
-	 * instruction's.  It is never remade or moved while the unit lives, since
-	 * compiled code may keep an entry's address.
+	 * instructions, made when the code first runs one: cache_count entries,
+	 * and after them, in the same allocation, a hash table of cache_mask + 1
+	 * places among them, where vm_code_cache alone says which entry is an
+	 * instruction's.  They are never remade or moved while the unit lives,
+	 * since compiled code may keep an entry's address.
 	 */
 	struct vm_inline_cache *caches;
+	uint32_t cache_count;
 	uint32_t cache_mask;
 	uint32_t cache_state;
 	/*

@@ -24,8 +24,8 @@ check() {
 	echo "ok $1 $2=$value"
 }
 
-check shapes js.shape.bytes 500000 40000000
-check code js.code.bytes 3000000 13000000
+check shapes js.shape.bytes 500000 4000000
+check code js.code.bytes 3000000 8000000
 if [ "$failed" -ne 0 ]; then
 	echo "browser-js-memory-host-test: FAIL"
 	exit 1
