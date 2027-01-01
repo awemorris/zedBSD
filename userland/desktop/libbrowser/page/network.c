@@ -28,6 +28,8 @@
 static PORTABLE_THREAD_LOCAL struct net_loader_client *network_thread_client;
 
 static int network_script_nosniff(struct page *page, struct bind_window *window, int kind, struct net_response *response);
+static int page_from_secure(const struct page *page, const char *initiator);
+static int page_lines_secure(const struct wb_buffer *lines);
 static void page_resource_describe(struct bind_resource_timing *resource, char *type, size_t type_size, const char *location, int status, const char *mime, size_t mime_length, size_t body_length, const struct net_timing *timing);
 
 /*
@@ -883,11 +885,75 @@ page_cookie_site(
 }
 
 /*
+ * Tells whether the document of an origin (initiator; NULL: the page's own) in a page, or one that embeds it, came over
+ * https: what it loads is then held to secure addresses.  A document whose origin is opaque is known by its URL.
+ */
+static int
+page_from_secure(
+	const struct page *page,
+	const char *initiator)
+{
+	const char *texts[3];
+	size_t index;
+	int differs;
+	int secure;
+
+	/* The document that asks, and the page's own by its origin and by its location. */
+	texts[0] = initiator;
+	texts[1] = page->origin.text;
+	texts[2] = page->base;
+	for (index = 0; index < sizeof(texts) / sizeof(texts[0]); index++) {
+		if (texts[index] == NULL)
+			continue;
+		differs = strncmp(texts[index], "https:", 6U);
+		if (differs == 0)
+			return 1;
+	}
+
+	/* Those of other agents that embed the page. */
+	secure = page_lines_secure(&page->embedder_origins);
+	if (!secure)
+		secure = page_lines_secure(&page->embedder_urls);
+	return secure;
+}
+
+/* Tells whether one of the URLs or origins in a text, a line each, is an https one. */
+static int
+page_lines_secure(
+	const struct wb_buffer *lines)
+{
+	const char *line;
+	const char *end;
+	const char *stop;
+	size_t length;
+	int differs;
+
+	/* Each line by its start. */
+	line = (const char *)lines->data;
+	end = line + lines->length;
+	while (line < end) {
+		length = (size_t)(end - line);
+		differs = 1;
+		if (length >= 6U)
+			differs = memcmp(line, "https:", 6U);
+		if (differs == 0)
+			return 1;
+		stop = memchr(line, '\n', length);
+		if (stop == NULL)
+			break;
+		line = stop + 1;
+	}
+
+	/* No line is one. */
+	return 0;
+}
+
+/*
  * Fills what a request of a page's document needs for its SameSite
  * cookies: the page's site for cookies, and initiator (NULL: the page's
  * own origin) as the document that makes it.  A page that is no web page
  * leaves both NULL, judging nothing.  The texts are the page's until the
- * next call.
+ * next call.  Whether the document is a secure one goes with them.
  */
 void
 page_cookie_send(
@@ -900,6 +966,7 @@ page_cookie_send(
 	if (send->cookie_site != NULL)
 		send->cookie_initiator = initiator != NULL ? initiator : page->origin.text;
 	send->cookie_top_level = 0;
+	send->from_secure = page_from_secure(page, initiator);
 }
 
 /*

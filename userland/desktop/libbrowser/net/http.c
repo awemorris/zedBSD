@@ -721,6 +721,45 @@ http_trustworthy_url(
 }
 
 /*
+ * Keeps what a document that came over https loads (from_secure, struct net_send) off insecure addresses, as Mixed
+ * Content has it: the URL of an image, audio or video is changed to the https one of its host, and a request of any
+ * other kind is refused.  This machine's own addresses are as good as secure ones, and a document (NET_FETCH_DOCUMENT)
+ * is judged where it is loaded.  Returns 0, EACCES for a refused request, or ENOMEM.
+ */
+int
+net_http_secure_url(
+	int kind,
+	int from_secure,
+	struct net_url *url)
+{
+	char *scheme;
+	int trusted;
+
+	/* Only what a secure document loads from an insecure address is at stake. */
+	if (!from_secure || kind == NET_FETCH_DOCUMENT)
+		return 0;
+	trusted = http_trustworthy_url(url);
+	if (trusted)
+		return 0;
+
+	/* A script, a sheet, a font or what a script asks for can change or read the document. */
+	if (kind != NET_FETCH_IMAGE && kind != NET_FETCH_MEDIA)
+		return EACCES;
+
+	/* A picture or a sound is asked for over https, whose own port is not written. */
+	scheme = strdup("https");
+	if (scheme == NULL)
+		return ENOMEM;
+	free(url->scheme);
+	url->scheme = scheme;
+	if (url->port == net_url_default_port(scheme))
+		url->port = -1;
+
+	/* Succeeded: the URL is a secure one. */
+	return 0;
+}
+
+/*
  * Writes the Sec-Fetch-Site, -Mode, -User and -Dest lines of a request
  * for a kind of fetch.  The site is judged against the document the request
  * comes from (its referrer, else the origin that started it); a request that
@@ -2149,6 +2188,14 @@ http_follow(
 	if (error != 0)
 		return error;
 
+	/* What a document that came over https asks for is asked for securely. */
+	if (send != NULL)
+		error = net_http_secure_url(http_fetch_kind, send->from_secure, &url);
+	if (error != 0) {
+		net_url_release(&url);
+		return error;
+	}
+
 	/* A request that sends no cookies leaves the jar out. */
 	if (send != NULL && send->credentials == NET_CREDENTIALS_OMIT)
 		jar = NULL;
@@ -2232,6 +2279,14 @@ http_follow(
 		    response->origin_changes, response->origin_tainted)) {
 			net_url_release(&next);
 			error = EACCES;
+			break;
+		}
+
+		/* A document that came over https is not led to an insecure address. */
+		if (current != NULL)
+			error = net_http_secure_url(http_fetch_kind, current->from_secure, &next);
+		if (error != 0) {
+			net_url_release(&next);
 			break;
 		}
 

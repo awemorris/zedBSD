@@ -147,6 +147,8 @@ struct net_send {
 	const char *cookie_site;
 	const char *cookie_initiator;
 	int cookie_top_level;
+	/* Whether the document that makes it, or one that embeds that document, came over https (net_http_secure_url). */
+	int from_secure;
 	/* The origin a document's POST is started from, "null" for an opaque one (its Origin line under the referrer policy; NULL: no line). */
 	const char *origin;
 	/* Whether it must reach the server at most once (a document's POST): it takes no kept connection and is not sent again after one is lost. */
@@ -555,6 +557,7 @@ int net_http_referrer_policy_header(const char *headers, size_t length);
 /* Tells whether a response's Cross-Origin-Resource-Policy lets a document of an origin use it (its text; "null" for an opaque one). */
 int net_http_resource_allows(const char *headers, size_t headers_length, const char *origin, const char *url, size_t url_length);
 /* Tells whether that policy keeps a response from the request it answers (a no-cors one for a document's picture, script or style, or a script's own). */
+int net_http_secure_url(int kind, int from_secure, struct net_url *url);
 int net_http_resource_refused(int kind, int mode, const char *initiator, const struct net_url *url, const struct wb_buffer *headers);
 /* Tells whether response headers give a Cross-Origin-Opener-Policy other than the single value unsafe-none. */
 int net_http_opener_policy_present(const char *headers, size_t length);

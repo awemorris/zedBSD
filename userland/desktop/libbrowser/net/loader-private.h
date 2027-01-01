@@ -554,6 +554,7 @@ struct net_request {
 	char *cookie_site;
 	char *cookie_initiator;
 	int cookie_top_level;
+	int from_secure;
 	/* A document's POST (net_send): the origin its Origin line names (owned, NULL: none), and whether it is sent at most once. */
 	char *origin;
 	int once;

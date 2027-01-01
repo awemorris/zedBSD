@@ -193,6 +193,8 @@ struct script_access {
 	char site[SCRIPT_ORIGIN_MAX];
 	/* The site for cookies a request kept alive sends once its page is gone ("": none). */
 	char kept_site[SCRIPT_ORIGIN_MAX];
+	/* Whether a request kept alive was made by a secure document (struct net_send's from_secure), once its page is gone. */
+	int kept_secure;
 };
 
 /*
@@ -2589,6 +2591,7 @@ script_access_cookie_send(
 		send->cookie_site = NULL;
 		send->cookie_initiator = NULL;
 		send->cookie_top_level = 0;
+		send->from_secure = access->kept_secure;
 		if (access->kept_site[0] != '\0') {
 			send->cookie_site = access->kept_site;
 			send->cookie_initiator = access->origin;
@@ -2640,6 +2643,11 @@ script_access_keep(
 		if (error != 0)
 			return 0;
 	}
+
+	/* Whether its document is a secure one. */
+	memset(&send, 0, sizeof(send));
+	page_cookie_send(page, access->origin, &send);
+	access->kept_secure = send.from_secure;
 
 	/* The site for cookies of a frame's document that gave its own. */
 	if (access->site[0] != '\0') {
