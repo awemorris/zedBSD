@@ -10026,7 +10026,7 @@ view_restore_give(
 		same = view_same_location(given->url, url);
 		if (same) {
 			page->history_reloaded = given->reloaded;
-			error = bind_window_history_adopt(page->window, given->copy, 0, 1, -1);
+			error = bind_window_history_adopt(page->window, given->copy, 0, -1);
 			if (error != 0 && view->callbacks.script_error != NULL)
 				view->callbacks.script_error(view->callbacks.context, view, error);
 			view_left_drop(given);
@@ -10058,7 +10058,7 @@ view_restore_give(
 	 */
 	error = bind_window_history_copy(view->page->window, &copy);
 	if (error == 0)
-		error = bind_window_history_adopt(page->window, copy, 0, 1, -1);
+		error = bind_window_history_adopt(page->window, copy, 0, -1);
 	bind_history_copy_release(copy);
 	if (error != 0 && view->callbacks.script_error != NULL)
 		view->callbacks.script_error(view->callbacks.context, view, error);
@@ -10121,7 +10121,7 @@ view_left_give(
 		return;
 
 	/* The entries, which the document reads as gone to by a step of the history. */
-	error = bind_window_history_adopt(page->window, left->copy, 1, 1, at);
+	error = bind_window_history_adopt(page->window, left->copy, 1, at);
 	if (error != 0 && view->callbacks.script_error != NULL)
 		view->callbacks.script_error(view->callbacks.context, view, error);
 

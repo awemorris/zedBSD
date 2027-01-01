@@ -3455,12 +3455,12 @@ frame_load_note_policies(
 }
 
 /*
- * Checks actual native origin before requests and again against their final redirect URL; with foreign
- * (an iframe, an object or an embed), a web page or a page of a file may also embed a web page of another origin,
- * whose Window its scripts reach only across origins, and any page may embed a data: document, which has an opaque
- * origin.
- * Any page may name a blob: URL, whose Blob only the documents that may read it give (frame_load_blob), and a
- * blob: owner of a web origin embeds as a web page of that origin does.
+ * Tells whether a document may show one at location in a frame, before the request and again for the URL the
+ * response came from.  With foreign (an iframe, an object or an embed) any web page may be shown, under its own
+ * origin, and a data: one, whose origin is opaque; without it only a document of the owner's origin.  A local file
+ * is shown by a local file alone.  What a blob: URL may load is decided by the tables of object URLs.
+ *
+ * The owner is judged by its window's origin: a URL its base names, or one it took from its maker, is no part of it.
  */
 static int
 frame_load_allowed(
@@ -3469,104 +3469,41 @@ frame_load_allowed(
 	int foreign,
 	int *allowed)
 {
-	struct wb_buffer owner;
-	struct wb_buffer parent_origin;
-	struct wb_buffer child_origin;
-	struct net_url parent;
+	const struct bind_origin *owner;
+	struct bind_origin origin;
 	struct net_url child;
-	int parent_file;
-	int child_file;
-	int parent_blob;
-	int child_blob;
-	int opaque;
-	int web;
-	int same;
+	int differs;
 	int error;
 
-	/* Origin comes from the owning Document fallback, independently of a foreign first base. */
+	/* A document without a window shows none. */
 	*allowed = 0;
-	wb_buffer_init(&owner);
-	wb_buffer_init(&parent_origin);
-	wb_buffer_init(&child_origin);
-	memset(&parent, 0, sizeof(parent));
+	if (document->view == NULL)
+		return 0;
+	owner = bind_window_origin(document->view);
+
+	/* The complete requested or redirected location. */
 	memset(&child, 0, sizeof(child));
-	error = bind_document_url(document, 1, &owner);
-	if (error != 0)
-		goto release_origins;
-
-	/* Parses the owner without using the possibly foreign first base. */
-	error = net_url_parse(wb_buffer_string(&owner), owner.length, NULL, &parent);
-	if (error != 0)
-		goto release_origins;
-
-	/* Parses the complete requested or redirected location. */
 	error = net_url_parse(wb_buffer_string(location), location->length, NULL, &child);
-	if (error != 0)
-		goto release_origins;
-
-	/* Local file support remains the explicit same-tab native file profile. */
-	parent_file = strcmp(parent.scheme, "file");
-	child_file = strcmp(child.scheme, "file");
-	web = net_http_is_web(parent.scheme);
-	parent_blob = strcmp(parent.scheme, "blob");
-
-	/* The owner's origin; a blob: owner's is the one its URL names, a web one or an opaque one (null). */
-	if (web || parent_blob == 0) {
-		error = net_url_component(&parent, NET_URL_ORIGIN, &parent_origin);
-		if (error != 0)
-			goto release_origins;
-		opaque = strcmp(wb_buffer_string(&parent_origin), "null");
-		web = opaque != 0;
-	}
-
-	if (parent_file == 0 && child_file == 0) {
-		*allowed = 1;
-	} else if (web) {
-		/* A web owner may expose only its actual tuple origin: compares an independently copied child origin, including default-port normalization. */
-		error = net_url_component(&child, NET_URL_ORIGIN, &child_origin);
-		if (error != 0)
-			goto release_origins;
-
-		/* Equal complete origin bytes establish accessibility. */
-		if (parent_origin.length == child_origin.length) {
-			same = memcmp(parent_origin.data, child_origin.data, parent_origin.length);
-			if (same == 0)
-				*allowed = 1;
-		}
-
-		/* A web document of another origin is embedded as its own origin's. */
-		if (foreign && net_http_is_web(child.scheme))
-			*allowed = 1;
-	}
-
-	/* A page of this computer may show a web page too, which has its own origin and cannot reach the owner's. */
-	if (parent_file == 0 && foreign) {
-		web = net_http_is_web(child.scheme);
-		if (web)
-			*allowed = 1;
-	}
-
-	/* A data: document is embedded under any owner, with an opaque origin of its own (frame_document_origin), never the owner's. */
-	if (foreign && strcmp(child.scheme, "data") == 0)
-		*allowed = 1;
-
-	/* What a blob: URL may load is decided by the tables of object URLs, an object's as well. */
-	child_blob = strcmp(child.scheme, "blob");
-	if (child_blob == 0)
-		*allowed = 1;
-
-release_origins:
-
-	/* No parsed native URL or copied origin survives this verification. */
-	net_url_release(&parent);
-	net_url_release(&child);
-	wb_buffer_release(&owner);
-	wb_buffer_release(&parent_origin);
-	wb_buffer_release(&child_origin);
-	if (error != 0)
+	if (error == 0)
+		error = bind_origin_of_url(&child, &origin);
+	if (error != 0) {
+		net_url_release(&child);
 		return error;
+	}
 
-	/* Succeeded: allowed records only a verified native origin match. */
+	/* A blob: URL, then a local file, then a web page or a data: document. */
+	differs = strcmp(child.scheme, "blob");
+	if (differs == 0)
+		*allowed = 1;
+	else if (origin.kind == BIND_ORIGIN_FILE)
+		*allowed = owner->kind == BIND_ORIGIN_FILE;
+	else if (foreign)
+		*allowed = net_http_is_web(child.scheme) || strcmp(child.scheme, "data") == 0;
+	else
+		*allowed = bind_origin_same(owner, &origin);
+	net_url_release(&child);
+
+	/* Succeeded: allowed tells whether the document may be shown. */
 	return 0;
 }
 

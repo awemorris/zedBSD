@@ -2377,7 +2377,7 @@ void bind_window_set_load_at_top(struct bind_window *window, int load_at_top);
 int bind_window_history_copy(struct bind_window *window, struct bind_history_copy **copy);
 int bind_window_history_copy_part(struct bind_window *window, int side, struct bind_history_copy **copy);
 uint32_t bind_history_copy_count(const struct bind_history_copy *copy);
-int bind_window_history_adopt(struct bind_window *window, const struct bind_history_copy *copy, int traverse, int whole, int entry);
+int bind_window_history_adopt(struct bind_window *window, const struct bind_history_copy *copy, int traverse, int entry);
 const char *bind_history_copy_url(const struct bind_history_copy *copy, uint32_t entry);
 int bind_history_copy_current(const struct bind_history_copy *copy, uint32_t entry);
 void bind_history_copy_release(struct bind_history_copy *copy);
