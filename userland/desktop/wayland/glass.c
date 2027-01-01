@@ -26,6 +26,9 @@
  * A character neither font has is looked for in the colour emoji font
  * (GLASS_EMOJI_FONT, opened on the first such character),
  * whose colour glyph goes into the cell as it is and is drawn as an image.
+ * A Latin, Greek or Cyrillic letter the first font has only from its
+ * monospaced companion takes the font of those letters
+ * (truetype_script_letter).
  * A character of Arabic, Hebrew, Thai or Hangul takes its script's font
  * before the fallbacks, and a sign or a letter no other font has takes the
  * font of signs or of another script that has it (libtruetype's
@@ -5535,6 +5538,7 @@ glass_cache_glyph(
 	unsigned index;
 	unsigned which;
 	unsigned id;
+	unsigned letter;
 	unsigned pending;
 	enum truetype_script script;
 	int error;
@@ -5569,6 +5573,22 @@ glass_cache_glyph(
 	face = glass->faces[0];
 	id = truetype_glyph_index(glass->faces[0], codepoint);
 	which = 0U;
+
+	/*
+	 * A letter the first font has only from its monospaced companion takes
+	 * the font of the Latin, Greek and Cyrillic letters.  While that font is
+	 * being read it is nothing, as below; without it the companion's stays.
+	 */
+	script = truetype_script_letter(glass->faces[0], id, codepoint);
+	letter = glass_script_find(glass, script, codepoint, &which);
+	if (letter != 0U) {
+		id = letter;
+		face = glass->faces[which];
+	} else if (glass_script_loading(glass, script)) {
+		if (glass->guard_clock != 0U)
+			glass->guarded_evictions++;
+		return NULL;
+	}
 
 	/*
 	 * A character of a script with a font of its own takes that font before

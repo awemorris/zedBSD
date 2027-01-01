@@ -22,6 +22,8 @@
  * (TE_TEXT_EMOJI, opened the first time one is drawn) and
  * drawn in its colours (userland/desktop/picture/color-glyph.c).
  *
+ * A Latin, Greek or Cyrillic letter the main font has only from its monospaced
+ * companion takes the font of those letters (truetype_script_letter).
  * A character of Arabic, Hebrew, Thai or Hangul takes its script's font
  * before the fallback, and a sign or a letter no other font has takes the
  * font of signs or of another script that has it (libtruetype's
@@ -581,6 +583,8 @@ text_glyph(
 	int bold)
 {
 	struct te_glyph *glyph;
+	enum truetype_script script;
+	unsigned letter;
 	unsigned glyph_index;
 	int face_index;
 	uint32_t weight;
@@ -594,6 +598,10 @@ text_glyph(
 	/* The main face, else its script's font, else the fallback; the main face's missing glyph when none has it. */
 	face_index = TEXT_FACE_MAIN;
 	glyph_index = truetype_glyph_index(text->faces[TEXT_FACE_MAIN].face, codepoint);
+	script = truetype_script_letter(text->faces[TEXT_FACE_MAIN].face, glyph_index, codepoint);
+	letter = text_script_find(text, script, codepoint, &face_index);
+	if (letter != 0U)
+		glyph_index = letter;
 	if (glyph_index == 0U)
 		glyph_index = text_script_find(text, truetype_script_of(codepoint), codepoint, &face_index);
 	if (glyph_index == 0U && text->face_count > 1) {
