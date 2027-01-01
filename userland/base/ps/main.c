@@ -84,6 +84,9 @@ enum ps_field_kind {
 	PS_FIELD_PGID,
 	PS_FIELD_PCPU,
 	PS_FIELD_VSZ,
+	PS_FIELD_RSS,
+	PS_FIELD_PSS,
+	PS_FIELD_USS,
 	PS_FIELD_NICE,
 	PS_FIELD_ETIME,
 	PS_FIELD_TIME,
@@ -218,6 +221,9 @@ static const struct ps_field_definition ps_fields[] = {
 	{ "pgid", PS_FIELD_PGID, "PGID", 1 },
 	{ "pcpu", PS_FIELD_PCPU, "%CPU", 1 },
 	{ "vsz", PS_FIELD_VSZ, "VSZ", 1 },
+	{ "rss", PS_FIELD_RSS, "RSS", 1 },
+	{ "pss", PS_FIELD_PSS, "PSS", 1 },
+	{ "uss", PS_FIELD_USS, "USS", 1 },
 	{ "nice", PS_FIELD_NICE, "NI", 1 },
 	{ "etime", PS_FIELD_ETIME, "ELAPSED", 1 },
 	{ "time", PS_FIELD_TIME, "TIME", 1 },
@@ -263,8 +269,8 @@ static const struct ps_default_column ps_format_word[] = {
 	{ "pid", "PID" }, { "tty", "TTY" }, { "state", "STAT" }, { "time", "TIME" }, { "args", "COMMAND" }, { NULL, NULL }
 };
 static const struct ps_default_column ps_format_word_user[] = {
-	{ "user", "USER" }, { "pid", "PID" }, { "pcpu", "%CPU" }, { "vsz", "VSZ" }, { "tty", "TTY" }, { "state", "STAT" },
-	{ "time", "TIME" }, { "args", "COMMAND" }, { NULL, NULL }
+	{ "user", "USER" }, { "pid", "PID" }, { "pcpu", "%CPU" }, { "vsz", "VSZ" }, { "rss", "RSS" }, { "tty", "TTY" },
+	{ "state", "STAT" }, { "time", "TIME" }, { "args", "COMMAND" }, { NULL, NULL }
 };
 
 static int ps_parse_options(int argc, char **argv, struct ps_request *request);
@@ -290,6 +296,9 @@ static int ps_list_has(const struct ps_list *list, long value);
 static int ps_snapshot(struct ps_snapshot *snapshot);
 static int ps_snapshot_next(void *context, int32_t after, struct ps_process *out);
 static void ps_snapshot_arguments(int descriptor, struct ps_process *process);
+static void ps_memory_load(const struct ps_request *request, struct ps_snapshot *snapshot, long caller_session);
+static void ps_memory_ask(int descriptor, struct ps_process *process, uint32_t flags);
+static void ps_memory_text(const struct ps_process *process, uint32_t has, uint64_t bytes, char *buffer, size_t size);
 static int ps_selected(const struct ps_request *request, const struct ps_process *process, long caller_session);
 static void ps_value(const struct ps_column *column, const struct ps_process *process, char *buffer, size_t size);
 static void ps_time(unsigned long long seconds, char *buffer, size_t size);
@@ -334,6 +343,9 @@ main(
 
 	/* The caller's session stands for its terminal when no selection is given. */
 	caller_session = (long)getsid(0);
+
+	/* The memory of the processes to be written, when a column shows it. */
+	ps_memory_load(&request, &snapshot, caller_session);
 
 	/* The longest a line may be. */
 	limit = ps_line_limit(getenv("COLUMNS"), request.wide);
@@ -1472,6 +1484,112 @@ ps_snapshot_arguments(
 }
 
 /*
+ * Asks the kernel for the memory of the processes that are to be written,
+ * when a column shows it.  The proportional and the unique size take the
+ * kernel a walk of each process's pages, so they are asked for only for
+ * their own columns.
+ */
+static void
+ps_memory_load(
+	const struct ps_request *request,
+	struct ps_snapshot *snapshot,
+	long caller_session)
+{
+	uint32_t flags;
+	size_t index;
+	int descriptor;
+	int selected;
+	int wanted;
+
+	/* Finds what the columns need. */
+	flags = 0;
+	wanted = 0;
+	for (index = 0; index < request->column_count; index++) {
+		switch (request->columns[index].kind) {
+		case PS_FIELD_RSS:
+			wanted = 1;
+			break;
+		case PS_FIELD_PSS:
+		case PS_FIELD_USS:
+			flags = KERN_SYSTEM_PROCESS_MEMORY_DETAIL;
+			wanted = 1;
+			break;
+		default:
+			break;
+		}
+	}
+	if (!wanted)
+		return;
+
+	/* Opens the system's device; without it the memory is not known. */
+	descriptor = open("/dev/system", O_RDONLY);
+	if (descriptor < 0)
+		return;
+
+	/* Asks for each process that is to be written. */
+	for (index = 0; index < snapshot->count; index++) {
+		selected = ps_selected(request, &snapshot->items[index], caller_session);
+		if (selected)
+			ps_memory_ask(descriptor, &snapshot->items[index], flags);
+	}
+	(void)close(descriptor);
+}
+
+/*
+ * Asks the kernel for one process's memory.  A process that is gone and a
+ * kernel without the request leave it not known.
+ */
+static void
+ps_memory_ask(
+	int descriptor,
+	struct ps_process *process,
+	uint32_t flags)
+{
+	struct system_process_memory memory;
+	int status;
+
+	/* Asks for the process by its ID. */
+	memset(&memory, 0, sizeof(memory));
+	memory.pid = process->info.pid;
+	memory.version = KERN_SYSTEM_PROCESS_MEMORY_VERSION;
+	memory.struct_size = sizeof(memory);
+	memory.flags = flags;
+	status = ioctl(descriptor, KERN_SYSTEM_GET_PROCESS_MEMORY, &memory);
+	if (status != 0)
+		return;
+
+	/* Takes only an answer of this version and size. */
+	if (memory.version != KERN_SYSTEM_PROCESS_MEMORY_VERSION ||
+	    memory.struct_size != sizeof(memory))
+		return;
+
+	/* Keeps what the kernel gave. */
+	process->memory = memory;
+}
+
+/*
+ * Writes a size of a process's memory in KiB, or "-" when the kernel did
+ * not fill in the fields it belongs to.
+ */
+static void
+ps_memory_text(
+	const struct ps_process *process,
+	uint32_t has,
+	uint64_t bytes,
+	char *buffer,
+	size_t size)
+{
+	/* A size that is not known is not zero. */
+	if ((process->memory.valid & has) == 0) {
+		(void)snprintf(buffer, size, "-");
+		return;
+	}
+
+	/* The size in whole KiB, as the virtual size is. */
+	(void)snprintf(buffer, size, "%llu", (unsigned long long)(bytes / 1024U));
+}
+
+/*
  * Reports whether a process is to be written.  The selection options add
  * up: a process is written when any of them selects it.  With none, the
  * caller's own processes on its terminal are written: those of its
@@ -1613,6 +1731,15 @@ ps_value(
 		break;
 	case PS_FIELD_VSZ:
 		(void)snprintf(buffer, size, "%llu", (unsigned long long)(info->virtual_bytes / 1024U));
+		break;
+	case PS_FIELD_RSS:
+		ps_memory_text(process, KERN_SYSTEM_PROCESS_MEMORY_HAS_RESIDENT, process->memory.resident, buffer, size);
+		break;
+	case PS_FIELD_PSS:
+		ps_memory_text(process, KERN_SYSTEM_PROCESS_MEMORY_HAS_DETAIL, process->memory.proportional, buffer, size);
+		break;
+	case PS_FIELD_USS:
+		ps_memory_text(process, KERN_SYSTEM_PROCESS_MEMORY_HAS_DETAIL, process->memory.unique, buffer, size);
 		break;
 	case PS_FIELD_NICE:
 		(void)snprintf(buffer, size, "%d", (int)info->nice_value);
