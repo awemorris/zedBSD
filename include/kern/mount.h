@@ -422,6 +422,10 @@ mount_disk_writable_busy(
 	struct disk *disk);
 
 int
+mount_on_device(
+	struct disk *disk);
+
+int
 mount_statvfs(
 	struct mount *mountp,
 	struct statvfs *result);

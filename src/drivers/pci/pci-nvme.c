@@ -2351,6 +2351,7 @@ nvme_shutdown(
 	int lifecycle_error;
 	int mask_error = 0;
 	int quiesce_error = 0;
+	int settle_error = 0;
 	int error;
 
 	/* Checks the operation status. */
@@ -2372,23 +2373,28 @@ nvme_shutdown(
 		&controller->shutdown_lifecycle, &nvme_shutdown_operations,
 		controller);
 
+	/* A disable that failed, or found the ready bit clear, shows nothing by itself; waits for the accesses to end. */
+	if (controller->shutdown_lifecycle.hardware_dma_safe &&
+	    (controller->shutdown_lifecycle.disable_error != 0 || controller->stop_unproven != 0))
+		settle_error = nvme_dma_settle(controller);
+
 	/* Handles the irq cookie availability. */
 	if (controller->irq_cookie != NULL ||
 	    controller->lifecycle.irq_may_be_busy)
 		drain_error = nvme_irq_drain(controller);
 
-	/* Checks the operation status. */
+	/* Gives the pages of the commands back once nothing moves them any more. */
 	if (controller->shutdown_lifecycle.hardware_dma_safe &&
-	    drain_error == 0 && controller->io_slot_count != 0U)
+	    settle_error == 0 && drain_error == 0 && controller->io_slot_count != 0U)
 		quiesce_error = nvme_io_lifecycles_quiesce(controller);
 
 	/* Checks the operation status. */
-	if (mask_error != 0 || lifecycle_error != 0 || drain_error != 0 ||
-	    quiesce_error != 0) {
+	if (mask_error != 0 || lifecycle_error != 0 || settle_error != 0 ||
+	    drain_error != 0 || quiesce_error != 0) {
 		controller->quarantined = 1;
 		kern_logf("nvme: shutdown retained resources mask=%d "
-			   "lifecycle=%d drain=%d quiesce=%d dma-safe=%u\n",
-			   mask_error, lifecycle_error, drain_error,
+			   "lifecycle=%d settle=%d drain=%d quiesce=%d dma-safe=%u\n",
+			   mask_error, lifecycle_error, settle_error, drain_error,
 			   quiesce_error,
 			   controller->shutdown_lifecycle.hardware_dma_safe);
 	}

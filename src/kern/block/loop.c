@@ -504,6 +504,9 @@ loop_attach_path(
  * the file is flushed, before the disk goes.  When that fails, or while the
  * disk is in use, the error is reported, the disk stays attached with its
  * data, and the detach can be tried again.
+ *
+ * A file whose own medium is gone takes nothing any more: what the cache
+ * holds for the disk is given up, and the log says how much that was.
  */
 int
 loop_detach(
@@ -511,6 +514,7 @@ loop_detach(
 {
 	struct loop_device *loop;
 	int error;
+	int media;
 	unsigned long irq;
 	unsigned index;
 
@@ -536,8 +540,11 @@ loop_detach(
 
 	spin_unlock_irqrestore(&loop_lock, irq);
 
+	/* Asks whether the file can still be written at all. */
+	media = disk_media_status(disk);
+
 	/* Only a writable attachment has anything to bring home. */
-	if ((loop->flags & LOOP_READ_WRITE) != 0) {
+	if (media == 0 && (loop->flags & LOOP_READ_WRITE) != 0) {
 		/*
 		 * Writes what the buffers hold into the file, and flushes the
 		 * file to its medium.  Both go through the disk, which stays in
@@ -549,7 +556,12 @@ loop_detach(
 	}
 
 	/* Takes the disk out of service unless it is in use; no request reaches the driver after that. */
-	error = disk_gone_if_idle(disk);
+	if (media == 0) {
+		error = disk_gone_if_idle(disk);
+	} else {
+		disk_media_gone(disk);
+		error = disk_media_retire(disk);
+	}
 	if (error != 0)
 		goto retryable;
 

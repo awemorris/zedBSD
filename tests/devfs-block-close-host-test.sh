@@ -6,7 +6,7 @@
 # Built with the sanitizers.  TREE (default: the top of this tree) names the
 # tree the kernel sources are read from, and DEVFS (default:
 # src/kern/dev/devfs.c of TREE) the file block_close(), block_reserve() and
-# block_write_cached() (if it has one) are cut out of.  Without names every scenario runs,
+# block_write_cached() and block_discard_gone() (if it has them) are cut out of.  Without names every scenario runs,
 # even after one failed, each in a process of its own.
 #
 # Nothing is removed: without a WORKDIR a new directory is made under
@@ -28,9 +28,9 @@ if ! SRC=$DEVFS OUT=$WORK/block-close.inc /usr/bin/python3 -I -c '
 import os, re
 source = open(os.environ["SRC"]).read()
 cut = ""
-for name in ("block_close", "block_write_cached", "block_reserve"):
-    found = re.search(r"^static DEVFS_HIGH int\n" + name + r"\(\n.*?^}\n", source, re.S | re.M)
-    if found is None and name != "block_write_cached":
+for name in ("block_discard_gone", "block_close", "block_write_cached", "block_reserve"):
+    found = re.search(r"^static DEVFS_HIGH (?:int|void)\n" + name + r"\(\n.*?^}\n", source, re.S | re.M)
+    if found is None and name not in ("block_discard_gone", "block_write_cached"):
         raise SystemExit(name + " not found")
     if found is not None:
         cut += found.group(0) + "\n"
