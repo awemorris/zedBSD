@@ -62,7 +62,7 @@ struct calc_layout {
 	int folded;		/* Too narrow for the digits and the functions side by side. */
 };
 
-/* Lays a window of width by height units out, its cards gap apart; wish may be NULL. */
+/* Lays a window of width by height units out, its cards gap apart and reaching its edges; wish may be NULL. */
 void calc_layout_make(struct calc_layout *layout, int width, int height, int gap, const struct calc_layout_wish *wish);
 
 /* Finds the key a place is on (its index in keys), or -1. */
