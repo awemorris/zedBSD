@@ -180,10 +180,9 @@ static unsigned ipv6_route_ifindex;
 static struct in6_addr ipv6_route_router;
 static struct ipv6_dns ipv6_dns_entries[IPV6_DNS_ENTRIES];
 static struct ipv6_search ipv6_searches[IPV6_SEARCHES];
-static struct resolvconf_part ipv6_dns_owned;
 static struct ipv6_file_identity ipv6_resolv_seen;
 static char ipv6_resolv_current[IPV6_RESOLV_SIZE];
-static char ipv6_resolv_output[IPV6_RESOLV_SIZE + RESOLVCONF_SERVERS * (RESOLVCONF_SERVER_TEXT + 12U) + RESOLVCONF_LINE + 64U];
+static char ipv6_resolv_output[IPV6_RESOLV_SIZE + RESOLVCONF_SERVERS * (RESOLVCONF_SERVER_TEXT + 12U) + RESOLVCONF_LINE + RESOLVCONF_PART_TEXT + 128U];
 static struct netconf ipv6_configuration;
 static struct ipv6_dhcp ipv6_dhcps[IPV6_DHCP_INTERFACES];
 
@@ -1731,14 +1730,15 @@ ipv6_dns_wanted_dhcp(
 /*
  * Puts the name servers and search domains networkd wants into
  * resolv.conf when they changed or another writer rewrote the file since
- * networkd last looked at it.
+ * networkd last looked at it.  Which of the file's entries are networkd's
+ * is read from the file, so the first look after networkd starts takes out
+ * what an earlier one left.
  */
 static void
 ipv6_resolver_sync(
 	int changed)
 {
 	struct resolvconf_part wanted;
-	struct resolvconf_part owned;
 	struct ipv6_file_identity identity;
 	char extra;
 	ssize_t count;
@@ -1768,14 +1768,8 @@ ipv6_resolver_sync(
 	if (same && !changed)
 		return;
 
-	/* What networkd wants there; nothing wanted and nothing put there before, nothing to do. */
+	/* What networkd wants there. */
 	ipv6_dns_wanted(&wanted);
-	if (wanted.server_count == 0U &&
-	    wanted.search[0] == '\0' &&
-	    resolvconf_part_empty(&ipv6_dns_owned)) {
-		ipv6_resolv_seen = identity;
-		return;
-	}
 
 	/* Reads the existing file without truncating an oversized file. */
 	length = 0U;
@@ -1825,13 +1819,11 @@ ipv6_resolver_sync(
 
 	/* The merge, written when it changes the file. */
 	if (status == 0) {
-		status = resolver6_merge(ipv6_resolv_current,
-					 length,
-					 &ipv6_dns_owned,
-					 &wanted,
-					 ipv6_resolv_output,
-					 sizeof(ipv6_resolv_output),
-					 &owned);
+		status = resolver6_update(ipv6_resolv_current,
+					  length,
+					  &wanted,
+					  ipv6_resolv_output,
+					  sizeof(ipv6_resolv_output));
 		if (status < 0)
 			errno = EOVERFLOW;
 	}
@@ -1839,8 +1831,6 @@ ipv6_resolver_sync(
 		status = ipv6_resolver_write(ipv6_resolv_output);
 	if (status < 0)
 		fprintf(stderr, "networkd: %s: the IPv6 DNS servers: %s\n", IPV6_RESOLV_PATH, strerror(errno));
-	else
-		ipv6_dns_owned = owned;
 
 	/* Succeeded or not, looked at as it is now (a failure is tried again on the next change). */
 	ipv6_resolver_look(&ipv6_resolv_seen);

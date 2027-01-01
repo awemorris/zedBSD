@@ -24,6 +24,8 @@
 #define RESOLVER6_SERVERS	RESOLVCONF_SERVERS
 #define RESOLVER6_SERVER_TEXT	RESOLVCONF_SERVER_TEXT
 
+int resolver6_update(const char *current, size_t length, const struct resolvconf_part *wanted,
+    char *output, size_t capacity);
 int resolver6_merge(const char *current, size_t length, const struct resolvconf_part *owned,
     const struct resolvconf_part *wanted, char *output, size_t capacity, struct resolvconf_part *now_owned);
 

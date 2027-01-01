@@ -1907,7 +1907,11 @@ network configuration without manual user intervention.
   For DHCPv6, `networkd` runs `dhcpc -6` with `-n`, reads the name servers and
   search domains from the record `dhcpc` leaves, and puts them in after those of
   the Router Advertisements; so they go when the link goes down, and come back
-  when another writer drops them.  `dhcpc -6` run by hand writes the file
+  when another writer drops them.  The entries `networkd` adds for IPv6 are
+  named in the file itself by comment lines (`# networkd dns SERVER`,
+  `# networkd search DOMAIN...`), which the other writers keep; a `networkd`
+  that starts, after a restart or a boot, takes out the ones named there, and
+  puts in those of the next advertisement.  `dhcpc -6` run by hand writes the file
   itself.
 
 ### 2.2 The Default Route Between Interfaces
