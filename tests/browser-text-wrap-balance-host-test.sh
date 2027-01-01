@@ -1,9 +1,9 @@
 #!/bin/sh
 # Checks text-wrap: balance (CSS Text 4): a paragraph of two to six lines is
 # made as narrow as keeps its lines and height, forced breaks part the
-# paragraphs, alignment keeps the block's width, and nowrap, long words, long
-# paragraphs, ruby, tabs, vertical lines, shaped floats and a line clamp that
-# cuts keep their lines.
+# paragraphs, alignment keeps the block's width, vertical lines are balanced as
+# horizontal ones are, and nowrap, long words, long paragraphs, ruby, tabs,
+# shaped floats and a line clamp that cuts keep their lines.
 # Last line: browser-text-wrap-balance-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-text-wrap-balance-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -103,6 +103,18 @@ function counts(p) {
 	return lines(p).map(function (l) { return l.count; }).join();
 }
 
+/* How many words each vertical line has, from the block's first line: the leftmost one (step 1) or the rightmost one (-1). */
+function columnCounts(p, step) {
+	var made = {};
+	rects(p).forEach(function (r) {
+		var left = Math.round(r.left);
+		made[left] = (made[left] || 0) + 1;
+	});
+	return Object.keys(made).map(Number).sort(function (a, b) { return (a - b) * step; }).map(function (left) {
+		return made[left];
+	}).join();
+}
+
 function places(p) {
 	return rects(p).map(function (r) { return Math.round(r.left) + ':' + Math.round(r.top); }).join(' ');
 }
@@ -157,9 +169,18 @@ p.offsetHeight;
 p.style.width = '200px';
 check('after the change', counts(p), '3,3,3');
 
+/* Vertical lines are balanced too: a block 200px tall keeps its three lines, each of three words. */
+[['vertical-rl', -1], ['vertical-lr', 1], ['sideways-rl', -1], ['sideways-lr', 1]].forEach(function (c) {
+	var style = 'height: 200px; width: auto; writing-mode: ' + c[0];
+	var balanced = paragraph('b', style, words(9));
+	var wrapped = paragraph('w', style, words(9));
+	check(c[0], columnCounts(balanced, c[1]), '3,3,3');
+	check(c[0] + ' wrapped as usual', columnCounts(wrapped, c[1]), '4,4,1');
+	check(c[0] + ' width', balanced.offsetWidth, wrapped.offsetWidth);
+});
+
 same('ruby', '', '<ruby>aaaa<rt>a</rt></ruby> ' + all.slice(1, 5).join(' '));
 same('tab', 'white-space: pre-wrap', 'aaaa\tbbbb cccc dddd eeee');
-same('vertical', 'writing-mode: vertical-rl; height: 200px; width: auto', words(5));
 same('shaped float', '', '<span class="s"></span>' + words(5));
 
 console.log('DONE ' + (failed === 0 ? 'PASS' : 'FAIL'));

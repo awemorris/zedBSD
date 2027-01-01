@@ -139,6 +139,45 @@ dom_tree_root(
 	return (struct dom_node *)node;
 }
 
+/* The trees of this test have no root kept, so each look walks up as dom_tree_root does. */
+__attribute__((no_instrument_function))
+struct dom_node *
+dom_tree_root_changing(
+	const struct dom_node *node)
+{
+	return dom_tree_root(node);
+}
+
+/* No tree of this test is a shadow tree. */
+__attribute__((no_instrument_function))
+struct dom_element *
+dom_shadow_host(
+	const struct dom_node *node)
+{
+	(void)node;
+	return NULL;
+}
+
+/* No document of this test has a table of ids: the caller walks the tree itself. */
+__attribute__((no_instrument_function))
+int
+dom_lookup_id_below(
+	const struct dom_node *root,
+	const struct vm_string *value,
+	size_t start,
+	size_t end,
+	struct dom_element **first,
+	int *several)
+{
+	(void)root;
+	(void)value;
+	(void)start;
+	(void)end;
+	*first = NULL;
+	*several = 0;
+	return 0;
+}
+
 __attribute__((no_instrument_function))
 int
 dom_element_can_attach_shadow(

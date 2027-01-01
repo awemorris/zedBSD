@@ -1189,7 +1189,10 @@ paint_build_items(
 			paint_release(list);
 			return error;
 		}
-		walk.turns_end = (const struct layout_stack_entry *)order_vt.items + order_vt.count;
+		/* The turns end where they begin when there are none: nothing is added to a pointer to no array. */
+		walk.turns_end = order_vt.items;
+		if (order_vt.count != 0)
+			walk.turns_end += order_vt.count;
 		for (index = 0; index < order_vt.count; index++) {
 			turn = wb_vector_at(&order_vt, index);
 			layer = turn->box;
@@ -1258,8 +1261,12 @@ paint_build_items(
 	if (walk.pinning && walk.blends == 0)
 		cuts = list_cuts_new(list, tree, walk.canvas_box, order_count);
 
+	/* The turns end where they begin when there are none: nothing is added to a pointer to no array. */
+	walk.turns_end = order;
+	if (order_count != 0)
+		walk.turns_end += order_count;
+
 	/* The positioned boxes below the flow, the flow from the root, then the ones above it. */
-	walk.turns_end = order + order_count;
 	for (index = 0; index < order_count; index++) {
 		if (index == flow_index) {
 			list_groups_close(&walk, NULL);

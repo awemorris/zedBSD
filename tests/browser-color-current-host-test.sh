@@ -75,8 +75,10 @@ function check(label, got, want) {
 		failed = 1;
 	}
 }
+
+/* The first color of a gradient's or a shadow's text. */
 function first(text) {
-	var m = /rgba?\([^)]*\)/.exec(text);
+	var m = /(?:rgba?|color)\([^)]*\)/.exec(text);
 	return m ? m[0] : text;
 }
 
@@ -85,9 +87,9 @@ check('own color', style('red').backgroundColor, 'color(srgb 1 0.5 0.5)');
 check('relative', style('relative').backgroundColor, 'color(srgb 0 0.501961 0)');
 check('color itself', style('itself').color, 'color(srgb 0.5 0.75098 0.5)');
 check('through var()', style('variable').backgroundColor, 'color(srgb 0 0.25098 0)');
-check('gradient stop', first(style('gradient').backgroundImage), 'rgba(0, 128, 0, 0.5)');
+check('gradient stop', first(style('gradient').backgroundImage), 'color(srgb 0 0.501961 0 / 0.5)');
 check('border', style('border').borderTopColor, 'color(srgb 0.5 0.75098 0.5)');
-check('box-shadow', first(style('shadow').boxShadow), 'rgb(128, 192, 128)');
+check('box-shadow', first(style('shadow').boxShadow), 'color(srgb 0.5 0.75098 0.5)');
 check('fill', style('fill').fill, 'color(srgb 0.5 0.75098 0.5)');
 check('light-dark', style('scheme').backgroundColor, 'color(srgb 0.5 0.25098 0)');
 check('color after', style('later').backgroundColor, 'color(srgb 1 0.5 0.5)');
