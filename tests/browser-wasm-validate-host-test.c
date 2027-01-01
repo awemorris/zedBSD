@@ -75,6 +75,7 @@ static void check_segments(void);
 static void expect_tagged(const char *label, const uint8_t *body, size_t size, const char *text);
 static void check_exceptions(void);
 static void check_try_table(void);
+static void check_tail_calls(void);
 static void check_damaged(void);
 static void check_memory_failure(void);
 static void check_specification(void);
@@ -128,6 +129,7 @@ main(void)
 	check_opcodes();
 	check_exceptions();
 	check_try_table();
+	check_tail_calls();
 	check_values();
 	check_blocks();
 	check_if();
@@ -526,6 +528,24 @@ check_try_table(
 	UNTAGGED("throw_ref of an externref", "throw_ref[0] expected type exnref", 0xd0, 0x6f, 0x0a, 0x0b);
 }
 
+/* The calls in the place of a return: the callee's results are the function's. */
+static void
+check_tail_calls(void)
+{
+	VALID("return_call of the same results", "", "", 0x00, 0x12, 0x01, 0x0b);
+	VALID("return_call of itself", "i", "i", 0x00, 0x20, 0x00, 0x12, 0x00, 0x0b);
+	VALID("anything after return_call", "", "", 0x00, 0x12, 0x01, 0x1a, 0x0b);
+	INVALID("return_call of other results", "", "i", "return_call: tail call type error", 0x00, 0x12, 0x01, 0x0b);
+	INVALID("return_call without its argument", "i", "", "return_call", 0x00, 0x12, 0x00, 0x0b);
+	INVALID("return_call of an unknown function", "", "", "unknown function", 0x00, 0x12, 0x02, 0x0b);
+	VALID("return_call_indirect of the same results", "", "", 0x00, 0x41, 0x00, 0x13, 0x01, 0x00, 0x0b);
+	INVALID("return_call_indirect of other results", "", "", "return_call_indirect: tail call type error",
+		0x00, 0x41, 0x00, 0x41, 0x00, 0x13, 0x04, 0x00, 0x0b);
+	INVALID("return_call_indirect through externref", "", "", "funcref", 0x00, 0x41, 0x00, 0x13, 0x01, 0x01, 0x0b);
+	INVALID("return_call_indirect through an unknown table", "", "", "unknown table",
+		0x00, 0x41, 0x00, 0x13, 0x01, 0x05, 0x0b);
+}
+
 static void
 check_opcodes(void)
 {
@@ -533,7 +553,7 @@ check_opcodes(void)
 	VALID("row 1: try_table (1f)", "", "", 0x00, 0x1f, 0x40, 0x00, 0x0b, 0x0b);
 	VALID("row 1: throw_ref (0a)", "", "", 0x00, 0xd0, 0x69, 0x0a, 0x0b);
 	VALID("row 1: a local of exnref", "", "", 0x01, 0x01, 0x69, 0x20, 0x00, 0xd1, 0x1a, 0x0b);
-	INVALID("row 1: return_call (12)", "", "", "unknown instruction", 0x00, 0x12, 0x00, 0x0b);
+	INVALID("row 1: call_ref (14)", "", "", "unknown instruction", 0x00, 0x14, 0x00, 0x0b);
 	INVALID("row 1: 1d", "", "", "unknown instruction", 0x00, 0x1d, 0x0b);
 	INVALID("row 1: 27", "", "", "unknown instruction", 0x00, 0x27, 0x0b);
 	INVALID("row 1: c5", "", "", "unknown instruction", 0x00, 0xc5, 0x0b);
@@ -1095,8 +1115,6 @@ static const struct {
 	{"expected a function type (0x60), found 0x5f", "garbage collection (struct)"},
 	{"unknown import kind 0x04", "exception handling"},
 	{"unknown section code 13", "exception handling"},
-	{"unknown instruction 0x12", "tail calls"},
-	{"unknown instruction 0x13", "tail calls"},
 	{"unknown instruction 0x14", "typed function references (call_ref)"},
 	{"unknown instruction 0x15", "typed function references (return_call_ref)"},
 	{"at most one memory", "multiple memories"},
