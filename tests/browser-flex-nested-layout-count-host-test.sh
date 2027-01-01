@@ -27,8 +27,10 @@ fi
 # sizes of the outermost box and of the innermost box with a child.  A level is
 # the parts of the shape, one inside the other: "flex", "col" (a column), "iflex",
 # "flow" (a flow-root), "grid", "block", "R" (a height and a ratio), "RA" (a
-# ratio), "RW" (a width and a ratio), "T" (a row with a taller item) or "P" (a
-# block of the whole height).
+# ratio), "RW" (a width and a ratio), "T" (a row with a taller item), "P" (a
+# block of the whole height), "H" (a row of the whole height, the outermost of
+# 400px), "W" (a wrapping column) or "M" (a column with a least height that is a
+# percentage).
 page() {
 	shape=$1
 	levels=$2
@@ -49,6 +51,12 @@ page() {
 			RW) open='<div style="width:90px;aspect-ratio:3">' ;;
 			T) open="<div style=\"display:flex\"><i style=\"height:$((200 - level * 2))px;width:3px\"></i>" ;;
 			P) open='<div style="height:100%">' ;;
+			H)
+				open='<div style="display:flex;height:100%">'
+				[ "$level" -eq 0 ] && open='<div style="display:flex;height:400px">'
+				;;
+			W) open='<div style="display:flex;flex-direction:column;flex-wrap:wrap">' ;;
+			M) open='<div style="display:flex;flex-direction:column;min-height:50%">' ;;
 			esac
 			nest="$nest$open"
 			ends="$ends</div>"
@@ -104,7 +112,7 @@ shape() {
 }
 # Of the column's ratio items only the outermost box is read: the width of a stretched one is not checked here.
 shape col,R 'NEST [^ ]*'
-for name in flex,block,R flex,flow,R flex,col,R flex,RA flex,RW col,RA col,RW iflex,RA T T,block T,col flex,grid flex,grid,block flex,block,P; do
+for name in flex,block,R flex,flow,R flex,col,R flex,RA flex,RW col,RA col,RW iflex,RA T T,block T,col flex,grid flex,grid,block flex,block,P H W M; do
 	shape "$name" 'NEST .*'
 done
 
@@ -131,6 +139,9 @@ T,col 800.0,200.0 6.0,194.0
 flex,grid 800.0,10.0 6.0,10.0
 flex,grid,block 800.0,10.0 6.0,10.0
 flex,block,P 800.0,10.0 6.0,10.0
+H 800.0,400.0 6.0,400.0
+W 800.0,10.0 800.0,10.0
+M 800.0,10.0 800.0,10.0
 SIZES
 if diff -u "$work/expected" "$work/actual"; then
 	echo "browser-flex-nested-layout-count-host-test: PASS"

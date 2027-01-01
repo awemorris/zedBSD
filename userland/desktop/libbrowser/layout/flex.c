@@ -2943,6 +2943,7 @@ flex_base_size(
 	int given;
 	int sideways;
 	int across;
+	int sized;
 	int error;
 	const struct img_bitmap *shown;
 
@@ -3168,9 +3169,14 @@ flex_base_size(
 			own->min_height.unit = CSS_UNIT_AUTO;
 			own->min_height.value = 0.0f;
 		}
+
+		/* Only its height is read: it is laid out in full at its final size, and a nest must not be laid out in full twice at each level. */
+		sized = !child->replaced;
+		tree->sizing += sized;
 		error = flex_item_layout(tree, child,
 		    !child->replaced && own->writing_mode == box->style->writing_mode && flex_column_shrinks(box, child),
 		    box->width, 0, NULL);
+		tree->sizing -= sized;
 		own->min_height = saved_min_height;
 		if (error != 0)
 			return error;
@@ -5155,12 +5161,15 @@ flex_lay_item(
 }
 
 /*
- * Tells whether a row item's first layout is asked only for its sizes: the
- * item is sure to be laid out again at its line's height (flex_relay_item),
- * as it is stretched to it.  The stretch then leaves its layout out only of a
- * box that is neither sized nor hollow (flex_relay_cross_item), so an item
- * asked for its sizes is laid out in full there.  Any other item is laid out in
- * full at once.
+ * Tells whether an item's first layout is asked only for its sizes: the item
+ * is sure to be laid out again at its line's cross size (flex_relay_cross).  A
+ * row's item is, as it is stretched to the line's height or has a percentage of
+ * the height of a container of one line; so is an item of a wrapping column
+ * that is stretched to the line's width.  The stretch of a row then leaves its
+ * layout out only of a box that is neither sized nor hollow
+ * (flex_relay_cross_item), and the other two leave none out, so an item asked
+ * for its sizes is laid out in full there.  Any other item is laid out in full
+ * at once.
  */
 static int
 flex_lays_for_sizes(
@@ -5170,11 +5179,12 @@ flex_lays_for_sizes(
 	int row)
 {
 	const struct css_style *style;
+	int relative;
 	int usable;
 	int align;
 
-	/* Only in a row laid out for its content: nothing asking only for sizes or a width, no columns, no replay off. */
-	if (!row)
+	/* A column of one line lays its items out once; the others only when laid out for their content: nothing asking only for sizes or a width, no columns, no replay off. */
+	if (!row && box->style->flex_wrap == CSS_FLEX_NOWRAP)
 		return 0;
 	if (tree->sizing != 0 || tree->measuring != 0 || tree->in_columns != 0 || tree->replay_off != 0)
 		return 0;
@@ -5186,12 +5196,28 @@ flex_lays_for_sizes(
 	if (!usable)
 		return 0;
 
-	/* Stretched to the line's height: an auto height, stretched across, and no auto margin that takes the room instead. */
+	/* A percentage of the height of a container of one line is laid out at that height, whatever its alignment (flex_relay_cross_item). */
 	style = child->style;
-	if (style->height.unit != CSS_UNIT_AUTO)
-		return 0;
+	relative = css_length_relative(&style->height);
+	if (row && relative && box->style->flex_wrap == CSS_FLEX_NOWRAP && box->style->height.unit == CSS_UNIT_PX)
+		return 1;
+
+	/* Only an item stretched across is laid out again. */
 	align = flex_align_of(box, child);
 	if (align != CSS_ALIGN_STRETCH)
+		return 0;
+
+	/* Stretched to the width of a column's line: an auto width, and no auto margin that takes the room instead. */
+	if (!row) {
+		if (style->width.unit != CSS_UNIT_AUTO)
+			return 0;
+		if (style->margin[CSS_LEFT].unit == CSS_UNIT_AUTO || style->margin[CSS_RIGHT].unit == CSS_UNIT_AUTO)
+			return 0;
+		return 1;
+	}
+
+	/* Stretched to the height of a row's line: an auto height, and no auto margin that takes the room instead. */
+	if (style->height.unit != CSS_UNIT_AUTO)
 		return 0;
 	if (style->margin[CSS_TOP].unit == CSS_UNIT_AUTO || style->margin[CSS_BOTTOM].unit == CSS_UNIT_AUTO)
 		return 0;
