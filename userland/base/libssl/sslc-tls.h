@@ -261,7 +261,8 @@ const struct sslc_suite *sslc_tls_suite(uint16_t id);
  * The suites a ClientHello offers, in preference order, for the versions
  * allowed: TLS 1.3 suites first (AES-128-GCM, ChaCha20-Poly1305,
  * AES-256-GCM), then the TLS 1.2 suites (ECDSA before RSA; AES-128-GCM,
- * ChaCha20-Poly1305, AES-256-GCM).  Writes at most room numbers to out and
+ * ChaCha20-Poly1305, AES-256-GCM).  Where the CPU has no AES in hardware,
+ * ChaCha20-Poly1305 comes before AES-128-GCM in each.  Writes at most room numbers to out and
  * returns how many it wrote.
  */
 size_t sslc_tls_offered_suites(uint16_t min_version, uint16_t max_version, uint16_t *out, size_t room);

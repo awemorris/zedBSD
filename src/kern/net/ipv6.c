@@ -77,14 +77,11 @@
 #define IPV6_FRAGMENT_MORE		0x0001U
 
 /*
- * The largest upper-layer payload IPv6 output sends in fragments: 65535
- * bytes less the IPv6 header.  Although ipv6-frag.c checks
- * IPV6_FRAGMENT_PAYLOAD_MAX (65535) for the payload, reassembly.c bounds
- * the whole reassembled packet (header plus payload) by REASSEMBLY_LARGEST
- * (65535, matching uint16_t l3_length), so 65535 - 40 is the largest
- * payload that can be reassembled on the receiving side.
+ * The largest upper-layer payload IPv6 output sends in fragments: what the
+ * Payload Length of the reassembled packet can name, which does not count
+ * the IPv6 header (RFC 8200 sections 3 and 4.5).
  */
-#define IPV6_FRAGMENT_SEND_MAX		(65535U - IPV6_HEADER_LENGTH)
+#define IPV6_FRAGMENT_SEND_MAX		65535U
 
 /* RFC 7739 fragment identification secret key size and counter bucket count. */
 #define IPV6_FRAG_KEY_BYTES		32U
@@ -1506,7 +1503,7 @@ ipv6_input(
 
 	/* Where the header is. */
 	packet->l3_offset = (uint16_t)(packet->data - packet->storage);
-	packet->l3_length = (uint16_t)(IPV6_HEADER_LENGTH + payload);
+	packet->l3_length = (uint32_t)(IPV6_HEADER_LENGTH + payload);
 
 	/* The extension headers walked to the upper layer. */
 	next_header = header->next_header;

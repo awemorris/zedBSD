@@ -61,6 +61,7 @@ static const struct reassembly_family ipv4_fragment_family = {
 	.timeout_ms = IPV4_FRAGMENT_TIMEOUT_MS,
 	.dead_ms = IPV4_FRAGMENT_DEAD_MS,
 	.header_min = IPV4_FRAGMENT_HEADER_MIN,
+	.largest = IPV4_FRAGMENT_TOTAL_MAX,
 	.timed_out = ipv4_fragment_timed_out,
 };
 

@@ -4370,6 +4370,7 @@ retry_managed_retirement(
 {
 	enum networkd_managed_wlan_state target;
 	struct networkd_wifi_request work;
+	int stopped;
 
 	if (managed_wlan.state != NETWORKD_WLAN_RETIRING)
 		return;
@@ -4377,8 +4378,12 @@ retry_managed_retirement(
 	if (wifi_disable_pending) {
 		memset(&work, 0, sizeof(work));
 		wifi_work_begin(NETWORKD_OP_WIFI_DISABLE, 1);
-		(void)wifi_request_stop(&work, 1);
+		stopped = wifi_request_stop(&work, 1);
 		wifi_work_end();
+
+		/* Turned off at last: the next boot is told, as it is when the request succeeds at once. */
+		if (stopped == 0)
+			wifi_off_remember(1);
 		return;
 	}
 	target = managed_wlan.retire_target;
@@ -10082,6 +10087,10 @@ wifi_session_open(
  * but the current connection's key came from the account's store, that
  * connection ends and the search resumes.  Root's store is the system's and
  * stays a candidate.
+ *
+ * A connection that cannot be ended now is retried later; the policy is
+ * root's from now on all the same, so that the search after it does not read
+ * the store of an account that left.  A disable still being retried goes on.
  */
 static int
 wifi_session_close(
@@ -10113,17 +10122,24 @@ wifi_session_close(
 		return 0;
 	}
 
-	/*
-	 * A policy the account took with a join goes back to root.
-	 * The runtime state file is updated by wifi_policy_take on success; on
-	 * failure both owner and session stay recorded so a restart still sees
-	 * that the owner left.
-	 */
+	/* A disable that waits for its next try ends the connection itself; only the owner changes. */
 	owner = networkd_managed_wlan_owner_matches(&managed_wlan, account);
-	if (owner && managed_wlan.state != NETWORKD_WLAN_DISABLED) {
+	if (wifi_disable_pending) {
+		if (owner)
+			managed_wlan.owner_uid = 0;
+		save_runtime_wifi();
+		return 0;
+	}
+
+	/* A policy the account took with a join goes back to root, which wifi_policy_take records. */
+	if (owner) {
 		error = wifi_policy_take(work, 0);
-		if (error != 0)
+		if (error != 0) {
+			/* The connection's end is retried; what follows it is root's search. */
+			managed_wlan.owner_uid = 0;
+			save_runtime_wifi();
 			return -1;
+		}
 		schedule_automatic_work(0U);
 		return 0;
 	}

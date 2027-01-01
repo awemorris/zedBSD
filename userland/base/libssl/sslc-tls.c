@@ -10,6 +10,10 @@
  */
 
 #include "sslc-tls.h"
+#include "../libcrypto/cryc-aes.h"
+
+/* The suites of one group of the preference list: the three AEADs of a version and a signature. */
+#define SSLC_PREFERENCE_GROUP		3U
 
 /*
  * The Random of a HelloRetryRequest: the SHA-256 value of the string
@@ -112,7 +116,9 @@ static const struct sslc_suite sslc_suites[] = {
  * suites (AES-128-GCM, ChaCha20-Poly1305, AES-256-GCM), then the TLS 1.2
  * suites with an ECDSA signature (same AEAD order), then those with an RSA
  * signature.  The renegotiation SCSV is not a suite and is not listed.
- * The list is filtered by the versions the caller allows.
+ * The list is filtered by the versions the caller allows.  On a CPU without
+ * AES in hardware, where ChaCha20-Poly1305 is the faster of the two, the
+ * first two of each three change places (sslc_tls_offered_suites).
  */
 static const uint16_t sslc_suite_preference[] = {
 	SSLC_SUITE_AES_128_GCM_SHA256,
@@ -151,6 +157,9 @@ sslc_tls_suite(
  * Lists the suites a ClientHello offers for the versions allowed, in
  * preference order, up to room numbers.
  *
+ * ChaCha20-Poly1305 comes before AES-128-GCM where the CPU has no AES of its
+ * own: servers that leave the choice to the client then take the cheaper one.
+ *
  * A suite is offered when its version lies between min_version and
  * max_version.  The list stops when room numbers are written; a NULL out
  * writes nothing.
@@ -164,11 +173,16 @@ sslc_tls_offered_suites(
 {
 	const struct sslc_suite *suite;
 	size_t index;
+	size_t place;
 	size_t count;
+	int hardware;
 
 	/* A caller with nowhere to write gets an empty list. */
 	if (out == NULL)
 		return 0;
+
+	/* Which AEAD this CPU is fast at. */
+	hardware = cryc_aes_hardware();
 
 	/* Walks the preference order and keeps the suites of an allowed version. */
 	count = 0;
@@ -179,8 +193,15 @@ sslc_tls_offered_suites(
 		if (count >= room)
 			break;
 
+		/* Without AES in hardware the first two of each three change places. */
+		place = index;
+		if (!hardware && index % SSLC_PREFERENCE_GROUP == 0U)
+			place = index + 1U;
+		else if (!hardware && index % SSLC_PREFERENCE_GROUP == 1U)
+			place = index - 1U;
+
 		/* Every preferred number is in the table. */
-		suite = sslc_tls_suite(sslc_suite_preference[index]);
+		suite = sslc_tls_suite(sslc_suite_preference[place]);
 		if (suite == NULL)
 			continue;
 

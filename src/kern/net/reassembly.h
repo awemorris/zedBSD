@@ -23,12 +23,8 @@
 
 struct net_device;
 
-/* The largest reassembled IP packet, its header included: what one packet holds after the headroom, and at most 65535. */
-#if PACKET_BUF_MAX_STORAGE_SIZE - PACKET_BUF_DEFAULT_HEADROOM > 65535U
-#define REASSEMBLY_LARGEST		65535U
-#else
+/* The largest reassembled IP packet of any family, its header included: what one packet holds after the headroom. */
 #define REASSEMBLY_LARGEST		(PACKET_BUF_MAX_STORAGE_SIZE - PACKET_BUF_DEFAULT_HEADROOM)
-#endif
 
 /* The largest reassembled TCP segment's packet: what a standard packet holds after the headroom. */
 #define REASSEMBLY_TCP_LARGEST		(PACKET_BUF_STORAGE_SIZE - PACKET_BUF_DEFAULT_HEADROOM)
@@ -74,7 +70,8 @@ struct net_device;
  * What one IP family tells the reassembly about its datagrams: how long one
  * is waited for from its first fragment, how long the fragments of one that
  * was thrown away go on being thrown away, the header assumed until the
- * offset-zero fragment arrives, and what is done with that fragment when a
+ * offset-zero fragment arrives, the longest whole packet its length field
+ * can name (the header included), and what is done with that fragment when a
  * datagram runs out of time (it takes the packet).  Constant; a key points
  * to the one of its family.
  */
@@ -82,6 +79,7 @@ struct reassembly_family {
 	uint64_t timeout_ms;
 	uint64_t dead_ms;
 	size_t header_min;
+	size_t largest;
 	void (*timed_out)(struct packet_buf *first);
 };
 
