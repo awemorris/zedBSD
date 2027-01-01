@@ -301,6 +301,16 @@ Mode 0600, owner root, group 0.
 .PP
 The session manager of the desktop hands the nodes over to the user who owns the
 seat.
+.SH BOOT PARAMETERS
+.TP
+.B hid.touch-log=1
+Write to the log what becomes of each finger that a touch screen or touch pad
+reports: that it was taken, or that it was dropped and why.
+This is for finding why a touch does not reach the programs.
+A line is written when a finger comes, when it fares otherwise than in the
+report before, and every 200 ms while it stays dropped, at most 1499 for each
+device.
+The parameter is looked for in the boot command line.
 .SH DIAGNOSTICS
 .TP
 .BI "input: /dev/input/event" N ": " name
@@ -318,6 +328,35 @@ The touch device of an interface.
 .TP
 .BI "hid-input: " place " touch: " n " fingers down at once (of " m " slots)"
 More fingers are on the touch device than ever before.
+.TP
+.BI "hid-input: " place " touch log is on: x " min .. max " y " min .. max
+The boot parameter
+.B hid.touch-log=1
+was given; the range of the device's places.
+.TP
+.BI "hid-touch: " time " ms finger " id " " verdict " tip=" t " confidence=" c " x=" x " y=" y " count=" n
+What became of a finger:
+.BR taken ,
+.B dropped:no-tip
+(it is not on the surface),
+.B dropped:not-confident
+(the device takes it for a palm),
+.B dropped:no-place
+(no position),
+.B dropped:no-slot
+(too many fingers) or
+.B dropped:uncounted
+(past the report's Contact Count).
+The time is that of the event device's events; a confidence or a count of \-1
+is one the device does not report.
+.TP
+.BI "hid-touch: " time " ms no finger counted count=" n
+A report whose Contact Count is none.
+.TP
+.BI "hid-touch: " place ": " n " lines written; no more are"
+The lines of
+.B hid.touch-log=1
+for this device are used up.
 .TP
 .BI "hid-input: " place " main device published on its first " key|pen " report"
 A main event device that was held has been published.

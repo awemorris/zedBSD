@@ -88,7 +88,8 @@ static int write_pad(struct hid_touch_state *state, struct hid_touch_output *out
 static uint16_t pad_tool(unsigned fingers);
 static void scan_take(struct hid_touch_state *state, const struct touch_report *report, uint64_t milliseconds);
 static void frame_begin(struct hid_touch_state *state);
-static void take_entry(struct hid_touch_state *state, const struct touch_entry *entry, unsigned finger);
+static enum hid_touch_verdict take_entry(struct hid_touch_state *state, const struct touch_entry *entry, unsigned finger);
+static void note_contact(struct hid_touch_output *output, const struct touch_entry *entry, unsigned finger, enum hid_touch_verdict verdict);
 static struct hid_touch_slot * slot_of_contact(struct hid_touch_state *state, int32_t contact_id);
 static struct hid_touch_slot * free_slot(struct hid_touch_state *state);
 static int frame_write(struct hid_touch_state *state, int lift_unseen, struct hid_touch_output *output);
@@ -395,12 +396,19 @@ drv_hid_touch_translate_at(
 	struct hid_touch_output *output)
 {
 	struct touch_report report;
+	enum hid_touch_verdict verdict;
 	unsigned finger;
 	int error;
 
 	/* Starts an empty event list and reads the report's fingers. */
 	output->event_count = 0;
+	output->contact_count = 0;
 	collect_report(input, &report);
+
+	/* The Contact Count as it came, for the caller's log. */
+	output->reported_count = -1;
+	if (report.count_present)
+		output->reported_count = report.count;
 
 	/* Moves the screen's clock on to this report. */
 	scan_take(state, &report, milliseconds);
@@ -412,8 +420,10 @@ drv_hid_touch_translate_at(
 	/* Without a Contact Count the report is a whole frame. */
 	if (!report.count_present) {
 		frame_begin(state);
-		for (finger = 0; finger < report.finger_count; finger++)
-			take_entry(state, &report.entries[finger], finger);
+		for (finger = 0; finger < report.finger_count; finger++) {
+			verdict = take_entry(state, &report.entries[finger], finger);
+			note_contact(output, &report.entries[finger], finger, verdict);
+		}
 
 		/* Reports an event list too small for the frame. */
 		error = frame_write(state, 1, output);
@@ -452,8 +462,16 @@ drv_hid_touch_translate_at(
 		/* The fingers past the count are unused entries. */
 		if (state->received >= state->expected)
 			break;
-		take_entry(state, &report.entries[finger], finger);
+		verdict = take_entry(state, &report.entries[finger], finger);
+		note_contact(output, &report.entries[finger], finger, verdict);
 		state->received++;
+	}
+
+	/* Notes the places past the count, which the frame does not take. */
+	for (;
+	     finger < report.finger_count;
+	     finger++) {
+		note_contact(output, &report.entries[finger], finger, HID_TOUCH_VERDICT_UNCOUNTED);
 	}
 
 	/* The frame goes on in the next report. */
@@ -657,9 +675,9 @@ frame_begin(
 /*
  * Takes one finger of the frame: a touching finger keeps its slot, or opens
  * a free one; a finger that does not touch is left for the end of the frame
- * to lift.
+ * to lift.  Tells which of these it was.
  */
-static void
+static enum hid_touch_verdict
 take_entry(
 	struct hid_touch_state *state,
 	const struct touch_entry *entry,
@@ -670,15 +688,15 @@ take_entry(
 
 	/* A finger without a position is not a finger the screen can place. */
 	if (!entry->x_present)
-		return;
+		return HID_TOUCH_VERDICT_NO_PLACE;
 	if (!entry->y_present)
-		return;
+		return HID_TOUCH_VERDICT_NO_PLACE;
 
 	/* A finger that lifted, or that the screen takes for a palm, does not touch. */
 	if (!entry->tip)
-		return;
+		return HID_TOUCH_VERDICT_NO_TIP;
 	if (entry->confidence_present && !entry->confidence)
-		return;
+		return HID_TOUCH_VERDICT_NOT_CONFIDENT;
 
 	/* A screen without Contact Identifiers names a finger by its place. */
 	contact_id = (int32_t)finger;
@@ -702,13 +720,13 @@ take_entry(
 
 		/* The finger touches in this frame, so the frame's end keeps it. */
 		slot->seen = 1;
-		return;
+		return HID_TOUCH_VERDICT_TAKEN;
 	}
 
 	/* A new finger takes a free slot; with none free it is not tracked. */
 	slot = free_slot(state);
 	if (slot == NULL)
-		return;
+		return HID_TOUCH_VERDICT_FULL;
 
 	/*
 	 * The new finger's tracking identifier is the next one, and it is the
@@ -730,6 +748,36 @@ take_entry(
 	state->next_tracking_id++;
 	if (state->next_tracking_id > HID_TOUCH_TRACKING_MAX)
 		state->next_tracking_id = 0;
+
+	/* Succeeded: the finger has a slot. */
+	return HID_TOUCH_VERDICT_TAKEN;
+}
+
+/* Notes one finger of the report as the screen sent it, and what became of it. */
+static void
+note_contact(
+	struct hid_touch_output *output,
+	const struct touch_entry *entry,
+	unsigned finger,
+	enum hid_touch_verdict verdict)
+{
+	struct hid_touch_contact *contact;
+
+	/* The next place of the list, which holds as many fingers as a report does. */
+	contact = &output->contacts[output->contact_count];
+	output->contact_count++;
+
+	/* The finger's fields; one without an identifier is named by its place. */
+	contact->verdict = verdict;
+	contact->contact_id = (int32_t)finger;
+	if (entry->contact_id_present)
+		contact->contact_id = entry->contact_id;
+	contact->x = entry->x;
+	contact->y = entry->y;
+	contact->tip = (int8_t)entry->tip;
+	contact->confidence = -1;
+	if (entry->confidence_present)
+		contact->confidence = (int8_t)entry->confidence;
 }
 
 /* Finds the slot of a finger that touches; NULL when it has none. */

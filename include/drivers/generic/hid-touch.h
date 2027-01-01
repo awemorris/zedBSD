@@ -179,13 +179,45 @@ struct hid_touch_event {
 };
 
 /*
- * The ordered events one touch report produced.
+ * What became of one Finger collection of a report: it was taken as a
+ * touching finger, or why not.  UNCOUNTED is a place past the Contact
+ * Count, FULL a new finger for which no slot was free.
+ */
+enum hid_touch_verdict {
+	HID_TOUCH_VERDICT_TAKEN,
+	HID_TOUCH_VERDICT_NO_PLACE,
+	HID_TOUCH_VERDICT_NO_TIP,
+	HID_TOUCH_VERDICT_NOT_CONFIDENT,
+	HID_TOUCH_VERDICT_FULL,
+	HID_TOUCH_VERDICT_UNCOUNTED
+};
+
+/*
+ * One Finger collection of the last report as the screen sent it, and what
+ * became of it, for a diagnostic log.  confidence is -1 when the finger has
+ * no such field; contact_id is its place in the report when it has none.
+ */
+struct hid_touch_contact {
+	enum hid_touch_verdict verdict;
+	int32_t contact_id;
+	int32_t x;
+	int32_t y;
+	int8_t tip;
+	int8_t confidence;
+};
+
+/*
+ * The ordered events one touch report produced, and the fingers it held.
  *
  * The caller owns the storage; the translation fills it from the start.
  */
 struct hid_touch_output {
 	size_t event_count;
 	struct hid_touch_event events[HID_TOUCH_EVENT_MAX];
+	/* The report's Finger collections in their order, and its Contact Count (-1 when it has none). */
+	unsigned contact_count;
+	struct hid_touch_contact contacts[HID_TOUCH_CONTACTS_MAX];
+	int32_t reported_count;
 };
 
 /*
