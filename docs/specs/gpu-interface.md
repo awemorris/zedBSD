@@ -451,7 +451,7 @@ per GPU. The capability bits decide what a node offers at run time.
 | bcm2711 | Raspberry Pi 4 and 5 (V3D, HVS) | Render (V3D); display (HVS) | The display node shows the one mode the firmware lit, with primary and two overlay planes (`GPU_DISPLAY_HAS_OVERLAYS`). The Raspberry Pi 5 can hold the GPU start until root writes `hw.gpu.start`. |
 | ghci | PCIe GPU with the GPU Host Controller Interface | One. | One output, one plane; a frame's adoption is waited by the core. Built only when its driver option is on. |
 | i915 | Intel | One per GPU; a variant for firmware-owned displays (boot framebuffer). | Several outputs (the resident one plus connectors). Frames flip, or copy on the boot-framebuffer variant. |
-| mali | Arm Mali (ODROID-C5) | Render; display on the boot framebuffer | One output in the loader's mode. Built only when its driver option is on. |
+| mali | Arm Mali (ODROID-C5) | Render; display on the boot framebuffer | One output in the loader's mode. Not built: no driver option names it. |
 | nvrtx | NVIDIA RTX | One. | One output, the head the firmware lit; mode changes with EDID. |
 | powervr | Imagination PowerVR (VisionFive 2) | Render; display (DC8200) on the boot framebuffer | One output in the loader's mode. |
 | venus | QEMU's virtual GPU | One per virtual GPU. | One output per virtual output; mode and image change in one step; virtual refresh clock. |
