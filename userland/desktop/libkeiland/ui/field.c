@@ -173,11 +173,11 @@ kl_field(
 	size_t caret_offset;
 	size_t start;
 	size_t end;
+	size_t shown_start;
+	size_t shown_end;
 	uint32_t bar;
 	int caret_x;
 	int caret_shown;
-	int left_x;
-	int right_x;
 	int focus_x;
 	int baseline;
 	int cell;
@@ -281,10 +281,10 @@ kl_field(
 			caret_shown = 0;
 	}
 
-	/* Where the caret and the selection's ends stand across. */
-	caret_x = kl_text_width(style->text, shown, caret_offset, FIELD_TEXT, 0);
-	left_x = kl_text_width(style->text, shown, field_shown(field, NULL, 0U, start), FIELD_TEXT, 0);
-	right_x = kl_text_width(style->text, shown, field_shown(field, NULL, 0U, end), FIELD_TEXT, 0);
+	/* Where the caret stands across, and the selection's ends in the text as shown. */
+	caret_x = kl_text_place(style->text, shown, length, caret_offset, FIELD_TEXT, 0);
+	shown_start = field_shown(field, NULL, 0U, start);
+	shown_end = field_shown(field, NULL, 0U, end);
 
 	/* In kana input the caret is a block over the next character (0: a bar), also while a text is composed and the input method shows a cursor. */
 	cell = 0;
@@ -301,7 +301,7 @@ kl_field(
 	if (!holding &&
 	    preedit != NULL &&
 	    range.focused) {
-		focus_x = kl_text_width(style->text, shown, field->caret + range.end, FIELD_TEXT, 0);
+		focus_x = kl_text_place(style->text, shown, length, field->caret + range.end, FIELD_TEXT, 0);
 		if (focus_x - field->scroll > width)
 			field->scroll = focus_x - width;
 
@@ -324,7 +324,7 @@ kl_field(
 	kl_canvas_clip_push(style->canvas, &inside);
 	baseline = kl_text_center(FIELD_TEXT, rect->y, rect->height);
 	if (start != end && focused)
-		kl_canvas_round(style->canvas, (float)(rect->x + FIELD_SIDE + left_x - field->scroll), (float)rect->y + 7.0f, (float)(right_x - left_x), (float)rect->height - 14.0f, 2.0f, theme->selection);
+		keiui_selection_draw(style, shown, length, rect->x + FIELD_SIDE - field->scroll, rect->y + 7, rect->height - 14, shown_start, shown_end, FIELD_TEXT);
 	if (field->length == 0 && preedit == NULL && placeholder != NULL)
 		(void)kl_text_draw(style->text, style->canvas, rect->x + FIELD_SIDE, baseline, placeholder, strlen(placeholder), FIELD_TEXT, 0, theme->text_faint);
 	else
@@ -565,7 +565,7 @@ field_caret_block(
 		next++;
 
 	/* Its width, from the caret to the character after it. */
-	cell = kl_text_width(style->text, shown, next, FIELD_TEXT, 0) - caret_x;
+	cell = kl_text_place(style->text, shown, length, next, FIELD_TEXT, 0) - caret_x;
 	if (cell < 1)
 		return 0;
 
@@ -682,6 +682,7 @@ field_at(
 	int x)
 {
 	char shown[KL_FIELD_MAX * 3U];
+	size_t length;
 	size_t best;
 	size_t at;
 	int width;
@@ -689,14 +690,14 @@ field_at(
 	int nearest;
 
 	/* The text as shown. */
-	(void)field_shown(field, shown, sizeof(shown), field->length);
+	length = field_shown(field, shown, sizeof(shown), field->length);
 
 	/* Each boundary, the nearest one kept. */
 	best = 0;
 	nearest = -1;
 	at = 0;
 	for (;;) {
-		width = kl_text_width(style->text, shown, field_shown(field, NULL, 0U, at), FIELD_TEXT, 0);
+		width = kl_text_place(style->text, shown, length, field_shown(field, NULL, 0U, at), FIELD_TEXT, 0);
 		distance = width - x;
 		if (distance < 0)
 			distance = -distance;
@@ -1298,15 +1299,16 @@ field_view_caret(
 {
 	struct keiui_select *select;
 	char shown[KL_FIELD_MAX * 3U];
+	size_t length;
 	size_t offset;
 
 	/* The text as shown, and the position's place in it. */
 	select = data;
-	(void)field_shown(&select->field, shown, sizeof(shown), select->field.length);
+	length = field_shown(&select->field, shown, sizeof(shown), select->field.length);
 	offset = field_shown(&select->field, NULL, 0U, position);
 
 	/* The caret's line, as the field draws it. */
-	rect->x = kl_text_width(select->style.text, shown, offset, FIELD_TEXT, 0);
+	rect->x = kl_text_place(select->style.text, shown, length, offset, FIELD_TEXT, 0);
 	rect->y = 8;
 	rect->width = 2;
 	rect->height = select->rect.height - 16;

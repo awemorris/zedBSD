@@ -1430,13 +1430,36 @@ letter to the bundled font. A word cut between two lines (`overflow-wrap`,
 word. In a control's text a caret between a lam and its alef stands at the
 middle of their one glyph. The caret between two runs stands at the end of the
 one with the lower level. The limits: where there is no bidirectional order
-(libkeiland's text, the terminal, the text editor, the titlebar and SVG
-`<text>`) the letters run left to right, and libkeiland draws no forms;
+(the terminal, the text editor and SVG `<text>`) the letters run left to right;
 letters split between two elements or set apart by `::first-letter` are not
 joined to each other; the joining passes over the marks of U+0610 to U+06ED
 only, so a mark of U+08D3 to U+08FF, a left-to-right or right-to-left mark or a
 soft hyphen between two letters parts them; mark positions are approximate (GPOS
 is not read); there is no Nastaliq face.
+
+### Right-to-left text in the applications and the compositor
+
+`truetype_bidi_runs` (libtruetype `bidi.c`) puts one line of UTF-8 text in the
+order it is drawn: the Unicode Bidirectional Algorithm without its explicit
+formatting characters, which are neutral, so that a file's name cannot be turned
+round by them. The classes of the characters are in `userland/desktop/bidi.h`,
+which libbrowser's own order of a line shares. `truetype_arabic_form`
+(`arabic.c`) gives the joined form of an Arabic letter and `truetype_bidi_mirror` the
+mirror image of a bracket.
+
+- libkeiland's `kl_text_draw`, `kl_text_width`, `kl_text_fit` and
+  `kl_text_break` use them for every string with Hebrew or Arabic text. The
+  direction is that of the string's first strong character. A string still
+  starts at the left end it is given: nothing is aligned to the right.
+- The width of a string's start is not where the rest of such a string stands.
+  A program that draws a caret or a selection asks `kl_text_place` and
+  `kl_text_spans` (KL_VERSION 144), as the field, the text area and Files'
+  rename do. Without right-to-left text they give the same as `kl_text_width`.
+- The compositor draws titles and its own panels with `wayland/line-order.c`. A
+  line with right-to-left text that is too long is cut at its end, not in its
+  middle.
+- The left and right arrow keys move in the order the text is written. Each line
+  of a wrapped text takes the direction of its own first strong character.
 
 ## libbrowser: where glyphs stand
 
