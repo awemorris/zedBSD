@@ -1119,6 +1119,7 @@ cookie_store(
 		if (found)
 			cookie.http_only = 1;
 
+		/* Partitioned: kept apart from a cookie of the same name without it, in the part of the top-level site or in that of an embedded one. */
 		found = cookie_attribute(attributes, (size_t)(next - attributes), "partitioned", &value, &value_length);
 		if (found)
 			cookie.partition = cookie_partition(context);

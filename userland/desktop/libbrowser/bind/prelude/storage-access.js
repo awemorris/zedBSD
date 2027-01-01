@@ -28,7 +28,7 @@
       }
       return null;
     }
-    var topOf = getter(g, 'top'), localOf = getter(g, 'localStorage'), sessionOf = getter(g, 'sessionStorage');
+    var localOf = getter(g, 'localStorage'), sessionOf = getter(g, 'sessionStorage');
     var urlOf = getter(g.Document.prototype, 'URL'), byTag = UNCURRY(g.Document.prototype.getElementsByTagName);
     // The storage event of a change another window of this origin made: that window queued it as a task of this one.
     var SAFE_STORAGE_EVENT = EVENT_INTERFACES.StorageEvent;
@@ -42,8 +42,11 @@
       native.fire(g, new SAFE_STORAGE_EVENT('storage', { __proto__: null, key: k, oldValue: o, newValue: n, url: url, storageArea: a }), 'storage');
     });
     // Queues a task of every other window of this agent whose document has the same origin: its hook is called with these.
+    // The walk starts at the outermost window this one reaches by way of parents of its origin (the top may be another
+    // site's), and goes down by way of such documents alone: no document of another site is between the windows told,
+    // so they share one place for their storage.
     function others(local, k, o, n) {
-      var url;
+      var url, w = g, p;
       function each(w) {
         var d, i, list, c;
         try {
@@ -55,9 +58,11 @@
           for (i = 0; i < list.length; i++) { c = native.frameWindowMade(list[i]); if (c) each(c); }
         } catch (e) { return; }
       }
-      if (!topOf || !urlOf) return;
+      if (!urlOf) return;
       url = urlOf(g.document);
-      each(topOf(g));
+      // The outermost window is its own parent, and the document of one of another origin throws.
+      try { while ((p = native.windowRelative(w, 0)) && p !== w && p.document) w = p; } catch (e) { /* w is the outermost this window reaches */ }
+      each(w);
     }
     function tell(area, k, o, n) {
       try {
