@@ -132,6 +132,7 @@ KEILAND_SOURCES := \
 	userland/desktop/wayland/glyph-worker.c \
 	userland/desktop/wayland/threads.c \
 	userland/desktop/wayland/lane.c \
+	userland/desktop/wayland/line-order.c \
 	userland/desktop/wayland/io.c \
 	userland/desktop/wayland/batch.c \
 	userland/desktop/wayland/damage.c \

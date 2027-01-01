@@ -171,8 +171,6 @@ kl_text_area(
 	int top;
 	int y;
 	int baseline;
-	int left_x;
-	int right_x;
 	int caret_x;
 	int caret_shown;
 	int cell;
@@ -416,11 +414,16 @@ kl_text_area(
 			from = layout.starts[line];
 		if (to > layout.ends[line])
 			to = layout.ends[line];
-		if (focused && from < to) {
-			left_x = area_x_of(&layout, style, line, from);
-			right_x = area_x_of(&layout, style, line, to);
-			kl_canvas_round(style->canvas, (float)(rect->x + AREA_SIDE + left_x), (float)y + 1.0f, (float)(right_x - left_x), (float)AREA_LINE - 2.0f, 2.0f, theme->selection);
-		}
+		if (focused && from < to)
+			keiui_selection_draw(style,
+					     layout.shown + layout.starts[line],
+					     layout.ends[line] - layout.starts[line],
+					     rect->x + AREA_SIDE,
+					     y + 1,
+					     AREA_LINE - 2,
+					     from - layout.starts[line],
+					     to - layout.starts[line],
+					     AREA_TEXT);
 
 		/* Its text. */
 		(void)kl_text_draw(style->text, style->canvas, rect->x + AREA_SIDE, baseline, layout.shown + layout.starts[line], layout.ends[line] - layout.starts[line], AREA_TEXT, 0, theme->text);
@@ -1101,7 +1104,7 @@ area_lay_out(
 			/* The character's width, with its Indic signs; one past the width wraps (never the line's first). */
 			next = area_next(text, length, at);
 			next = truetype_indic_signs(text, length, next);
-			advance = kl_text_width(style->text, text + at, next - at, AREA_TEXT, 0);
+			advance = keiui_text_part(style->text, text, length, at, &next, AREA_TEXT, 0);
 			if (x + advance > width && at > start)
 				break;
 			x += advance;
@@ -1177,8 +1180,8 @@ area_x_of(
 	if (offset > layout->ends[line])
 		offset = layout->ends[line];
 
-	/* The width of the line's text before it. */
-	x = kl_text_width(style->text, layout->shown + start, offset - start, AREA_TEXT, 0);
+	/* Its place in the line as it is drawn. */
+	x = kl_text_place(style->text, layout->shown + start, layout->ends[line] - start, offset - start, AREA_TEXT, 0);
 	return x;
 }
 

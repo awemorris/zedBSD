@@ -90,6 +90,10 @@
  *   journal-header-bad  a journal whose header the disk refuses is not made, and nothing of it is left to write
  *   journal-record-bad  the same when the disk refuses a commit record
  *   journal-indirect-bad  the same when the disk refuses an indirect block of the journal's file
+ *   journal-payload-bad  a commit the disk refuses in a slot stops the volume once; the next mounts make the
+ *                     journal again, check it and write through, until the sector is good
+ *   journal-record-late-bad  the same when the disk refuses a commit record after the journal was made
+ *   journal-make-plain  a new volume's journal is made without writing every block of it
  *   through-slow      a barrier cut short by slow bad content fails its change
  *   edge-home         bad content beside directories on a volume off its lines
  *   edge-home-aligned the same on a volume that starts on a line
@@ -330,6 +334,11 @@ static void journal_refused(uint64_t offset);
 static void scenario_journal_header_bad(void);
 static void scenario_journal_record_bad(void);
 static void scenario_journal_indirect_bad(void);
+static void journal_commit_refused(const uint64_t *offsets, unsigned count);
+static void scenario_journal_payload_bad(void);
+static void scenario_journal_record_late_bad(void);
+static void count_written(const struct bio *bio, int error);
+static void scenario_journal_make_plain(void);
 static void scenario_through_slow(void);
 static void scenario_edge_home(void);
 static void scenario_edge_home_aligned(void);
@@ -518,6 +527,9 @@ static unsigned note_lost(const struct disk_tries *tries, unsigned from, unsigne
 /* What the last sync of one_sync() or three_steps() learnt. */
 static struct disk_tries learnt;
 
+/* The bytes of the writes count_written() has seen since it was last zeroed. */
+static uint64_t written_bytes;
+
 /* The scenarios by name. */
 static void scenario_claim_lose(void);
 static void scenario_claim_lose_unread(void);
@@ -597,6 +609,9 @@ static const struct scenario scenarios[] = {
 	{ "journal-header-bad", scenario_journal_header_bad },
 	{ "journal-record-bad", scenario_journal_record_bad },
 	{ "journal-indirect-bad", scenario_journal_indirect_bad },
+	{ "journal-payload-bad", scenario_journal_payload_bad },
+	{ "journal-record-late-bad", scenario_journal_record_late_bad },
+	{ "journal-make-plain", scenario_journal_make_plain },
 	{ "through-slow", scenario_through_slow },
 	{ "edge-home", scenario_edge_home },
 	{ "edge-home-aligned", scenario_edge_home_aligned },
@@ -3045,6 +3060,121 @@ static void
 scenario_journal_indirect_bad(void)
 {
 	journal_refused(12 * 16 + 1);
+}
+
+/*
+ * A journal the disk takes when it is made, whose slots it later refuses a
+ * write of: the commit stops the volume once; the next mounts find the
+ * journal refused, make it again, check it and go on writing through, and the
+ * journal is made once the sectors are good.  The offsets count sectors past
+ * the first free block.
+ */
+static void
+journal_commit_refused(
+	const uint64_t *offsets,
+	unsigned count)
+{
+	static const char *const directories[] = { "d", "e" };
+	struct inode *a;
+	uint64_t sa;
+	unsigned n;
+
+	/* Finds the block the journal's file takes first, and leaves it free. */
+	volume_mount(MOUNT_NO_JOURNAL | MOUNT_WRITE_THROUGH);
+	a = small_file("a", 3000, 7);
+	ANSWER(mount_sync_all(), 0);
+	sa = find_value(7);
+	ANSWER(a->i_op->truncate(a, 0), 0);
+	inode_release(a);
+	ANSWER(unmount("/vol", 0), 0);
+
+	/* Makes the journal on the good disk and commits one change through it. */
+	volume_mount(0);
+	CHECK((volume_disk->d_flags & DISK_WRITE_CACHED) != 0);
+	make_directory(volume->m_root, "keep", NULL);
+	ANSWER(mount_sync_all(), 0);
+	ANSWER(unmount("/vol", 0), 0);
+
+	/* The sectors go bad under the journal, and the next commit stops the volume. */
+	for (n = 0; n < count; n++)
+		bad(sa + offsets[n], 1);
+	volume_mount(0);
+	make_directory(volume->m_root, "lost", NULL);
+	ANSWER(mount_sync_all(), EIO);
+	CHECK(stops_said == 1);
+	ANSWER(unmount("/vol", 0), EIO);
+	ANSWER(unmount("/vol", 0), 0);
+
+	/* Two mounts in a row go on without the journal, writing through. */
+	for (n = 0; n < 2; n++) {
+		volume_mount(0);
+		CHECK((volume_disk->d_flags & DISK_WRITE_CACHED) == 0);
+		make_directory(volume->m_root, directories[n], NULL);
+		ANSWER(mount_sync_all(), 0);
+		ANSWER(unmount("/vol", 0), 0);
+		CHECK(stops_said == 1);
+	}
+
+	/* The journal is made on the good disk, with what was committed and not what was lost. */
+	for (n = 0; n < count; n++)
+		bad(sa + offsets[n], 0);
+	volume_mount(0);
+	CHECK((volume_disk->d_flags & DISK_WRITE_CACHED) != 0);
+	CHECK(have_directory("keep") && have_directory("d") && have_directory("e"));
+	CHECK(!have_directory("lost"));
+	ANSWER(unmount("/vol", 0), 0);
+}
+
+/*
+ * The third sector of each slot's payload: past the header's 16 and the
+ * file's one indirect block, and in the second slot past the first's 4088.
+ */
+static void
+scenario_journal_payload_bad(void)
+{
+	static const uint64_t offsets[] = { 16 + 16 + 2, 16 + 16 + 4088 + 2 };
+
+	journal_commit_refused(offsets, 2);
+}
+
+/* The commit record of each slot, the last sector of it. */
+static void
+scenario_journal_record_late_bad(void)
+{
+	static const uint64_t offsets[] = { 16 + 16 + 4088 - 1, 16 + 16 + 2 * 4088 - 1 };
+
+	journal_commit_refused(offsets, 2);
+}
+
+/* Counts the bytes the disk was asked to write. */
+static void
+count_written(
+	const struct bio *bio,
+	int error)
+{
+	(void)error;
+	if (bio->b_op == BIO_WRITE)
+		written_bytes += (uint64_t)bio->b_block_count * disk_sector_size;
+}
+
+/*
+ * A new volume's first mount, and the mount after it, do not write every
+ * block of the journal (4 MiB on this volume) to check it.
+ */
+static void
+scenario_journal_make_plain(void)
+{
+	unsigned n;
+
+	each_request = count_written;
+	for (n = 0; n < 2; n++) {
+		written_bytes = 0;
+		volume_mount(0);
+		CHECK((volume_disk->d_flags & DISK_WRITE_CACHED) != 0);
+		ANSWER(unmount("/vol", 0), 0);
+		CHECK(written_bytes < UINT64_C(4) * 1024 * 1024);
+	}
+	each_request = NULL;
 }
 
 /*

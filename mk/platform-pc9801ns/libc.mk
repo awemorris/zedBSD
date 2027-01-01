@@ -73,7 +73,8 @@ RT_INT_SOURCES := \
 	src/libc/rt/rt-int32.c \
 	src/libc/rt/rt-int64.c \
 	src/libc/rt/rt-int64-div.c \
-	src/libc/rt/rt-trapv.c
+	src/libc/rt/rt-trapv.c \
+	src/libc/rt/rt-cpu-x86.c
 
 RT_FP_SOURCES :=
 

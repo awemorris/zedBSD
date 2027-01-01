@@ -33,6 +33,7 @@ JOIN_MAIN=${JOIN_MAIN:-$ROOT/userland/base/join/main.c}
 PASTE_MAIN=${PASTE_MAIN:-$ROOT/userland/base/paste/main.c}
 TR_MAIN=${TR_MAIN:-$ROOT/userland/base/tr/main.c}
 SORT_MAIN=${SORT_MAIN:-$ROOT/userland/base/sort/main.c}
+OD_MAIN=${OD_MAIN:-$ROOT/userland/base/od/main.c}
 MULTIBYTE_SRC=${MULTIBYTE_SRC:-$ROOT/userland/base/common/multibyte.c}
 mkdir -p "$WORK/bin" "$WORK/files" || exit 2
 WORK=$(cd "$WORK" && pwd) || exit 2
@@ -59,6 +60,7 @@ $CC $SAN $FLAGS $RENAME "$JOIN_MAIN" "$COMMON/command.c" "$MULTIBYTE_SRC" "$WORK
 $CC $SAN $FLAGS $RENAME "$PASTE_MAIN" "$COMMON/command.c" "$MULTIBYTE_SRC" "$WORK/shim.o" -o "$BIN/paste" || exit 2
 $CC $SAN $FLAGS $RENAME "$TR_MAIN" "$COMMON/command.c" "$MULTIBYTE_SRC" "$WORK/shim.o" -o "$BIN/tr" || exit 2
 $CC $SAN $FLAGS $RENAME "$SORT_MAIN" "$COMMON/command.c" "$MULTIBYTE_SRC" "$WORK/shim.o" -o "$BIN/sort" || exit 2
+$CC $SAN $FLAGS $RENAME "$OD_MAIN" "$COMMON/command.c" "$WORK/shim.o" -o "$BIN/od" || exit 2
 
 cd "$WORK/files" || exit 2
 export ASAN_OPTIONS=detect_leaks=0
@@ -487,7 +489,34 @@ check sort-i-bad ff610a620a "$(run_tool sort 'b\n\377a\n' -i | hx)"
 check sort-f-keep-bad ff610a "$(run_tool sort '\377a\n\377A\n' -f -u | hx)"
 
 # The C locale has one byte to a character.
+# od -c: a character in the field of its first byte, ** in the others, also over the end of a line.
+check od-c-accent '   a   é  **  \n' "$(run_tool od 'a\303\251\n' -An -c)"
+check od-c-wide '  漢  **  **   b' "$(run_tool od '漢b' -An -c)"
+check od-c-four '  😀  **  **  **' "$(run_tool od '\360\237\230\200' -An -c)"
+check od-c-line '0000000   0   1   2   3   4   5   6   7   8   9   a   b   c   d   e  漢
+0000020  **  **   z
+0000023' "$(run_tool od '0123456789abcde漢z' -c)"
+check od-c-line-types '0000000   0   1   2   3   4   5   6   7   8   9   a   b   c   d   e  漢
+         30  31  32  33  34  35  36  37  38  39  61  62  63  64  65  e6
+0000020  **  **   z
+         bc  a2  7a
+0000023' "$(run_tool od '0123456789abcde漢z' -t c -t x1)"
+check od-c-line-bad '0000000   0   1   2   3   4   5   6   7   8   9   a   b   c   d   e 346
+0000020 274   z
+0000022' "$(run_tool od '0123456789abcde\346\274z' -c)"
+check od-c-repeat '0000000  漢  **  **   a  漢  **  **   a  漢  **  **   a  漢  **  **   a
+*
+0000060' "$(run_tool od '漢a漢a漢a漢a漢a漢a漢a漢a漢a漢a漢a漢a' -c)"
+check od-c-bad ' 377 303   x 351' "$(run_tool od '\377\303x\351' -An -c)"
+check od-c-unprinted ' 302 205' "$(run_tool od '\302\205' -An -c)"
+check od-c-limit '   é  **' "$(run_tool od '\303\251\303\251' -An -c -N2)"
+check od-c-limit-cut '   é  ** 303' "$(run_tool od '\303\251\303\251' -An -c -N3)"
+check od-c-skip-cut ' 251   x' "$(run_tool od '\303\251x' -An -c -j1)"
+check od-c-empty '0000000' "$(run_tool od '' -c)"
+check od-x1-plain ' c3 a9' "$(run_tool od '\303\251' -An -t x1)"
+
 export LC_ALL=C
+check c-od-c ' 303 251   a' "$(run_tool od '\303\251a' -An -c)"
 check c-wc-m 10 "$(w 'あいう\n' -m)"
 check c-wc-L 0 "$(w 'あいう\n' -L)"
 check c-wc-w 1 "$(w 'あ\343\200\200い' -w)"

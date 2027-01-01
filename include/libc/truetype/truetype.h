@@ -441,6 +441,39 @@ int truetype_tone_raised(uint32_t before, uint32_t mark, uint32_t after);
  */
 uint32_t truetype_tone_vowel(uint32_t mark);
 
+/* The most runs truetype_bidi_runs gives a line. */
+#define TRUETYPE_BIDI_RUNS	64U
+
+/*
+ * A stretch of a line's bytes drawn at one level: at an odd one its characters
+ * follow one another from its right, else from its left.
+ */
+struct truetype_bidi_run {
+	size_t start;
+	size_t end;
+	int level;
+};
+
+/*
+ * Puts a line of UTF-8 text in the order it is drawn: writes its runs, from
+ * the left, to runs (TRUETYPE_BIDI_RUNS long) and the level of its direction (0
+ * left-to-right, 1 right-to-left, by its first strong character) to *base,
+ * and returns how many; 0, writing no run, for a line without right-to-left
+ * text, which is drawn as it is written (bidi.c).
+ */
+unsigned truetype_bidi_runs(const char *text, size_t length, struct truetype_bidi_run *runs, int *base);
+
+/* The character that draws one at an odd level: a bracket's mirror image, or the character itself (bidi.c). */
+uint32_t truetype_bidi_mirror(uint32_t code_point);
+
+/*
+ * The code point that draws the character code_point of a UTF-8 text, which
+ * stands from start to *end: the presentation form its neighbours give an
+ * Arabic letter, or the character itself.  A lam with the alef right after it
+ * is one form, and *end moves past the alef (arabic.c).
+ */
+uint32_t truetype_arabic_form(const char *text, size_t length, size_t start, size_t *end, uint32_t code_point);
+
 /*
  * One axis of a variable font (the fvar table): its tag, the four letters
  * in one 32-bit number with the first letter highest ('wght' is

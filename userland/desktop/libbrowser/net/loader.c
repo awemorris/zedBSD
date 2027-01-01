@@ -4340,8 +4340,11 @@ loader_heard_cookies(
 {
 	const unsigned char *newline;
 	const char *lines;
+	const char *dates;
 	const char *value;
 	size_t value_length;
+	int64_t served;
+	int found;
 	int error;
 
 	/* A request without cookies, or a loader with no jar, keeps none. */
@@ -4354,10 +4357,20 @@ loader_heard_cookies(
 		return;
 	lines = (const char *)newline + 1;
 
+	/* When the server answered, by the clock its cookies' dates are of (-1: it does not say). */
+	served = -1;
+	dates = lines;
+	found = loader_lines_next(&dates, "date", 4, &value, &value_length);
+	if (found) {
+		found = net_cookie_date(value, value_length, &served);
+		if (!found)
+			served = -1;
+	}
+
 	/* Each Set-Cookie, as the parse of the whole response reads it. */
 	error = 0;
 	while (error == 0 && loader_lines_next(&lines, "set-cookie", 10, &value, &value_length))
-		error = net_cookie_store(request->loader->cookies, &request->url, request->cookie_context, value, value_length);
+		error = net_cookie_store_served(request->loader->cookies, &request->url, request->cookie_context, served, value, value_length);
 
 	/* Succeeded: the cookies are kept. */
 	if (error == 0)

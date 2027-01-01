@@ -14,6 +14,7 @@
 #include "userland/desktop/terminal/width.h"
 #include "userland/desktop/terminal/ambiguous.h"
 #include "src/libc/locale-collate.h"
+#include "src/libc/letters.h"
 #include "src/libc/locale-ctype.h"
 #include <errno.h>
 #include <locale.h>
@@ -324,6 +325,41 @@ wcswidth(const wchar_t *string, size_t count)
 }
 
 /*
+ * Finds the partner of a letter above ASCII in a table of letters.h.
+ *
+ * Returns the character itself when the table does not have it.
+ */
+static wint_t
+letter_partner(const struct letters_run *table, size_t count, wint_t c)
+{
+	size_t low;
+	size_t high;
+	size_t middle;
+
+	/* Halves the runs still in question until one holds the character or none is left. */
+	low = 0U;
+	high = count;
+	while (low < high) {
+		middle = low + (high - low) / 2U;
+		if (c < table[middle].first) {
+			high = middle;
+		} else if (c > table[middle].last) {
+			low = middle + 1U;
+		} else {
+			/* A run of every second character leaves out those between. */
+			if ((c - table[middle].first) % table[middle].step != 0U)
+				return c;
+
+			/* Succeeded: the partner. */
+			return (wint_t)((int32_t)c + table[middle].delta);
+		}
+	}
+
+	/* No run has the character. */
+	return c;
+}
+
+/*
  * The class tests below answer 0 for the high single bytes of the POSIX
  * locale (see posix_high_byte); otherwise the answer is the Unicode one.
  */
@@ -383,47 +419,76 @@ fixed_iswdigit(wint_t c)
 static int
 fixed_iswupper(wint_t c)
 {
-	int high_byte;
+	wint_t partner;
 
-	/* The high single bytes of the POSIX locale are in no class. */
-	high_byte = posix_high_byte(c);
-	if (high_byte)
+	/* The upper case letters of ASCII, and nothing else in the POSIX locale. */
+	if (c >= 'A' && c <= 'Z')
+		return 1;
+	if (c < 0x80U || MB_CUR_MAX == 1)
 		return 0;
 
-	/* An upper case letter is ASCII, or Latin-1 in a UTF-8 locale. */
-	return (c >= 'A' && c <= 'Z') ||
-	    (MB_CUR_MAX > 1 && c >= 0xc0U && c <= 0xdeU && c != 0xd7U);
+	/* An upper case letter is one that has a lower case partner. */
+	partner = letter_partner(letters_to_lower, LETTERS_TO_LOWER_RUNS, c);
+	if (partner != c)
+		return 1;
+
+	/* No upper case letter. */
+	return 0;
 }
 
 static int
 fixed_iswlower(wint_t c)
 {
-	int high_byte;
+	wint_t partner;
 
-	/* The high single bytes of the POSIX locale are in no class. */
-	high_byte = posix_high_byte(c);
-	if (high_byte)
+	/* The lower case letters of ASCII, and nothing else in the POSIX locale. */
+	if (c >= 'a' && c <= 'z')
+		return 1;
+	if (c < 0x80U || MB_CUR_MAX == 1)
 		return 0;
 
-	/* A lower case letter is ASCII, or Latin-1 in a UTF-8 locale. */
-	return (c >= 'a' && c <= 'z') ||
-	    (MB_CUR_MAX > 1 && c >= 0xdfU && c <= 0xffU && c != 0xf7U);
+	/* The sharp s is lower case, though its upper case is two letters. */
+	if (c == 0xdfU)
+		return 1;
+
+	/* Any other lower case letter is one that has an upper case partner. */
+	partner = letter_partner(letters_to_upper, LETTERS_TO_UPPER_RUNS, c);
+	if (partner != c)
+		return 1;
+
+	/* No lower case letter. */
+	return 0;
 }
 
 static int
 fixed_iswalpha(wint_t c)
 {
-	int high_byte;
+	int matches;
 
-	/* The high single bytes of the POSIX locale are in no class. */
-	high_byte = posix_high_byte(c);
-	if (high_byte)
+	/* A letter with a case; ASCII and the POSIX locale have no other. */
+	matches = fixed_iswupper(c);
+	if (matches)
+		return 1;
+	matches = fixed_iswlower(c);
+	if (matches)
+		return 1;
+	if (c < 0xa0U || MB_CUR_MAX == 1 || !unicode_scalar(c))
 		return 0;
 
-	/* A letter is a cased letter, or another letter in a UTF-8 locale. */
-	return fixed_iswupper(c) || fixed_iswlower(c) || (MB_CUR_MAX > 1 &&
-	    unicode_scalar(c) && c >= 0x100U && !fixed_iswspace(c) && !fixed_iswcntrl(c) &&
-	    !no_break_space(c) && !combining(c));
+	/* Spaces, line separators, marks and the soft hyphen are no letters. */
+	matches = fixed_iswspace(c);
+	if (matches)
+		return 0;
+	if (no_break_space(c) || combining(c) || c == 0xadU)
+		return 0;
+
+	/* Neither are punctuation, symbols and numbers. */
+	matches = column_listed(letters_not, LETTERS_NOT_RANGES, c);
+	if (matches)
+		return 0;
+
+	/* Any other character is a letter, a kana or a kanji among them. */
+	return 1;
 }
 
 static int
@@ -515,47 +580,42 @@ fixed_iswpunct(wint_t c)
 static wint_t
 fixed_towlower(wint_t c)
 {
-	int high_byte;
-
-	/* The high single bytes of the POSIX locale have no case partner. */
-	high_byte = posix_high_byte(c);
-	if (high_byte)
-		return c;
+	wint_t partner;
 
 	/* ASCII upper case letters. */
 	if (c >= 'A' && c <= 'Z')
 		return c + 32U;
 
-	/* Latin-1 upper case letters, except the multiplication sign. */
-	if (c >= 0xc0U && c <= 0xdeU && c != 0xd7U)
-		return c + 32U;
+	/* The rest of ASCII, and the POSIX locale's high single bytes, have no partner. */
+	if (c < 0x80U || MB_CUR_MAX == 1)
+		return c;
 
-	/* Any other value has no partner. */
-	return c;
+	/* The letters of a UTF-8 locale. */
+	partner = letter_partner(letters_to_lower, LETTERS_TO_LOWER_RUNS, c);
+
+	/* Succeeded: the partner, or the character when it has none. */
+	return partner;
 }
 
 static wint_t
 fixed_towupper(wint_t c)
 {
-	int high_byte;
-
-	/* The high single bytes of the POSIX locale have no case partner. */
-	high_byte = posix_high_byte(c);
-	if (high_byte)
-		return c;
+	wint_t partner;
 
 	/* ASCII lower case letters. */
 	if (c >= 'a' && c <= 'z')
 		return c - 32U;
 
-	/* Latin-1 lower case letters, except the division sign. */
-	if (c >= 0xe0U && c <= 0xfeU && c != 0xf7U)
-		return c - 32U;
+	/* The rest of ASCII, and the POSIX locale's high single bytes, have no partner. */
+	if (c < 0x80U || MB_CUR_MAX == 1)
+		return c;
 
-	/* Any other value has no partner. */
-	return c;
+	/* The letters of a UTF-8 locale. */
+	partner = letter_partner(letters_to_upper, LETTERS_TO_UPPER_RUNS, c);
+
+	/* Succeeded: the partner, or the character when it has none. */
+	return partner;
 }
-
 
 /*
  * The values wctype returns for the fixed class names.  Each is the number of

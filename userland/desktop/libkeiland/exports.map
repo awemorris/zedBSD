@@ -365,6 +365,8 @@
 		kl_text_draw_fit;
 		kl_text_fit;
 		kl_text_break;
+		kl_text_place;
+		kl_text_spans;
 		kl_utf8_next;
 		kl_theme_default;
 		kl_theme_choose;

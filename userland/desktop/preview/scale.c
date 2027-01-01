@@ -11,7 +11,8 @@
  * contain; or the size asked itself: cover, the picture cut to its shape from
  * the middle), and the scaling itself, each pixel of the result the average
  * of the source pixels under it (weighed by how much of each it covers; a
- * pixel larger than the source's takes the one under its middle).
+ * pixel larger than the source's takes the one under its middle).  And the
+ * halving, which makes a picture half the size.
  */
 
 #include "preview.h"
@@ -164,6 +165,79 @@ preview_scale(
 	}
 
 	/* Scaled. */
+	return 0;
+}
+
+/*
+ * Makes a picture of half the size (rounded up), each pixel the average of
+ * the two by two it covers, an odd edge repeated.  Returns 0, or ENOMEM (the
+ * half is then untouched).
+ */
+int
+preview_halve(
+	const struct preview_image *source,
+	struct preview_image *half)
+{
+	uint32_t *pixels;
+	uint32_t sum[4];
+	uint32_t pixel;
+	int half_width;
+	int half_height;
+	int source_x;
+	int source_y;
+	int x;
+	int y;
+	int dx;
+	int dy;
+	int channel;
+
+	/* The half size, at least one pixel. */
+	half_width = (source->width + 1) / 2;
+	half_height = (source->height + 1) / 2;
+
+	/* Room for the half. */
+	pixels = malloc((size_t)half_width * (size_t)half_height * sizeof(uint32_t));
+	if (pixels == NULL)
+		return ENOMEM;
+
+	/* Each pixel of the half, from the four it covers (an odd edge repeats its last row or column). */
+	for (y = 0; y < half_height; y++) {
+		for (x = 0; x < half_width; x++) {
+			memset(sum, 0, sizeof(sum));
+
+			/* The two by two, clamped to the picture. */
+			for (dy = 0; dy < 2; dy++) {
+				source_y = y * 2 + dy;
+				if (source_y >= source->height)
+					source_y = source->height - 1;
+
+				/* The two of the row. */
+				for (dx = 0; dx < 2; dx++) {
+					source_x = x * 2 + dx;
+					if (source_x >= source->width)
+						source_x = source->width - 1;
+
+					/* The covered pixel. */
+					pixel = source->pixels[(size_t)source_y * (size_t)source->width + (size_t)source_x];
+
+					/* Each channel of the pixel into its sum. */
+					for (channel = 0; channel < 4; channel++)
+						sum[channel] += (pixel >> (channel * 8)) & 0xffU;
+				}
+			}
+
+			/* The average of each channel, rounded. */
+			pixel = 0;
+			for (channel = 0; channel < 4; channel++)
+				pixel |= ((sum[channel] + 2U) / 4U) << (channel * 8);
+			pixels[(size_t)y * (size_t)half_width + (size_t)x] = pixel;
+		}
+	}
+
+	/* Succeeded: the half. */
+	half->pixels = pixels;
+	half->width = half_width;
+	half->height = half_height;
 	return 0;
 }
 

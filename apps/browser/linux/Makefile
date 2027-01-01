@@ -93,7 +93,7 @@ $(eval $(call KEILAND_LINUX_DATA,share/fonts/keiland-mono.ttf,userland/desktop/f
 $(eval $(call KEILAND_LINUX_DATA,share/fonts/keiland-fallback-mono.ttf,userland/desktop/fonts/jetbrains-mono/JetBrainsMono-Regular.ttf))
 $(eval $(call KEILAND_LINUX_DATA,share/fonts/keiland-fallback.ttf,userland/desktop/fonts/droid-sans-fallback/DroidSansFallbackFull.ttf))
 $(eval $(call KEILAND_LINUX_DATA,share/fonts/keiland-fallback-ja.ttf,userland/desktop/fonts/vl-gothic/VL-Gothic-Regular.ttf))
-$(eval $(call KEILAND_LINUX_DATA,share/fonts/keiland-emoji.ttf,userland/desktop/fonts/noto-color-emoji/NotoColorEmoji-2.047.ttf))
+$(eval $(call KEILAND_LINUX_DATA,share/fonts/keiland-emoji.ttf,userland/desktop/fonts/noto-color-emoji/NotoColorEmoji-2.051.ttf))
 $(eval $(call KEILAND_LINUX_DATA,share/fonts/keiland-arabic.ttf,userland/desktop/fonts/noto-sans-arabic/NotoSansArabic-Regular.ttf))
 $(eval $(call KEILAND_LINUX_DATA,share/fonts/keiland-hebrew.ttf,userland/desktop/fonts/noto-sans-hebrew/NotoSansHebrew-Regular.ttf))
 $(eval $(call KEILAND_LINUX_DATA,share/fonts/keiland-thai.ttf,userland/desktop/fonts/noto-sans-thai/NotoSansThai-Regular.ttf))

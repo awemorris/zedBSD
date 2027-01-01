@@ -52,6 +52,15 @@ atomic_load_acquire_ptr(
 	return __atomic_load_n(pp, __ATOMIC_ACQUIRE);
 }
 
+/* Atomically loads a size with acquire ordering. */
+static INLINE size_t
+atomic_load_acquire_size(
+	size_t *v)
+{
+	/* Loads the size and orders subsequent reads after it. */
+	return __atomic_load_n(v, __ATOMIC_ACQUIRE);
+}
+
 /* Atomically stores an integer with release ordering. */
 static INLINE void
 atomic_store_release_int(
@@ -70,6 +79,16 @@ atomic_store_release_ptr(
 {
 	/* Publishes the pointer value with release semantics. */
 	__atomic_store_n(pp, v, __ATOMIC_RELEASE);
+}
+
+/* Atomically stores a size with release ordering. */
+static INLINE void
+atomic_store_release_size(
+	size_t *p,
+	size_t v)
+{
+	/* Publishes the size after all earlier writes complete. */
+	__atomic_store_n(p, v, __ATOMIC_RELEASE);
 }
 
 /* Atomically adds to an integer with acquire ordering. */
@@ -264,6 +283,15 @@ atomic_load_acquire_ptr(
 #endif
 }
 
+/* Atomically loads a size, which is as wide as a pointer, with acquire ordering. */
+static INLINE size_t
+atomic_load_acquire_size(
+	size_t *v)
+{
+	/* Loads the size like a pointer. */
+	return (size_t)atomic_load_acquire_ptr((void **)v);
+}
+
 /* Atomically loads an integer with release ordering. */
 static INLINE int
 atomic_load_release_int(
@@ -314,6 +342,16 @@ atomic_store_release_ptr(
 	_ReadWriteBarrier();
 	*(void * volatile *)pp = v;
 #endif
+}
+
+/* Atomically stores a size, which is as wide as a pointer, with release ordering. */
+static INLINE void
+atomic_store_release_size(
+	size_t *p,
+	size_t v)
+{
+	/* Stores the size like a pointer. */
+	atomic_store_release_ptr((void **)p, (void *)v);
 }
 
 /* Atomically adds to an integer with acquire ordering. */

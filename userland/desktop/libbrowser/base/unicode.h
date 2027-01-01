@@ -66,7 +66,7 @@ int wb_case_is_ignorable(uint32_t code_point);
 uint32_t wb_case_title(uint32_t code_point);
 uint32_t wb_case_upper_simple(uint32_t code_point);
 
-/* Bidirectional classes (unicode.c): the ones a line's order and the direction of dir=auto tell apart. */
+/* Bidirectional classes (unicode.c): the ones a line's order and the direction of dir=auto tell apart, the numbers of userland/desktop/bidi.h. */
 #define WB_BIDI_NEUTRAL		0	/* whitespace, punctuation, symbols, marks */
 #define WB_BIDI_LEFT		1	/* L */
 #define WB_BIDI_NUMBER		2	/* EN */
