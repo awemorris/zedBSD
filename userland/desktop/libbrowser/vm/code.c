@@ -293,6 +293,7 @@ code_create(
 	uint32_t *bad_offset)
 {
 	struct vm_code *made;
+	size_t bytes;
 	void *array;
 	int error;
 	int raw;
@@ -350,12 +351,14 @@ code_create(
 		memcpy(made->handlers, model->handlers, (size_t)model->handler_count * sizeof(struct vm_handler));
 
 	/* The source positions (a unit made by hand has none). */
-	made->position_count = model->position_count;
-	array = model->positions;
-	made->positions = code_array(&array, (size_t)model->position_count * sizeof(struct vm_position), take);
-	model->positions = array;
-	if (made->positions == NULL)
-		return ENOMEM;
+	bytes = vm_positions_bytes(model->positions);
+	if (bytes != 0U) {
+		array = model->positions;
+		made->positions = code_array(&array, bytes, take);
+		model->positions = array;
+		if (made->positions == NULL)
+			return ENOMEM;
+	}
 
 	/* The heap counts what the unit has outside it (a unit that failed above is freed without having been counted). */
 	vm_code_tell(heap, made);
@@ -531,7 +534,8 @@ vm_code_fill_checked(
 	uint32_t *words;
 	vm_value *constants;
 	struct vm_handler *handlers;
-	struct vm_position *positions;
+	struct vm_positions *positions;
+	size_t position_bytes;
 	int allowed;
 
 	/* Only a stub that was not filled, with the flags its callers read, is filled. */
@@ -546,14 +550,15 @@ vm_code_fill_checked(
 	constants = NULL;
 	handlers = NULL;
 	positions = NULL;
+	position_bytes = vm_positions_bytes(model->positions);
 	words = malloc((size_t)model->word_count * sizeof(uint32_t) + 1U);
 	if (words != NULL)
 		constants = malloc((size_t)model->constant_count * sizeof(vm_value) + 1U);
 	if (constants != NULL)
 		handlers = malloc((size_t)model->handler_count * sizeof(struct vm_handler) + 1U);
-	if (handlers != NULL)
-		positions = malloc((size_t)model->position_count * sizeof(struct vm_position) + 1U);
-	if (positions == NULL) {
+	if (handlers != NULL && position_bytes != 0U)
+		positions = malloc(position_bytes);
+	if (handlers == NULL || (positions == NULL && position_bytes != 0U)) {
 		free(handlers);
 		free(constants);
 		free(words);
@@ -564,8 +569,8 @@ vm_code_fill_checked(
 		memcpy(constants, model->constants, (size_t)model->constant_count * sizeof(vm_value));
 	if (model->handler_count != 0)
 		memcpy(handlers, model->handlers, (size_t)model->handler_count * sizeof(struct vm_handler));
-	if (model->position_count != 0)
-		memcpy(positions, model->positions, (size_t)model->position_count * sizeof(struct vm_position));
+	if (position_bytes != 0)
+		memcpy(positions, model->positions, position_bytes);
 
 	/* The old constant goes, and the copies are the stub's: nothing here fails. */
 	free(stub->constants);
@@ -576,7 +581,6 @@ vm_code_fill_checked(
 	stub->handlers = handlers;
 	stub->handler_count = model->handler_count;
 	stub->positions = positions;
-	stub->position_count = model->position_count;
 	stub->register_count = model->register_count;
 	stub->parameter_count = model->parameter_count;
 	stub->arguments_register = model->arguments_register;
@@ -607,32 +611,17 @@ vm_code_position(
 	uint32_t *line,
 	uint32_t *column)
 {
-	const struct vm_position *found;
-	uint32_t low;
-	uint32_t high;
-	uint32_t middle;
-
-	/* Searches the positions, which are in the order of their offsets, for the last one at or before the offset. */
-	found = NULL;
-	low = 0;
-	high = code->position_count;
-	while (low < high) {
-		middle = low + (high - low) / 2U;
-		if (code->positions[middle].offset <= offset) {
-			found = &code->positions[middle];
-			low = middle + 1U;
-		} else {
-			high = middle;
-		}
-	}
+	struct vm_position position;
+	int found;
 
 	/* An instruction before the first position has none. */
-	if (found == NULL)
+	found = vm_positions_find(code->positions, offset, &position);
+	if (!found)
 		return 0;
 
 	/* Succeeded: the position that covers the instruction. */
-	*line = found->line;
-	*column = found->column;
+	*line = position.line;
+	*column = position.column;
 	return 1;
 }
 
@@ -718,7 +707,7 @@ code_own_bytes(
 	if ((code->flags & VM_CODE_SHARED) == 0U) {
 		bytes += (size_t)code->word_count * sizeof(*code->words);
 		bytes += (size_t)code->handler_count * sizeof(*code->handlers);
-		bytes += (size_t)code->position_count * sizeof(*code->positions);
+		bytes += vm_positions_bytes(code->positions);
 	}
 
 	/* The constants, and the two tables made when they are first needed. */
@@ -982,6 +971,7 @@ dump_unit(
 	struct wb_buffer *out)
 {
 	const struct vm_cell *cell;
+	struct vm_position position;
 	vm_value value;
 	uint32_t index;
 	uint32_t found;
@@ -990,6 +980,7 @@ dump_unit(
 	int is_number;
 	int is_int;
 	int error;
+	int there;
 
 	/* The heading, the name and the counts. */
 	error = wb_buffer_printf(out, "\n== unit %u\nname \"", number);
@@ -1047,9 +1038,12 @@ dump_unit(
 	for (index = 0; error == 0 && index < code->handler_count; index++)
 		error = wb_buffer_printf(out, "h%u %u %u %u %u\n", index, code->handlers[index].start, code->handlers[index].end,
 		    code->handlers[index].handler, code->handlers[index].exception_register);
-	for (index = 0; error == 0 && index < code->position_count; index++)
-		error = wb_buffer_printf(out, "p%u %u %u %u\n", index, code->positions[index].offset,
-		    code->positions[index].line, code->positions[index].column);
+	for (index = 0; error == 0; index++) {
+		there = vm_positions_at(code->positions, index, &position);
+		if (!there)
+			break;
+		error = wb_buffer_printf(out, "p%u %u %u %u\n", index, position.offset, position.line, position.column);
+	}
 
 	/* Reports a buffer that could not grow. */
 	if (error != 0)

@@ -96,14 +96,13 @@ struct template_bigint {
 struct template_code {
 	const uint32_t *words;
 	const struct vm_handler *handlers;
-	const struct vm_position *positions;
+	const struct vm_positions *positions;
 	struct template_constant *constants;
 	uint32_t word_count;
 	uint32_t register_count;
 	uint32_t parameter_count;
 	uint32_t constant_count;
 	uint32_t handler_count;
-	uint32_t position_count;
 	uint32_t flags;
 	uint32_t arguments_register;
 	uint32_t length;
@@ -828,7 +827,6 @@ template_fill_code(
 	description->parameter_count = code->parameter_count;
 	description->constant_count = code->constant_count;
 	description->handler_count = code->handler_count;
-	description->position_count = code->position_count;
 	description->flags = code->flags;
 	description->arguments_register = code->arguments_register;
 	description->length = code->length;
@@ -956,12 +954,11 @@ template_code_cell(
 	made->register_count = source->register_count;
 	made->parameter_count = source->parameter_count;
 	made->handler_count = source->handler_count;
-	made->position_count = source->position_count;
 	made->arguments_register = source->arguments_register;
 	made->length = source->length;
 	made->words = (uint32_t *)source->words;
 	made->handlers = (struct vm_handler *)source->handlers;
-	made->positions = (struct vm_position *)source->positions;
+	made->positions = (struct vm_positions *)source->positions;
 
 	/* The constants, all empty (which is no cell) until they are filled; the count is set after, since a collection reads that many. */
 	made->constants = calloc((size_t)source->constant_count + 1U, sizeof(vm_value));
