@@ -33,6 +33,8 @@
  *   lost-silent      a lost volume whose sync answers success
  *   failing-once     the shutdown's write of the pages fails once on a volume that is there
  *   kept-dirty       a volume that is there keeps dirty pages: the kernel stops
+ *   lost-layered     a volume without a disk, as an overlay, over the lost one
+ *   failing-layered  the same over a medium that is there and fails
  *   disposed         the writer of a healthy volume is retired
  *   disposed-lost    the writer of a lost volume is kept, a healthy one retired
  *
@@ -150,11 +152,14 @@ static void scenario_lost_in_sync(void);
 static void scenario_lost_silent(void);
 static void scenario_failing_once(void);
 static void scenario_kept_dirty(void);
+static void scenario_lost_layered(void);
+static void scenario_failing_layered(void);
 static void scenario_disposed(void);
 static void scenario_disposed_lost(void);
 static unsigned devices(void);
 static void setup(void);
 static void add(enum test_disk disk, const char *name);
+static void add_layered(enum test_disk disk);
 static void store(enum test_disk disk);
 static void settle(unsigned number);
 static void pull(enum test_disk disk);
@@ -166,6 +171,9 @@ static int volume_lost(struct mount *mountp);
 static void volume_drop(struct mount *mountp);
 static int volume_writeback(struct file *file, off_t offset, size_t length);
 static int volume_wants_writer(struct mount *mountp);
+static int layered_mount(struct mount *mountp);
+static int layered_sync(struct mount *mountp);
+static struct disk *layered_storage(struct mount *mountp);
 
 /* The file system of every volume here. */
 static const struct filesystem_type volume_type = {
@@ -177,6 +185,19 @@ static const struct filesystem_type volume_type = {
 	.writeback_range = volume_writeback,
 	.writeback_default = volume_wants_writer
 };
+
+/* A file system that has no disk of its own and keeps its files on another volume's. */
+static const struct filesystem_type layered_type = {
+	.fs_name = "layered",
+	.fs_flags = FILESYSTEM_NODEV,
+	.mount = layered_mount,
+	.sync = layered_sync,
+	.storage = layered_storage
+};
+
+/* The disk below the layered volume, and its root. */
+static struct disk *layered_disk;
+static struct inode layered_root;
 
 /* The scenarios by name. */
 static const struct scenario scenarios[] = {
@@ -194,6 +215,8 @@ static const struct scenario scenarios[] = {
 	{ "lost-silent", scenario_lost_silent },
 	{ "failing-once", scenario_failing_once },
 	{ "kept-dirty", scenario_kept_dirty },
+	{ "lost-layered", scenario_lost_layered },
+	{ "failing-layered", scenario_failing_layered },
 	{ "disposed", scenario_disposed },
 	{ "disposed-lost", scenario_disposed_lost }
 };
@@ -413,6 +436,31 @@ scenario_kept_dirty(void)
 	CHECK(!"a volume that is there kept dirty pages and nothing stopped the shutdown");
 }
 
+/* A volume without a disk is lost with the medium that holds its files. */
+static void
+scenario_lost_layered(void)
+{
+	add(TEST_STICK, "stick");
+	add_layered(TEST_STICK);
+	pull(TEST_STICK);
+	CHECK(mount_sync_all() == ENXIO);
+	CHECK(shut_down() == 1);
+}
+
+/* One whose medium is there and fails holds the machine, as any other. */
+static void
+scenario_failing_layered(void)
+{
+	add(TEST_OTHER, "other");
+	add_layered(TEST_OTHER);
+	sync_error[TEST_OTHER] = EIO;
+	CHECK(system_shutdown_prepare() != 0);
+
+	/* The medium takes its writes again. */
+	sync_error[TEST_OTHER] = 0;
+	CHECK(shut_down() == 1);
+}
+
 /* The writer of a healthy volume gives its budget back. */
 static void
 scenario_disposed(void)
@@ -492,6 +540,30 @@ add(
 	path_set(&directory, mount_root_get_ref(), &roots[TEST_ROOT]);
 	mount_release(directory.p_mount);
 	CHECK(mount_at("volume", &directory, name, 0, &args, NULL) == 0);
+	path_release(&directory);
+}
+
+/* Mounts a volume without a disk, whose files are on the one given. */
+static void
+add_layered(
+	enum test_disk disk)
+{
+	struct path directory;
+	int error;
+
+	/* Its root, which no disk has. */
+	layered_disk = &disks[disk];
+	layered_root.i_type = INODE_DIR;
+	layered_root.i_ino = 2;
+	refcount_init(&layered_root.i_refs, 1);
+
+	/* Shows it in the root. */
+	error = filesystem_register(&layered_type);
+	CHECK(error == 0);
+	path_set(&directory, mount_root_get_ref(), &roots[TEST_ROOT]);
+	mount_release(directory.p_mount);
+	error = mount_at("layered", &directory, "layered", 0, NULL, NULL);
+	CHECK(error == 0);
 	path_release(&directory);
 }
 
@@ -580,6 +652,40 @@ volume_mount(
 	return 0;
 }
 
+/* Gives a layered mount its root. */
+static int
+layered_mount(
+	struct mount *mountp)
+{
+	mountp->m_root = &layered_root;
+	inode_ref(mountp->m_root);
+	mountp->m_root->i_mount = mountp;
+	return 0;
+}
+
+/* Writes a layered volume out to the disk below it. */
+static int
+layered_sync(
+	struct mount *mountp)
+{
+	int error;
+
+	(void)mountp;
+	error = disk_media_status(layered_disk);
+	if (error == 0)
+		error = sync_error[layered_disk - disks];
+	return error;
+}
+
+/* Names the disk below a layered volume. */
+static struct disk *
+layered_storage(
+	struct mount *mountp)
+{
+	(void)mountp;
+	return layered_disk;
+}
+
 /* Writes a volume out, or says why it could not be. */
 static int
 volume_sync(
@@ -652,6 +758,10 @@ vm_object_sync_mount_buffer(
 
 	(void)scratch;
 	(void)capacity;
+
+	/* A volume without a disk has no pages of its own. */
+	if (mountp->m_disk == NULL)
+		return 0;
 	number = disk_number(mountp);
 	if (!dirty[number] || write_lies)
 		return 0;

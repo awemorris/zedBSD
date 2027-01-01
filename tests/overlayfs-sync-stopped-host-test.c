@@ -88,6 +88,7 @@ static void test_upper_transient_enomem(void);
 static void test_healthy_order(void);
 static void test_journal_eio_stops_before_upper(void);
 static void test_read_only_overlay(void);
+static void test_storage_is_the_upper_disk(void);
 static void test_regular_and_directory_fsync_keep_erofs(void);
 
 /* Stubs for kernel helpers reached by the tested overlayfs paths. */
@@ -238,6 +239,7 @@ main(
 	test_healthy_order();
 	test_journal_eio_stops_before_upper();
 	test_read_only_overlay();
+	test_storage_is_the_upper_disk();
 	test_regular_and_directory_fsync_keep_erofs();
 
 	printf("overlayfs-sync-stopped-host-test: PASS\n");
@@ -521,6 +523,36 @@ test_read_only_overlay(
 	reset_events();
 	CHECK(overlay_sync_mount(&fixture->overlay_mount) == 0);
 	CHECK(event_count == 0U);
+
+	free(fixture);
+}
+
+/* The disk the overlay's files are written to is the upper layer's, if it has one. */
+static void
+test_storage_is_the_upper_disk(
+	void)
+{
+	static struct disk upper_disk;
+	struct sync_fixture *fixture;
+
+	fixture = calloc(1, sizeof(*fixture));
+	CHECK(fixture != NULL);
+	fixture_reset(fixture);
+
+	/* An upper layer in memory has no disk. */
+	CHECK(overlay_filesystem_type.storage(&fixture->overlay_mount) == NULL);
+
+	/* An upper layer on a disk names it. */
+	fixture->upper_mount.m_disk = &upper_disk;
+	CHECK(overlay_filesystem_type.storage(&fixture->overlay_mount) == &upper_disk);
+
+	/* A read-only overlay writes to none. */
+	fixture->state.flags = OVERLAY_READ_ONLY;
+	CHECK(overlay_filesystem_type.storage(&fixture->overlay_mount) == NULL);
+
+	/* Neither does one that is not set up. */
+	fixture->overlay_mount.m_data = NULL;
+	CHECK(overlay_filesystem_type.storage(&fixture->overlay_mount) == NULL);
 
 	free(fixture);
 }
