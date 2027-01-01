@@ -48,13 +48,11 @@
  *     STAGGER_MS apart are one landing even if the first one has moved
  *     meanwhile (fingers seldom land at once);
  *   - both fingers a little further in, but beside the same edge (within
- *     EDGE_BOTH_UM of the left or the right one, EDGE_BOTH_TOP_Y_UM of the
- *     top one), started there too: some pads tell a fingertip laid on the
- *     edge as several millimetres in.  One finger that far in is not
- *     enough, so an ordinary scroll keeps scrolling;
- *   - two fingers of which one touches within EDGE_TOP_Y_UM of the top edge
- *     (or both within EDGE_BOTH_TOP_Y_UM) and that move down are TOP2 (Wiseview in the shell,
- *     BOTTOM2 being App Home);
+ *     EDGE_BOTH_UM of it), started there too: some pads tell a fingertip
+ *     laid on the edge as several millimetres in.  One finger that far in
+ *     is not enough, so an ordinary scroll keeps scrolling;
+ *   - two fingers from the top edge, judged by the same bands, that move
+ *     down are TOP2 (Wiseview in the shell, BOTTOM2 being App Home);
  *   - BOTTOM2 and TOP2 are made only by fingers that rested first: both on
  *     the pad for EDGE_REST_MS, counted from the second one's landing, with
  *     a mean travel of at most EDGE_REST_UM.  Then they swipe at any speed.
@@ -138,15 +136,13 @@
 #define SCROLL_SPEED_MAX		300
 #define SCROLL_SPEED_PLAIN		100
 
-/* The edges' band, and the travel that decides a two-finger and a three-finger gesture (micrometres). */
+/* The band beside each edge that counts when one finger of the two is in it (micrometres). */
 #define EDGE_UM				6000
-#define EDGE_BOTTOM_Y_UM		500
-#define EDGE_TOP_Y_UM			2000
 
-/* The wider bands beside the left, right and top edges that count when both fingers are in the same one (micrometres). */
+/* The wider band beside each edge that counts when both fingers are in the same one (micrometres). */
 #define EDGE_BOTH_UM			10000
-#define EDGE_BOTH_TOP_Y_UM		6000
 
+/* The travel that decides a two-finger and a three-finger gesture (micrometres). */
 #define DECIDE_UM			4000
 #define DECIDE3_UM			8000
 
@@ -1127,11 +1123,12 @@ fingers_changed(
 /*
  * Tells the edges the fingers on the pad landed in (EDGE_* bits; none
  * while the pad's size is not known).  One finger of the two in an edge's
- * band is enough (fingers seldom land side by side along an edge); beside the left, the right and the top edges a
- * wider band counts when both fingers are in it.  Each band is measured inward from its own end
- * of the axis, the least place for the left and the top edges and the
- * largest for the right and the bottom ones, and a finger is judged where
- * it landed, not where it has moved since.
+ * band is enough (fingers seldom land side by side along an edge), and a
+ * wider band beside each edge counts when both fingers are in it.  Each
+ * band is measured inward from its own end of the axis, the least place
+ * for the left and the top edges and the largest for the right and the
+ * bottom ones, and a finger is judged where it landed, not where it has
+ * moved since.
  */
 static uint32_t
 edges_of_fingers(
@@ -1139,14 +1136,14 @@ edges_of_fingers(
 {
 	const struct kwl_touchpad_finger *finger;
 	int32_t band_x;
-	int32_t band_bottom;
-	int32_t band_top;
+	int32_t band_y;
 	int32_t both_x;
-	int32_t both_top;
+	int32_t both_y;
 	uint32_t edges;
 	unsigned left;
 	unsigned right;
 	unsigned top;
+	unsigned bottom;
 	unsigned index;
 
 	/* Without the size there is no edge. */
@@ -1155,14 +1152,14 @@ edges_of_fingers(
 
 	/* The band in units, and no edge until a finger is inside its band. */
 	band_x = (int32_t)((int64_t)EDGE_UM * pad->resolution_x / 1000);
-	band_bottom = (int32_t)((int64_t)EDGE_BOTTOM_Y_UM * pad->resolution_y / 1000);
-	band_top = (int32_t)((int64_t)EDGE_TOP_Y_UM * pad->resolution_y / 1000);
+	band_y = (int32_t)((int64_t)EDGE_UM * pad->resolution_y / 1000);
 	both_x = (int32_t)((int64_t)EDGE_BOTH_UM * pad->resolution_x / 1000);
-	both_top = (int32_t)((int64_t)EDGE_BOTH_TOP_Y_UM * pad->resolution_y / 1000);
+	both_y = (int32_t)((int64_t)EDGE_BOTH_UM * pad->resolution_y / 1000);
 	edges = 0;
 	left = 0;
 	right = 0;
 	top = 0;
+	bottom = 0;
 	for (index = 0; index < KWL_TOUCHPAD_SLOTS; index++) {
 		/* Each finger. */
 		finger = &pad->fingers[index];
@@ -1170,13 +1167,13 @@ edges_of_fingers(
 			continue;
 
 		/* An edge it landed near is the touch's. */
-		if (finger->start_y >= pad->y_max - band_bottom)
+		if (finger->start_y >= pad->y_max - band_y)
 			edges |= EDGE_BOTTOM;
 		if (finger->start_x <= pad->x_min + band_x)
 			edges |= EDGE_LEFT;
 		if (finger->start_x >= pad->x_max - band_x)
 			edges |= EDGE_RIGHT;
-		if (finger->start_y <= pad->y_min + band_top)
+		if (finger->start_y <= pad->y_min + band_y)
 			edges |= EDGE_TOP;
 
 		/* The wider bands count their fingers. */
@@ -1184,8 +1181,10 @@ edges_of_fingers(
 			left++;
 		if (finger->start_x >= pad->x_max - both_x)
 			right++;
-		if (finger->start_y <= pad->y_min + both_top)
+		if (finger->start_y <= pad->y_min + both_y)
 			top++;
+		if (finger->start_y >= pad->y_max - both_y)
+			bottom++;
 	}
 
 	/* Both fingers beside the same edge started there. */
@@ -1195,6 +1194,8 @@ edges_of_fingers(
 		edges |= EDGE_RIGHT;
 	if (top >= 2U)
 		edges |= EDGE_TOP;
+	if (bottom >= 2U)
+		edges |= EDGE_BOTTOM;
 
 	/* Succeeded: the edges. */
 	return edges;

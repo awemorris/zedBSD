@@ -47,9 +47,9 @@ enum kwl_touchpad_action_kind {
  * that side), and a tap of three fingers (the application switcher).  Two
  * fingers from the top edge down (TOP2: Wiseview; over a fullscreen window
  * either edge's docks it).  An edge's gesture needs one of the two fingers
- * in its band, or, beside the left, the right and the top edges, both of
- * them in a wider one.  BOTTOM2 and TOP2 need fingers that rested
- * half a second where they landed: others scroll.  SWIPE2 is no gesture of its own: its end says that
+ * in its band, or both of them in a wider one.  BOTTOM2 and TOP2 need
+ * fingers that rested half a second where they landed: others scroll.
+ * SWIPE2 is no gesture of its own: its end says that
  * a touch of two fingers that rested on the pad or scrolled has lifted, so
  * that one swipe can be one step of Wiseview or the switcher and the
  * clients' scrolling ends.  DOWN2, two fingers moving down that are
