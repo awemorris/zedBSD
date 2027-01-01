@@ -58,8 +58,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* The most characters a field takes when maxlength says nothing. */
-#define FORM_LENGTH_MAX		524288U
+/* The most characters a field takes when maxlength says nothing: what a script can read as one string. */
+#define FORM_LENGTH_MAX		VM_STRING_LENGTH_MAX
 
 /* How near the top or the bottom of a list box the pointer of a drag scrolls it, and how far past the pointer it shows (pixels). */
 #define FORM_LIST_BELT 20
@@ -5798,8 +5798,10 @@ form_limit(
 		unit = vm_string_at(attribute, index);
 		if (unit < '0' || unit > '9')
 			return FORM_LENGTH_MAX;
-		if (number < FORM_LENGTH_MAX)
+		if (number < FORM_LENGTH_MAX / 10U)
 			number = number * 10U + (size_t)(unit - '0');
+		else
+			number = FORM_LENGTH_MAX;
 	}
 
 	/* The limit. */
@@ -7210,7 +7212,7 @@ form_textarea_reveal(
 			break;
 		if (start < 0 && caret >= row.start && (caret < row.end || (caret == row.end && (!row.soft || control->line_end))))
 			start = height;
-		height += line;
+		height = layout_pen_advance(height, line);
 	}
 	layout_shown_release(&shown);
 	if (error != 0 || start < 0)

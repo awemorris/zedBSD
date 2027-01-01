@@ -13882,7 +13882,9 @@ list_textarea(
 	layout_unit pitch;
 	layout_unit cell_left;
 	layout_unit cell_right;
+	layout_unit slack;
 	const struct layout_highlight_style *selection;
+	struct text_metrics metrics;
 	size_t selected_start;
 	size_t selected_end;
 	size_t length;
@@ -13898,6 +13900,7 @@ list_textarea(
 	int rtl;
 	int on;
 	int placed;
+	int within;
 	int error;
 
 	/* The state that the caret is kept in, and the value. */
@@ -13985,6 +13988,15 @@ list_textarea(
 	cell_left = 0;
 	cell_right = 0;
 
+	/* How far past its line any glyph reaches, as the parts of a line are cut. */
+	error = text_font_metrics(walk->text, &shown_font, &metrics);
+	if (error != 0) {
+		layout_shown_release(&shown);
+		walk->error = error;
+		return;
+	}
+	slack = 2 * (layout_unit)(metrics.ascent + metrics.descent) * LAYOUT_UNIT;
+
 	/* Each line, and the caret on the line it is in. */
 	control->scroll_x = shift_x;
 	caret_x = content->x - shift_x;
@@ -14002,6 +14014,20 @@ list_textarea(
 		if (!found)
 			break;
 
+		/* The caret is on one line, the first it falls within (at a wrap, the line after, or the line before when it shows at that one's end). */
+		on = 0;
+		if (!placed && caret >= row.start && (caret < row.end || (caret == row.end && (!row.soft || control->line_end))))
+			on = 1;
+
+		/* A line the box does not show is only walked past, and the walk ends below the box once the caret is found. */
+		within = y + row_line + slack > content->y && y - slack < content->y + content->height;
+		if (!within && !on) {
+			if (placed && y > content->y)
+				break;
+			y = layout_pen_advance(y, row_line);
+			continue;
+		}
+
 		/* The row's direction, by its paragraph (a placeholder gives none), and its line. */
 		directed = shown.text.length;
 		paragraph = row.start;
@@ -14018,10 +14044,7 @@ list_textarea(
 		lead = layout_control_row_lead(shown_style, &ordered, content->width, row.soft, lines.wrap);
 		left = content->x - shift_x + lead;
 
-		/* The caret is on one line, the first it falls within (at a wrap, the line after, or the line before when it shows at that one's end). */
-		on = 0;
-		if (!placed && caret >= row.start && (caret < row.end || (caret == row.end && (!row.soft || control->line_end))))
-			on = 1;
+		/* Where the caret stands on its line. */
 		if (on) {
 			placed = 1;
 			error = layout_units_line_x(&ordered, caret, &place);
@@ -14076,7 +14099,7 @@ list_textarea(
 		layout_units_line_end(&ordered);
 
 		/* The next line below it. */
-		y += row_line;
+		y = layout_pen_advance(y, row_line);
 	}
 
 	/* The clip ends with the lines, and the text is no longer needed. */
