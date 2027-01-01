@@ -98,13 +98,17 @@ firmware-licenses:
 # replaced only when the configuration changes.
 PACKAGE_CONFIG_STAMP := $(BUILD)/.package-config
 
+# The stamp's name while it is not in place yet, this make's own (its process
+# number): two makes of the same build directory may write it at the same time.
+PACKAGE_CONFIG_TMP := $(PACKAGE_CONFIG_STAMP).tmp.$(shell echo $$PPID)
+
 .PHONY: FORCE_PACKAGE_CONFIG
 FORCE_PACKAGE_CONFIG:
 $(PACKAGE_CONFIG_STAMP): FORCE_PACKAGE_CONFIG
 	@mkdir -p $(dir $@)
-	@printf '%s\n' '$(subst ','\'',$(MAKEOVERRIDES))' '$(subst ','\'',$(SUBMAKE_CONFIG) $(USER_CPPFLAGS) $(USER_CFLAGS))' > $@.tmp
-	@$(if $(ZEDBSD_CONFIGMK),cat "$(ZEDBSD_CONFIGMK)" >> $@.tmp)
-	@if cmp -s $@.tmp $@; then rm -f $@.tmp; else mv -f $@.tmp $@; fi
+	@printf '%s\n' '$(subst ','\'',$(MAKEOVERRIDES))' '$(subst ','\'',$(SUBMAKE_CONFIG) $(USER_CPPFLAGS) $(USER_CFLAGS))' > $(PACKAGE_CONFIG_TMP)
+	@$(if $(ZEDBSD_CONFIGMK),cat "$(ZEDBSD_CONFIGMK)" >> $(PACKAGE_CONFIG_TMP))
+	@if cmp -s $(PACKAGE_CONFIG_TMP) $@; then rm -f $(PACKAGE_CONFIG_TMP); else mv -f $(PACKAGE_CONFIG_TMP) $@; fi
 
 # A package's make runs again when a file of its directory changes, and also
 # when one is added or taken away: taking one away leaves nothing newer than
@@ -137,8 +141,8 @@ _PKG_DIR_$(1) := $$(BUILD)/packages/$(notdir $(patsubst %/,%,$(1)))
 _PKG_READ_$(1) := $$(strip $$(file <$$(_PKG_DIR_$(1))/inputs))
 _PKG_INPUTS_$(1) := $$(wildcard $$(_PKG_READ_$(1)))
 
-# The package's files are not the ones its make last ran with, or one it read is gone.
-ifneq ($$(file <$$(_PKG_DIR_$(1))/sources)$$(filter-out $$(_PKG_INPUTS_$(1)),$$(_PKG_READ_$(1))),$$(_PKG_SRCS_$(1)))
+# The package's files are not the ones its make last ran with, one it read is gone, or the record of them is.
+ifneq ($$(file <$$(_PKG_DIR_$(1))/sources)$$(filter-out $$(_PKG_INPUTS_$(1)),$$(_PKG_READ_$(1)))$$(if $$(_PKG_READ_$(1)),,no-record),$$(_PKG_SRCS_$(1)))
 $$(_PKG_DIR_$(1))/.stamp: FORCE_PACKAGE_SOURCES
 endif
 

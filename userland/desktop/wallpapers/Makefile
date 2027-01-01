@@ -58,9 +58,12 @@ ifeq ($(CURDIR),$(abspath $(WALLPAPERS_DIR)))
 all: build
 build: $(KEILAND_WALLPAPER_FILES)
 # The root's own lists (PACKAGE_FILES above) name the pictures, so the
-# package's record of the files it puts in the root is empty.
+# package's record of the files it puts in the root is empty.  Its record of
+# the files it read, by which the top-level build knows it was made, names
+# this file.
 	@mkdir -p $(BUILD)/packages/wallpapers
 	@: > $(BUILD)/packages/wallpapers/root-files
+	@echo userland/desktop/wallpapers/Makefile > $(BUILD)/packages/wallpapers/inputs
 endif
 
 # ---------------------------------------------------------------- the pictures, on the host
