@@ -20,7 +20,8 @@
  * Lines whose name starts with "menu." are read by the loader alone.  It
  * takes them out before the kernel sees the text:
  *
- *   menu.wait=N              seconds the first screen waits for a key, 0 to 30
+ *   menu.wait=N              seconds the first screen waits for a key, 0 to 30;
+ *                            1.5 seconds without the line
  *   menu.option=name=value   an option offered in the menu; repeatable
  *   menu.kernel=, menu.logo=, menu.rootpart=, menu.swap0= to menu.swap3=
  *                            the lines set aside while an image is booted
@@ -42,9 +43,9 @@
 /* The longest name of a file on the boot volume that may be chosen. */
 #define ZBL_CONFIG_NAME_MAX 63U
 
-/* The bounds of menu.wait=, in seconds. */
-#define ZBL_CONFIG_WAIT_DEFAULT 5U
-#define ZBL_CONFIG_WAIT_MAX 30U
+/* The wait without menu.wait=, in milliseconds, and the most the line may ask for, in seconds. */
+#define ZBL_CONFIG_WAIT_DEFAULT_MS 1500U
+#define ZBL_CONFIG_WAIT_MAX_SECONDS 30U
 
 /* The outcome of an edit; every value but OK leaves the configuration as it was. */
 enum zbl_config_result {
@@ -112,7 +113,7 @@ void zbl_config_unset(struct zbl_config *config, const char *name);
  */
 size_t zbl_config_strip_menu(const void *source, size_t size, void *output);
 
-/* Reports how long menu.wait= asks the loader's first screen to wait. */
+/* Reports how long menu.wait= asks the loader's first screen to wait, in milliseconds. */
 unsigned zbl_config_wait(const struct zbl_config *config);
 
 /* Reports whether the configuration boots an image rather than a partition. */
