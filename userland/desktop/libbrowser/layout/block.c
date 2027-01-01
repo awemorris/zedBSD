@@ -425,7 +425,7 @@ layout_block_beside(
 		error = layout_control_fit(tree, box, containing_width, room);
 		if (error != 0)
 			return error;
-		layout_replaced_size(box, containing_width, room, tree->containing_height, tree->containing_height_definite);
+		layout_replaced_size(box, layout_replaced_basis(tree, box, containing_width), room, tree->containing_height, tree->containing_height_definite);
 		layout_auto_margins(box, room);
 		box->collapsed_top = layout_margin_from(box->margin[CSS_TOP]);
 		box->collapsed_bottom = layout_margin_from(box->margin[CSS_BOTTOM]);

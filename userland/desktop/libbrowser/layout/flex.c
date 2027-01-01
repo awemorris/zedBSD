@@ -3259,7 +3259,7 @@ flex_base_size(
 
 		/* A finite width maximum limits the eventual hypothetical size (one the frame exceeds leaves no content, not no limit). */
 		if (own->max_width.unit == CSS_UNIT_PX ||
-		    (css_length_relative(&own->max_width) && (!cyclic || (box->width == 0 && layout_replaced_compressible(child))))) {
+		    (css_length_relative(&own->max_width) && (!cyclic || (box->width == 0 && layout_replaced_compressed(child))))) {
 			item->maximum = flex_length(&own->max_width, box->width) - sizing;
 			if (item->maximum < 0)
 				item->maximum = 0;
