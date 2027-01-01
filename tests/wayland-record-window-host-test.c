@@ -1331,6 +1331,24 @@ kwl_sheet_parent(
 	return surface->parent_window;
 }
 
+/* No screenshot waits for a head's picture, and none is copied. */
+int
+kwl_screenshot_waiting(void)
+{
+	return 0;
+}
+
+void
+kwl_screenshot_record_head(
+	struct kwl_server *desktop,
+	struct kwl_list *command,
+	unsigned index)
+{
+	(void)desktop;
+	(void)command;
+	(void)index;
+}
+
 /* No wallpaper, and no system dialog's darkening on a second display. */
 const struct kwl_import *
 kwl_glass_wallpaper(

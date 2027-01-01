@@ -2600,9 +2600,10 @@ shows: the windows, the system bar and any open popup.
 | File | What it is |
 | --- | --- |
 | `~/Pictures/screenshot-YYYYMMDD-HHMMSS.png` | The screenshot, named by the local date and time. `~/Pictures` is made when it is missing. Without a `HOME`, the file goes to `/tmp` instead. A name that is taken is never written over: a second screenshot of the same second is `screenshot-YYYYMMDD-HHMMSS-2.png`, the next one `-3`, up to `-999` |
-| `/tmp/keiland-screenshot.png` | A copy of the latest screenshot, under a name that never changes. The next one replaces it |
+| `~/Pictures/screenshot-YYYYMMDD-HHMMSS-NAME.png` | With several displays, the picture of each display that extends the desktop, beside the file above (which is the display the system bar is on) and with the same date and time |
+| `/tmp/keiland-screenshot.png` | A copy of the latest screenshot (the display the system bar is on), under a name that never changes. The next one replaces it |
 
-Both files have mode 0600, whatever the umask: a screenshot shows whatever was
+The files have mode 0600, whatever the umask: a screenshot shows whatever was
 on the screen, so only its owner can read it. To share one, change its mode or
 copy it. The copy in `/tmp` is written under an unpredictable name and then
 renamed, so that a file or a link another user left in `/tmp` is never written
@@ -2629,9 +2630,22 @@ There is no screenshot in these cases:
   GPU draw to them; the notification then says that the display cannot be
   captured.
 
-With several displays, the picture is of the display the system bar is on. A
-display that mirrors it shows the same picture; a display that extends the
-desktop is not in the screenshot.
+With several displays, each display that shows its own part of the desktop
+has a file and a notification of its own. The picture of the display the
+system bar is on keeps the name above; each display that extends the desktop
+adds its name, such as `screenshot-YYYYMMDD-HHMMSS-HDMI-A-1.png`, with every
+character that is not a letter, a digit, `-`, `_` or `.` turned into `-`, and
+`display-N` for a display that has no name. A name that is taken gets a number
+after it, as above. The picture of such a display is its own size in pixels,
+and there is no copy of it in `/tmp`. A display that mirrors the desktop shows
+the same picture, so a mirror gives the one file. A display that is not drawn
+with the next frame is copied at a later one.
+
+A display that cannot be captured (its images cannot be read back), one that is
+unplugged, turned into a mirror or given another mode before its picture was
+taken, and one not drawn within 2 seconds of the first picture get a "Screenshot
+not saved" notification that starts with the display's name, such as
+`HDMI-A-1: ...`; the other displays keep their files.
 
 ## Screen recording
 

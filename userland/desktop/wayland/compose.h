@@ -435,6 +435,8 @@ struct kwl_head {
 	VkDisplayKHR display;
 	char name[KWL_COMPOSE_NAME];
 	struct vkdemo_display output;
+	/* Whether its images cannot be read back: the display lets them be drawn and copied into only. */
+	unsigned unreadable;
 	VkImageView views[KWL_SWAPCHAIN_MAX];
 	VkFramebuffer framebuffers[KWL_SWAPCHAIN_MAX];
 	VkSemaphore rendered[KWL_SWAPCHAIN_MAX];
@@ -542,8 +544,8 @@ struct kwl_display_list {
  * (slot), the display's place in the last enumeration (index), the
  * display and its name; the mode asked for (want_width 0: the display's
  * own choice); and what the display thread made: the display's size and
- * refresh, the swapchain's record, and 0 or the errno of making it
- * (kwl_heads_make).
+ * refresh, the swapchain's record, whether its images cannot be a copy's
+ * source (unreadable), and 0 or the errno of making it (kwl_heads_make).
  */
 struct kwl_head_opening {
 	unsigned slot;
@@ -557,6 +559,7 @@ struct kwl_head_opening {
 	uint32_t height;
 	uint32_t refresh;
 	struct vkdemo_display output;
+	unsigned unreadable;
 	int error;
 };
 
@@ -1542,6 +1545,7 @@ void kwl_output_resolution_report(struct kwl_server *server, const char *key, un
 /* The capture's copy of a frame's swapchain image (shot.c, ws173-p002). */
 void kwl_shot_record(struct kwl_server *server, struct kwl_list *command, VkImage image);
 void kwl_screenshot_record(struct kwl_server *server, struct kwl_list *command, VkImage image);
+void kwl_screenshot_record_head(struct kwl_server *server, struct kwl_list *command, unsigned index);
 
 /* A part of an image drawn as a quad (uv: left, top, right, bottom) at a place and size of the desktop (compose.c). */
 void kwl_compose_image_quad(struct kwl_server *server, struct kwl_list *command, const struct kwl_import *import, int32_t x, int32_t y, uint32_t width, uint32_t height, const float *uv);
