@@ -266,8 +266,9 @@ drv_bt_hci_register(
 
 	/* The registration's reference, given back at the release. */
 	hci->node = node;
-	kern_logf("bt-hci: /dev/%s: %s %04x:%04x\n", node_name, hci->info.name, (unsigned)hci->info.vendor,
-		  (unsigned)hci->info.product);
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+		"bt-hci: /dev/%s: %s %04x:%04x\n", node_name, hci->info.name, (unsigned)hci->info.vendor,
+		(unsigned)hci->info.product);
 
 	/* Succeeded: the node is published and the record is the transport's handle. */
 	*result = hci;

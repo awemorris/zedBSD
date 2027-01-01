@@ -933,8 +933,15 @@ iwifi_runtime_start_stop_and_release(
 		handshake_result = drv_intel_wifi_trans_gen2_reset_handshake(
 			drv_intel_wifi_trans_gen2_of(session->trans),
 			INTEL_WIFI_BOOT_RESET_HANDSHAKE_TIMEOUT_US);
-		kern_logf("intel-wifi: reset handshake result=%d\n",
-			   handshake_result);
+		/* Only a wait that failed is told on the console. */
+		if (handshake_result != 0) {
+			kern_logf("intel-wifi: reset handshake result=%d\n",
+				   handshake_result);
+		} else {
+			kern_logf_debug(KERN_LOG_CLASS_NET,
+				"intel-wifi: reset handshake result=%d\n",
+				handshake_result);
+		}
 	}
 
 	/*

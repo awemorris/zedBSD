@@ -300,6 +300,8 @@ The user-visible interface is in [Serial ports](../specs/control-devices.md#seri
   4. **Summary:** one to three lines for each device at its start (what was recognized, the display mode, the result). `kern_logf()`.
   5. **Diagnostic:** all the rest: the progress that succeeded, values read from hardware, register and trace dumps, firmware that loaded, the successful runtime events (jobs, frames, pipeline compiles, suspend and resume). `kern_logf_debug()`. What the ACPI interpreter finds wrong in the firmware's AML is of this kind too, since nobody at the machine can act on it; the driver that loses a device or an event by it says so with `kern_logf()`.
 
+  Rule 5 covers the ordinary events of a running machine too: a link going up or down, a device plugged in or removed, a radio's association, keys and recovery, a jack, a display unplugged, sleep and wake. They come at any time and would scroll the login prompt off a text console, so a driver logs them as diagnostics and keeps `kern_logf()` for their failures. A device that can be plugged in while the machine runs is named by the same call at the start and later, so its line is a diagnostic at the start too.
+
   When one call logs both a success and a failure and the failure is told elsewhere, the call is a diagnostic; when it is not told elsewhere, the call is split into `kern_logf()` for the failure and `kern_logf_debug()` for the success. A line that cannot be told from a failure is a warning. A new class is added with a row of [klog-classes.def](../../include/kern/klog-classes.def), its bit in the groups of `klog.c`, a column of the report `klog.c` writes of the console's cost, and a line of the table in [kernel boot parameters](../specs/kernel-boot-parameters.md).
 
 ---

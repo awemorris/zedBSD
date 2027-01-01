@@ -380,7 +380,7 @@ drv_input_device_register(
 	}
 
 	*result = device;
-	kern_logf("input: /dev/input/%s: %s\n", node, device->name);
+	kern_logf_debug(KERN_LOG_CLASS_INPUT, "input: /dev/input/%s: %s\n", node, device->name);
 
 	/* The desktop hears the new device. */
 	post_device_event(device, KERN_SYSTEM_EVENT_ADD);

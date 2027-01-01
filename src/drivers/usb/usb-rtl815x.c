@@ -2964,7 +2964,7 @@ rtl_link_update(
 	device->link_mbps = mbps;
 	(void)net_device_set_carrier(device, carrier);
 	if (was && !carrier) {
-		kern_logf("usb-rtl815x: %s link down\n", device->name);
+		kern_logf_debug(KERN_LOG_CLASS_NET, "usb-rtl815x: %s link down\n", device->name);
 	} else if (!was && carrier) {
 		/* A 2.5 Gbit/s link is always full duplex. */
 		duplex = "half";
@@ -2974,10 +2974,11 @@ rtl_link_update(
 			duplex = "full";
 
 		/* Logs the link that came up. */
-		kern_logf("usb-rtl815x: %s link up %u Mbit/s %s-duplex\n",
-			  device->name,
-			  mbps,
-			  duplex);
+		kern_logf_debug(KERN_LOG_CLASS_NET,
+			"usb-rtl815x: %s link up %u Mbit/s %s-duplex\n",
+			device->name,
+			mbps,
+			duplex);
 	}
 }
 
@@ -3137,7 +3138,7 @@ rtl_rearm_interrupt(
 	/* Tells the end of a wait, the start of one, and any other refusal. */
 	if (error == 0) {
 		if (waiting)
-			kern_logf("usb-rtl815x: link interrupt back on\n");
+			kern_logf_debug(KERN_LOG_CLASS_NET, "usb-rtl815x: link interrupt back on\n");
 	} else if (retryable) {
 		if (!waiting)
 			kern_logf("usb-rtl815x: link interrupt waits for resources (%d)\n", error);
@@ -3234,7 +3235,7 @@ rtl_watch(
 			  device->name, RTL_RX_QUIET_MS / 1000U, rx_bus);
 	}
 	if (heard)
-		kern_logf("usb-rtl815x: %s receive heard again\n", device->name);
+		kern_logf_debug(KERN_LOG_CLASS_NET, "usb-rtl815x: %s receive heard again\n", device->name);
 
 	/* A rearm that waited for resources is tried again by a poll. */
 	if (kick)
@@ -3297,7 +3298,7 @@ rtl_restart(
 
 	/* Stops the transfers; a stop that could not finish quarantines the adapter. */
 	device = adapter->net_device;
-	kern_logf("usb-rtl815x: %s starting the device again\n", device->name);
+	kern_logf_debug(KERN_LOG_CLASS_NET, "usb-rtl815x: %s starting the device again\n", device->name);
 	error = rtl_stop(adapter);
 	if (error != 0) {
 		kern_logf("usb-rtl815x: %s restart stopped (%d)\n", device->name, error);
@@ -3336,7 +3337,7 @@ rtl_restart(
 	}
 
 	/* Reads the link again. */
-	kern_logf("usb-rtl815x: %s started again\n", device->name);
+	kern_logf_debug(KERN_LOG_CLASS_NET, "usb-rtl815x: %s started again\n", device->name);
 	rtl_request(adapter, RTL_WORK_LINK);
 
 	/* Succeeded: the transfers are on the bus again. */
@@ -3440,7 +3441,7 @@ rtl_recover(
 
 	/* Tells the first try and every tenth. */
 	if (drv_usb_net_recovery_tell(tries))
-		kern_logf("usb-rtl815x: %s recovering the transfers (try %u)\n", adapter->net_device->name, tries);
+		kern_logf_debug(KERN_LOG_CLASS_NET, "usb-rtl815x: %s recovering the transfers (try %u)\n", adapter->net_device->name, tries);
 
 	/* Starts the device again with the halts cleared. */
 	error = rtl_restart(adapter);
@@ -3472,8 +3473,9 @@ rtl_recover(
 
 	/* The device is gone or out of use; the core finds it again when it is attached again. */
 	if (verdict == DRV_USB_RTL815X_RECOVER_STOP_GONE) {
-		kern_logf("usb-rtl815x: %s the device is gone; it comes back when it is attached again\n",
-			  adapter->net_device->name);
+		kern_logf_debug(KERN_LOG_CLASS_NET,
+			"usb-rtl815x: %s the device is gone; it comes back when it is attached again\n",
+			adapter->net_device->name);
 	}
 
 	/* A failure waits five seconds, or a minute once the tries are used up; a request made meanwhile waits the usual pause. */
@@ -3499,7 +3501,7 @@ rtl_recover(
 
 	/* Succeeded: tells that the interface carries traffic again. */
 	if (done)
-		kern_logf("usb-rtl815x: %s recovered\n", adapter->net_device->name);
+		kern_logf_debug(KERN_LOG_CLASS_NET, "usb-rtl815x: %s recovered\n", adapter->net_device->name);
 }
 
 /*
@@ -4751,7 +4753,7 @@ rtl_rearm(
 				  adapter->net_device->name, error);
 		}
 		if (fed)
-			kern_logf("usb-rtl815x: %s receive transfers back on\n", adapter->net_device->name);
+			kern_logf_debug(KERN_LOG_CLASS_NET, "usb-rtl815x: %s receive transfers back on\n", adapter->net_device->name);
 		if (quarantine) {
 			kern_logf("usb-rtl815x: %s receive stopped (%d); starting the device again\n",
 				  adapter->net_device->name, error);
@@ -5530,12 +5532,13 @@ rtl_attach(
 
 	/* Ready for traffic. */
 	rtl_set_ready(adapter, 1);
-	kern_logf("usb-rtl815x: %s chip=%s version=0x%04x mac=%02x:%02x:%02x:%02x:%02x:%02x "
-		  "mtu_max=%u urbs=%u/%u rx_block=%u\n",
-		  adapter->net_device->name, drv_usb_rtl815x_chip_name(adapter->chip), adapter->version,
-		  adapter->mac[0], adapter->mac[1], adapter->mac[2], adapter->mac[3], adapter->mac[4],
-		  adapter->mac[5], adapter->net_device->mtu_max, adapter->rx_urb_count,
-		  adapter->tx_urb_count, (unsigned)adapter->rx_block_size);
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+		"usb-rtl815x: %s chip=%s version=0x%04x mac=%02x:%02x:%02x:%02x:%02x:%02x "
+		"mtu_max=%u urbs=%u/%u rx_block=%u\n",
+		adapter->net_device->name, drv_usb_rtl815x_chip_name(adapter->chip), adapter->version,
+		adapter->mac[0], adapter->mac[1], adapter->mac[2], adapter->mac[3], adapter->mac[4],
+		adapter->mac[5], adapter->net_device->mtu_max, adapter->rx_urb_count,
+		adapter->tx_urb_count, (unsigned)adapter->rx_block_size);
 
 	/* Succeeded: the interface is published. */
 	return 0;

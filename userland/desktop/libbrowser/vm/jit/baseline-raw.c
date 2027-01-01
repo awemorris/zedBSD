@@ -758,6 +758,10 @@ raw_moves(
 	case VM_RAW_CALL_WIDE:
 	case VM_RAW_CALL_INDIRECT:
 	case VM_RAW_CALL_INDIRECT_WIDE:
+	case VM_RAW_RETURN_CALL:
+	case VM_RAW_RETURN_CALL_WIDE:
+	case VM_RAW_RETURN_CALL_INDIRECT:
+	case VM_RAW_RETURN_CALL_INDIRECT_WIDE:
 		return 1;
 	default:
 		break;

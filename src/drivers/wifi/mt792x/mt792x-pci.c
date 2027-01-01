@@ -2424,15 +2424,16 @@ pci_open_interface(
 	/* Logs what a connac3 firmware answered to this command and what the transport counted so far. */
 	if (controller->row->gen == MT792X_GEN_CONNAC3) {
 		pci_interface_name(controller, name, sizeof(name));
-		kern_logf("mt792x: %s open bss info answered status %d\n", name, (int)status);
-		kern_logf("mt792x: %s connac3 start l2_accesses=%u firmware_log_events=%u seq_exhausted=%u ignore_expired=%u quiet_answers=%u unmatched_answers=%u rx_errors=%u index_refusals=%u/%u/%u\n",
-			  name, (unsigned)controller->mmio.l2_accesses,
-			  controller->mcuq.debug_events, controller->mcuq.seq_exhausted,
-			  controller->mcuq.ignore_expired, controller->mcuq.quiet_answers,
-			  controller->mcuq.unmatched_answers, controller->txrx_counts.rx_errors,
-			  (unsigned)controller->tx[MT792X_RING_TX_DATA].index_refusals,
-			  (unsigned)controller->tx[MT792X_RING_TX_MCU].index_refusals,
-			  (unsigned)controller->tx[MT792X_RING_TX_FWDL].index_refusals);
+		kern_logf_debug(KERN_LOG_CLASS_NET, "mt792x: %s open bss info answered status %d\n", name, (int)status);
+		kern_logf_debug(KERN_LOG_CLASS_NET,
+			"mt792x: %s connac3 start l2_accesses=%u firmware_log_events=%u seq_exhausted=%u ignore_expired=%u quiet_answers=%u unmatched_answers=%u rx_errors=%u index_refusals=%u/%u/%u\n",
+			name, (unsigned)controller->mmio.l2_accesses,
+			controller->mcuq.debug_events, controller->mcuq.seq_exhausted,
+			controller->mcuq.ignore_expired, controller->mcuq.quiet_answers,
+			controller->mcuq.unmatched_answers, controller->txrx_counts.rx_errors,
+			(unsigned)controller->tx[MT792X_RING_TX_DATA].index_refusals,
+			(unsigned)controller->tx[MT792X_RING_TX_MCU].index_refusals,
+			(unsigned)controller->tx[MT792X_RING_TX_FWDL].index_refusals);
 	}
 
 	/* Succeeded: the firmware knows the interface. */
@@ -2632,7 +2633,12 @@ pci_restart(
 	}
 
 	pci_interface_name(controller, name, sizeof(name));
-	kern_logf("mt792x: %s restarted after recovery attempt=%u error=%d\n", name, attempt, error);
+	/* A restart that failed is told on the console. */
+	if (error != 0) {
+		kern_logf("mt792x: %s restarted after recovery attempt=%u error=%d\n", name, attempt, error);
+	} else {
+		kern_logf_debug(KERN_LOG_CLASS_NET, "mt792x: %s restarted after recovery attempt=%u error=%d\n", name, attempt, error);
+	}
 
 	/* A restart that worked owes nothing more. */
 	if (error == 0)

@@ -224,7 +224,7 @@ kern_sleep_s0idle(
 #endif
 
 	/* Freezes the user processes. */
-	kern_logf("sleep: entering S0 idle\n");
+	kern_logf_debug(KERN_LOG_CLASS_POWER, "sleep: entering S0 idle\n");
 	kern_freeze_user();
 
 	/* The lockup detector judges nothing while the CPUs take no clock interrupt. */
@@ -285,7 +285,12 @@ kern_sleep_s0idle(
 	/* The user processes run again, the way out is done, and the end tells why the system woke. */
 	kern_thaw_user();
 	sleep_watch(false);
-	kern_logf("sleep: woke, reason %s, resume %d\n", sleep_reason_name(reason), outcome->resume_result);
+	/* A device that did not come back is told on the console; a clean wake is a diagnostic. */
+	if (outcome->resume_result != 0) {
+		kern_logf("sleep: woke, reason %s, resume %d\n", sleep_reason_name(reason), outcome->resume_result);
+	} else {
+		kern_logf_debug(KERN_LOG_CLASS_POWER, "sleep: woke, reason %s, resume %d\n", sleep_reason_name(reason), outcome->resume_result);
+	}
 	sleep_post("sleep.end", sleep_reason_name(reason));
 }
 
@@ -534,7 +539,7 @@ sleep_wait_wake(
 		spurious++;
 		if (spurious >= SLEEP_SPURIOUS_MAX)
 			break;
-		kern_logf("sleep: spurious wake %u, sleeping again\n", spurious);
+		kern_logf_debug(KERN_LOG_CLASS_POWER, "sleep: spurious wake %u, sleeping again\n", spurious);
 	}
 
 	/* The sleep is over: no more entries, no more notes. */
@@ -551,7 +556,7 @@ sleep_wait_wake(
 	if (counted && dated && frequency != 0U) {
 		counter_seconds = (counter_end - counter_start) / frequency;
 		rtc_seconds = rtc_end - rtc_start;
-		kern_logf("sleep: slept %llu s by the counter, %llu s by the RTC\n", (unsigned long long)counter_seconds, (unsigned long long)rtc_seconds);
+		kern_logf_debug(KERN_LOG_CLASS_POWER, "sleep: slept %llu s by the counter, %llu s by the RTC\n", (unsigned long long)counter_seconds, (unsigned long long)rtc_seconds);
 		if (counter_seconds + SLEEP_CLOCK_SLACK < rtc_seconds || rtc_seconds + SLEEP_CLOCK_SLACK < counter_seconds)
 			kern_logf("sleep: WARNING the counter and the RTC disagree across the sleep\n");
 	}

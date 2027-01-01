@@ -1498,13 +1498,14 @@ wlan_station_report_frame(
 			spin_unlock_irqrestore(&station->lock, enabled);
 
 			/* Logs what the access point said and in which state. */
-			kern_logf("wlan: %s: access point sent %s, reason %u, state %u\n",
-			    station->device->name,
-			    (frame_control & 0x00fcU) == 0x00c0U ?
-			    "deauthentication" : "disassociation",
-			    (unsigned)((uint16_t)report->frame[24U] |
-			    ((uint16_t)report->frame[25U] << 8)),
-			    (unsigned)handshake);
+			kern_logf_debug(KERN_LOG_CLASS_NET,
+				"wlan: %s: access point sent %s, reason %u, state %u\n",
+				station->device->name,
+				(frame_control & 0x00fcU) == 0x00c0U ?
+				"deauthentication" : "disassociation",
+				(unsigned)((uint16_t)report->frame[24U] |
+				((uint16_t)report->frame[25U] << 8)),
+				(unsigned)handshake);
 
 			/* A refused key, or any other end of the association. */
 			loss = ECONNRESET;
@@ -4210,15 +4211,17 @@ station_channel_watch_timer(
 
 	/* A lower stream count is noted; the firmware's rate control follows it. */
 	if (streams_lower) {
-		kern_logf("wlan: %s: access point receives %u streams (link sends %u)\n",
-		    name, notice_streams, link_streams);
+		kern_logf_debug(KERN_LOG_CLASS_NET,
+			"wlan: %s: access point receives %u streams (link sends %u)\n",
+			name, notice_streams, link_streams);
 	}
 
 	/* Ends the connection of an announced switch. */
 	if (switching) {
-		kern_logf("wlan: %s: channel switch to %u announced (count %u mode %u); leaving\n",
-		    name, (unsigned)announced.new_channel,
-		    (unsigned)announced.count, (unsigned)announced.mode);
+		kern_logf_debug(KERN_LOG_CLASS_NET,
+			"wlan: %s: channel switch to %u announced (count %u mode %u); leaving\n",
+			name, (unsigned)announced.new_channel,
+			(unsigned)announced.count, (unsigned)announced.mode);
 		error = station_link_lost_controlled(station, generation, ENETRESET);
 		(void)error;
 		wlan_worker_wakeup();
@@ -4228,11 +4231,13 @@ station_channel_watch_timer(
 	/* Ends the connection of a narrowed channel; a join agrees a new link. */
 	if (narrowed) {
 		if (change.reason == WLAN_HT_CHANGE_NARROWED) {
-			kern_logf("wlan: %s: access point narrowed its channel (width %u -> %u MHz); leaving\n",
-			    name, 20U << link_width, 20U << change.ap_width_code);
+			kern_logf_debug(KERN_LOG_CLASS_NET,
+				"wlan: %s: access point narrowed its channel (width %u -> %u MHz); leaving\n",
+				name, 20U << link_width, 20U << change.ap_width_code);
 		} else {
-			kern_logf("wlan: %s: access point moved the centre of its channel to %u; leaving\n",
-			    name, (unsigned)change.ap_center_channel);
+			kern_logf_debug(KERN_LOG_CLASS_NET,
+				"wlan: %s: access point moved the centre of its channel to %u; leaving\n",
+				name, (unsigned)change.ap_center_channel);
 		}
 		error = station_link_lost_controlled(station, generation, ENETRESET);
 		(void)error;
@@ -5101,8 +5106,9 @@ station_wpa_keys_activate(
 
 	/* Notes the renewed keys, which the access point's rekey asked for. */
 	if (station->device != NULL) {
-		kern_logf("wlan: %s: keys renewed (pairwise=%u group-index=%u)\n",
-		    station->device->name, pairwise_changed, group_index);
+		kern_logf_debug(KERN_LOG_CLASS_NET,
+			"wlan: %s: keys renewed (pairwise=%u group-index=%u)\n",
+			station->device->name, pairwise_changed, group_index);
 	}
 
 	/* Succeeded. */
@@ -7248,8 +7254,9 @@ station_connection_timer(
 		spin_unlock_irqrestore(&station->lock, enabled);
 
 		/* Says why the connection ends: nothing else here says it. */
-		kern_logf("wlan: %s: no beacon of the access point for %u ms; leaving\n",
-		    name, (unsigned)silence_ms);
+		kern_logf_debug(KERN_LOG_CLASS_NET,
+			"wlan: %s: no beacon of the access point for %u ms; leaving\n",
+			name, (unsigned)silence_ms);
 		error = station_link_lost_controlled(station, generation,
 		    ETIMEDOUT);
 		wlan_worker_wakeup();
@@ -8726,11 +8733,12 @@ station_ht_association(
 	/* Keeps the link for the generation and names it in the log. */
 	station->ht.link = link;
 	station->ht.link_valid = 1;
-	kern_logf("wlan: %s: link mode=%u width-code=%u primary=%u center=%u nss=%u qos=%u\n",
-	    station->device->name, (unsigned)link.mode,
-	    (unsigned)link.width_code, (unsigned)link.primary_channel,
-	    (unsigned)link.center_channel, (unsigned)link.tx_nss,
-	    (unsigned)((link.flags & WLAN_LINK_QOS) != 0U));
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+		"wlan: %s: link mode=%u width-code=%u primary=%u center=%u nss=%u qos=%u\n",
+		station->device->name, (unsigned)link.mode,
+		(unsigned)link.width_code, (unsigned)link.primary_channel,
+		(unsigned)link.center_channel, (unsigned)link.tx_nss,
+		(unsigned)((link.flags & WLAN_LINK_QOS) != 0U));
 
 	/* Hands the link to the driver before the association is set up. */
 	error = station->ops->link_capabilities_set(station->radio_context,
@@ -9066,9 +9074,10 @@ station_ba_run(
 		if (direction == WLAN_BA_REPORT_TX &&
 		    old_state != WLAN_BA_TX_OPERATIONAL &&
 		    station->ht.tx_ba[tid].state == WLAN_BA_TX_OPERATIONAL) {
-			kern_logf("wlan: %s: ba tx tid=%u window=%u started\n",
-			    station->device->name, (unsigned)tid,
-			    (unsigned)station->ht.tx_ba[tid].window);
+			kern_logf_debug(KERN_LOG_CLASS_NET,
+				"wlan: %s: ba tx tid=%u window=%u started\n",
+				station->device->name, (unsigned)tid,
+				(unsigned)station->ht.tx_ba[tid].window);
 		}
 
 		/* Carries out the actions; a refused request comes back as an event. */
@@ -9119,8 +9128,9 @@ station_ba_execute(
 	    station->ops->rx_ba_stop != NULL) {
 		(void)station->ops->rx_ba_stop(station->radio_context,
 		    generation, tid);
-		kern_logf("wlan: %s: ba rx tid=%u stopped\n",
-		    station->device->name, (unsigned)tid);
+		kern_logf_debug(KERN_LOG_CLASS_NET,
+			"wlan: %s: ba rx tid=%u stopped\n",
+			station->device->name, (unsigned)tid);
 	}
 
 	/* Stops the driver's transmit session. */
@@ -9128,8 +9138,9 @@ station_ba_execute(
 	    station->ops->tx_ba_stop != NULL) {
 		(void)station->ops->tx_ba_stop(station->radio_context,
 		    generation, tid);
-		kern_logf("wlan: %s: ba tx tid=%u stopped\n",
-		    station->device->name, (unsigned)tid);
+		kern_logf_debug(KERN_LOG_CLASS_NET,
+			"wlan: %s: ba tx tid=%u stopped\n",
+			station->device->name, (unsigned)tid);
 	}
 
 	/* Delivers what the reorder buffer holds, in order, and closes it. */
@@ -9158,10 +9169,20 @@ station_ba_execute(
 			kind = WLAN_REORDER_FIRMWARE_NEXT;
 		error = wlan_reorder_open(&station->ht.reorder[tid], kind,
 		    actions->start_sequence, actions->window, now_ms);
-		kern_logf("wlan: %s: ba rx tid=%u window=%u ssn=%u started (error=%d)\n",
-		    station->device->name, (unsigned)tid,
-		    (unsigned)actions->window,
-		    (unsigned)actions->start_sequence, error);
+
+		/* A buffer that did not open is told on the console. */
+		if (error != 0) {
+			kern_logf("wlan: %s: ba rx tid=%u window=%u ssn=%u started (error=%d)\n",
+			    station->device->name, (unsigned)tid,
+			    (unsigned)actions->window,
+			    (unsigned)actions->start_sequence, error);
+		} else {
+			kern_logf_debug(KERN_LOG_CLASS_NET,
+				"wlan: %s: ba rx tid=%u window=%u ssn=%u started (error=%d)\n",
+				station->device->name, (unsigned)tid,
+				(unsigned)actions->window,
+				(unsigned)actions->start_sequence, error);
+		}
 	}
 
 	/* Asks the driver to open its receive session. */

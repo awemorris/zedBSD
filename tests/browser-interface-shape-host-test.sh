@@ -156,6 +156,22 @@ check('another window reads a Blob, and a Blob of it is a part', getter(Blob, 's
 });
 Blob.prototype.text.call({}).then(function () { check('no Blob text', false); }, function (error) { check('no Blob text: ' + error.name, error.name === 'TypeError'); });
 check('a URL of another window\'s Blob', /^blob:/.test(URL.createObjectURL(blob)));
+var asked = new other.Request('https://host.test/a', { method: 'post', body: 'x' }), answer = new other.Response('y', { status: 201 });
+check('another window reads a Request and a Response, and fetch takes one', getter(Request, 'method').call(asked) === 'POST' &&
+	new Request(asked).method === 'POST' && asked.bodyUsed && getter(Response, 'status').call(answer) === 201 &&
+	Request.prototype.clone.call(new Request('https://host.test/')).url === 'https://host.test/' && Response.prototype.clone.call(answer).ok &&
+	Object.keys(answer).length === 0);
+[['Request', function () { getter(Request, 'url').call(Object.create(Request.prototype)); }],
+ ['Request body', function () { getter(Request, 'body').call({}); }],
+ ['Response', function () { getter(Response, 'status').call(new Request('https://host.test/')); }],
+ ['Response clone', function () { Response.prototype.clone.call({}); }],
+ ['Response bodyUsed', function () { getter(Response, 'bodyUsed').call(Object.create(Response.prototype)); }]].forEach(function (entry) {
+	try { entry[1](); constructed = 'made'; } catch (error) { constructed = error.name; }
+	check('no ' + entry[0] + ': ' + constructed, constructed === 'TypeError');
+});
+[['Request', Request.prototype.text], ['Response', Response.prototype.json], ['Response blob', Response.prototype.blob]].forEach(function (entry) {
+	entry[1].call({}).then(function () { check('no ' + entry[0] + ' body', false); }, function (error) { check('no ' + entry[0] + ' body: ' + error.name, error.name === 'TypeError'); });
+});
 var task = new TaskController();
 task.abort('done');
 check('a TaskController aborts its signal', task.signal.aborted && task.signal.reason === 'done' && task.signal instanceof TaskSignal);
@@ -286,8 +302,6 @@ check('supportedEntryTypes', PerformanceObserver.supportedEntryTypes.indexOf('ma
 		'_auto _rangeStart _rangeEnd _rs _re _rangeSample _retimed _offsetsKey _parked _sent _sentEdge _cssKind id';
 	var rule = '_kind _sheet _parent _src _prelude _commit _text _id';
 	var known = {
-		Request: '_url _blob _method _headers _body _used _stream _owned _cloned _abort _credentials _mode _cache _integrity _redirect _referrer _referrerPolicy _signal _keepalive',
-		Response: '_body _used _stream _owned _cloned _abort _live _status _statusText _headers _url _redirected _type',
 		AnimationEvent: '_name _elapsed _pseudo', TransitionEvent: '_property _elapsed _pseudo', FormDataEvent: '_formData',
 		Animation: animation, ElementAnimate: animation, KeyframeEffect: '_target _keyframes _named _timing _composite _pseudo _anim',
 		DocumentTimeline: '_origin', Timeline: '_origin',

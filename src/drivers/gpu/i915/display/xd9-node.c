@@ -1183,7 +1183,7 @@ i915_xd9_node_poll(
 			continue;
 		if (node->screen[index].owner == NULL && !node->outputs.output[index].lit)
 			continue;
-		kern_logf("i915: xd9-node: port %c's sink went; its display is dark and its lease ended\n", 'A' + (int)node->outputs.output[index].ddi);
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: xd9-node: port %c's sink went; its display is dark and its lease ended\n", 'A' + (int)node->outputs.output[index].ddi);
 		i915_xd9_node_end(node, index);
 	}
 

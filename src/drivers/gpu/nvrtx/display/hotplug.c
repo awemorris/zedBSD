@@ -870,7 +870,7 @@ hotplug_console(
 	}
 
 	/* The core asks again and finds the console shown. */
-	kern_logf("nvrtx: display: the first mode and the console are back\n");
+	kern_logf_debug(KERN_LOG_CLASS_NVRTX, "nvrtx: display: the first mode and the console are back\n");
 	drv_gpu_console_ready(node->device);
 }
 

@@ -2654,9 +2654,9 @@ tty_port_register(
 
 	/* Tells which node is which port. */
 	if (description->detail != NULL)
-		kern_logf("%s: %s %s\n", name, tp->driver, tp->detail);
+		kern_logf_debug(KERN_LOG_CLASS_USB, "%s: %s %s\n", name, tp->driver, tp->detail);
 	else
-		kern_logf("%s: %s\n", name, tp->driver);
+		kern_logf_debug(KERN_LOG_CLASS_USB, "%s: %s\n", name, tp->driver);
 
 	/* Succeeded: the port is a terminal. */
 	*result = tp;
@@ -3015,7 +3015,7 @@ tty_port_release(
 	spin_unlock_irqrestore(&tty_port_registry_lock, registry_irq);
 
 	/* Tells which node went. */
-	kern_logf("%s: removed\n", name);
+	kern_logf_debug(KERN_LOG_CLASS_USB, "%s: removed\n", name);
 }
 
 /*
