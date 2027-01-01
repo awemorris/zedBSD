@@ -58,35 +58,49 @@ mutate TERMIOS_H "$TERMIOS" H1 '#define ECHOKE	0x00000400U' '#define ECHOKE	0x00
 # H2: the rubout is done without ECHO.
 mutate TTY_C "$TTY" H2 '(lflag & (ECHO | ECHOKE)) == (ECHO | ECHOKE)' '(lflag & ECHOKE) != 0'
 # H3: the rubout is done for a line of any length.
-mutate TTY_C "$TTY" H3 'edit_length <= TTY_ECHO_KILL_RUBOUT_MAX' 'edit_length <= 0xffffU'
+mutate TTY_C "$TTY" H3 'columns <= TTY_ECHO_RUBOUT_MAX' 'columns <= 0xffffU'
 # H4: the bound is larger than the echo can hold.
-mutate TTY_C "$TTY" H4 '((TTY_ECHO_MAX - 4U) / 6U)' '((TTY_ECHO_MAX - 4U) / 5U)'
+mutate TTY_C "$TTY" H4 '((TTY_ECHO_MAX - 4U) / 3U)' '((TTY_ECHO_MAX - 4U) / 2U)'
 # H5: the rubout takes the line back without echoing it.
-mutate TTY_C "$TTY" H5 '			erased = tty_edit_remove_last_locked(tty);
-			tty_echo_erase(tty, result, erased);' '			erased = tty_edit_remove_last_locked(tty);
-			(void)erased;'
+mutate TTY_C "$TTY" H5 '		tty_echo_rub_out(result, columns);
+	} else if' '		(void)columns;
+	} else if'
 # H6: ECHOK no longer ends the line with a new line.
-mutate TTY_C "$TTY" H6 '	if ((lflag & ECHOK) != 0)
+mutate TTY_C "$TTY" H6 '	} else if ((lflag & ECHOK) != 0) {
 		tty_echo_append(result, '"'"'\n'"'"');
-}' '}'
-# H7: the rubout leaves a byte of the line behind.
-mutate TTY_C "$TTY" H7 '		while (tty->input_used != tty->line_used) {
-			erased' '		while (tty->input_used > tty->line_used + 1U) {
-			erased'
-# H8: the line is not taken back whole when the rubout is not done.
+	}' '	}'
+# H7: the kill leaves a byte of the line behind.
+mutate TTY_C "$TTY" H7 '	tty->input_used = tty->line_used;
+
+	/* Wipes' '	tty->input_used = tty->line_used + 1U;
+
+	/* Wipes'
+# H8: the line is not taken back whole.
 mutate TTY_C "$TTY" H8 '	tty->input_used = tty->line_used;
-	if ((lflag & ECHOK) != 0)' '	if ((lflag & ECHOK) != 0)'
+
+	/* Wipes' '
+	/* Wipes'
 # H9: a control byte is wiped from one column only.
-mutate TTY_C "$TTY" H9 '		width = 2U;' '		width = 1U;'
+mutate TTY_C "$TTY" H9 '		return 2U;
+	}
+
+	/* Succeeded: the byte is shown' '		return 1U;
+	}
+
+	/* Succeeded: the byte is shown'
 # H10: the wipe is not one backspace, a blank, a backspace.
 mutate TTY_C "$TTY" H10 '		tty_echo_append(result, '"'"' '"'"');
 		tty_echo_append(result, '"'"'\b'"'"');
-		width--;' '		width--;'
-# H11: the line is taken back from the wrong end of the ring.
-mutate TTY_C "$TTY" H11 'tty->input_head = (tty->input_head + TTY_INPUT_MAX - 1U) % TTY_INPUT_MAX;' 'tty->input_head = (tty->input_head + TTY_INPUT_MAX - 2U) % TTY_INPUT_MAX;'
+		columns--;' '		columns--;'
+# H11: the line is taken back to the wrong slot of the ring.
+mutate TTY_C "$TTY" H11 'return (tty->input_tail + offset) % TTY_INPUT_MAX;' 'return (tty->input_tail + offset + 1U) % TTY_INPUT_MAX;'
 # H12: the head of the queue is left after the line is taken back whole.
 mutate TTY_C "$TTY" H12 'tty->input_head = tty_input_index(tty, tty->line_used);
-	tty->input_used = tty->line_used;' 'tty->input_used = tty->line_used;'
+	tty->input_used = tty->line_used;
+
+	/* Wipes' 'tty->input_used = tty->line_used;
+
+	/* Wipes'
 
 echo "mutations: $n, not killed: $survived"
 test "$survived" -eq 0

@@ -5,7 +5,8 @@
 #
 # Cuts the local modes out of userland/base/getty/main.c and the functions
 # that echo a byte and its erasure out of src/kern/tty/tty.c, and builds
-# tests/getty-control-echo-host-test.c over them.  The last line is
+# tests/getty-control-echo-host-test.c over them and the output processing of
+# src/kern/tty.  The last line is
 # `getty-control-echo: ok` or a failure line.
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 set -u
@@ -30,7 +31,16 @@ if modes is None:
 out.append("#define GETTY_LOCAL_MODES " + " ".join(modes.group(0).split()))
 
 # A definition starts at the type line before "name(" and ends at the first "}" in column 0.
-for name in ("tty_echo_append", "tty_echo_character", "tty_echo_erase"):
+for name in ("TTY_ECHO_MAX", "TTY_ECHO_RUBOUT_MAX"):
+    match = re.search(r"^#define " + name + r" .*$", text, re.M)
+    if match is None:
+        print("no macro " + name)
+        sys.exit(1)
+    out.append(match.group(0))
+for name in ("tty_input_index", "tty_edit_remove_last_locked", "tty_echo_append",
+             "tty_echo_form", "tty_echo_character", "tty_echo_rub_out", "tty_edit_column",
+             "tty_edit_remove_character_locked", "tty_edit_reprint_locked",
+             "tty_edit_show_taken_back_locked"):
     begin = text.find("\n" + name + "(\n")
     if begin < 0:
         print("no function " + name)
@@ -43,7 +53,8 @@ open(os.path.join(os.environ["WORK"], "extracted.h"), "w").write("\n".join(out) 
 PY
 cc -std=c99 -O1 -Wall -Wextra -Werror -DKERN_UAPI_NATIVE \
 	-fsanitize=address,undefined -fno-sanitize-recover=all \
-	-DEXTRACTED="\"$WORK/extracted.h\"" -Iinclude \
-	tests/getty-control-echo-host-test.c -o "$WORK/test" >"$WORK/build.log" 2>&1 ||
+	-DEXTRACTED="\"$WORK/extracted.h\"" -Isrc -Iinclude \
+	tests/getty-control-echo-host-test.c src/kern/tty/tty-output.c src/kern/tty/tty-column.c \
+	-o "$WORK/test" >"$WORK/build.log" 2>&1 ||
 	{ cat "$WORK/build.log"; echo "getty-control-echo: FAIL (does not build)"; exit 1; }
 timeout 60 "$WORK/test"

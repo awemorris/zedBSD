@@ -77,6 +77,7 @@ KERN_SOURCES := \
 	src/kern/tty/tty-csi.c \
 	src/kern/tty/tty-input.c \
 	src/kern/tty/tty-output.c \
+	src/kern/tty/tty-column.c \
 	src/kern/tty/tty-line.c \
 	src/kern/tty/tty-port-logic.c \
 	src/kern/tty/text-display.c \
