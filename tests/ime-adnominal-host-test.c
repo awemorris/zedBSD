@@ -9,7 +9,8 @@
  * Host test of adnominal words: words that stand before a noun, never
  * change and take no particle (小さな, 大きな, おかしな).  The dictionary
  * annotates them 連体詞 and the table of words has a class for them; both are
- * those of the source tree, and each case is converted as it is typed.
+ * those of the source tree, and each case is converted as it is typed.  The
+ * adjectives those words resemble and the な that ends a sentence are here too.
  */
 
 #include "ja.h"
@@ -56,6 +57,30 @@ static const struct adnominal_case test_cases[] = {
 	{ "tiisakukaku", "小さく書く" },
 	{ "tiisakereba", "小さければ" },
 	{ "ookikunaru", "大きくなる" },
+
+	/* Every form of an adjective, those of おかしい among them, is a word of its own. */
+	{ "okasiinatoomotta", "おかしいなと思った" },
+	{ "okasikereba", "おかしければ" },
+	{ "okasikutewaratta", "おかしくて笑った" },
+	{ "okasikatta", "おかしかった" },
+	{ "okasigaoisii", "お菓子がおいしい" },
+	{ "okasidukuri", "お菓子づくり" },
+	{ "kurusiinatoomotta", "苦しいなと思った" },
+	{ "mazusiikuni", "貧しい国" },
+	{ "osiisiai", "惜しい試合" },
+	{ "arigataihanasi", "ありがたい話" },
+	{ "omotainimotuwomotu", "重たい荷物を持つ" },
+
+	/* The な that ends a sentence, after a word a sentence can end with. */
+	{ "iinatoomotta", "いいなと思った" },
+	{ "omosirokattanatoomou", "面白かったなと思う" },
+	{ "ikunatoitta", "行くなと言った" },
+	{ "samuina", "寒いな" },
+
+	/* The な of a noun's own, and the nouns that begin with it. */
+	{ "iinamae", "いい名前" },
+	{ "hondana", "本棚" },
+	{ "nagainatuyasumi", "長い夏休み" },
 
 	/* A name that reads like the place under a tree. */
 	{ "watasinonamaehakinositadesu", "私の名前は木下です" },
