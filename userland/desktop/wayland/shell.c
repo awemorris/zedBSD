@@ -4719,10 +4719,10 @@ body_shadow_hole(
 		return 0U;
 
 	/* The opaque region on the output, within the image's inside. */
-	left = (float)body->x + (float)surface->opaque[0] * scale[0];
-	top = (float)body->y + (float)surface->opaque[1] * scale[1];
-	right = (float)body->x + (float)surface->opaque[2] * scale[0];
-	bottom = (float)body->y + (float)surface->opaque[3] * scale[1];
+	left = (float)body->x + (float)kwl_units_from_client(surface, surface->opaque[0]) * scale[0];
+	top = (float)body->y + (float)kwl_units_from_client(surface, surface->opaque[1]) * scale[1];
+	right = (float)body->x + (float)kwl_units_from_client(surface, surface->opaque[2]) * scale[0];
+	bottom = (float)body->y + (float)kwl_units_from_client(surface, surface->opaque[3]) * scale[1];
 	if (left < inside[0])
 		left = inside[0];
 	if (top < inside[1])

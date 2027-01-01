@@ -883,8 +883,8 @@ draw_group(
 			continue;
 
 		/* At its position from the parent's image, scaled with it. */
-		child_x = x + (float)child->sub_x * scale_x;
-		child_y = y + (float)child->sub_y * scale_y;
+		child_x = x + (float)kwl_units_from_client(child, child->sub_x) * scale_x;
+		child_y = y + (float)kwl_units_from_client(child, child->sub_y) * scale_y;
 		draw_tree(server, command, child, child_x, child_y, scale_x, scale_y, depth);
 	}
 }
@@ -1102,8 +1102,8 @@ group_at(
 			continue;
 
 		/* Its place on the output from its parent's (the parent's own is already known). */
-		child->x = parent->x + child->sub_x;
-		child->y = parent->y + child->sub_y;
+		child->x = parent->x + kwl_units_from_client(child, child->sub_x);
+		child->y = parent->y + kwl_units_from_client(child, child->sub_y);
 		found = tree_at(child, x, y, depth);
 		if (found != NULL)
 			best = found;
@@ -1197,7 +1197,8 @@ mark_tree(
 
 		/* Its side of the parent. */
 		mark = kwl_mark_word(mark, child->sub_above);
-		mark = mark_tree(mark, child, x + child->sub_x, y + child->sub_y, depth + 1U);
+		mark = mark_tree(mark, child, x + kwl_units_from_client(child, child->sub_x), y + kwl_units_from_client(child, child->sub_y),
+		    depth + 1U);
 	}
 
 	/* Succeeded: the mark with them. */

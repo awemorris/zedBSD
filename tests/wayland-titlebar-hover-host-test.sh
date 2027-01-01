@@ -16,5 +16,5 @@ cd "$root"
 ${CC:-cc} -std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror \
 	-I. -Iuserland/desktop/wayland -Iapps/keiland/include \
 	-no-pie -ffunction-sections -Wl,--gc-sections -Wl,--unresolved-symbols=ignore-all \
-	tests/wayland-titlebar-hover-host-test.c -lm -o "$out/titlebar-hover"
+	tests/wayland-titlebar-hover-host-test.c userland/desktop/wayland/client-units.c -lm -o "$out/titlebar-hover"
 timeout 60 "$out/titlebar-hover"

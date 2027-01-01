@@ -138,8 +138,8 @@ kwl_keyboard_inset_notify(
 				inset_covered(server, surface, panel, &right, &bottom);
 
 			/* The event, and the line the tests read. */
-			words[0] = right;
-			words[1] = bottom;
+			words[0] = kwl_units_to_client(surface, right);
+			words[1] = kwl_units_to_client(surface, bottom);
 			words[2] = (int32_t)reason;
 			(void)kwl_emit(client, object->id, INSET_EVENT_INSET, words, sizeof(words));
 			printf("KWL INSET client=%llu surface=%u right=%d bottom=%d reason=%u\n", (unsigned long long)client->number, surface->id, right, bottom, reason);

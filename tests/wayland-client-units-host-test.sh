@@ -18,6 +18,7 @@ cd "$ROOT"
 $CC $FLAGS -no-pie -Wl,--unresolved-symbols=ignore-all \
     tests/wayland-client-units-host-test.c \
     userland/desktop/wayland/surface-outputs.c \
+    userland/desktop/wayland/subsurface.c \
     userland/desktop/wayland/viewport.c \
     userland/desktop/wayland/client-units.c \
     -o "$WORK/client-units" -pthread -lm

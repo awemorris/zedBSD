@@ -42,7 +42,8 @@
  * for ten seconds without a video.
  *
  * cc -std=gnu11 -D_GNU_SOURCE -Wall -Wextra -Werror -I. \
- *    -Iuserland/desktop/wayland tests/wayland-overlay-lost-host-test.c -o <out> -lm && <out>
+ *    -Iuserland/desktop/wayland tests/wayland-overlay-lost-host-test.c \
+ *    userland/desktop/wayland/client-units.c -o <out> -lm && <out>
  */
 
 #include <stdarg.h>

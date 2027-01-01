@@ -25,7 +25,7 @@ if ! "$CC" -std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror -Wno-unused-par
     -fsanitize=address -no-pie -Wl,--unresolved-symbols=ignore-all \
     -I"$ROOT" -I"$W" -I"$ROOT/apps/keiland/include" \
     "$ROOT/tests/wayland-record-window-host-test.c" "$W/record-window.c" "$W/popup.c" "$W/subsurface.c" \
-    "$W/compose-bind.c" "$W/draw-list.c" "$W/batch.c" "$W/shm.c" "$W/secret-log.c" "$W/input-secret.c" "$W/heads.c" \
+    "$W/compose-bind.c" "$W/draw-list.c" "$W/batch.c" "$W/shm.c" "$W/secret-log.c" "$W/input-secret.c" "$W/heads.c" "$W/client-units.c" \
     -lvulkan -lm -pthread -o "$WORK/test"; then
 	echo "the test DID NOT BUILD"
 	echo "wayland-record-window-host-test: FAIL"

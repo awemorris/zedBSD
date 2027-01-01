@@ -24,7 +24,8 @@
  *    userland/desktop/wayland/text-input.c \
  *    userland/desktop/wayland/input-method.c \
  *    userland/desktop/wayland/input-secret.c \
- *    userland/desktop/wayland/secret-log.c -o <out> && <out>
+ *    userland/desktop/wayland/secret-log.c \
+ *    userland/desktop/wayland/client-units.c -o <out> && <out>
  */
 
 #include "userland/desktop/wayland/ime.h"

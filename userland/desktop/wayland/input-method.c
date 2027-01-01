@@ -2339,9 +2339,9 @@ ime_popup_place(
 	kwl_surface_size(surface, &width, &height);
 
 	/* Below the rectangle, at its left. */
-	*x = origin_x + input->rectangle[0];
-	below = origin_y + input->rectangle[1] + input->rectangle[3] + IME_POPUP_GAP;
-	above = origin_y + input->rectangle[1] - IME_POPUP_GAP - (int32_t)height;
+	*x = origin_x + kwl_units_from_client(window, input->rectangle[0]);
+	below = origin_y + kwl_units_from_client(window, input->rectangle[1] + input->rectangle[3]) + IME_POPUP_GAP;
+	above = origin_y + kwl_units_from_client(window, input->rectangle[1]) - IME_POPUP_GAP - (int32_t)height;
 	*y = below;
 	if (below + (int32_t)height > (int32_t)server->height && above >= 0)
 		*y = above;

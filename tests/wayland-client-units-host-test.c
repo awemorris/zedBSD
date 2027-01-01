@@ -8,7 +8,8 @@
 /*
  * The host check of a window's units (userland/desktop/wayland/client-units.c)
  * and of the configure and the preferred scale that tell them (protocol.c,
- * surface-outputs.c).
+ * surface-outputs.c), and of the places of a window's sub-surfaces
+ * (subsurface.c).
  *
  * A fullscreen window of the game content type takes the display's pixels as
  * its units; every other window keeps the logical units.  The units move with
@@ -85,6 +86,8 @@ static void case_orders(void);
 static void case_acknowledge(void);
 static void case_list(void);
 static void case_commit(void);
+static void case_subsurfaces(void);
+static void child_make(struct window_set *set, struct kwl_object *child, struct kwl_object *buffer, struct kwl_object *parent, int32_t x, int32_t y);
 
 /* Stub: the wire records the event. */
 int
@@ -195,13 +198,6 @@ kwl_decoration_commit(
 	(void)surface;
 }
 
-void
-kwl_subsurface_applied(
-	struct kwl_object *surface)
-{
-	(void)surface;
-}
-
 int
 kwl_log_frames(
 	struct kwl_server *server)
@@ -239,6 +235,15 @@ kwl_plain_bar_top(
 	return 0;
 }
 
+/* Stub: a mark that depends on each word and on their order. */
+uint64_t
+kwl_mark_word(
+	uint64_t mark,
+	uint64_t word)
+{
+	return mark * 1000003U + word;
+}
+
 /* Runs every case and reports the count. */
 int
 main(void)
@@ -264,6 +269,7 @@ main(void)
 	case_acknowledge();
 	case_list();
 	case_commit();
+	case_subsurfaces();
 
 	/* Succeeded: reports what the cases found. */
 	printf("wayland-client-units-host-test: %u checks, %u failures\n", checks, failures);
@@ -740,4 +746,120 @@ case_commit(void)
 	check_int(error, 0, "window commit");
 	check_preferred(120U, "window commit scale");
 	check_configure(&set, 1, 1920U, 1080U, "window commit size");
+}
+
+/* Makes a sub-surface above its parent at a place in the client's units, with an image of the buffer's size. */
+static void
+child_make(
+	struct window_set *set,
+	struct kwl_object *child,
+	struct kwl_object *buffer,
+	struct kwl_object *parent,
+	int32_t x,
+	int32_t y)
+{
+	/* The sub-surface and the place it was given. */
+	memset(child, 0, sizeof(*child));
+	child->client = &set->client;
+	child->kind = KWL_SURFACE;
+	child->sub_parent = parent;
+	child->sub_above = 1U;
+	child->sub_x = x;
+	child->sub_y = y;
+	child->current = buffer;
+
+	/* It is the parent's only child. */
+	parent->sub_children = child;
+}
+
+/* Where the sub-surfaces of a window are drawn, hit and marked, in pixels and not. */
+static void
+case_subsurfaces(void)
+{
+	static struct window_set set;
+	static struct kwl_object child;
+	static struct kwl_object grand;
+	static struct kwl_object child_buffer;
+	static struct kwl_object grand_buffer;
+	struct kwl_object *found;
+	uint64_t pixels_mark;
+	uint64_t logical_mark;
+
+	/* A fullscreen game's window in pixels at 125 %, a sub-surface on it and one on that. */
+	window_make(&set, 150U, 1536U, 864U);
+	set.surface.fullscreen = 1U;
+	set.surface.content_type = KWL_SCANOUT_CONTENT_GAME;
+	set.surface.units_pixels = 1U;
+	memset(&child_buffer, 0, sizeof(child_buffer));
+	child_buffer.kind = KWL_BUFFER;
+	child_buffer.gpu_width = 200U;
+	child_buffer.gpu_height = 100U;
+	memset(&grand_buffer, 0, sizeof(grand_buffer));
+	grand_buffer.kind = KWL_BUFFER;
+	grand_buffer.gpu_width = 50U;
+	grand_buffer.gpu_height = 25U;
+	child_make(&set, &child, &child_buffer, &set.surface, 1000, 500);
+	child_make(&set, &grand, &grand_buffer, &child, 100, 50);
+
+	/* Drawn: the places only, with no image to compose. */
+	child.current = NULL;
+	grand.current = NULL;
+	kwl_subsurface_draw(&set.server, NULL, &set.surface, 0.0f, 0.0f, 1.0f, 1.0f, 1U);
+	check_int(child.x, 800, "drawn sub-surface x in pixels");
+	check_int(child.y, 400, "drawn sub-surface y in pixels");
+	check_int(grand.x, 880, "drawn inner sub-surface x in pixels");
+	check_int(grand.y, 440, "drawn inner sub-surface y in pixels");
+
+	/* Hit at the same places, each one unit in and out. */
+	set.surface.current = &set.buffer;
+	child.current = &child_buffer;
+	grand.current = &grand_buffer;
+	child.x = 0;
+	child.y = 0;
+	grand.x = 0;
+	grand.y = 0;
+	found = kwl_subsurface_at(&set.surface, 800, 400);
+	check_int(found == &child, 1, "hit the sub-surface in pixels");
+	found = kwl_subsurface_at(&set.surface, 799, 400);
+	check_int(found == &set.surface, 1, "left of the sub-surface in pixels");
+	found = kwl_subsurface_at(&set.surface, 880, 440);
+	check_int(found == &grand, 1, "hit the inner sub-surface in pixels");
+	found = kwl_subsurface_at(&set.surface, 879, 440);
+	check_int(found == &child, 1, "left of the inner sub-surface in pixels");
+
+	/* Marked as a logical tree at the logical places and sizes would be. */
+	pixels_mark = kwl_subsurface_mark(1U, &set.surface, 0, 0);
+	set.surface.units_pixels = 0U;
+	set.buffer.gpu_width = 1536U;
+	set.buffer.gpu_height = 864U;
+	child_buffer.gpu_width = 160U;
+	child_buffer.gpu_height = 80U;
+	grand_buffer.gpu_width = 40U;
+	grand_buffer.gpu_height = 20U;
+	child.sub_x = 800;
+	child.sub_y = 400;
+	grand.sub_x = 80;
+	grand.sub_y = 40;
+	logical_mark = kwl_subsurface_mark(1U, &set.surface, 0, 0);
+	check_int(pixels_mark == logical_mark, 1, "mark of the places in pixels");
+
+	/* A window not in pixels keeps every value. */
+	set.buffer.gpu_width = PIXEL_WIDTH;
+	set.buffer.gpu_height = PIXEL_HEIGHT;
+	child_buffer.gpu_width = 200U;
+	child_buffer.gpu_height = 100U;
+	grand_buffer.gpu_width = 50U;
+	grand_buffer.gpu_height = 25U;
+	child.sub_x = 1000;
+	child.sub_y = 500;
+	grand.sub_x = 100;
+	grand.sub_y = 50;
+	found = kwl_subsurface_at(&set.surface, 1000, 500);
+	check_int(found == &child, 1, "hit the sub-surface not in pixels");
+	found = kwl_subsurface_at(&set.surface, 999, 500);
+	check_int(found == &set.surface, 1, "left of the sub-surface not in pixels");
+	found = kwl_subsurface_at(&set.surface, 1100, 550);
+	check_int(found == &grand, 1, "hit the inner sub-surface not in pixels");
+	check_int(child.x, 1000, "sub-surface x not in pixels");
+	check_int(grand.y, 550, "inner sub-surface y not in pixels");
 }

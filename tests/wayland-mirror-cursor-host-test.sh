@@ -21,5 +21,6 @@ $CC $FLAGS -no-pie -Wl,--unresolved-symbols=ignore-all \
     userland/desktop/wayland/overlay-state.c \
     userland/desktop/wayland/bridge.c \
     userland/desktop/wayland/damage.c \
+    userland/desktop/wayland/client-units.c \
     -o "$WORK/mirror-cursor" -pthread -lm
 timeout 20 "$WORK/mirror-cursor"

@@ -23,5 +23,6 @@ $CC -std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror \
     userland/desktop/wayland/damage.c \
     userland/desktop/wayland/layout.c \
     userland/desktop/wayland/edge.c \
+    userland/desktop/wayland/client-units.c \
     -lm -o "$WORK/pointer-calm"
 timeout 60 "$WORK/pointer-calm"

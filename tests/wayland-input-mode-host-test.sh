@@ -33,6 +33,7 @@ $CC $FLAGS \
     userland/desktop/wayland/objects.c \
     userland/desktop/wayland/input-secret.c \
     userland/desktop/wayland/secret-log.c \
+    userland/desktop/wayland/client-units.c \
     -lm -o "$WORK/input-mode"
 ASAN_OPTIONS=detect_leaks=0 timeout 120 "$WORK/input-mode" > "$WORK/input-mode.log"
 

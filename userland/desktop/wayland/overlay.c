@@ -1156,8 +1156,8 @@ overlay_subsurface_rect(
 			return 0;
 		for (i = depth; i > 0U; i--) {
 			cur = chain[i - 1U];
-			fx += (float)cur->sub_x * scale_x;
-			fy += (float)cur->sub_y * scale_y;
+			fx += (float)kwl_units_from_client(cur, cur->sub_x) * scale_x;
+			fy += (float)kwl_units_from_client(cur, cur->sub_y) * scale_y;
 		}
 	}
 
@@ -1580,10 +1580,10 @@ overlay_window_cover(
 	if (image != NULL && image->draw == KWL_DRAW_OPAQUE) {
 		cover->opaque = cover->box;
 	} else if (image != NULL && window->opaque_valid) {
-		left = ceilf((float)window->opaque[0] * scale_x);
-		top = ceilf((float)window->opaque[1] * scale_y);
-		right = floorf((float)window->opaque[2] * scale_x);
-		bottom = floorf((float)window->opaque[3] * scale_y);
+		left = ceilf((float)kwl_units_from_client(window, window->opaque[0]) * scale_x);
+		top = ceilf((float)kwl_units_from_client(window, window->opaque[1]) * scale_y);
+		right = floorf((float)kwl_units_from_client(window, window->opaque[2]) * scale_x);
+		bottom = floorf((float)kwl_units_from_client(window, window->opaque[3]) * scale_y);
 		if (left < 0.0f)
 			left = 0.0f;
 		if (top < 0.0f)
