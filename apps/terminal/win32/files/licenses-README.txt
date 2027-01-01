@@ -29,12 +29,16 @@ The fonts in share/fonts:
   keiland-lao.ttf, keiland-thaana.ttf, keiland-cham.ttf, keiland-batak.ttf,
   keiland-tai-viet.ttf, keiland-tai-le.ttf, keiland-vai.ttf,
   keiland-linear-a.ttf, keiland-tagbanwa.ttf, keiland-lepcha.ttf,
-  keiland-pahlavi.ttf, keiland-balinese.ttf and keiland-egyptian.ttf
+  keiland-pahlavi.ttf, keiland-balinese.ttf, keiland-egyptian.ttf,
+  keiland-tamil.ttf, keiland-telugu.ttf, keiland-gujarati.ttf,
+  keiland-gurmukhi.ttf, keiland-malayalam.ttf, keiland-sinhala.ttf and
+  keiland-oriya.ttf
       Noto Sans Arabic, Hebrew, Thai, Math, Symbols 2, Symbols, Noto Sans, Yi,
       Devanagari, Bengali, Kannada, Canadian Aboriginal, Noto Serif
       Tibetan, Noto Sans Armenian, Georgian, Ethiopic, Lao, Thaana, Cham,
       Batak, Tai Viet, Tai Le, Vai, Linear A, Tagbanwa, Lepcha, Inscriptional
-      Pahlavi, Balinese and Egyptian Hieroglyphs,
+      Pahlavi, Balinese, Egyptian Hieroglyphs, Tamil, Telugu, Gujarati,
+      Gurmukhi, Malayalam, Sinhala and Oriya,
       Copyright 2022
       The Noto Project Authors (their NotoSans*-OFL.txt and
       NotoSerifTibetan-OFL.txt, SIL Open Font License 1.1)

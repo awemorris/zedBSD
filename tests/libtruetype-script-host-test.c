@@ -91,7 +91,21 @@ static const struct expected last_expected[] = {
 	{ 0x0915U, TRUETYPE_SCRIPT_DEVANAGARI },
 	{ 0x0964U, TRUETYPE_SCRIPT_DEVANAGARI },
 	{ 0x0995U, TRUETYPE_SCRIPT_BENGALI },
+	{ 0x0a15U, TRUETYPE_SCRIPT_GURMUKHI },
+	{ 0x0a3fU, TRUETYPE_SCRIPT_GURMUKHI },
+	{ 0x0a95U, TRUETYPE_SCRIPT_GUJARATI },
+	{ 0x0abfU, TRUETYPE_SCRIPT_GUJARATI },
+	{ 0x0b15U, TRUETYPE_SCRIPT_ORIYA },
+	{ 0x0b47U, TRUETYPE_SCRIPT_ORIYA },
+	{ 0x0b95U, TRUETYPE_SCRIPT_TAMIL },
+	{ 0x0bcaU, TRUETYPE_SCRIPT_TAMIL },
+	{ 0x0c15U, TRUETYPE_SCRIPT_TELUGU },
+	{ 0x0c4aU, TRUETYPE_SCRIPT_TELUGU },
 	{ 0x0c85U, TRUETYPE_SCRIPT_KANNADA },
+	{ 0x0d15U, TRUETYPE_SCRIPT_MALAYALAM },
+	{ 0x0d4aU, TRUETYPE_SCRIPT_MALAYALAM },
+	{ 0x0d9aU, TRUETYPE_SCRIPT_SINHALA },
+	{ 0x0dddU, TRUETYPE_SCRIPT_SINHALA },
 	{ 0x0e3fU, TRUETYPE_SCRIPT_THAI },
 	{ 0x0e81U, TRUETYPE_SCRIPT_LAO },
 	{ 0x0ec8U, TRUETYPE_SCRIPT_LAO },
@@ -160,7 +174,14 @@ static const char *const names_expected[] = {
 	"keiland-lepcha.ttf",
 	"keiland-pahlavi.ttf",
 	"keiland-balinese.ttf",
-	"keiland-egyptian.ttf"
+	"keiland-egyptian.ttf",
+	"keiland-tamil.ttf",
+	"keiland-telugu.ttf",
+	"keiland-gujarati.ttf",
+	"keiland-gurmukhi.ttf",
+	"keiland-malayalam.ttf",
+	"keiland-sinhala.ttf",
+	"keiland-oriya.ttf"
 };
 
 int

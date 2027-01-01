@@ -1,7 +1,7 @@
 #!/bin/sh
 # Checks on the Linux host that the browser draws characters of less used scripts, which pages also take as ornaments,
-# from the desktop's fonts: each is drawn on a line of its own and compared with the line of a character Unicode has
-# not assigned, which shows the box of a character no font has.
+# and of the scripts of India and Sri Lanka from the desktop's fonts: each is drawn on a line of its own and compared
+# with the line of a character Unicode has not assigned, which shows the box of a character no font has.
 # Last line: browser-script-fonts-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-script-fonts-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -35,6 +35,13 @@ SCRIPTS = [
     ("Inscriptional Pahlavi", (0x10B69,)),
     ("Balinese", (0x1B61,)),
     ("Egyptian Hieroglyphs", (0x1318F, 0x13083, 0x13362, 0x131FC, 0x1319D, 0x13286)),
+    ("Tamil", (0x0B95, 0x0BBF, 0x0BE6)),
+    ("Telugu", (0x0C15, 0x0C60)),
+    ("Gujarati", (0x0A95, 0x0ABF)),
+    ("Gurmukhi", (0x0A15, 0x0A3F)),
+    ("Malayalam", (0x0D15, 0x0D46)),
+    ("Sinhala", (0x0D9A, 0x0DD9)),
+    ("Oriya", (0x0B15, 0x0B47)),
 ]
 # Two characters Unicode has not assigned: the box, and a proof that the box is one picture.
 MISSING = (0x0378, 0x0379)

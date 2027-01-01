@@ -60,6 +60,13 @@ FONTS = [
     ("TRUETYPE_SCRIPT_PAHLAVI", "noto-sans-inscriptional-pahlavi/NotoSansInscriptionalPahlavi-Regular.ttf"),
     ("TRUETYPE_SCRIPT_BALINESE", "noto-sans-balinese/NotoSansBalinese-Regular.ttf"),
     ("TRUETYPE_SCRIPT_EGYPTIAN", "noto-sans-egyptian-hieroglyphs/NotoSansEgyptianHieroglyphs-Regular.ttf"),
+    ("TRUETYPE_SCRIPT_TAMIL", "noto-sans-tamil/NotoSansTamil-Regular.ttf"),
+    ("TRUETYPE_SCRIPT_TELUGU", "noto-sans-telugu/NotoSansTelugu-Regular.ttf"),
+    ("TRUETYPE_SCRIPT_GUJARATI", "noto-sans-gujarati/NotoSansGujarati-Regular.ttf"),
+    ("TRUETYPE_SCRIPT_GURMUKHI", "noto-sans-gurmukhi/NotoSansGurmukhi-Regular.ttf"),
+    ("TRUETYPE_SCRIPT_MALAYALAM", "noto-sans-malayalam/NotoSansMalayalam-Regular.ttf"),
+    ("TRUETYPE_SCRIPT_SINHALA", "noto-sans-sinhala/NotoSansSinhala-Regular.ttf"),
+    ("TRUETYPE_SCRIPT_ORIYA", "noto-sans-oriya/NotoSansOriya-Regular.ttf"),
 ]
 
 # The blocks that go to one font whatever else has them (the font's enum name, first and last code point).

@@ -200,3 +200,45 @@ version=2.002
 license=OFL-1.1
 www=https://github.com/notofonts/egyptian-hieroglyphs
 files=NotoSansEgyptianHieroglyphs-OFL.txt
+
+name=Noto Sans Tamil
+version=2.004
+license=OFL-1.1
+www=https://github.com/notofonts/tamil
+files=NotoSansTamil-OFL.txt
+
+name=Noto Sans Telugu
+version=2.005
+license=OFL-1.1
+www=https://github.com/notofonts/telugu
+files=NotoSansTelugu-OFL.txt
+
+name=Noto Sans Gujarati
+version=2.106
+license=OFL-1.1
+www=https://github.com/notofonts/gujarati
+files=NotoSansGujarati-OFL.txt
+
+name=Noto Sans Gurmukhi
+version=2.004
+license=OFL-1.1
+www=https://github.com/notofonts/gurmukhi
+files=NotoSansGurmukhi-OFL.txt
+
+name=Noto Sans Malayalam
+version=2.104
+license=OFL-1.1
+www=https://github.com/notofonts/malayalam
+files=NotoSansMalayalam-OFL.txt
+
+name=Noto Sans Sinhala
+version=2.006
+license=OFL-1.1
+www=https://github.com/notofonts/sinhala
+files=NotoSansSinhala-OFL.txt
+
+name=Noto Sans Oriya
+version=2.007
+license=OFL-1.1
+www=https://github.com/notofonts/oriya
+files=NotoSansOriya-OFL.txt

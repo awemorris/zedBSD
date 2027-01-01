@@ -64,14 +64,21 @@ static const char *const script_fonts[] = {
 	[TRUETYPE_SCRIPT_LEPCHA] = "keiland-lepcha.ttf",
 	[TRUETYPE_SCRIPT_PAHLAVI] = "keiland-pahlavi.ttf",
 	[TRUETYPE_SCRIPT_BALINESE] = "keiland-balinese.ttf",
-	[TRUETYPE_SCRIPT_EGYPTIAN] = "keiland-egyptian.ttf"
+	[TRUETYPE_SCRIPT_EGYPTIAN] = "keiland-egyptian.ttf",
+	[TRUETYPE_SCRIPT_TAMIL] = "keiland-tamil.ttf",
+	[TRUETYPE_SCRIPT_TELUGU] = "keiland-telugu.ttf",
+	[TRUETYPE_SCRIPT_GUJARATI] = "keiland-gujarati.ttf",
+	[TRUETYPE_SCRIPT_GURMUKHI] = "keiland-gurmukhi.ttf",
+	[TRUETYPE_SCRIPT_MALAYALAM] = "keiland-malayalam.ttf",
+	[TRUETYPE_SCRIPT_SINHALA] = "keiland-sinhala.ttf",
+	[TRUETYPE_SCRIPT_ORIYA] = "keiland-oriya.ttf"
 };
 
 /*
  * The count of scripts is the last of enum truetype_script, and every script
  * has a file name: a script added to the enum adds both here.
  */
-_Static_assert((int)TRUETYPE_SCRIPT_EGYPTIAN == TRUETYPE_SCRIPTS, "the count of scripts is the last script");
+_Static_assert((int)TRUETYPE_SCRIPT_ORIYA == TRUETYPE_SCRIPTS, "the count of scripts is the last script");
 _Static_assert(sizeof(script_fonts) / sizeof(script_fonts[0]) == 1U + TRUETYPE_SCRIPTS, "each script names its font's file");
 _Static_assert(TRUETYPE_SCRIPTS < 64, "a bit for each script fits the 64-bit word a program keeps of the fonts it tried");
 

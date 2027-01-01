@@ -133,6 +133,13 @@ set(MIKUTERM_SHARE
 	"fonts/keiland-pahlavi.ttf=${MIKUTERM_ROOT}/userland/desktop/fonts/noto-sans-inscriptional-pahlavi/NotoSansInscriptionalPahlavi-Regular.ttf"
 	"fonts/keiland-balinese.ttf=${MIKUTERM_ROOT}/userland/desktop/fonts/noto-sans-balinese/NotoSansBalinese-Regular.ttf"
 	"fonts/keiland-egyptian.ttf=${MIKUTERM_ROOT}/userland/desktop/fonts/noto-sans-egyptian-hieroglyphs/NotoSansEgyptianHieroglyphs-Regular.ttf"
+	"fonts/keiland-tamil.ttf=${MIKUTERM_ROOT}/userland/desktop/fonts/noto-sans-tamil/NotoSansTamil-Regular.ttf"
+	"fonts/keiland-telugu.ttf=${MIKUTERM_ROOT}/userland/desktop/fonts/noto-sans-telugu/NotoSansTelugu-Regular.ttf"
+	"fonts/keiland-gujarati.ttf=${MIKUTERM_ROOT}/userland/desktop/fonts/noto-sans-gujarati/NotoSansGujarati-Regular.ttf"
+	"fonts/keiland-gurmukhi.ttf=${MIKUTERM_ROOT}/userland/desktop/fonts/noto-sans-gurmukhi/NotoSansGurmukhi-Regular.ttf"
+	"fonts/keiland-malayalam.ttf=${MIKUTERM_ROOT}/userland/desktop/fonts/noto-sans-malayalam/NotoSansMalayalam-Regular.ttf"
+	"fonts/keiland-sinhala.ttf=${MIKUTERM_ROOT}/userland/desktop/fonts/noto-sans-sinhala/NotoSansSinhala-Regular.ttf"
+	"fonts/keiland-oriya.ttf=${MIKUTERM_ROOT}/userland/desktop/fonts/noto-sans-oriya/NotoSansOriya-Regular.ttf"
 	"licenses/zedBSD-LICENSE.txt=${MIKUTERM_ROOT}/LICENSE"
 	"licenses/Unicode-License-V3.txt=${MIKUTERM_ROOT}/userland/base/licenses/browser/Unicode-License-V3"
 	"licenses/Mahora-LICENSE.txt=${MIKUTERM_ROOT}/userland/desktop/fonts/mahora/LICENSE.txt"
@@ -168,6 +175,13 @@ set(MIKUTERM_SHARE
 	"licenses/NotoSansInscriptionalPahlavi-OFL.txt=${MIKUTERM_ROOT}/userland/desktop/fonts/noto-sans-inscriptional-pahlavi/LICENSE.txt"
 	"licenses/NotoSansBalinese-OFL.txt=${MIKUTERM_ROOT}/userland/desktop/fonts/noto-sans-balinese/LICENSE.txt"
 	"licenses/NotoSansEgyptianHieroglyphs-OFL.txt=${MIKUTERM_ROOT}/userland/desktop/fonts/noto-sans-egyptian-hieroglyphs/LICENSE.txt"
+	"licenses/NotoSansTamil-OFL.txt=${MIKUTERM_ROOT}/userland/desktop/fonts/noto-sans-tamil/LICENSE.txt"
+	"licenses/NotoSansTelugu-OFL.txt=${MIKUTERM_ROOT}/userland/desktop/fonts/noto-sans-telugu/LICENSE.txt"
+	"licenses/NotoSansGujarati-OFL.txt=${MIKUTERM_ROOT}/userland/desktop/fonts/noto-sans-gujarati/LICENSE.txt"
+	"licenses/NotoSansGurmukhi-OFL.txt=${MIKUTERM_ROOT}/userland/desktop/fonts/noto-sans-gurmukhi/LICENSE.txt"
+	"licenses/NotoSansMalayalam-OFL.txt=${MIKUTERM_ROOT}/userland/desktop/fonts/noto-sans-malayalam/LICENSE.txt"
+	"licenses/NotoSansSinhala-OFL.txt=${MIKUTERM_ROOT}/userland/desktop/fonts/noto-sans-sinhala/LICENSE.txt"
+	"licenses/NotoSansOriya-OFL.txt=${MIKUTERM_ROOT}/userland/desktop/fonts/noto-sans-oriya/LICENSE.txt"
 	"licenses/Unifont-OFL-1.1.txt=${MIKUTERM_ROOT}/userland/desktop/fonts/unifont/LICENSE.txt")
 
 # GNU Unifont, the file of its font directory.
