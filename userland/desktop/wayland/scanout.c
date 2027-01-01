@@ -129,6 +129,7 @@ static void scanout_release(struct kwl_server *server, struct kwl_game_chain *ch
 static void scanout_released(struct kwl_server *server, int error, void *context);
 static void scanout_claimed(struct kwl_server *server, int error, void *context);
 static void scanout_facts(struct kwl_server *server, struct kwl_object *top, struct kwl_scanout_facts *facts);
+static void scanout_tag_passed(struct kwl_object *buffer, uint32_t serial, uint32_t index);
 static VkFormat scanout_lendable(struct kwl_server *server, struct kwl_object *top);
 static int scanout_overlay(struct kwl_server *server, struct kwl_object *top);
 static int scanout_heads(const struct kwl_server *server);
@@ -431,8 +432,10 @@ kwl_scanout_surface_gone(
  * The buffer is the image's from now: when the present thread has the
  * image (the client's to draw into) the buffer goes back to the client at
  * once; otherwise the game mode holds it until the display gives the image
- * back.  A tag of another lend, of an image tagged already, or of a buffer
- * of another size is passed over.
+ * back.  A buffer whose tag is not taken (the lend ended while the client
+ * made its buffers, the image was tagged already, or the sizes differ) goes
+ * back to the client at once as an ordinary buffer: the client draws into
+ * none of a lend's buffers before its release, and would wait for ever.
  */
 void
 kwl_scanout_tag(
@@ -448,15 +451,20 @@ kwl_scanout_tag(
 
 	/* The lend now, of the window shown, and an image of it not tagged before. */
 	chain = server->scanout;
-	if (chain == NULL || serial != chain->serial || game->surface != server->scanout_surface)
+	if (chain == NULL || serial != chain->serial || game->surface != server->scanout_surface) {
+		scanout_tag_passed(buffer, serial, index);
 		return;
-	if (index >= chain->output.image_count || chain->buffers[index] != NULL || buffer->lend_chain != NULL)
+	}
+	if (index >= chain->output.image_count || chain->buffers[index] != NULL || buffer->lend_chain != NULL) {
+		scanout_tag_passed(buffer, serial, index);
 		return;
+	}
 
 	/* A buffer of the image's size. */
 	kwl_buffer_size(buffer, &width, &height);
 	if (width != chain->output.width || height != chain->output.height) {
 		printf("KWL SCANOUT tag refused buffer=%ux%u image=%ux%u\n", width, height, chain->output.width, chain->output.height);
+		scanout_tag_passed(buffer, serial, index);
 		return;
 	}
 
@@ -713,6 +721,28 @@ scanout_lendable(
 
 	/* Succeeded: the game chain's format. */
 	return format;
+}
+
+/*
+ * Gives a buffer whose tag was not taken back to its client, which waits
+ * for its release before it draws into it.  One the game mode holds already
+ * (tagged twice) comes back when the display lets go of its image.
+ */
+static void
+scanout_tag_passed(
+	struct kwl_object *buffer,
+	uint32_t serial,
+	uint32_t index)
+{
+	/* Held for an image of a chain: its own release comes. */
+	if (buffer->lend_chain != NULL)
+		return;
+
+	/* It counts as committed, so that dropping the last use releases it. */
+	printf("KWL SCANOUT tag passed over serial=%u index=%u buffer=%u\n", serial, index, buffer->id);
+	buffer->busy = 1;
+	kwl_buffer_get(buffer);
+	kwl_buffer_put(buffer);
 }
 
 /*
