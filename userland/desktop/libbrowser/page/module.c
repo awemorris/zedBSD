@@ -1535,6 +1535,12 @@ module_run_root(
 	}
 	module_ahead_leave(m);
 	m->loading_trusted = saved;
+
+	/* A script that ran out of memory has run as far as it did: it is said, and the page goes on. */
+	if (status == ENOMEM) {
+		evaluation = VM_VALUE_UNDEFINED;
+		status = bind_callback_status(window, status, url);
+	}
 	if (status != 0 && status != ENOMEM && !blank)
 		module_report(m, url, status, &syntax);
 	is_external = found != NULL ? found->external : (element != NULL);
