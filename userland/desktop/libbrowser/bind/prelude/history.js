@@ -1095,7 +1095,7 @@
     // The navigate algorithm for a URL: a fragment of this document is navigated to here; another document only
     // gets its navigate event.
     function navigateTo(url, o) {
-      var handling = o.history, now = docURL(), f, given, source, formData, post, reload, taken, directive, allowed;
+      var handling = o.history, now = docURL(), f, given, source, formData, post, user, reload, taken, directive, allowed;
       // What a link or a form of another window sends here is kept by the native for the one navigation it makes (no page
       // reads or makes it); the caller's own members are read as its own, never through a prototype.
       given = native.takeNavigation();
@@ -1104,6 +1104,7 @@
       source = OBJECT_HAS_OWN(o, 'sourceElement') ? o.sourceElement : given ? given.sourceElement : undefined;
       formData = OBJECT_HAS_OWN(o, 'formData') ? o.formData : given ? given.formData : undefined;
       post = OBJECT_HAS_OWN(o, 'post') ? o.post : given ? given.post : null;
+      user = OBJECT_HAS_OWN(o, 'user') ? o.user : given ? given.user : undefined;
       if (REGEXP_TEST(/^javascript:/i, url)) { runJavascriptURL(url); return; }
       // A document that is being left is not navigated.
       if (native.leavingDocument()) return;
@@ -1125,11 +1126,11 @@
       if (f !== null && !post && noFrag(url) === noFrag(now)) {
         allowed = directive !== null && native.sameOriginNavigator();
         fireNavigate({ type: handling, url: url, navState: o.navState, sameDocument: true, hashChange: f !== frag(now), directive: directive,
-          sourceElement: source, user: o.user, commit: function () { navigateToFragment(url, handling, o.navState, directive, allowed); } });
+          sourceElement: source, user: user, commit: function () { navigateToFragment(url, handling, o.navState, directive, allowed); } });
         return;
       }
       fireNavigate({ type: handling, url: url, navState: o.navState, sameDocument: false, sourceElement: source, directive: directive,
-        formData: formData, post: post, downloadRequest: OBJECT_HAS_OWN(o, 'downloadRequest') ? o.downloadRequest : undefined, user: o.user });
+        formData: formData, post: post, downloadRequest: OBJECT_HAS_OWN(o, 'downloadRequest') ? o.downloadRequest : undefined, user: user });
     }
     // Why a sandboxed window whose script set this window's location may not navigate it (bind/internal.h's BIND_NAVIGATION_REFUSED_*).
     var NAVIGATION_REFUSALS = [null,
@@ -2034,7 +2035,8 @@
     function sameOriginWindow(w) {
       try {
         if (!w) return null;
-        if (w.location.href === 'about:blank' || w.location.origin === g.location.origin) return w;
+        // An about: document this window reaches is of its origin, which its URL does not tell; neither does this window's own.
+        if (STRING_SLICE(w.location.href, 0, 6) === 'about:' || w.location.origin === SAFE_STRING(native.origin())) return w;
       } catch (e) { /* another origin */ }
       return null;
     }
@@ -2129,9 +2131,10 @@
       // A script's navigation acts on the user's activation too while it is live (in a click's listener, or a timer soon after).
       var active = user === true || native.takeActivation(false) === true;
       native.setNavigationActivation(active, linkReferrerPolicy(source));
-      try { return navigateNamed(name, u, source, formData, active, extra); } finally { native.setNavigationActivation(false, ''); }
+      try { return navigateNamed(name, u, source, formData, active, extra, user === true); } finally { native.setNavigationActivation(false, ''); }
     }
-    function navigateNamed(name, u, source, formData, user, extra) {
+    // user says the navigation acts on the user's activation, involved that the user made it (a click or a submission of the user's).
+    function navigateNamed(name, u, source, formData, user, extra, involved) {
       var w, carried, f = native.sandboxFlags(), out = { navigated: false };
       // A POST's body goes with the navigation of the window that is navigated, through the native.
       var post = extra && OBJECT_HAS_OWN(extra, 'post') ? extra.post : null;
@@ -2160,9 +2163,9 @@
       if (w === true) return true;
       if (!w) return false;
       if (!startedURLAllowed(u)) return false;
-      // The element that started it (for the navigate event) and a POST's entries and body go with the navigation of the window
+      // The element that started it and whether the user did (for the navigate event), and a POST's entries and body go with the navigation of the window
       // that is navigated, through the native: a property of that window could be read, or made, by its page.
-      carried = source || formData || post ? { __proto__: null, url: u, sourceElement: source || undefined, formData: formData, post: post } : null;
+      carried = source || formData || post || involved ? { __proto__: null, url: u, sourceElement: source || undefined, formData: formData, post: post, user: involved } : null;
       // Entries and a body that cannot be handed over are not sent as a GET in their place.
       if (carried && !native.giveNavigation(w, carried) && (formData || post)) return false;
       // Whatever the navigation does with it, the window's next one is not this one.

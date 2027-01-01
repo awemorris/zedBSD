@@ -3350,6 +3350,7 @@ module_report(
 	struct wb_buffer message;
 	struct bind_window *window;
 	struct vm_realm *realm;
+	const char *missing;
 	int written;
 
 	window = modules_window(m);
@@ -3372,9 +3373,20 @@ module_report(
 		realm->exception = VM_VALUE_UNDEFINED;
 		wb_buffer_release(&message);
 		return;
-	} else
-		written = wb_buffer_printf(&message, "Failed to load module %s: %s",
-		    url, wb_os_error_text(status));
+	}
+
+	/* The module that did not come is named, which may be one the root imports. */
+	missing = NULL;
+	if (m->graph != NULL)
+		missing = js_module_graph_missing(m->graph);
+
+	/* Else the root, whose run was not begun. */
+	if (missing == NULL)
+		missing = url;
+
+	/* The message of it. */
+	written = wb_buffer_printf(&message, "Failed to load module %s: %s",
+	    missing, wb_os_error_text(status));
 	if (written == 0)
 		bind_console(window, BIND_CONSOLE_ERROR, wb_buffer_string(&message));
 	wb_buffer_release(&message);

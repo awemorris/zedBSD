@@ -782,16 +782,20 @@ static const char prelude_net_source_2[] =
 	"  function multipart(entries, boundary, encode) {\n"
 	"    var parts = [];\n"
 	"    entries.forEach(function (e) {\n"
-	"      var head = '--' + boundary + '\\r\\n';\n"
+	"      // The names and the value are encoded each on its own, so that an encoding with shift states ends each in ASCII.\n"
+	"      parts.push(utf8Encode('--' + boundary + '\\r\\nContent-Disposition: form-data; name=\"'));\n"
+	"      parts.push(encode(quoted(lineEnds(e[0]))));\n"
 	"      if (typeof e[1] === 'string') {\n"
-	"        parts.push(encode(head + 'Content-Disposition: form-data; name=\"' + quoted(lineEnds(e[0])) + '\"\\r\\n\\r\\n' + lineEnds(e[1]) + '\\r\\n'));\n"
+	"        parts.push(utf8Encode('\"\\r\\n\\r\\n'));\n"
+	"        parts.push(encode(lineEnds(e[1])));\n"
 	"      } else {\n"
-	"        parts.push(encode(head + 'Content-Disposition: form-data; name=\"' + quoted(lineEnds(e[0])) + '\"; filename=\"' + quoted(sentName(e[1])) + '\"\\r\\n' +\n"
-	"          'Content-Type: ' + (e[1].type || 'application/octet-stream') + '\\r\\n\\r\\n'));\n"
-	"        parts.push(blobOf(e[1]).bytes);\n"
-	"        parts.push(utf8Encode('\\r\\n'));\n"
-	"      }\n";
+	"        parts.push(utf8Encode('\"; filename=\"'));\n"
+	"        parts.push(encode(quoted(sentName(e[1]))));\n";
 static const char prelude_net_source_3[] =
+	"        parts.push(utf8Encode('\"\\r\\nContent-Type: ' + (e[1].type || 'application/octet-stream') + '\\r\\n\\r\\n'));\n"
+	"        parts.push(blobOf(e[1]).bytes);\n"
+	"      }\n"
+	"      parts.push(utf8Encode('\\r\\n'));\n"
 	"    });\n"
 	"    parts.push(utf8Encode('--' + boundary + '--\\r\\n'));\n"
 	"    return concatBytes(parts);\n"
@@ -1084,11 +1088,11 @@ static const char prelude_net_source_3[] =
 	"\n"
 	"  // ---- Request\n"
 	"  var METHODS = { __proto__: null, DELETE: 1, GET: 1, HEAD: 1, OPTIONS: 1, POST: 1, PUT: 1 };\n"
-	"  var CREDENTIALS = ['omit', 'same-origin', 'include'];\n"
+	"  var CREDENTIALS = ['omit', 'same-origin', 'include'];\n";
+static const char prelude_net_source_4[] =
 	"  var MODES = ['same-origin', 'no-cors', 'cors', 'navigate'];\n"
 	"  var REDIRECTS = ['follow', 'error', 'manual'];\n"
-	"  var CACHES = ['default', 'no-store', 'reload', 'no-cache', 'force-cache', 'only-if-cached'];\n";
-static const char prelude_net_source_4[] =
+	"  var CACHES = ['default', 'no-store', 'reload', 'no-cache', 'force-cache', 'only-if-cached'];\n"
 	"  // The referrer policies a Request may name, and its referrer: \"\" (none), or a URL that stands for the document\n"
 	"  // (\"about:client\" for the document itself, and for a URL of another origin).\n"
 	"  var REFERRER_POLICIES = ['', 'no-referrer', 'no-referrer-when-downgrade', 'same-origin', 'origin', 'strict-origin',\n"
@@ -1314,11 +1318,11 @@ static const char prelude_net_source_4[] =
 	"      asked = requestOf(request);\n"
 	"      signal = asked.signal;\n"
 	"      abortReason = function () { return signal.reason !== undefined ? signal.reason : new DOMException('signal is aborted without reason', 'AbortError'); };\n"
-	"      if (signal && signal.aborted) { reject(abortReason()); return; }\n"
+	"      if (signal && signal.aborted) { reject(abortReason()); return; }\n";
+static const char prelude_net_source_5[] =
 	"      headers = new Headers(asked.headers);\n"
 	"      body = asked.body;\n"
-	"      if (REGEXP_TEST(/^(data|file):/i, asked.url)) headers = new Headers();\n";
-static const char prelude_net_source_5[] =
+	"      if (REGEXP_TEST(/^(data|file):/i, asked.url)) headers = new Headers();\n"
 	"      // A request kept alive whose body does not fit under the limit with the others fails.\n"
 	"      if (asked.keepalive && isWebURL(asked.url)) {\n"
 	"        kept = body === null ? 0 : sentLength(body);\n"
@@ -1645,12 +1649,12 @@ static const char prelude_net_source_5[] =
 	"      function head(status, finalUrl, headerText) {\n"
 	"        headed = true;\n"
 	"        if (!isStream(status, headerText)) { fail(s); return false; }\n"
-	"        s.failures = 0;\n"
+	"        s.failures = 0;\n";
+static const char prelude_net_source_6[] =
 	"        try { c.origin = URL_ORIGIN(new SAFE_URL(finalUrl)); } catch (e) { c.origin = ''; }\n"
 	"        queue(function () {\n"
 	"          if (s.state === CLOSED) return;\n"
-	"          s.state = OPEN;\n";
-static const char prelude_net_source_6[] =
+	"          s.state = OPEN;\n"
 	"          native.fire(s.source, new SAFE_EVENT('open'), 'open');\n"
 	"        });\n"
 	"        return true;\n"
@@ -1953,11 +1957,11 @@ static const char prelude_net_source_6[] =
 	"      } else if (s.state === OPEN) {\n"
 	"        s.state = CLOSING;\n"
 	"        native.socketClose(s.id, code === undefined ? 0 : code, reason);\n"
-	"      }\n"
+	"      }\n";
+static const char prelude_net_source_7[] =
 	"    } }.close);\n"
 	"    def(proto, 'send', { send(data) {\n"
-	"      var s = stateOf(this), blob, size;\n";
-static const char prelude_net_source_7[] =
+	"      var s = stateOf(this), blob, size;\n"
 	"      if (arguments.length < 1) throw new SAFE_TYPE_ERROR(\"Failed to execute 'send' on 'WebSocket': 1 argument required, but only 0 present.\");\n"
 	"      if (s.state === CONNECTING) throw new SAFE_DOM_EXCEPTION(\"Failed to execute 'send' on 'WebSocket': Still in CONNECTING state.\", 'InvalidStateError');\n"
 	"      // A Blob's bytes, or an ArrayBuffer or view as it is, go as a binary message; anything else is text.\n"
@@ -2273,9 +2277,9 @@ static const char prelude_net_source_7[] =
 	"      fire(s.self, 'error', 0, 0);\n"
 	"      fire(s.self, 'loadend', 0, 0);\n"
 	"      return;\n"
-	"    }\n"
-	"    // A response whose head was heard has its status and headers already.  A synchronous request tells of no state\n";
+	"    }\n";
 static const char prelude_net_source_8[] =
+	"    // A response whose head was heard has its status and headers already.  A synchronous request tells of no state\n"
 	"    // between OPENED and DONE, and of no progress.\n"
 	"    if (!s.headed) {\n"
 	"      xhrHead(s, status, finalUrl, lines);\n"

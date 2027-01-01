@@ -414,37 +414,13 @@ bind_frame_location(
 	struct wb_buffer *out)
 {
 	struct wb_buffer text;
-	int differs;
 	int error;
 
 	/* A sandboxed frame's origin is opaque. */
 	if (part == BIND_LOCATION_ORIGIN && window->opaque)
 		return wb_buffer_append(out, "null", 4);
 
-	/* A frame at an about: URL (blank or srcdoc) has its parent's origin. */
-	if (part == BIND_LOCATION_ORIGIN && window->frame != NULL) {
-		struct bind_window *parent;
-		const char *shown;
-
-		wb_buffer_init(&text);
-		error = bind_document_url(window->document, 0, &text);
-		shown = error == 0 ? wb_buffer_string(&text) : "";
-		differs = strncmp(shown, "about:", 6U);
-		if (differs == 0) {
-			wb_buffer_release(&text);
-			parent = window->frame->node.document->view;
-			if (parent != NULL && !parent->detached) {
-				if (parent->owned)
-					return bind_frame_location(parent, part, out);
-				if (parent->host.location != NULL)
-					return parent->host.location(parent->host.context, part, out);
-			}
-			return 0;
-		}
-		wb_buffer_release(&text);
-	}
-
-	/* The document's URL, which the component is cut from. */
+	/* The document's URL, which the component is cut from (the origin too: an about: URL's is opaque, whatever the document's own is). */
 	wb_buffer_init(&text);
 
 	/* Copy this Document's URL before parsing or selecting a location component. */

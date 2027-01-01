@@ -1925,6 +1925,8 @@ void bind_frames_release(struct bind_window *window);
 int bind_frames_ask(struct bind_window *window, int (*ask)(struct bind_window *each, void *argument), void *argument);
 int bind_frame_parent(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 struct bind_window *bind_frame_child(const struct dom_node *node);
+/* Fires the navigate event of the document an iframe shows, after a script gave the element's attribute name a value (prelude.c). */
+int bind_frame_source_navigate(struct vm_realm *realm, struct dom_element *element, const struct vm_string *name);
 /* The time a script sees now: the later of the window's time and the live clock, never going back; the window's own time is not moved. */
 double bind_window_current_time(struct bind_window *window);
 /* Makes Date follow the window's time from now on (the page's clock may leap ahead of the system's), from what it reads now. */
