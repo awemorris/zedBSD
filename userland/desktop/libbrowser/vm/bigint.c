@@ -786,7 +786,7 @@ vm_bigint_from_int64(
 	return bn_finish(heap, &x, result);
 }
 
-/* Makes a BigInt from a numeral's digits in a radix (an optional leading -); EINVAL for no digits or a bad digit. */
+/* Makes a BigInt from a numeral's digits in a radix of 2 to 16; EINVAL for another radix, no digits or a bad digit. */
 int
 vm_bigint_from_digits(
 	struct vm_heap *heap,
@@ -805,7 +805,8 @@ vm_bigint_from_digits(
 	int error;
 	char c;
 
-	if (length == 0)
+	/* The room is four bits for each digit, which a larger radix would pass. */
+	if (length == 0 || radix < 2 || radix > 16)
 		return EINVAL;
 	per = length / 8U + 2U;
 	error = bn_alloc(&x, per + 1U);
