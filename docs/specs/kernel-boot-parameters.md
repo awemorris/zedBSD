@@ -270,7 +270,7 @@ it never falls back to another init.
 
 **`kmsg=console|quiet`.** Where kernel messages go. `console` (the default
 when absent) also writes every message on the console, and the HAL's own
-lines too; the diagnostic records of a driver are an exception unless
+lines too, until `init` asks the kernel to stop (below); the diagnostic records of a driver are an exception unless
 `kmsg=console` is given in so many words (see `kmsg.debug=` below). `quiet` keeps them in
 the log buffer (`dmesg`, `sysctl kern.msgbuf`) and the platform debug port
 (the serial line on the boards that have one; nothing on the PC/AT and the
@@ -290,6 +290,20 @@ none was given). init uses it for service order: only
 `kmsg=console` starts services strictly in dependency order; any other boot
 starts the login first ([init-services](init-services.md)). Any other value is
 an error.
+
+**After `init` starts.** `init` asks the kernel
+(`KERN_SYSTEM_CONSOLE_LOG`, [control devices](control-devices.md)) to keep its
+messages off the console, so that they do not write over the login prompt.
+From then on a kernel message, and on x86_64, i386, arm64 and riscv64 a line
+of the HAL's, goes to the log buffer only, not to the console and not to the
+platform debug port; the lines of `init` and of the services are written as
+before. An explicit `kmsg=console`, and `kmsg.debug=all`, keep every message on
+the console, and a class that `kmsg.debug=` names stays on it. The messages are
+shown again by a halt, power-off or reboot that cannot be carried out or still
+writes the disks, by a thermal emergency and by a panic. Showing a quiet
+console (a login prompt, the graphical login giving up) does not show them.
+With `init=` naming another program, nothing asks and every message stays on
+the console.
 
 **`login=graphical|console`.** How a person logs in on the machine's screen.
 The kernel validates it and reports it as `sysctl kern.boot.login`; `sessiond`
@@ -344,6 +358,8 @@ not a diagnostic record and is drawn as before.
 - Without the parameter no class is drawn. With `kmsg=quiet` nothing is drawn;
   once the console is shown (a login prompt, a panic) the classes named here are
   drawn as the parameter says.
+- A class named here stays on the console after `init` starts; `all` keeps
+  every message there, as an explicit `kmsg=console` does (above).
 - The value is 1 to 63 bytes: names separated by single commas, each 1 to 15
   bytes of lower case letters and digits. A value of another form (an empty
   name, `a,,b`, a capital letter, 64 bytes) stops the boot as every malformed
@@ -435,7 +451,8 @@ loaders do not read these keys.
 - Ctrl shows kernel messages from the start, so the last message before a
   stop stays on the screen. It adds `kmsg=console`, which names every class of
   diagnostic record (`kmsg.debug=all`, section 7), so the diagnostics of a driver
-  are on the screen too. It also adds `panic.action=halt` (section 13), so
+  are on the screen too, and the kernel's messages stay there after `init`
+  starts. It also adds `panic.action=halt` (section 13), so
   that a panic does not reset the machine after its wait and wipe that
   screen; a `panic.action=` the configuration already has, with either value,
   is kept and nothing is added, because the kernel refuses a name given twice.
@@ -913,10 +930,13 @@ counter to time the wait prints `panic: asked M other CPUs to stop` instead. The
 number for each second on the same line.
 
 A console that is quiet (`kmsg=quiet`) or shows the graphical login is turned
-back to the text console first, so the report is on the screen. When diagnostic
-records were kept off a loud console (`kmsg.debug=` did not name their class),
-the kernel also draws the last lines of the log's ring again before the report,
-so that what the drivers were doing just before the stop is on the screen. With
+back to the text console first, so the report is on the screen. When the
+console was quiet, or lines were kept off a loud one (diagnostic records whose
+class `kmsg.debug=` did not name, and the messages held back after `init`
+started), the kernel also draws the last lines of the log's ring again before
+the report, so that what the drivers were doing just before the stop is on the
+screen; the `fatal:` line is then among those lines and is not printed a second
+time. With
 `panic.action=halt` the same `fatal:` lines appear, the architecture's
 register dump follows for a fault, and the machine stops.
 
@@ -942,7 +962,8 @@ stops after them.
 
 When the console is quiet (`kmsg=quiet`) or shows the graphical login, the HAL's
 lines go to the kernel log's ring and to the debug port (the serial line, where
-there is one), and not to the screen. The kernel turns the text console back on
+there is one), and not to the screen. The HAL's lines that are held back after
+`init` started go to the ring only. The kernel turns the text console back on
 and draws one line in their place, `fatal: FILE:LINE: MESSAGE`, before the
 countdown. The caller and stack words, the reason of an NMI and the other lines of
 the HAL's report are then in the ring and on the serial line only.

@@ -9,7 +9,8 @@
 
 /*
  * Host test of what init does with a halt, power-off or reboot asked for
- * while it starts a service, and with a service that never was ready:
+ * while it starts a service, with a service that never was ready, and how it
+ * asks the kernel to keep its messages off the console:
  * userland/base/init/main.c, unchanged.
  *
  * Every call of main.c that would act on the host is replaced by a mock, and
@@ -174,6 +175,15 @@ static int any_child_waits;
 static int poweroff_count;
 static int other_action_count;
 
+/* The errors the case gives the opening of the system's device and the request about the console log (0 for none). */
+static int system_open_errno;
+static int console_log_errno;
+
+/* The requests about the console log, the value of the last one, and the closes of the system's device. */
+static int console_log_count;
+static uint32_t console_log_value;
+static int system_closed;
+
 static uint64_t host_clock_ms(void);
 static void advance(uint64_t milliseconds, int signal_ends_it);
 static void take_plan(struct plan *plan);
@@ -205,6 +215,8 @@ static pid_t add_running(struct service *service);
 static void plan_signal(uint64_t when, int number);
 static void plan_request(uint64_t when, const char *request);
 static int answer_has(int client, const char *text);
+static void run_console_log(char *text, size_t size);
+static void case_console_log(void);
 static void case_slow_ready(void);
 static void case_ready_timeout(void);
 static void case_ready_signal(void);
@@ -417,6 +429,10 @@ test_open(
 
 	(void)flags;
 	differs = strcmp(path, "/dev/system");
+	if (differs == 0 && system_open_errno != 0) {
+		errno = system_open_errno;
+		return -1;
+	}
 	if (differs == 0)
 		return SYSTEM_DESCRIPTOR;
 	errno = ENXIO;
@@ -430,7 +446,24 @@ test_ioctl(
 	unsigned long request,
 	...)
 {
+	va_list arguments;
+	const uint32_t *value;
+
 	(void)descriptor;
+
+	/* The request about the console log: counted with its value, and answered as the case says. */
+	if (request == (unsigned long)KERN_SYSTEM_CONSOLE_LOG) {
+		va_start(arguments, request);
+		value = va_arg(arguments, const uint32_t *);
+		va_end(arguments);
+		console_log_value = *value;
+		console_log_count++;
+		if (console_log_errno != 0) {
+			errno = console_log_errno;
+			return -1;
+		}
+		return 0;
+	}
 
 	/* There is no process to list, so none is signalled. */
 	if (request == (unsigned long)KERN_SYSTEM_GET_PROCESS) {
@@ -455,6 +488,8 @@ test_close(
 {
 	if (descriptor == NOTIFY_READ_DESCRIPTOR)
 		notify_closed++;
+	if (descriptor == SYSTEM_DESCRIPTOR)
+		system_closed++;
 	if (descriptor >= SYSTEM_DESCRIPTOR)
 		return 0;
 	return close(descriptor);
@@ -867,6 +902,11 @@ reset(
 	waiting_count = 0;
 
 	/* Init's state. */
+	system_open_errno = 0;
+	console_log_errno = 0;
+	console_log_count = 0;
+	console_log_value = 0xffffffffU;
+	system_closed = 0;
 	action_requested = INIT_ACTION_NONE;
 	reload_requested = 0;
 	emergency_requested = 0;
@@ -2395,6 +2435,7 @@ main(
 	case_last_replaced();
 	case_rcconf_broken();
 	case_rcconf_defaults_broken();
+	case_console_log();
 	reset();
 
 	/* Reports the failed checks. */
@@ -2474,4 +2515,82 @@ case_rcconf_defaults_broken(
 	free(snapshot);
 	test_rcconf_path = "userland/base/etc/rc.conf";
 	test_defaults_path = "userland/base/etc/defaults/rc.conf";
+}
+
+/* Asks for the console log's hold and takes what it wrote on the standard error. */
+static void
+run_console_log(
+	char *text,
+	size_t size)
+{
+	int ends[2];
+	int saved;
+	int made;
+	ssize_t got;
+
+	made = pipe(ends);
+	CHECK(made == 0, "console log: a pipe for the standard error");
+	saved = dup(2);
+	(void)dup2(ends[1], 2);
+	(void)close(ends[1]);
+
+	keep_kernel_log_off_console();
+
+	(void)dup2(saved, 2);
+	(void)close(saved);
+	got = read(ends[0], text, size - 1U);
+	if (got < 0)
+		got = 0;
+	text[got] = '\0';
+	(void)close(ends[0]);
+}
+
+/* The kernel is asked once; a kernel without the request and a system without the device are silent. */
+static void
+case_console_log(
+	void)
+{
+	static const char refused[] = "init: kernel messages stay on the console: ";
+	char text[256];
+	const char *line_end;
+
+	/* The kernel takes it: one request for OFF, the device closed, nothing said. */
+	reset();
+	run_console_log(text, sizeof(text));
+	CHECK(console_log_count == 1, "console log: asked once");
+	CHECK(console_log_value == KERN_SYSTEM_CONSOLE_LOG_OFF, "console log: asked for off");
+	CHECK(system_closed == 1, "console log: the device is closed");
+	CHECK(text[0] == '\0', "console log: nothing said");
+
+	/* A kernel that does not know the request: silent. */
+	reset();
+	console_log_errno = ENOTTY;
+	run_console_log(text, sizeof(text));
+	CHECK(console_log_count == 1, "console log old kernel: asked");
+	CHECK(system_closed == 1, "console log old kernel: closed");
+	CHECK(text[0] == '\0', "console log old kernel: nothing said");
+
+	/* A refusal is said in one line. */
+	reset();
+	console_log_errno = EPERM;
+	run_console_log(text, sizeof(text));
+	CHECK(strncmp(text, refused, sizeof(refused) - 1U) == 0, "console log refused: says so");
+	line_end = strchr(text, '\n');
+	CHECK(line_end != NULL && line_end[1] == '\0', "console log refused: one line");
+	CHECK(system_closed == 1, "console log refused: closed");
+
+	/* Without the device there is nothing to ask, and nothing said. */
+	reset();
+	system_open_errno = ENOENT;
+	run_console_log(text, sizeof(text));
+	CHECK(console_log_count == 0, "console log no device: not asked");
+	CHECK(system_closed == 0, "console log no device: nothing closed");
+	CHECK(text[0] == '\0', "console log no device: nothing said");
+
+	/* A device that cannot be opened for another reason is said, and the boot goes on. */
+	reset();
+	system_open_errno = EACCES;
+	run_console_log(text, sizeof(text));
+	CHECK(console_log_count == 0, "console log no open: not asked");
+	CHECK(strncmp(text, refused, sizeof(refused) - 1U) == 0, "console log no open: says so");
 }

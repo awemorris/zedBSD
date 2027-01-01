@@ -363,6 +363,7 @@ static void install_signals(void);
 static void signal_handler(int number);
 static unsigned stop_grace_ms(void);
 static void note_emergency(void);
+static void keep_kernel_log_off_console(void);
 
 /*
  * Runs the init command.
@@ -400,6 +401,9 @@ main(
 
 	/* Keeps the node the thermal emergency is answered through; the services do not inherit it. */
 	thermal_descriptor = open("/dev/thermal", O_RDONLY | O_CLOEXEC);
+
+	/* The kernel's messages stay off the console from here on, so that the boot's lines and the login stand. */
+	keep_kernel_log_off_console();
 
 	/* A root the kernel could only mount read-only is checked before anything else. */
 	root_check();
@@ -3037,6 +3041,44 @@ signal_handler(
 		action_requested = INIT_ACTION_HALT;
 	else if (number == SIGUSR1)
 		action_requested = INIT_ACTION_POWEROFF;
+}
+
+/*
+ * Asks the kernel to keep its messages off the console from here on: they
+ * stay in its log, which dmesg reads, and the login prompt is not written
+ * over.  A kernel without the request, and a system without /dev/system, are
+ * left as they are without a word; the boot goes on whatever happens.
+ */
+static void
+keep_kernel_log_off_console(
+	void)
+{
+	uint32_t off;
+	int descriptor;
+	int result;
+	int error;
+
+	/* Opens the system's device; without one there is nothing to ask. */
+	descriptor = open("/dev/system", O_RDONLY | O_CLOEXEC);
+	if (descriptor < 0) {
+		if (errno != ENOENT)
+			fprintf(stderr, "init: kernel messages stay on the console: %s\n", strerror(errno));
+		return;
+	}
+
+	/* Asks for the messages to be kept off the console. */
+	off = KERN_SYSTEM_CONSOLE_LOG_OFF;
+	error = 0;
+	result = ioctl(descriptor, KERN_SYSTEM_CONSOLE_LOG, &off);
+	if (result != 0)
+		error = errno;
+
+	/* The device is asked nothing more. */
+	(void)close(descriptor);
+
+	/* A kernel that does not know the request answers ENOTTY, which is not worth a line. */
+	if (error != 0 && error != ENOTTY)
+		fprintf(stderr, "init: kernel messages stay on the console: %s\n", strerror(error));
 }
 
 /* The grace a stopping process gets now: shorter once the thermal emergency began. */

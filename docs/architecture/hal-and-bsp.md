@@ -545,7 +545,10 @@ character goes into a line of its CPU in the log (`kernel_putc` is
 `kern_log_hal_putc`), a complete line is moved to the ring when the ring's lock is
 free, and the screen draws it unless the log is quiet (`kmsg=quiet`), in which
 case it goes to the ring (and the platform debug output where there is one)
-only. The kernel prints with
+only, or held off the console after `init` started
+(`kern_log_hold_console()`), in which case it goes to the ring only. The hold
+applies only to a HAL that hands its stops to `kernel_fatal_handler()`, which
+draws the ring's last lines again. The kernel prints with
 `kern_text_putc_fatal()`, which tries the console's lock for a bounded time and
 draws without it when it cannot have it.
 
@@ -556,8 +559,8 @@ those locks is itself stuck (for example on a run queue lock that a stopped CPU
 holds), the report does not finish and neither the countdown nor the reset is
 reached, whatever the policy. On i386, arm64 and riscv64 a CPU that holds the
 console's lock and stops on its own while another CPU owns the stop halts with
-the lock held, with the same result. A quiet console is not affected, because the
-HAL's report then reaches only the ring (and the platform debug output where
+the lock held, with the same result. A quiet or a held console is not affected,
+because the HAL's report then reaches only the ring (and the platform debug output where
 there is one). An armed watchdog
 still resets the machine.
 
