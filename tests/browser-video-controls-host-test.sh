@@ -1,0 +1,72 @@
+#!/bin/sh
+# Checks the controls of a <video> through browser --run.  Where the picture is
+# smaller than the video's box, a click counts where the bar is drawn, at the
+# bottom of the picture, and not below it.
+# Needs ffmpeg with libx264, for the video.
+# Last line: browser-video-controls-host-test: PASS or FAIL.
+#   BROWSER=path/to/browser sh tests/browser-video-controls-host-test.sh [WORK_DIR]
+# Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
+set -u
+cd "$(dirname -- "$0")/.."
+root=$(pwd)
+browser=${BROWSER:-$root/build/browser-linux/bin/browser}
+work=${1:-$root/build/tmp/browser-video-controls}
+name=browser-video-controls-host-test
+[ -x "$browser" ] || { echo "$name: FAIL (build)"; exit 1; }
+mkdir -p "$work" || exit 1
+ffmpeg -loglevel error -y -f lavfi -i testsrc2=size=640x360:rate=25:duration=20 -c:v libx264 -pix_fmt yuv420p -g 25 \
+    "$work/video.mp4" || { echo "$name: FAIL (video)"; exit 1; }
+failures=0
+
+# page NAME STYLE: a page of the video in a box at the top left, which writes the video's events.
+page() {
+	cat > "$work/$1.html" <<HTML
+<!DOCTYPE html><style>body{margin:0}video{display:block;$2}</style>
+<video id="v" controls muted src="video.mp4"></video>
+<script>
+for (const type of ['play', 'pause', 'seeking', 'fullscreenchange'])
+	v.addEventListener(type, () => console.log('EV ' + type + (type === 'seeking' ? ' ' + v.currentTime.toFixed(1) : '') +
+	    (type === 'fullscreenchange' ? ' ' + (document.fullscreenElement === v) : '')));
+addEventListener('unhandledrejection', () => console.log('EV unhandled'));
+</script>
+HTML
+}
+
+# check LABEL PAGE OPTION STEPS PATTERN: the events the steps make, in a line, against a pattern of the shell's.
+check() {
+	events=$(timeout 60 "$browser" --run $3 --settle-ms=1000 --steps="$4" "$work/$2.html" 2>/dev/null |
+	    sed -n 's/^EV //p' | tr '\n' ';')
+	case $events in
+	$5)
+		;;
+	*)
+		echo "FAIL: $1: got '$events', expected '$5'"
+		failures=$((failures + 1))
+		;;
+	esac
+}
+
+page exact 'width:640px;height:360px'
+page tall 'width:640px;height:480px'
+page wide 'width:900px;height:360px'
+
+# The bar is 45 pixels high: from 315 to 360 of the picture, its track from 45 to 618 across.
+check 'a click on the track' exact --no-fullscreen 'click:331,337' 'seeking 10.0;'
+check 'a click on the picture' exact --no-fullscreen 'click:331,100' 'play;'
+check 'a click on the play button' exact --no-fullscreen 'click:20,337' 'play;'
+
+# The picture is 60 pixels below the top of its box, and as many above the bottom.
+check 'a click on the track of a picture in a tall box' tall --no-fullscreen 'click:331,397' 'seeking 10.0;'
+check 'a click on the play button of a picture in a tall box' tall --no-fullscreen 'click:20,397' 'play;'
+check 'a click below the picture' tall --no-fullscreen 'click:331,450' 'play;'
+
+# The picture is 130 pixels from the left of its box.
+check 'a click on the track of a picture in a wide box' wide --no-fullscreen 'click:461,337' 'seeking 10.0;'
+check 'a click on the play button of a picture in a wide box' wide --no-fullscreen 'click:150,337' 'play;'
+
+if [ "$failures" -eq 0 ]; then
+	echo "$name: PASS"
+	exit 0
+fi
+echo "$name: FAIL ($failures)"
+exit 1

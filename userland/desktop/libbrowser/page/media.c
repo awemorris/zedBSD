@@ -134,6 +134,31 @@ struct media_audio_layout {
 	int volume_hit_right;
 };
 
+/*
+ * Where a point of the page is on an <audio>'s controls, in unzoomed CSS
+ * pixels from the top left of its content box, and the size of that box.
+ */
+struct media_audio_point {
+	double x;
+	double y;
+	double width;
+	double height;
+};
+
+/*
+ * Where a point of the page is on a <video>'s picture, for its controls.
+ *
+ * All is in the picture's own pixels, the ones the controls are laid out in
+ * (page_media_overlay); x and y may be outside the picture, which need not
+ * fill the video's box.
+ */
+struct media_video_point {
+	double x;
+	double y;
+	int width;
+	int height;
+};
+
 /* The largest media fetched whole (a file a server does not give by ranges, and a data: URL). */
 #define MEDIA_BODY_MAX		((size_t)64 * 1024U * 1024U)
 
@@ -361,6 +386,8 @@ static void media_audio_format_time(long seconds, char *buffer, size_t capacity)
 static size_t media_audio_volume_icon(struct layout_overlay_rect *rects, size_t count, size_t capacity, int x, int mid_y, int muted, uint32_t color);
 static size_t media_audio_overlay(const struct page_media *media, int width, int height, int dark, struct layout_overlay_rect *rects, size_t capacity, struct layout_overlay_text *text);
 static int media_audio_click(struct page *page, struct page_media *media, struct dom_element *element, int x, int y);
+static int media_audio_point_at(struct page *page, const struct dom_element *element, int x, int y, struct media_audio_point *point);
+static int media_track_at(struct page *page, const struct page_media *media, int x, int y, int inside, double *fraction);
 static int media_audio_box_size(struct page_media *media, int *width, int *height);
 static size_t media_overlay_add_rounded(struct layout_overlay_rect *rects, size_t count, size_t capacity, int x, int y, int width, int height, uint32_t color, int radius);
 static int media_origin_clean(const struct page_media *media);
@@ -374,6 +401,7 @@ static int media_policy_hops(const struct page_media *media, struct net_send *se
 static int media_policy_answered(struct page_media *media, const struct net_request *request, int error);
 static void media_note_origin_url(struct page_media *media, const char *url, int origin_changes);
 static int media_bar_height(int height);
+static int media_video_point_at(struct page *page, const struct dom_element *element, int x, int y, struct media_video_point *point);
 static size_t media_overlay_add(struct layout_overlay_rect *rects, size_t count, size_t capacity, int x, int y, int width, int height, uint32_t color);
 static void media_state_fill(const struct page_media *media, struct bind_media *state);
 static void media_log_start(void *argument);
@@ -2013,27 +2041,13 @@ page_media_click(
 	int x,
 	int y)
 {
-	struct layout_tree *tree;
-	const struct layout_box *box;
 	struct page_media *media;
+	struct media_video_point point;
 	const struct vm_string *controls;
-	layout_unit frame_left;
-	layout_unit frame_top;
-	layout_unit content_x;
-	layout_unit content_y;
-	layout_unit point_x;
-	layout_unit point_y;
-	double at_x;
-	double at_y;
-	double left;
-	double top;
-	double width;
-	double height;
-	double bar;
 	double fraction;
+	int bar;
 	int audio;
 	int found;
-	int placed;
 	int moved;
 
 	/* Requires the controls attribute on the media element. */
@@ -2055,43 +2069,16 @@ page_media_click(
 	if (media == NULL)
 		return 0;
 
-	/* Locates the video's layout tree and box, accounting for same-agent iframes. */
-	point_x = (layout_unit)x * LAYOUT_UNIT;
-	point_y = (layout_unit)y * LAYOUT_UNIT;
-	found = page_frame_tree_at(page, element->node.document, point_x, point_y, &tree, &frame_left, &frame_top);
+	/* The place on the picture the controls are drawn over (nothing is drawn without one). */
+	found = media_video_point_at(page, element, x, y, &point);
 	if (!found)
 		return 0;
-	point_x -= frame_left;
-	point_y -= frame_top;
-	box = layout_box_of(tree, &element->node);
-	if (box == NULL)
-		return 0;
+	bar = media_bar_height(point.height);
 
-	/* Resolves the video's content box origin and undoes transforms on the box. */
-	placed = page_box_content_origin(tree, box, &element->node, &content_x, &content_y);
-	if (!placed)
-		return 0;
-	placed = layout_point_into(box, &point_x, &point_y);
-	if (!placed)
-		return 0;
-
-	/* Converts the point and content box dimensions into layout pixels. */
-	at_x = (double)layout_to_px(point_x);
-	at_y = (double)layout_to_px(point_y);
-	left = (double)layout_to_px(content_x);
-	top = (double)layout_to_px(content_y);
-	width = (double)layout_to_px(box->width);
-	height = (double)layout_to_px(box->height);
-	if (width <= 0.0 || height <= 0.0)
-		return 0;
-
-	/* The bar's height in the box, as drawn in the picture the box shows (nothing is drawn without one). */
-	if (box->image == NULL || box->image->height <= 0)
-		return 0;
-	bar = height * (double)media_bar_height(box->image->height) / (double)box->image->height;
-
-	/* Above the bar, or on its button: play or pause. */
-	if (at_y < top + height - bar || at_x < left + bar) {
+	/* Off the bar, or on its button: play or pause. */
+	if (point.y < (double)(point.height - bar) ||
+	    point.y >= (double)point.height ||
+	    point.x < (double)bar) {
 		(void)page_media_play(page, element, media->paused);
 		moved = media_overlay_moved(media);
 		if (moved)
@@ -2099,13 +2086,9 @@ page_media_click(
 		return 1;
 	}
 
-	/* On the track: the time at that place. */
-	fraction = (at_x - (left + bar)) / (width - bar * 1.5);
-	if (fraction < 0.0)
-		fraction = 0.0;
-	if (fraction > 1.0)
-		fraction = 1.0;
-	if (isnan(media->duration) || isinf(media->duration))
+	/* On the track: the time at that place, when the length is known. */
+	found = media_track_at(page, media, x, y, 1, &fraction);
+	if (!found)
 		return 1;
 	media_element_seek(media, fraction * media->duration, 0);
 	moved = media_overlay_moved(media);
@@ -5547,6 +5530,165 @@ media_frame_note(
 	media->frame_seen = seen;
 }
 
+/*
+ * Finds where a point of the document (pixels) is on the picture a <video>
+ * shows, as the painting places it in the video's box.  Returns 0 for a video
+ * that is not laid out or shows no picture, 1 otherwise.
+ */
+static int
+media_video_point_at(
+	struct page *page,
+	const struct dom_element *element,
+	int x,
+	int y,
+	struct media_video_point *point)
+{
+	struct layout_tree *tree;
+	const struct layout_box *box;
+	layout_unit frame_left;
+	layout_unit frame_top;
+	layout_unit content_x;
+	layout_unit content_y;
+	layout_unit point_x;
+	layout_unit point_y;
+	layout_unit left;
+	layout_unit top;
+	layout_unit width;
+	layout_unit height;
+	int found;
+	int placed;
+
+	/* Locates the video's layout tree and box, accounting for same-agent iframes. */
+	point_x = (layout_unit)x * LAYOUT_UNIT;
+	point_y = (layout_unit)y * LAYOUT_UNIT;
+	found = page_frame_tree_at(page, element->node.document, point_x, point_y, &tree, &frame_left, &frame_top);
+	if (!found)
+		return 0;
+	point_x -= frame_left;
+	point_y -= frame_top;
+	box = layout_box_of(tree, &element->node);
+	if (box == NULL)
+		return 0;
+
+	/* Refuses a box that shows no picture. */
+	if (box->image == NULL ||
+	    box->image->width <= 0 ||
+	    box->image->height <= 0)
+		return 0;
+
+	/* Resolves the video's content box origin and undoes transforms on the box. */
+	placed = page_box_content_origin(tree, box, &element->node, &content_x, &content_y);
+	if (!placed)
+		return 0;
+	placed = layout_point_into(box, &point_x, &point_y);
+	if (!placed)
+		return 0;
+
+	/* The picture's rectangle in the content box, which object-fit may leave smaller than the box. */
+	paint_image_place(box, &left, &top, &width, &height);
+	if (width <= 0 || height <= 0)
+		return 0;
+
+	/* The point in the picture's pixels. */
+	point->width = box->image->width;
+	point->height = box->image->height;
+	point->x = (double)(point_x - content_x - left) * (double)point->width / (double)width;
+	point->y = (double)(point_y - content_y - top) * (double)point->height / (double)height;
+
+	/* Succeeded: the point is on the picture, or beside it. */
+	return 1;
+}
+
+/*
+ * Finds the place on the track of a media element's controls under a point of
+ * the document (pixels), as a fraction of the track from its start.  inside
+ * asks for a point on the track's part of the bar; without it any point is
+ * taken to the nearest end of the track.  Returns 0 when there is no such
+ * place, the controls have no track, or the media's length is not known.
+ */
+static int
+media_track_at(
+	struct page *page,
+	const struct page_media *media,
+	int x,
+	int y,
+	int inside,
+	double *fraction)
+{
+	struct media_audio_layout layout;
+	struct media_audio_point heard;
+	struct media_video_point seen;
+	const struct vm_string *controls;
+	double at;
+	double track_left;
+	double track_width;
+	int bar;
+	int audio;
+	int usable;
+	int found;
+
+	/* Only controls that show, of a media whose length is known. */
+	controls = dom_attribute_ascii(media->element, "controls");
+	if (controls == NULL)
+		return 0;
+	if (isnan(media->duration) ||
+	    isinf(media->duration) ||
+	    !(media->duration > 0.0))
+		return 0;
+
+	/* The track of an <audio>, which has room for none when it is narrow, and of a <video>, which reaches over the right end of its bar. */
+	audio = media_is_audio(media->element);
+	if (audio) {
+		usable = media_audio_usable(media);
+		if (!usable)
+			return 0;
+		found = media_audio_point_at(page, media->element, x, y, &heard);
+		if (!found)
+			return 0;
+		media_audio_geometry((int)(heard.width + 0.5), (int)(heard.height + 0.5), &layout);
+		track_left = (double)layout.track_x;
+		track_width = (double)layout.track_width;
+		at = heard.x;
+
+		/* Off the bar, or beside its track. */
+		if (inside &&
+		    (heard.y < (double)layout.bar_top ||
+		     heard.y > heard.height ||
+		     at < track_left ||
+		     at > track_left + track_width))
+			return 0;
+	} else {
+		found = media_video_point_at(page, media->element, x, y, &seen);
+		if (!found)
+			return 0;
+		bar = media_bar_height(seen.height);
+		track_left = (double)bar;
+		track_width = (double)seen.width - (double)bar * 1.5;
+		at = seen.x;
+
+		/* Off the bar, or on its button. */
+		if (inside &&
+		    (seen.y < (double)(seen.height - bar) ||
+		     seen.y >= (double)seen.height ||
+		     at < track_left))
+			return 0;
+	}
+
+	/* A bar with no room for a track has none. */
+	if (!(track_width > 0.0))
+		return 0;
+
+	/* The fraction, within the track. */
+	*fraction = (at - track_left) / track_width;
+	if (*fraction < 0.0)
+		*fraction = 0.0;
+	if (*fraction > 1.0)
+		*fraction = 1.0;
+
+	/* Succeeded: the point has a place on the track. */
+	return 1;
+}
+
 /* The height of the controls' bar for a video of a height (pixels of the video). */
 static int
 media_bar_height(
@@ -6119,18 +6261,21 @@ media_audio_overlay(
 	return count;
 }
 
-/* Handles a click on an <audio controls> element; returns 1 when handled or absorbed. */
+/*
+ * Finds where a point of the document (pixels) is on an <audio>'s controls.
+ * Returns 0 for an element that is not laid out or has no room for them, 1
+ * otherwise.
+ */
 static int
-media_audio_click(
+media_audio_point_at(
 	struct page *page,
-	struct page_media *media,
-	struct dom_element *element,
+	const struct dom_element *element,
 	int x,
-	int y)
+	int y,
+	struct media_audio_point *point)
 {
 	struct layout_tree *tree;
 	const struct layout_box *box;
-	struct media_audio_layout layout;
 	layout_unit frame_left;
 	layout_unit frame_top;
 	layout_unit content_x;
@@ -6138,15 +6283,8 @@ media_audio_click(
 	layout_unit point_x;
 	layout_unit point_y;
 	double zoom;
-	double at_x;
-	double at_y;
-	double css_width;
-	double css_height;
-	double fraction;
-	int usable;
 	int found;
 	int placed;
-	int moved;
 
 	/* Locates the audio box in its own document's layout tree (including same-agent iframes). */
 	point_x = (layout_unit)x * LAYOUT_UNIT;
@@ -6172,11 +6310,36 @@ media_audio_click(
 	zoom = 1.0;
 	if (box->style != NULL && box->style->zoom_eff > 0.0f)
 		zoom = (double)box->style->zoom_eff;
-	at_x = (double)layout_to_px(point_x - content_x) / zoom;
-	at_y = (double)layout_to_px(point_y - content_y) / zoom;
-	css_width = (double)layout_to_px(box->width) / zoom;
-	css_height = (double)layout_to_px(box->height) / zoom;
-	if (css_width < 1.0 || css_height < 1.0)
+	point->x = (double)layout_to_px(point_x - content_x) / zoom;
+	point->y = (double)layout_to_px(point_y - content_y) / zoom;
+	point->width = (double)layout_to_px(box->width) / zoom;
+	point->height = (double)layout_to_px(box->height) / zoom;
+	if (point->width < 1.0 || point->height < 1.0)
+		return 0;
+
+	/* Succeeded: the point is on the controls, or beside them. */
+	return 1;
+}
+
+/* Handles a click on an <audio controls> element; returns 1 when handled or absorbed. */
+static int
+media_audio_click(
+	struct page *page,
+	struct page_media *media,
+	struct dom_element *element,
+	int x,
+	int y)
+{
+	struct media_audio_layout layout;
+	struct media_audio_point point;
+	double fraction;
+	int usable;
+	int found;
+	int moved;
+
+	/* The place on the controls. */
+	found = media_audio_point_at(page, element, x, y, &point);
+	if (!found)
 		return 0;
 
 	/* Absorbs clicks on unusable audio controls without changing playback state. */
@@ -6185,12 +6348,15 @@ media_audio_click(
 		return 1;
 
 	/* Ignores clicks outside the pill bar region while still absorbing the click. */
-	media_audio_geometry((int)(css_width + 0.5), (int)(css_height + 0.5), &layout);
-	if (at_y < (double)layout.bar_top || at_y > css_height || at_x < 0.0 || at_x > css_width)
+	media_audio_geometry((int)(point.width + 0.5), (int)(point.height + 0.5), &layout);
+	if (point.y < (double)layout.bar_top ||
+	    point.y > point.height ||
+	    point.x < 0.0 ||
+	    point.x > point.width)
 		return 1;
 
 	/* Toggles playback when clicking the left play/pause button zone. */
-	if (at_x < (double)layout.play_end) {
+	if (point.x < (double)layout.play_end) {
 		(void)page_media_play(page, element, media->paused);
 		moved = media_overlay_moved(media);
 		if (moved)
@@ -6198,28 +6364,20 @@ media_audio_click(
 		return 1;
 	}
 
-	/* Seeks when clicking on the timeline track. */
-	if (layout.track_width > 0 &&
-	    at_x >= (double)layout.track_x &&
-	    at_x <= (double)(layout.track_x + layout.track_width)) {
-		fraction = (at_x - (double)layout.track_x) / (double)layout.track_width;
-		if (fraction < 0.0)
-			fraction = 0.0;
-		if (fraction > 1.0)
-			fraction = 1.0;
-		if (!isnan(media->duration) && !isinf(media->duration) && media->duration > 0.0) {
-			media_element_seek(media, fraction * media->duration, 0);
-			moved = media_overlay_moved(media);
-			if (moved)
-				page->media_generation++;
-		}
+	/* Seeks when clicking on the timeline track, once the length is known. */
+	found = media_track_at(page, media, x, y, 1, &fraction);
+	if (found) {
+		media_element_seek(media, fraction * media->duration, 0);
+		moved = media_overlay_moved(media);
+		if (moved)
+			page->media_generation++;
 		return 1;
 	}
 
 	/* Toggles mute when clicking the volume icon hit zone. */
 	if (layout.volume_shown &&
-	    at_x >= (double)layout.volume_hit_left &&
-	    at_x < (double)layout.volume_hit_right) {
+	    point.x >= (double)layout.volume_hit_left &&
+	    point.x < (double)layout.volume_hit_right) {
 		media_element_mute(media, !media->muted);
 		moved = media_overlay_moved(media);
 		if (moved)

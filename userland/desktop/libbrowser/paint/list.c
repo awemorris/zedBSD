@@ -1506,6 +1506,73 @@ paint_region_release(
 }
 
 /*
+ * Finds where a replaced box's image stands in its content box, under
+ * object-fit and object-position.
+ *
+ * The rectangle is from the content box's top left and may reach beyond it.
+ * A box without an image, or with object-fit: fill, gives its content box.
+ */
+void
+paint_image_place(
+	const struct layout_box *box,
+	layout_unit *left,
+	layout_unit *top,
+	layout_unit *width,
+	layout_unit *height)
+{
+	const struct css_length *position;
+	layout_unit image_width;
+	layout_unit image_height;
+	float scale;
+	float scale_height;
+	int fit;
+
+	/* The whole content box, unless the image is fitted in it. */
+	*left = 0;
+	*top = 0;
+	*width = box->width;
+	*height = box->height;
+
+	/* Without a picture, or with fill, the image is stretched over the content box. */
+	fit = box->style->object_fit;
+	if (box->image == NULL ||
+	    fit == CSS_OBJECT_FIT_FILL ||
+	    box->width <= 0 ||
+	    box->height <= 0 ||
+	    box->image->width <= 0 ||
+	    box->image->height <= 0)
+		return;
+
+	/* The image's own size; one without a size is stretched too. */
+	image_width = layout_from_px((float)img_natural_width(box->image) * box->style->zoom_eff);
+	image_height = layout_from_px((float)img_natural_height(box->image) * box->style->zoom_eff);
+	if (image_width <= 0 || image_height <= 0)
+		return;
+
+	/* The size the fit gives the image: none keeps it, contain fits inside, cover covers, scale-down is the smaller of none and contain. */
+	scale = (float)box->width / (float)image_width;
+	scale_height = (float)box->height / (float)image_height;
+	if (fit == CSS_OBJECT_FIT_COVER) {
+		if (scale_height > scale)
+			scale = scale_height;
+	} else if (fit == CSS_OBJECT_FIT_CONTAIN || fit == CSS_OBJECT_FIT_SCALE_DOWN) {
+		if (scale_height < scale)
+			scale = scale_height;
+		if (fit == CSS_OBJECT_FIT_SCALE_DOWN && scale > 1.0f)
+			scale = 1.0f;
+	} else {
+		scale = 1.0f;
+	}
+	*width = (layout_unit)((float)image_width * scale);
+	*height = (layout_unit)((float)image_height * scale);
+
+	/* object-position places it in the content box: a percentage of the free room, or a length from the edge. */
+	position = box->style->object_position;
+	*left = list_background_offset(&position[0], box->width - *width);
+	*top = list_background_offset(&position[1], box->height - *height);
+}
+
+/*
  * Finds the area a <mask> element's drawing covers for a box: its border box (an inline box's spans as one piece), grown
  * on each side to where its outer shadows and its outline reach, at most LIST_MASK_REACH_MAX pixels.  The mask's drawing
  * and the display list's item both take it.
@@ -15223,16 +15290,10 @@ list_image_fit(
 	int clipped)
 {
 	struct list_area area;
-	layout_unit image_width;
-	layout_unit image_height;
 	layout_unit width;
 	layout_unit height;
 	layout_unit left;
 	layout_unit top;
-	float scale;
-	float scale_height;
-	const struct css_length *position;
-	int fit;
 
 	/* The content box. */
 	area.x = x;
@@ -15240,41 +15301,8 @@ list_image_fit(
 	area.width = box->width;
 	area.height = box->height;
 
-	/* Without a picture, or with fill (the default), the image is stretched over the content box. */
-	fit = box->style->object_fit;
-	if (box->image == NULL || fit == CSS_OBJECT_FIT_FILL || box->width <= 0 || box->height <= 0 ||
-	    box->image->width <= 0 || box->image->height <= 0) {
-		list_image_shown(walk, box, &area, x, y, box->width, box->height);
-		return;
-	}
-
-	/* The size the fit gives the image: none keeps it, contain fits inside, cover covers, scale-down is the smaller of none and contain. */
-	image_width = layout_from_px((float)img_natural_width(box->image) * box->style->zoom_eff);
-	image_height = layout_from_px((float)img_natural_height(box->image) * box->style->zoom_eff);
-	if (image_width <= 0 || image_height <= 0) {
-		list_image_shown(walk, box, &area, x, y, box->width, box->height);
-		return;
-	}
-	scale = (float)box->width / (float)image_width;
-	scale_height = (float)box->height / (float)image_height;
-	if (fit == CSS_OBJECT_FIT_COVER) {
-		if (scale_height > scale)
-			scale = scale_height;
-	} else if (fit == CSS_OBJECT_FIT_CONTAIN || fit == CSS_OBJECT_FIT_SCALE_DOWN) {
-		if (scale_height < scale)
-			scale = scale_height;
-		if (fit == CSS_OBJECT_FIT_SCALE_DOWN && scale > 1.0f)
-			scale = 1.0f;
-	} else {
-		scale = 1.0f;
-	}
-	width = (layout_unit)((float)image_width * scale);
-	height = (layout_unit)((float)image_height * scale);
-
-	/* object-position places it in the content box: a percentage of the free room, or a length from the edge. */
-	position = box->style->object_position;
-	left = list_background_offset(&position[0], box->width - width);
-	top = list_background_offset(&position[1], box->height - height);
+	/* Finds where the image stands in it. */
+	paint_image_place(box, &left, &top, &width, &height);
 
 	/* What reaches beyond the content box is clipped. */
 	if (!clipped && (width > box->width || height > box->height || left < 0 || top < 0 ||

@@ -984,6 +984,8 @@ struct paint_mask_area {
 };
 /* Finds that area: the border box grown to where its shadows and outline reach; 0 for an inline box whose spans are not found. */
 int paint_mask_area(const struct layout_box *box, struct paint_mask_area *area);
+/* Finds where a replaced box's image stands in its content box (from its top left) under object-fit and object-position. */
+void paint_image_place(const struct layout_box *box, layout_unit *left, layout_unit *top, layout_unit *width, layout_unit *height);
 int paint_build(struct paint_list *list, const struct layout_tree *tree);
 void paint_release(struct paint_list *list);
 void paint_list_init(struct paint_list *list);
