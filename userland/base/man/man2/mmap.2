@@ -86,6 +86,24 @@ A character device can only be mapped with
 without
 .BR PROT_EXEC ,
 and with an access mode compatible with how it was opened.
+.PP
+A store into a page of a shared file mapping that has no storage in the
+file system yet allocates it.
+When the file system is full, a quota is reached, or the file system takes
+no write, the store does not happen and the thread receives
+.B SIGBUS
+with
+.I si_code
+.B BUS_ADRERR
+and the address in
+.IR si_addr .
+The mapping stays, and the store succeeds once there is room.
+An access past the end of the file, and a page that cannot be read, raise
+.B SIGBUS
+as well.
+A system call given such an address fails with
+.B EFAULT
+instead.
 .SH RETURN VALUE
 On success, the address of the mapping is returned.
 On failure,
