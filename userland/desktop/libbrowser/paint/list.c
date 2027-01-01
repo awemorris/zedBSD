@@ -276,7 +276,7 @@ static const struct list_file_colors list_file_palette[2][2] = {
 /* The controls' colors in the light scheme and in the dark one. */
 static const struct list_control_colors list_control_light = {
 	0xff767676U, 0x4dc6c6c6U, 0xff767676U, 0xffffffffU, 0xff0075ffU, 0xffffffffU, 0xffc5c5c5U, 0xfff5f5f5U, 0xffcbcbcbU,
-	0xffc8c8c8U, 0xff323232U, 0xff6d6d6dU, 0xff1967d2U, 0xffffffffU
+	0xffcececeU, 0xff101010U, 0xff808080U, 0xff1967d2U, 0xffffffffU
 };
 static const struct list_control_colors list_control_dark = {
 	0xff6b6b6bU, 0xff363636U, 0xff858585U, 0xff3b3b3bU, 0xff99c8ffU, 0xff3b3b3bU, 0xff626262U, 0xff363636U, 0xff757575U,
