@@ -161,6 +161,7 @@ static void inode_resident_unlink_locked(struct inode *inode);
 static int inode_busy_beyond_cache(const struct mount *mountp, const struct inode *inode);
 static void inode_initialize(struct inode *inode, struct mount *mountp);
 static void destroy_inode(struct inode *inode);
+static void inode_attributes(const struct inode *inode, struct stat *status);
 static int reserve_cache_slot(struct inode **victim);
 static int readonly(const struct inode *inode);
 static int inode_is_external(const struct inode *inode);
@@ -1058,6 +1059,7 @@ inode_setattr(
 		INODE_ATTR_MTIME | INODE_ATTR_CTIME |
 		INODE_ATTR_ATIME_NOW | INODE_ATTR_MTIME_NOW;
 	struct stat requested;
+	struct stat previous;
 	struct inode_time now;
 	unsigned accepted_store;
 	int held_io;
@@ -1168,6 +1170,9 @@ inode_setattr(
 	if ((mask & INODE_ATTR_MODE) != 0)
 		accepted_store = vfs_setid_accept_begin(i, requested.st_mode);
 
+	/* Keeps what the attributes were, for a failure after they are committed. */
+	inode_attributes(i, &previous);
+
 	/* Commits the attributes; a failure leaves the stores unaccepted. */
 	error = i->i_op->setattr(i, &requested, mask);
 	if (error != 0) {
@@ -1178,6 +1183,11 @@ inode_setattr(
 	if ((mask & INODE_ATTR_MODE) != 0 && posix_acl_chmod != NULL) {
 		error = posix_acl_chmod(i, requested.st_mode);
 		if (error != 0) {
+			/*
+			 * A call that fails changes nothing: the access ACL has
+			 * its old entries, so the attributes go back too.
+			 */
+			(void)i->i_op->setattr(i, &previous, mask);
 			vfs_setid_accept_abort(i, accepted_store);
 			goto out;
 		}
@@ -3396,6 +3406,27 @@ cache_index(
 
 	/* The inode is not in the cache. */
 	return -1;
+}
+
+/* Describes the attributes an inode has, which setattr can give it again. */
+static void
+inode_attributes(
+	const struct inode *inode,
+	struct stat *status)
+{
+	/* The mode and the owners. */
+	kern_memset(status, 0, sizeof(*status));
+	status->st_mode = inode->i_mode;
+	status->st_uid = inode->i_uid;
+	status->st_gid = inode->i_gid;
+
+	/* The times. */
+	status->st_atim.tv_sec = inode->i_atime.tv_sec;
+	status->st_atim.tv_nsec = inode->i_atime.tv_nsec;
+	status->st_mtim.tv_sec = inode->i_mtime.tv_sec;
+	status->st_mtim.tv_nsec = inode->i_mtime.tv_nsec;
+	status->st_ctim.tv_sec = inode->i_ctime.tv_sec;
+	status->st_ctim.tv_nsec = inode->i_ctime.tv_nsec;
 }
 
 /* Tears down an inode that has left the cache. */
