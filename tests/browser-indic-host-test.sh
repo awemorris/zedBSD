@@ -1,5 +1,5 @@
 #!/bin/sh
-# Checks on the Linux host that the browser draws Bengali and Devanagari vowel signs in their order, and Arabic
+# Checks on the Linux host that the browser draws the vowel signs of Indic scripts in their order, and Arabic
 # letters in the forms their neighbours give them.  Arabic text is compared with the page that writes the
 # presentation forms themselves (joined by hand from the Unicode charts).  A syllable
 # is compared, byte for byte, with the page that writes its glyphs in the order drawn, each in a span of its own so
@@ -93,9 +93,25 @@ ORDERS = [
      "\u09c7\u09a4\u09be\u09ae\u09be\u09c7\u0995 \u09c7\u09a6\u09bf\u0996"),
 ]
 
+# The other scripts of India and Sri Lanka: a sign before, one on both sides, and one drawn as four glyphs.
+ORDERS += [
+    ("guru-ki", "\u0a15\u0a3f", "\u0a3f\u0a15"),
+    ("guru-sha-i", "\u0a38\u0a3c\u0a3f", "\u0a3f\u0a38\u0a3c"),
+    ("gujr-ki", "\u0a95\u0abf", "\u0abf\u0a95"),
+    ("orya-ke", "\u0b15\u0b47", "\u0b47\u0b15"),
+    ("orya-ko", "\u0b15\u0b4b", "\u0b47\u0b15\u0b3e"),
+    ("taml-kai", "\u0b95\u0bc8", "\u0bc8\u0b95"),
+    ("taml-ko", "\u0b95\u0bca", "\u0bc6\u0b95\u0bbe"),
+    ("taml-kau", "\u0b95\u0bcc", "\u0bc6\u0b95\u0bd7"),
+    ("mlym-ke", "\u0d15\u0d46", "\u0d46\u0d15"),
+    ("mlym-ko", "\u0d15\u0d4b", "\u0d47\u0d15\u0d3e"),
+    ("sinh-ke", "\u0d9a\u0dd9", "\u0dd9\u0d9a"),
+    ("sinh-koo", "\u0d9a\u0ddd", "\u0dd9\u0d9a\u0dcf\u0dca"),
+]
+
 # The pictures mean something: the text is drawn, and not as the boxes of a character no font has.
 first = picture("probe", "<div>%s</div>" % references("\u0995\u09bf"))
-box = picture("probe-box", "<div>%s</div>" % references("\u0b95\u0b95"))
+box = picture("probe-box", "<div>%s</div>" % references("\u1780\u1780"))
 check(ink(first) > 100 and first != box, "the Bengali text is drawn from a font")
 
 for name, written, drawn in ORDERS:
@@ -135,9 +151,11 @@ check(isolated is not None and isolated != picture("joined", "<div>%s</div>" % r
 CANVAS = '<canvas id="c" width="400" height="70"></canvas>'
 DRAW = ('var x = document.getElementById("c").getContext("2d"); x.font = "40px sans-serif"; x.fillStyle = "#000";'
         'x.fillText("%s", 10, 50);')
-for name, written, drawn in ORDERS[1:3]:
-    text = picture("canvas-" + name, CANVAS, DRAW % written)
-    order = picture("canvas-" + name + "-order", CANVAS, DRAW % drawn)
+# The kerning of two characters written one after the other is not that of a syllable's parts, so there is none here.
+DRAW_APART = DRAW.replace("x.fillStyle", 'x.fontKerning = "none"; x.fillStyle')
+for name, written, drawn in ORDERS[1:3] + ORDERS[-1:]:
+    text = picture("canvas-" + name, CANVAS, DRAW_APART % written)
+    order = picture("canvas-" + name + "-order", CANVAS, DRAW_APART % drawn)
     check(text is not None and ink(text) > 100 and text == order, "canvas %s is drawn in its order" % name)
 
 # A box too narrow for two syllables has one on each line.
@@ -174,6 +192,12 @@ line = picture("many-line", '<p style="font-size:20px">%s</p>' % (ko * 500))
 check(line is not None and ink(line) > 500, "a paragraph of 500 syllables is drawn")
 drawn = picture("many-canvas", CANVAS, DRAW % ("\\u0995\\u09cb" * 500))
 check(drawn is not None and ink(drawn) > 500, "a canvas's 500 syllables are drawn")
+
+koo = references("\u0d9a\u0ddd")
+many = picture("many-sinhala", '<textarea style="width:440px;height:200px;font-size:20px">%s</textarea>' % (koo * 500), height=240)
+check(many is not None and ink(many) > 1000, "a textarea of 500 syllables of four glyphs is drawn")
+drawn = picture("many-sinhala-canvas", CANVAS, DRAW % ("\\u0d9a\\u0ddd" * 500))
+check(drawn is not None and ink(drawn) > 500, "a canvas's 500 syllables of four glyphs are drawn")
 
 # Emphasis marks: one for each cluster, also where a sign is drawn first (KA, KA virama SSA I has two).
 MARKED = '<div style="font-size:40px;line-height:3;text-emphasis-style:filled dot">%s</div>'

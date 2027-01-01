@@ -337,7 +337,7 @@ canvas_spacing_after(
 
 /*
  * Counts the glyphs a text of count code points can be placed as at most:
- * one for each, and one more for each Bengali vowel sign drawn on both sides
+ * one for each, and the further parts of each vowel sign drawn on both sides
  * of its consonant (text_shape_room).
  */
 static size_t
@@ -348,11 +348,11 @@ canvas_text_room(
 	size_t room;
 	size_t index;
 
-	/* A sign on both sides adds one. */
+	/* A sign on both sides adds its further parts. */
 	room = count;
 	for (index = 0; index < count; index++) {
-		if (code_points[index] == 0x09cbU || code_points[index] == 0x09ccU)
-			room++;
+		if (code_points[index] >= TRUETYPE_INDIC_FIRST && code_points[index] <= TRUETYPE_INDIC_END)
+			room += truetype_indic_extra(code_points[index]);
 	}
 	return room;
 }
