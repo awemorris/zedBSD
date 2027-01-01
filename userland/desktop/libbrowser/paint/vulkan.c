@@ -323,7 +323,7 @@ static int gpu_span_away(const struct paint_list *list, const struct paint_span 
 static VkResult gpu_descriptors(struct paint_gpu *gpu);
 static VkResult gpu_atlas(struct paint_gpu *gpu, uint32_t size);
 static void gpu_atlas_free(struct paint_gpu *gpu);
-static VkResult gpu_atlas_grow(struct paint_gpu *gpu, int *grown);
+static VkResult gpu_atlas_grow(struct paint_gpu *gpu, int *grown, int *lost);
 static void gpu_vertices(struct paint_gpu *gpu);
 static VkResult gpu_instances(struct paint_gpu *gpu, size_t count);
 static void gpu_instances_free(struct paint_gpu *gpu);
@@ -807,6 +807,7 @@ gpu_stage_frame(
 {
 	int fresh;
 	int grown;
+	int lost;
 	VkResult error;
 
 	/* The frame's instances, with any new glyph copied into the atlas. */
@@ -828,12 +829,16 @@ gpu_stage_frame(
 
 	/* The frame alone needs more than the atlas: a larger one, when the device takes it, and the frame is staged again over it. */
 	while (*status == 0 && gpu->full) {
-		error = gpu_atlas_grow(gpu, &grown);
+		error = gpu_atlas_grow(gpu, &grown, &lost);
 		if (error != VK_SUCCESS)
 			return error;
-		if (!grown)
+		if (!grown && !lost)
 			break;
 		*status = gpu_stage_again(gpu, list, text, scroll, extent, video, counts);
+
+		/* No larger one was made: what the old one held is staged again, and it is not tried twice in a frame. */
+		if (!grown)
+			break;
 	}
 
 	/*
@@ -2120,13 +2125,15 @@ gpu_atlas_free(
 
 /*
  * Makes the atlas twice as large on a side, when the device takes an image of that size (up to PAINT_GPU_ATLAS_MAX);
- * *grown says whether it was made.  What the old atlas held is gone (the caller starts it over).  A larger atlas is
- * kept for the renderer's life.
+ * *grown says whether it was made, and *lost whether what the old atlas held is gone (the caller starts it over): also
+ * when there was no memory for the larger one and the old size was made again.  A larger atlas is kept for the
+ * renderer's life.
  */
 static VkResult
 gpu_atlas_grow(
 	struct paint_gpu *gpu,
-	int *grown)
+	int *grown,
+	int *lost)
 {
 	VkImageFormatProperties properties;
 	uint32_t limit;
@@ -2134,6 +2141,7 @@ gpu_atlas_grow(
 	VkResult error;
 
 	*grown = 0;
+	*lost = 0;
 
 	/* The largest side the device takes for a linear sampled image of the atlas's format, and the renderer's own limit. */
 	size = gpu->atlas_size * 2U;
@@ -2155,13 +2163,14 @@ gpu_atlas_grow(
 	if (error != VK_SUCCESS)
 		return error;
 	gpu_atlas_free(gpu);
+	*lost = 1;
 	error = gpu_atlas(gpu, size);
 	if (error == VK_SUCCESS) {
 		*grown = 1;
 		return VK_SUCCESS;
 	}
 
-	/* Not made: the old size again, and the frame goes on as it would have. */
+	/* Not made: the old size again, empty. */
 	gpu_atlas_free(gpu);
 	return gpu_atlas(gpu, size / 2U);
 }

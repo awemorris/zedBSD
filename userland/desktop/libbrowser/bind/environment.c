@@ -3962,8 +3962,8 @@ environment_navigator_processors(
 	if (error != 0)
 		return error;
 
-	/* The system's number, at least 1. */
-	if (wb_os_processor_count(&processors) != 0 || processors == 0U)
+	/* The number the process may run on, at least 1. */
+	if (wb_os_processor_usable(&processors) != 0 || processors == 0U)
 		processors = 1U;
 	*result = vm_value_number((double)processors);
 

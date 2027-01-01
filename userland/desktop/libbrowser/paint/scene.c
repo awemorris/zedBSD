@@ -443,7 +443,8 @@ paint_scene_renew(
 	scene->list.canvas_color = old->list.canvas_color;
 	scene->list.width = old->list.width;
 	scene->list.height = old->list.height;
-	scene->list.canvas_set = old->list.canvas_set;
+	scene->list.canvas_own = old->list.canvas_own;
+	scene->list.canvas_base = old->list.canvas_base;
 	scene->list.pin_flags = old->list.pin_flags;
 	scene->list.pins_apart = old->list.pins_apart;
 	scene->list.pins = old->list.pins;
@@ -993,7 +994,8 @@ paint_scene_reframe(
 	scene->list.canvas_color = old->list.canvas_color;
 	scene->list.width = old->list.width;
 	scene->list.height = old->list.height;
-	scene->list.canvas_set = old->list.canvas_set;
+	scene->list.canvas_own = old->list.canvas_own;
+	scene->list.canvas_base = old->list.canvas_base;
 	scene->list.pin_flags = old->list.pin_flags;
 	scene->list.pins_apart = old->list.pins_apart;
 	scene->list.pins = old->list.pins;
@@ -2715,7 +2717,8 @@ paint_frames_resolve(
 	/* The list, its canvas the scene's, with the frames' items in place of theirs. */
 	drawing->resolved = 1;
 	drawing->list.canvas_color = scene->list.canvas_color;
-	drawing->list.canvas_set = scene->list.canvas_set;
+	drawing->list.canvas_own = scene->list.canvas_own;
+	drawing->list.canvas_base = scene->list.canvas_base;
 	drawing->list.width = scene->list.width;
 	drawing->list.height = scene->list.height;
 	error = scene_resolve(&scene->list, lookup, context, drawing, faces, 0, 0, 0, 0U, 1);
@@ -2798,6 +2801,7 @@ scene_resolve(
 	layout_unit scroll_y;
 	int inner[TEXT_FACES];
 	size_t index;
+	uint32_t canvas;
 	int face;
 	int error;
 
@@ -2850,14 +2854,15 @@ scene_resolve(
 		}
 
 		/* Its canvas, then its items, its web faces taken into the drawing's. */
-		if (frame->list.canvas_set) {
+		canvas = paint_frame_canvas(&frame->list, source->color);
+		if ((canvas >> 24) != 0U) {
 			memset(&item, 0, sizeof(item));
 			item.kind = PAINT_RECT;
 			item.x = source->x + dx;
 			item.y = source->y + dy;
 			item.width = source->width;
 			item.height = source->height;
-			item.color = frame->list.canvas_color;
+			item.color = canvas;
 			item.pin = depth == 0 ? source->pin : pin;
 			error = wb_vector_push(&drawing->list.items, &item);
 			if (error != 0)
@@ -2929,14 +2934,14 @@ scene_resolve_held(
 
 	/* A frame's canvas, under its items (a picture has none). */
 	first = drawing->list.items.count;
-	if (scene->list.canvas_set) {
+	if ((scene->list.canvas_own >> 24) != 0U) {
 		memset(&item, 0, sizeof(item));
 		item.kind = PAINT_RECT;
 		item.x = held->x;
 		item.y = held->y;
 		item.width = held->fill_width;
 		item.height = held->fill_height;
-		item.color = scene->list.canvas_color;
+		item.color = scene->list.canvas_own;
 		item.pin = held->pin;
 		error = wb_vector_push(&drawing->list.items, &item);
 		if (error != 0)
@@ -3016,7 +3021,8 @@ paint_list_open_held(
 	/* The list, with the pictures' items in place of the items holding them. */
 	drawing->resolved = 1;
 	drawing->list.canvas_color = list->canvas_color;
-	drawing->list.canvas_set = list->canvas_set;
+	drawing->list.canvas_own = list->canvas_own;
+	drawing->list.canvas_base = list->canvas_base;
 	drawing->list.width = list->width;
 	drawing->list.height = list->height;
 	error = scene_resolve(list, NULL, NULL, drawing, faces, 0, 0, 0, 0U, 1);

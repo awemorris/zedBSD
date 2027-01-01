@@ -8255,10 +8255,12 @@ view_commit_scene(
 	if (view->scene == NULL || view->scene_generation != view->page->paint_generation) {
 		if (!view->page->painted)
 			return ENOENT;
+
+		/* The page's list is empty from here on, made into a scene or not, so the next commit paints it again. */
 		error = paint_scene_make(&view->page->paint, &view->page->text, &made);
+		view->page->paint_taken = 1;
 		if (error != 0)
 			return error;
-		view->page->paint_taken = 1;
 		paint_scene_release(view->scene);
 		view->scene = made;
 		view->scene_generation = view->page->paint_generation;
