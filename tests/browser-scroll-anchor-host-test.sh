@@ -40,6 +40,7 @@ onload = async function () {
 	document.body.style.overflowAnchor = 'none'; a.style.height = '200px'; await wait(); S('off');
 	document.body.style.overflowAnchor = ''; await wait(); a.style.height = '250px'; await wait(); S('on');
 	document.documentElement.style.overflowAnchor = 'none'; a.style.height = '300px'; await wait(); S('root off');
+	a.style.height = '350px'; await wait(); S('root stays off'); a.style.height = '300px'; await wait();
 	document.documentElement.style.overflowAnchor = '';
 	R('style', getComputedStyle(p5).overflowAnchor + ' ' + CSS.supports('overflow-anchor', 'none') + ' ' + CSS.supports('overflow-anchor', 'bogus'));
 	document.body.style.overflowAnchor = 'none'; R('inherit', getComputedStyle(document.body).overflowAnchor + ' ' + getComputedStyle(p5).overflowAnchor);
@@ -65,6 +66,7 @@ RES again 840 100
 RES off 840 200
 RES on 890 200
 RES root off 890 250
+RES root stays off 890 300
 RES style auto true false
 RES inherit none auto
 RES read now 990 250 990

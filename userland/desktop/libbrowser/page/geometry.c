@@ -2381,6 +2381,13 @@ page_auto_anchor(
 	if (!page->laid_out || !(page->scroll_y > 0.0))
 		return;
 
+	/* None when the root element opts out (overflow-anchor: none), and so all in it. */
+	box = page->layout.root;
+	if (box != NULL &&
+	    box->style != NULL &&
+	    box->style->overflow_anchor == CSS_OVERFLOW_ANCHOR_NONE)
+		return;
+
 	/* None when the scale changed since the layout: its boxes do not measure the scroll. */
 	if (page->laid_out_scale != page->device_scale)
 		return;
