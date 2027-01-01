@@ -106,8 +106,9 @@
 #define TOUCHPAD_ABS_MT_POSITION_Y	0x36U
 #define TOUCHPAD_ABS_MT_TRACKING_ID	0x39U
 
-/* A tap: at most this long and this far (micrometres), and the time a drag may start after it. */
-#define TAP_MS				180U
+/* A tap: at most this long (of one finger, and of more) and this far (micrometres), and the time a drag may start after it. */
+#define TAP_ONE_MS			250U
+#define TAP_MORE_MS			180U
 #define TAP_TRAVEL_UM			3000
 #define TAP_DRAG_MS			300U
 
@@ -776,12 +777,18 @@ touch_end(
 	struct kwl_touchpad_actions *actions)
 {
 	uint64_t duration;
+	uint64_t longest;
 	unsigned tapped;
+
+	/* One finger may take longer: nothing waits for a tap's end, and a finger laid down that long and lifted where it was asks for a click. */
+	longest = TAP_MORE_MS;
+	if (pad->touch_fingers == 1U)
+		longest = TAP_ONE_MS;
 
 	/* Whether the touch was a tap: short, hardly moving, the pad not pressed. */
 	duration = now_ms - pad->touch_start_ms;
 	tapped = 0;
-	if (duration <= TAP_MS && pad->touch_travel_um < TAP_TRAVEL_UM && !pad->touch_clicked)
+	if (duration <= longest && pad->touch_travel_um < TAP_TRAVEL_UM && !pad->touch_clicked)
 		tapped = 1;
 
 	/* The scrolling's remainder goes with the touch, and a touch that scrolled or rested says it has lifted. */
