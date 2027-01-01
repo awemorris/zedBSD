@@ -83,6 +83,7 @@ struct top_memory {
 	char resident[16];
 	char shared[16];
 	char share[16];
+	char gpu[16];
 };
 
 static void draw(int fd, int batch);
@@ -303,7 +304,7 @@ draw(
 	       (unsigned long long)vm.vm_page_in,
 	       (unsigned long long)vm.vm_page_out,
 	       (unsigned long long)vm.vm_swapped);
-	puts("    PID USER      PR  NI    VIRT    RES    SHR S  %CPU %MEM     "
+	puts("    PID USER      PR  NI    VIRT    RES    SHR    GPU S  %CPU %MEM     "
 	     "TIME+ COMMAND");
 
 	/* Process each remaining element. */
@@ -312,9 +313,9 @@ draw(
 		human(p[i].virtual_bytes, virt);
 		memory_text(fd, p[i].pid, vm.physical_total, &memory);
 		ticks = p[i].cpu_ticks;
-		printf("%7d %-8.8s  20   0 %7s %6s %6s %c %5.1f %4s "
+		printf("%7d %-8.8s  20   0 %7s %6s %6s %6s %c %5.1f %4s "
 		       "%3llu:%02llu.%02llu %s\n",
-		       p[i].pid, u, virt, memory.resident, memory.shared,
+		       p[i].pid, u, virt, memory.resident, memory.shared, memory.gpu,
 		       state_letter(&p[i]),
 		       cpu_percent(&p[i], elapsed, &cursor), memory.share,
 		       (unsigned long long)(ticks / KERN_PROCESS_TIMES_HZ / 60U),
@@ -350,6 +351,7 @@ memory_text(
 	(void)snprintf(text->resident, sizeof(text->resident), "-");
 	(void)snprintf(text->shared, sizeof(text->shared), "-");
 	(void)snprintf(text->share, sizeof(text->share), "-");
+	(void)snprintf(text->gpu, sizeof(text->gpu), "-");
 
 	/* Asks for the counts, which takes the kernel no walk of the pages. */
 	memset(&memory, 0, sizeof(memory));
@@ -359,6 +361,10 @@ memory_text(
 	status = ioctl(fd, KERN_SYSTEM_GET_PROCESS_MEMORY, &memory);
 	if (status != 0)
 		return;
+
+	/* What the GPUs hold for it, in the machine's memory and in their own. */
+	if ((memory.valid & KERN_SYSTEM_PROCESS_MEMORY_HAS_GPU) != 0)
+		human(memory.gpu_system + memory.gpu_local, text->gpu);
 	if ((memory.valid & KERN_SYSTEM_PROCESS_MEMORY_HAS_RESIDENT) == 0)
 		return;
 

@@ -87,6 +87,9 @@ enum ps_field_kind {
 	PS_FIELD_RSS,
 	PS_FIELD_PSS,
 	PS_FIELD_USS,
+	PS_FIELD_GPU,
+	PS_FIELD_GPU_LOCAL,
+	PS_FIELD_GPU_IMPORTED,
 	PS_FIELD_NICE,
 	PS_FIELD_ETIME,
 	PS_FIELD_TIME,
@@ -224,6 +227,9 @@ static const struct ps_field_definition ps_fields[] = {
 	{ "rss", PS_FIELD_RSS, "RSS", 1 },
 	{ "pss", PS_FIELD_PSS, "PSS", 1 },
 	{ "uss", PS_FIELD_USS, "USS", 1 },
+	{ "gpu", PS_FIELD_GPU, "GPU", 1 },
+	{ "gpulocal", PS_FIELD_GPU_LOCAL, "GPULOCAL", 1 },
+	{ "gpuimp", PS_FIELD_GPU_IMPORTED, "GPUIMP", 1 },
 	{ "nice", PS_FIELD_NICE, "NI", 1 },
 	{ "etime", PS_FIELD_ETIME, "ELAPSED", 1 },
 	{ "time", PS_FIELD_TIME, "TIME", 1 },
@@ -1507,6 +1513,9 @@ ps_memory_load(
 	for (index = 0; index < request->column_count; index++) {
 		switch (request->columns[index].kind) {
 		case PS_FIELD_RSS:
+		case PS_FIELD_GPU:
+		case PS_FIELD_GPU_LOCAL:
+		case PS_FIELD_GPU_IMPORTED:
 			wanted = 1;
 			break;
 		case PS_FIELD_PSS:
@@ -1740,6 +1749,15 @@ ps_value(
 		break;
 	case PS_FIELD_USS:
 		ps_memory_text(process, KERN_SYSTEM_PROCESS_MEMORY_HAS_DETAIL, process->memory.unique, buffer, size);
+		break;
+	case PS_FIELD_GPU:
+		ps_memory_text(process, KERN_SYSTEM_PROCESS_MEMORY_HAS_GPU, process->memory.gpu_system, buffer, size);
+		break;
+	case PS_FIELD_GPU_LOCAL:
+		ps_memory_text(process, KERN_SYSTEM_PROCESS_MEMORY_HAS_GPU, process->memory.gpu_local, buffer, size);
+		break;
+	case PS_FIELD_GPU_IMPORTED:
+		ps_memory_text(process, KERN_SYSTEM_PROCESS_MEMORY_HAS_GPU, process->memory.gpu_imported, buffer, size);
 		break;
 	case PS_FIELD_NICE:
 		(void)snprintf(buffer, size, "%d", (int)info->nice_value);

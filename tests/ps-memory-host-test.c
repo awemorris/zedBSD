@@ -9,7 +9,7 @@
 
 /*
  * The host check of the memory ps shows (userland/base/ps/main.c): the rss,
- * pss and uss columns are the sizes the kernel gives in KiB, "-" for what it
+ * pss, uss and gpu columns are the sizes the kernel gives in KiB, "-" for what it
  * does not give, and the kernel is asked only for the processes that are
  * written, only when a column shows memory, and for the walk of the pages
  * only when pss or uss does.  The expected values are worked out from the
@@ -115,6 +115,15 @@ main(
 	check_value(&request, &snapshot, 1, 0, "5242880");
 	check_value(&request, &snapshot, 1, 1, "-");
 	check_value(&request, &snapshot, 1, 2, "-");
+
+	/* The GPU's memory takes no walk, and is not known where the driver does not count. */
+	take("gpu,gpulocal,gpuimp", &request, &snapshot);
+	check_number("flags for gpu", asked_flags, 0);
+	check_value(&request, &snapshot, 0, 0, "64");
+	check_value(&request, &snapshot, 0, 1, "0");
+	check_value(&request, &snapshot, 0, 2, "8192");
+	check_value(&request, &snapshot, 1, 0, "-");
+	check_value(&request, &snapshot, 1, 1, "-");
 
 	/* A kernel without the request. */
 	kernel_old = 1;
@@ -263,6 +272,9 @@ fake_ioctl(
 	memory->resident = OTHER_RESIDENT;
 	if (memory->pid == PID_OWN) {
 		memory->resident = OWN_RESIDENT;
+		memory->valid |= KERN_SYSTEM_PROCESS_MEMORY_HAS_GPU;
+		memory->gpu_system = 64U * 1024U;
+		memory->gpu_imported = 8U * 1024U * 1024U;
 		if (memory->flags != 0) {
 			memory->valid |= KERN_SYSTEM_PROCESS_MEMORY_HAS_DETAIL;
 			memory->proportional = OWN_PROPORTIONAL;

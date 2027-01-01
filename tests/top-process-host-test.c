@@ -101,6 +101,9 @@ ioctl(
 			usage->valid = KERN_SYSTEM_PROCESS_MEMORY_HAS_RESIDENT;
 			usage->resident = FAKE_MEMORY / 8U;
 			usage->shared = FAKE_MEMORY / 64U;
+			usage->valid |= KERN_SYSTEM_PROCESS_MEMORY_HAS_GPU;
+			usage->gpu_system = 3U * 1024U * 1024U;
+			usage->gpu_local = 2U * 1024U * 1024U;
 			return 0;
 		}
 		if (usage->pid == fake_pid(2))
@@ -541,7 +544,7 @@ check_draw(
 
 /*
  * The memory columns of a draw: an eighth and a sixty-fourth of 1 GiB and
- * 12.5 %, and "-" for a process that ended and for one whose memory the
+ * 12.5 %, 5 MiB for the GPU, and "-" for a process that ended and for one whose memory the
  * kernel does not tell.
  */
 static void
@@ -571,13 +574,13 @@ check_memory(
 	fclose(memory);
 
 	/* Each process's line. */
-	check_memory_line(text, 0, "128M 16M 12.5");
-	check_memory_line(text, 1, "- - -");
-	check_memory_line(text, 2, "- - -");
+	check_memory_line(text, 0, "128M 16M 5M 12.5");
+	check_memory_line(text, 1, "- - - -");
+	check_memory_line(text, 2, "- - - -");
 	free(text);
 }
 
-/* Checks RES, SHR and %MEM of the line of one process, found by its command. */
+/* Checks RES, SHR, GPU and %MEM of the line of one process, found by its command. */
 static void
 check_memory_line(
 	const char *text,
@@ -586,7 +589,7 @@ check_memory_line(
 {
 	char command[32];
 	char actual[64];
-	char fields[3][16];
+	char fields[4][16];
 	const char *end;
 	const char *line;
 	int matched;
@@ -605,10 +608,10 @@ check_memory_line(
 	while (line > text && line[-1] != '\n')
 		line--;
 
-	/* PID USER PR NI VIRT RES SHR S %CPU %MEM. */
-	matched = sscanf(line, "%*s %*s %*s %*s %*s %15s %15s %*s %*s %15s", fields[0], fields[1], fields[2]);
-	snprintf(actual, sizeof(actual), "%s %s %s", fields[0], fields[1], fields[2]);
-	if (matched != 3 || strcmp(actual, expected) != 0) {
+	/* PID USER PR NI VIRT RES SHR GPU S %CPU %MEM. */
+	matched = sscanf(line, "%*s %*s %*s %*s %*s %15s %15s %15s %*s %*s %15s", fields[0], fields[1], fields[2], fields[3]);
+	snprintf(actual, sizeof(actual), "%s %s %s %s", fields[0], fields[1], fields[2], fields[3]);
+	if (matched != 4 || strcmp(actual, expected) != 0) {
 		failures++;
 		printf("FAIL: process %zu has \"%s\", not \"%s\"\n", index, actual, expected);
 	}
