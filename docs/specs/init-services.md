@@ -201,6 +201,11 @@ reason has no control characters. Extra records, malformed or oversized text,
 early EOF or a timeout fail the start; init terminates and reaps the child and
 any `requires` dependents are skipped. This is separate from ZSV1.
 
+`networkd` gives itself 120 seconds: a disk that is slow or busy at the boot can
+hold its program back for longer than the default, and a start that is given up
+leaves the machine without its network until someone starts it. A `networkd` that
+ends before it is ready still fails at once.
+
 A child that has not ended is sent `SIGTERM`, and `SIGKILL` five seconds
 later. A process that has not exited five seconds after that is left behind,
 and the boot goes on.
