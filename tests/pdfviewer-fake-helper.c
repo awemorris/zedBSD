@@ -6,11 +6,12 @@
  */
 
 /*
- * A helper that behaves badly on purpose, for PDF Viewer's host test on
- * Linux: it is started as keiland-pdf is, reads one SIZES request and does
- * what the number in the request's first page says (answers it, says
- * nothing, ends, or answers wrongly).  Built by
- * pdfviewer-helper-host-test.sh.
+ * A helper that behaves badly on purpose, for PDF Viewer's host tests on
+ * Linux: it is started as keiland-pdf is and reads one request.  For SIZES
+ * it does what the number in the request's first page says (answers it, says
+ * nothing, ends, or answers wrongly).  For OPEN it does what the first line
+ * of the document says, which is FAKE: and a name.  Built by
+ * pdfviewer-helper-host-test.sh and pdfviewer-reader-host-test.sh.
  */
 
 #include "userland/desktop/pdfhelper/protocol.h"
@@ -26,6 +27,9 @@
 
 /* The bytes of a payload sent before it stops short. */
 #define FAKE_PART		4U
+
+/* The longest first line of a document that names a case, in bytes with its NUL. */
+#define FAKE_NAME_MAX		32U
 
 /* The pause between the bytes of a header sent slowly, in nanoseconds. */
 #define FAKE_PAUSE_NS		100000000L
@@ -50,12 +54,15 @@ enum fake_case {
 
 int main(void);
 static int fake_request(struct pdfp_message *request);
+static int fake_open(const struct pdfp_message *request);
+static void fake_opened(const struct pdfp_message *request, uint32_t status, uint32_t page_count);
+static int fake_read(unsigned char *bytes, size_t length);
 static void fake_write(const unsigned char *bytes, size_t length);
 static void fake_write_slowly(const unsigned char *bytes, size_t length);
 static void fake_silence(void);
 
 /*
- * Reads the one request and behaves as its number says.
+ * Reads the one request and behaves as its number, or its document, says.
  */
 int
 main(void)
@@ -73,6 +80,12 @@ main(void)
 	error = fake_request(&request);
 	if (error != 0)
 		return PDFP_EXIT_BAD_REQUEST;
+
+	/* A document to open names its case itself. */
+	if (request.kind == PDFP_OPEN) {
+		error = fake_open(&request);
+		return error;
+	}
 
 	/* The right answer to it, which the cases below spoil. */
 	memset(&reply, 0, sizeof(reply));
@@ -132,20 +145,153 @@ main(void)
 	return PDFP_EXIT_OK;
 }
 
-/* Reads one SIZES request; returns 0, or -1 when none came. */
+/* Reads one SIZES or OPEN request; returns 0, or -1 when none came. */
 static int
 fake_request(
 	struct pdfp_message *request)
 {
 	unsigned char header[PDFP_HEADER_SIZE];
-	size_t done;
-	ssize_t got;
 	int failed;
 
 	/* The whole header, however it arrives. */
+	failed = fake_read(header, sizeof(header));
+	if (failed != 0)
+		return -1;
+
+	/* A request of the protocol, asking for sizes or opening a document. */
+	failed = pdfp_decode_request(header, request);
+	if (failed != 0)
+		return -1;
+	if (request->kind != PDFP_SIZES && request->kind != PDFP_OPEN)
+		return -1;
+
+	/* Succeeded: the request is known. */
+	return 0;
+}
+
+/*
+ * Reads the password and the document's first line, and behaves as that line
+ * says, mostly without reading the rest of the document.  Returns the exit
+ * status.
+ */
+static int
+fake_open(
+	const struct pdfp_message *request)
+{
+	unsigned char password[PDFP_PASSWORD_MAX];
+	unsigned char rest[4096];
+	char name[FAKE_NAME_MAX];
+	uint64_t left;
+	size_t length;
+	size_t part;
+	int failed;
+	int differs;
+
+	/* The password, which no case looks at. */
+	failed = fake_read(password, request->password_length);
+	if (failed != 0)
+		return PDFP_EXIT_IO;
+
+	/* The first line of the document, a byte at a time. */
+	left = request->file_length;
+	length = 0U;
+	while (left > 0U && length + 1U < sizeof(name)) {
+		failed = fake_read((unsigned char *)name + length, 1U);
+		if (failed != 0)
+			return PDFP_EXIT_IO;
+		left--;
+		if (name[length] == '\n')
+			break;
+		length++;
+	}
+	name[length] = '\0';
+
+	/* A refusal for memory said at once, and the end. */
+	differs = strcmp(name, "FAKE:early-nomem");
+	if (differs == 0) {
+		fake_opened(request, PDFP_NOMEM, 0U);
+		return PDFP_EXIT_OK;
+	}
+
+	/* A document said to be open before it was read. */
+	differs = strcmp(name, "FAKE:early-ok");
+	if (differs == 0) {
+		fake_opened(request, PDFP_OK, 1U);
+		fake_silence();
+	}
+
+	/* The end without a byte. */
+	differs = strcmp(name, "FAKE:die");
+	if (differs == 0)
+		return PDFP_EXIT_OK;
+
+	/* Nothing, ever. */
+	differs = strcmp(name, "FAKE:silent");
+	if (differs == 0)
+		fake_silence();
+
+	/* The other cases read the whole document first. */
+	while (left > 0U) {
+		part = sizeof(rest);
+		if (left < (uint64_t)part)
+			part = (size_t)left;
+		failed = fake_read(rest, part);
+		if (failed != 0)
+			return PDFP_EXIT_IO;
+		left -= part;
+	}
+
+	/* More pages than a document may have. */
+	differs = strcmp(name, "FAKE:pages-max");
+	if (differs == 0) {
+		fake_opened(request, PDFP_OK, PDFP_PAGES_MAX + 1U);
+		fake_silence();
+	}
+
+	/* A document with no pages at all. */
+	differs = strcmp(name, "FAKE:no-pages");
+	if (differs == 0) {
+		fake_opened(request, PDFP_OK, 0U);
+		fake_silence();
+	}
+
+	/* A name that is no case. */
+	return PDFP_EXIT_BAD_REQUEST;
+}
+
+/* Answers an OPEN with a status and a number of pages. */
+static void
+fake_opened(
+	const struct pdfp_message *request,
+	uint32_t status,
+	uint32_t page_count)
+{
+	struct pdfp_message reply;
+	unsigned char header[PDFP_HEADER_SIZE];
+
+	/* The answer to this request. */
+	memset(&reply, 0, sizeof(reply));
+	reply.kind = PDFP_OPENED;
+	reply.sequence = request->sequence;
+	reply.status = status;
+	reply.page_count = page_count;
+	pdfp_encode(&reply, header);
+	fake_write(header, sizeof(header));
+}
+
+/* Reads exactly length bytes of the request; returns 0, or -1 when they did not come. */
+static int
+fake_read(
+	unsigned char *bytes,
+	size_t length)
+{
+	size_t done;
+	ssize_t got;
+
+	/* Piece by piece, as the pipe gives them. */
 	done = 0U;
-	while (done < sizeof(header)) {
-		got = read(PDFP_FD_REQUEST, header + done, sizeof(header) - done);
+	while (done < length) {
+		got = read(PDFP_FD_REQUEST, bytes + done, length - done);
 		if (got < 0 && errno == EINTR)
 			continue;
 		if (got <= 0)
@@ -153,12 +299,7 @@ fake_request(
 		done += (size_t)got;
 	}
 
-	/* A request of the protocol, asking for sizes. */
-	failed = pdfp_decode_request(header, request);
-	if (failed != 0 || request->kind != PDFP_SIZES)
-		return -1;
-
-	/* Succeeded: the case is known. */
+	/* Succeeded: all the bytes came. */
 	return 0;
 }
 

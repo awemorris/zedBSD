@@ -35,4 +35,12 @@
  */
 int pv_talk_ask(struct pv_helper *helper, const struct pdfp_message *request, uint32_t page_count, unsigned limit_ms, struct pdfp_message *reply, unsigned char **payload);
 
+/*
+ * Opens the document in a helper just started: the request, the password
+ * (at most PDFP_PASSWORD_MAX bytes) and length bytes of file from its start,
+ * while the answer, which may come before they are all sent, is watched for.
+ * Returns as pv_talk_ask does, or EIO for a file that gave fewer bytes.
+ */
+int pv_talk_open(struct pv_helper *helper, int file, uint64_t length, const char *password, struct pdfp_message *reply);
+
 #endif
