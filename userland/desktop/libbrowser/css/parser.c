@@ -377,6 +377,7 @@ static const struct parser_pseudo_name parser_pseudo_functions[] = {
 };
 
 static size_t parser_skip_block(const struct css_token *tokens, size_t count, size_t index);
+static size_t parser_read_block(const struct css_token *tokens, size_t count, size_t index, size_t *inner);
 static int parser_block_closer(int type);
 static int parser_close_value(struct wb_arena *arena, struct token_range *value);
 static int parser_declaration_value(struct token_range value, int custom);
@@ -1814,30 +1815,51 @@ parser_block_closer(
 	return -1;
 }
 
-/*
- * Skips a block that starts at index (a function, parenthesis, bracket or
- * brace) to just past the token that closes it: a closing token of
- * another kind belongs to the block (blocks nested deeper than
- * PARSER_NEST_MAX close at any closing token).
- */
+/* Skips a block that starts at index to just past the token that closes it (parser_read_block). */
 static size_t
 parser_skip_block(
 	const struct css_token *tokens,
 	size_t count,
 	size_t index)
 {
+	size_t inner;
+	size_t end;
+
+	/* What is inside it is not asked for. */
+	end = parser_read_block(tokens, count, index, &inner);
+	return end;
+}
+
+/*
+ * Skips a block that starts at index (a function, parenthesis, bracket or
+ * brace) to just past the token that closes it: a closing token of
+ * another kind belongs to the block (blocks nested deeper than
+ * PARSER_NEST_MAX close at any closing token).  inner gets the number of
+ * tokens between the two: all the rest for a block the end closes, whose last
+ * token belongs to it whatever it is.
+ */
+static size_t
+parser_read_block(
+	const struct css_token *tokens,
+	size_t count,
+	size_t index,
+	size_t *inner)
+{
 	int closers[PARSER_NEST_MAX];
+	size_t start;
 	size_t depth;
 	int closer;
 	int type;
 
 	/* Each block opened waits for its own closing token. */
+	start = index;
+	*inner = 0;
 	depth = 0;
 	while (index < count) {
 		type = tokens[index].type;
-		index++;
 		if (type == CSS_TOKEN_EOF)
-			return index - 1U;
+			break;
+		index++;
 		closer = parser_block_closer(type);
 		if (closer >= 0) {
 			if (depth < PARSER_NEST_MAX)
@@ -1850,11 +1872,18 @@ parser_skip_block(
 		} else if (depth > 0 && closers[depth - 1U] == type) {
 			depth--;
 		}
-		if (depth == 0)
+
+		/* The block is closed (a token that opens none is passed alone). */
+		if (depth == 0) {
+			if (index > start + 1U)
+				*inner = index - start - 2U;
 			return index;
+		}
 	}
 
 	/* The block runs to the end. */
+	if (index > start + 1U)
+		*inner = index - start - 1U;
 	return index;
 }
 
@@ -2263,11 +2292,8 @@ parser_rules_list(
 			break;
 		prelude.tokens = tokens + start;
 		prelude.count = index - start;
-		end = parser_skip_block(tokens, count, index);
+		end = parser_read_block(tokens, count, index, &block.count);
 		block.tokens = tokens + index + 1U;
-		block.count = end - index - 1U;
-		if (end > index + 1U && tokens[end - 1U].type == CSS_TOKEN_CLOSE_CURLY)
-			block.count--;
 		index = end;
 
 		/* Adds the rule (a rule that does not parse is dropped). */
@@ -2629,9 +2655,7 @@ parser_at_rule(
 		state->imports_state = PARSER_IMPORTS_OVER;
 
 	/* The block's rules, without its closing brace. */
-	body_count = count - open - 1U;
-	if (body_count > 0 && tokens[count - 1U].type == CSS_TOKEN_CLOSE_CURLY)
-		body_count--;
+	(void)parser_read_block(tokens, count, open, &body_count);
 
 	/* An @font-face block's descriptors (kept with the media list it is nested in, which its users test). */
 	if (is_font_face) {
@@ -2908,16 +2932,13 @@ parser_keyframes(
 			open++;
 		if (open >= body_count)
 			break;
-		end = parser_skip_block(body, body_count, open);
+		end = parser_read_block(body, body_count, open, &block.count);
 		found = parser_keyframe_list(body, index, open, script);
 		if (!found) {
 			index = end;
 			continue;
 		}
 		block.tokens = body + open + 1U;
-		block.count = end - open - 1U;
-		if (block.count > 0 && block.tokens[block.count - 1U].type == CSS_TOKEN_CLOSE_CURLY)
-			block.count--;
 		memset(&frame, 0, sizeof(frame));
 		error = parser_declarations(state->heap, &state->sheet->arena, block, 1, state->sheet->quirks, &frame.declarations, &frame.declaration_count);
 		if (error != 0)
@@ -4215,14 +4236,11 @@ parser_style_rule(
 			}
 		}
 		if (open < block.count) {
-			end = parser_skip_block(block.tokens, block.count, open);
+			end = parser_read_block(block.tokens, block.count, open, &item.body.count);
 			item.kind = PARSER_NESTED_STYLE;
 			item.prelude.tokens = block.tokens + start;
 			item.prelude.count = open - start;
 			item.body.tokens = block.tokens + open + 1U;
-			item.body.count = end - open - 1U;
-			if (item.body.count > 0 && item.body.tokens[item.body.count - 1U].type == CSS_TOKEN_CLOSE_CURLY)
-				item.body.count--;
 			if (wb_vector_push(&nested, &item) != 0) {
 				free(kept_tokens);
 				wb_vector_release(&nested);
@@ -9572,7 +9590,6 @@ css_property_text_valid(
 	size_t index;
 	size_t pre_start;
 	size_t block_open;
-	size_t block_end;
 	size_t body_count;
 	int is_property;
 	int valid;
@@ -9600,10 +9617,7 @@ css_property_text_valid(
 			    tokens[block_open].type != CSS_TOKEN_SEMICOLON)
 				block_open++;
 			if (block_open < count && tokens[block_open].type == CSS_TOKEN_OPEN_CURLY) {
-				block_end = parser_skip_block(tokens, count, block_open);
-				body_count = block_end > block_open + 1U ? block_end - block_open - 1U : 0U;
-				if (body_count > 0U && tokens[block_open + body_count].type == CSS_TOKEN_CLOSE_CURLY)
-					body_count--;
+				(void)parser_read_block(tokens, count, block_open, &body_count);
 				error = parser_property_parse(&arena, tokens + pre_start, block_open - pre_start,
 				    tokens + block_open + 1U, body_count, &parsed, &valid);
 				if (error == 0 && valid)
