@@ -891,18 +891,21 @@ webgl_flag_read(
 	int *flag)
 {
 	vm_value value;
+	size_t mark;
 	int present;
 	int status;
 
-	/* The member, when the dictionary has it. */
+	/* The member, when the dictionary has it, kept in a slot: its getter may collect after it gave it. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &value);
 	status = bind_get_option(realm, options, name, &present, &value);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 	if (present)
 		*flag = vm_to_boolean(value);
 
 	/* Succeeded: the flag. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /* Reads powerPreference, whose word is one of three. */
@@ -914,21 +917,25 @@ webgl_power_read(
 {
 	struct vm_string *word;
 	vm_value value;
+	size_t mark;
 	int present;
 	int status;
 	int is_default;
 	int is_low;
 	int is_high;
 
-	/* The member, when the dictionary has it. */
+	/* The member, when the dictionary has it, kept in a slot: its getter may collect after it gave it. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &value);
 	status = bind_get_option(realm, options, "powerPreference", &present, &value);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 	if (!present)
-		return 0;
+		return vm_pin_return(realm->heap, mark, 0);
 
 	/* Its word, compared before anything else runs. */
 	status = bind_to_string(realm, value, &word);
+	vm_pin_leave(realm->heap, mark);
 	if (status != 0)
 		return status;
 	is_default = vm_string_equal_ascii(word, "default");
