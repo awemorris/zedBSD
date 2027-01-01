@@ -481,6 +481,7 @@ static void shell_log_layout(struct kwl_object *surface, unsigned docked, const 
 static uint32_t shell_mix(uint32_t checksum, uint32_t value);
 static void shell_colour(float *colour, const float *ink, float alpha);
 static void shell_ground(const struct kwl_server *server, float alpha, float *ground);
+static void shell_lit_ground(struct kwl_server *server, unsigned pressed, float fade, float *ground);
 
 /*
  * Starts a frame: the controls are hit-tested where this frame draws them.
@@ -2403,6 +2404,7 @@ shell_draw_button(
 	unsigned checked;
 	unsigned labelled;
 	unsigned part;
+	unsigned pressed;
 	unsigned kept;
 	int32_t label_width;
 	int hovered;
@@ -2431,9 +2433,10 @@ shell_draw_button(
 	/* Under the pointer it is lit, and darker while pressed. */
 	hovered = shell_hovered(server, x, y, width, size);
 	if (enabled != 0U && hovered != 0 && checked == 0U) {
-		shell_ground(server, 0.62f * fade, ground);
+		pressed = 0;
 		if (shell_titlebar.pressing != 0U && control != NULL && shell_titlebar.pressed.id == control->id)
-			ground[3] = 0.9f * fade;
+			pressed = 1;
+		shell_lit_ground(server, pressed, fade, ground);
 		glass_draw_solid(server, command, (float)x, (float)y, (float)width, (float)size, (float)(size / 2), ground);
 	}
 
@@ -2636,7 +2639,7 @@ shell_draw_crumbs(
 	for (part = first; part < control->segment_count; part++) {
 		hovered = shell_hovered(server, pen, y, widths[part], size);
 		if (hovered != 0 && control->enabled != 0U) {
-			shell_ground(server, 0.62f * fade, ground);
+			shell_lit_ground(server, 0U, fade, ground);
 			glass_draw_solid(server, command, (float)pen, (float)y + 2.0f, (float)widths[part], (float)size - 4.0f, 8.0f, ground);
 		}
 
@@ -5133,6 +5136,36 @@ shell_ground(
 	float *ground)
 {
 	kwl_titlebar_ground(server->dark, server->keep_colours, alpha, ground);
+}
+
+/*
+ * Makes the colour of the ground of a control that is lit under the pointer,
+ * deeper while it is pressed: a control's ground, or the bars' lit colour
+ * where the title bar is solid white itself and white would not show.
+ */
+static void
+shell_lit_ground(
+	struct kwl_server *server,
+	unsigned pressed,
+	float fade,
+	float *ground)
+{
+	struct glass_bar_colours colours;
+
+	/* On the solid title bar of the light appearance: the bars' lit colour, or their line's while pressed. */
+	if (server->dark == 0 && server->panels_opaque != 0U && server->keep_colours == 0U) {
+		kwl_glass_bar_colours(server, &colours);
+		memcpy(ground, colours.lit, sizeof(colours.lit));
+		if (pressed != 0U)
+			memcpy(ground, colours.line, sizeof(colours.line));
+		ground[3] *= fade;
+		return;
+	}
+
+	/* Anywhere else: a control's ground. */
+	shell_ground(server, 0.62f * fade, ground);
+	if (pressed != 0U)
+		ground[3] = 0.9f * fade;
 }
 
 /* Takes the field's suggestions away. */
