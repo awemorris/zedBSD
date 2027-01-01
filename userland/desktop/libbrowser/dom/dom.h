@@ -826,6 +826,9 @@ struct dom_element {
 	struct dom_aria_reference *aria_references;
 	/* The DOMTokenLists a script asked for (NULL until then): of class, part, the element's rel, sandbox or for, and blocking. */
 	struct vm_object *token_lists[DOM_TOKEN_LISTS];
+	/* The CSSStyleDeclaration of the style attribute and the DOMStringMap of the data-* attributes a script asked for (SameObject; NULL until then). */
+	struct vm_object *style_declaration;
+	struct vm_object *dataset_map;
 	/*
 	 * A slot's manually assigned nodes, in the order HTMLSlotElement.assign() was given them, and the slot assign()
 	 * last gave the element to (NULL: none).  A shadow tree with manual slot assignment shows these (shadow.c).
