@@ -113,6 +113,10 @@
 #define CAPABILITY_VOLTAGE_3V0 (1U << 25)
 #define CAPABILITY_VOLTAGE_1V8 (1U << 26)
 
+/* The capabilities register's slot type, which is 0 for a removable card's slot. */
+#define CAPABILITY_SLOT_TYPE_SHIFT 30U
+#define CAPABILITY_SLOT_TYPE_MASK 0x3U
+
 /* The bus power voltages, and the longest data time-out the controller counts. */
 #define POWER_ON_3V3 0x0fU
 #define POWER_ON_3V0 0x0dU
@@ -339,8 +343,9 @@
 /*
  * One controller the driver serves, and the card in its slot.
  *
- * A unit is claimed by a successful drv_sdhci_attach() and never released;
- * the disk it publishes points back at it through d_data.  A failed attach
+ * A unit is claimed by a successful drv_sdhci_attach(), or by
+ * drv_sdhci_attach_empty() for a slot without a card, and never released;
+ * the disk it publishes points back at it through d_data.  A failed call
  * leaves the unit free, so the glue may try the same unit again.
  */
 struct sdhci_unit {
@@ -359,7 +364,7 @@ struct sdhci_unit {
 	/* The unit's number, which names its disk. */
 	unsigned number;
 
-	/* Nonzero once the attach published the disk; the unit is then taken. */
+	/* Nonzero once the unit is taken, by a published disk or as an empty slot to watch. */
 	int attached;
 
 	/* What the attach found; card.rca is the card's address. */
@@ -442,6 +447,7 @@ static uint8_t read_register8(const struct sdhci_unit *unit, unsigned offset);
 static void write_register32(struct sdhci_unit *unit, unsigned offset, uint32_t value);
 static void write_register16(struct sdhci_unit *unit, unsigned offset, uint16_t value);
 static void write_register8(struct sdhci_unit *unit, unsigned offset, uint8_t value);
+static int claim_unit(const struct drv_sdhci_config *config, struct sdhci_unit **claimed);
 static int start_deadline(uint64_t microseconds, uint64_t *deadline);
 static int deadline_passed(uint64_t deadline);
 static void pause_microseconds(unsigned microseconds);
@@ -499,48 +505,17 @@ drv_sdhci_attach(
 	struct sdhci_unit *unit;
 	int error;
 
-	/* Refuses a description without registers, or nowhere to put the disk. */
-	if (config == NULL || disk == NULL)
-		return EINVAL;
-	if (config->registers == NULL)
+	/* Refuses nowhere to put the disk. */
+	if (disk == NULL)
 		return EINVAL;
 
-	/* Refuses a unit number outside the table. */
-	if (config->unit >= DRV_SDHCI_UNIT_MAX)
-		return EBUSY;
-
-	/* Claims the unit the glue numbered; one that published a disk is taken. */
-	unit = &sdhci_units[config->unit];
-	if (unit->attached)
-		return EBUSY;
+	/* Takes the glue's description into the unit it numbered. */
+	error = claim_unit(config, &unit);
+	if (error != 0)
+		return error;
 
 	/* Starts without a disk, which every failure below leaves. */
 	*disk = NULL;
-
-	/* Takes over the glue's description and clears what an earlier failed attach left. */
-	unit->base = config->registers;
-	unit->physical_base = config->physical_base;
-	unit->base_clock_hz = config->base_clock_hz;
-	unit->max_clock_hz = config->max_clock_hz;
-	unit->quirks = config->quirks;
-	unit->number = config->unit;
-	unit->disk = NULL;
-	unit->transfer_mode = 0;
-	unit->block_size = 0;
-	unit->failed = 0;
-	unit->last_error_status = 0;
-
-	/* A glue that names no transfer clock gets the default speed's. */
-	if (unit->max_clock_hz == 0)
-		unit->max_clock_hz = SD_DEFAULT_CLOCK_HZ;
-
-	/* Prepares the lock that serializes the unit's commands, once for the unit's life. */
-	if (!unit->lock_ready) {
-		error = mutex_init(&unit->lock, LOCK_RANK_DISK, "sdhci");
-		if (error != 0)
-			return error;
-		unit->lock_ready = 1;
-	}
 
 	/* Writes what the slot's card detect says to the boot log. */
 	report_card_detect(config);
@@ -553,6 +528,55 @@ drv_sdhci_attach(
 	/* Succeeded: the unit is taken and the card is a disk. */
 	unit->attached = 1;
 	*disk = unit->disk;
+	return 0;
+}
+
+/*
+ * Takes a controller whose slot had no card when it was attached, so that
+ * drv_sdhci_reattach() can bring up a card that is put in later.
+ *
+ * Returns 0, EINVAL for a description without registers, EBUSY for a unit
+ * that is taken or outside the table, ENODEV for a slot whose card cannot be
+ * changed, ENXIO for a controller that does not answer, or the errno of the
+ * lock's preparation; a failed call leaves the unit free.
+ */
+int
+drv_sdhci_attach_empty(
+	const struct drv_sdhci_config *config)
+{
+	struct sdhci_unit *unit;
+	uint32_t capabilities;
+	uint32_t present;
+	uint8_t reset;
+	int error;
+
+	/* Takes the glue's description into the unit it numbered. */
+	error = claim_unit(config, &unit);
+	if (error != 0)
+		return error;
+
+	/* Reads what the controller advertises and shows. */
+	capabilities = read_register32(unit, REG_CAPABILITIES);
+	present = read_register32(unit, REG_PRESENT);
+	reset = read_register8(unit, REG_SOFTWARE_RESET);
+
+	/* A controller that reads all ones, or never ended its reset, does not answer. */
+	if (present == 0xffffffffU)
+		return ENXIO;
+	if ((reset & SOFTWARE_RESET_ALL) != 0)
+		return ENXIO;
+
+	/* Only a removable card's slot (slot type 0) can get a card later; an embedded device is not one. */
+	if (((capabilities >> CAPABILITY_SLOT_TYPE_SHIFT) & CAPABILITY_SLOT_TYPE_MASK) != 0)
+		return ENODEV;
+
+	/* Leaves the bus without clock and power until the slot is looked at. */
+	write_register16(unit, REG_CLOCK_CONTROL, 0);
+	write_register8(unit, REG_POWER_CONTROL, 0);
+
+	/* Succeeded: the unit is taken, without a disk. */
+	unit->disk = NULL;
+	unit->attached = 1;
 	return 0;
 }
 
@@ -892,6 +916,63 @@ pause_microseconds(
 		if (passed)
 			break;
 	}
+}
+
+/*
+ * Takes the glue's description into the unit it numbered and prepares the
+ * unit's lock.  The unit stays free until the caller marks it taken.
+ */
+static int
+claim_unit(
+	const struct drv_sdhci_config *config,
+	struct sdhci_unit **claimed)
+{
+	struct sdhci_unit *unit;
+	int error;
+
+	/* Refuses a description without registers. */
+	if (config == NULL)
+		return EINVAL;
+	if (config->registers == NULL)
+		return EINVAL;
+
+	/* Refuses a unit number outside the table. */
+	if (config->unit >= DRV_SDHCI_UNIT_MAX)
+		return EBUSY;
+
+	/* Refuses a unit that is taken. */
+	unit = &sdhci_units[config->unit];
+	if (unit->attached)
+		return EBUSY;
+
+	/* Takes over the glue's description and clears what an earlier failed attach left. */
+	unit->base = config->registers;
+	unit->physical_base = config->physical_base;
+	unit->base_clock_hz = config->base_clock_hz;
+	unit->max_clock_hz = config->max_clock_hz;
+	unit->quirks = config->quirks;
+	unit->number = config->unit;
+	unit->disk = NULL;
+	unit->transfer_mode = 0;
+	unit->block_size = 0;
+	unit->failed = 0;
+	unit->last_error_status = 0;
+
+	/* A glue that names no transfer clock gets the default speed's. */
+	if (unit->max_clock_hz == 0)
+		unit->max_clock_hz = SD_DEFAULT_CLOCK_HZ;
+
+	/* Prepares the lock that serializes the unit's commands, once for the unit's life. */
+	if (!unit->lock_ready) {
+		error = mutex_init(&unit->lock, LOCK_RANK_DISK, "sdhci");
+		if (error != 0)
+			return error;
+		unit->lock_ready = 1;
+	}
+
+	/* Succeeded: the unit holds the description. */
+	*claimed = unit;
+	return 0;
 }
 
 /*

@@ -9,6 +9,10 @@
  * Probes and attaches SDHCI controllers discovered through ACPI namespace
  * enumeration, such as standard SD host controllers (PNP0D40) on Intel Atom
  * SoCs (Moorefield / Merrifield / Bay Trail).
+ *
+ * A controller whose slot has no card is watched too, with a unit number left
+ * over after the walk, so that the numbers of the cards found at the boot do
+ * not depend on an empty slot ahead of them.
  */
 
 #include "drivers/mmc/sdhci-acpi.h"
@@ -36,10 +40,24 @@
 /* Default window size if not specified in CRS */
 #define SDHCI_ACPI_DEFAULT_WINDOW	0x1000U
 
+/*
+ * A controller whose slot had no card, kept mapped until the walk is over and
+ * the units the cards did not take are known.
+ */
+struct sdhci_acpi_empty {
+	struct drv_sdhci_config config;
+	uint64_t length;
+	char path[64];
+};
+
 /* State maintained across the ACPI namespace walk */
 struct sdhci_acpi_walk_state {
 	unsigned unit_count;
 	unsigned attached;
+
+	/* The empty slots, in the order the walk found them. */
+	struct sdhci_acpi_empty empty[DRV_SDHCI_UNIT_MAX];
+	unsigned empty_count;
 };
 
 /* Resource info extracted from _CRS */
@@ -50,6 +68,10 @@ struct sdhci_acpi_resource_info {
 };
 
 static bool sdhci_acpi_probed;
+
+static void log_attach_failure(uint64_t physical_base, const char *path, int error);
+static void watch_empty_slots(struct sdhci_acpi_walk_state *state);
+static int watch_slot(unsigned unit, struct disk *disk, const char *path);
 
 /* Tells whether an identifier object is PNP0D40 (or compatible Intel SDHCI). */
 static bool
@@ -190,7 +212,7 @@ sdhci_acpi_visitor(
 	struct sdhci_acpi_walk_state *state;
 	struct sdhci_acpi_resource_info res_info;
 	struct drv_sdhci_config config;
-	struct mmc_slot_config slot;
+	struct sdhci_acpi_empty *empty;
 	struct disk *disk;
 	char path[64];
 	void *registers;
@@ -246,9 +268,22 @@ sdhci_acpi_visitor(
 
 	disk = NULL;
 	error = drv_sdhci_attach(&config, &disk);
+
+	/* A slot without a card times out; it is kept mapped and watched once the walk is over. */
+	if (error == ETIMEDOUT && state->empty_count < DRV_SDHCI_UNIT_MAX) {
+		empty = &state->empty[state->empty_count];
+		empty->config = config;
+		empty->length = res_info.length;
+		(void)kern_snprintf(empty->path, sizeof(empty->path), "%s", path);
+		state->empty_count++;
+
+		/* The unit stays free for a controller with a card further on. */
+		return 1;
+	}
+
+	/* Any other failure gives the controller up. */
 	if (error != 0) {
-		kern_logf("sdhci-acpi: attach failed at 0x%llx for %s (error %d)\n",
-			  (unsigned long long)res_info.base, path, error);
+		log_attach_failure(res_info.base, path, error);
 		(void)kern_device_unmap(registers, res_info.length);
 		return 1;
 	}
@@ -260,18 +295,103 @@ sdhci_acpi_visitor(
 			"sdhci-acpi: %s at 0x%llx attached as %s\n",
 			path, (unsigned long long)res_info.base, disk->d_name);
 
-	/* Watches the slot for the card being taken out and put back; without a detect line the card is asked. */
-	slot.unit = config.unit;
+	/* Watches the slot for the card being taken out and put back. */
+	(void)watch_slot(config.unit, disk, path);
+
+	/* Return 1 to skip children of this controller device */
+	return 1;
+}
+
+/* Says a controller was given up, with the error that stopped it. */
+static void
+log_attach_failure(
+	uint64_t physical_base,
+	const char *path,
+	int error)
+{
+	/* The same line serves a controller given up during and after the walk. */
+	kern_logf("sdhci-acpi: attach failed at 0x%llx for %s (error %d)\n",
+		  (unsigned long long)physical_base, path, error);
+}
+
+/*
+ * Takes over the empty slots with the units the cards left, and watches them
+ * for a card.  A slot that cannot be watched is unmapped.
+ */
+static void
+watch_empty_slots(
+	struct sdhci_acpi_walk_state *state)
+{
+	struct sdhci_acpi_empty *empty;
+	unsigned index;
+	void *registers;
+	int error;
+
+	/* Takes the empty slots in the order the walk found them. */
+	for (index = 0; index < state->empty_count; index++) {
+		empty = &state->empty[index];
+		registers = (void *)(uintptr_t)empty->config.registers;
+
+		/* With no unit left, the slot is given up as its failed attach. */
+		if (state->unit_count >= DRV_SDHCI_UNIT_MAX) {
+			log_attach_failure(empty->config.physical_base, empty->path, ETIMEDOUT);
+			(void)kern_device_unmap(registers, empty->length);
+			continue;
+		}
+
+		/* Takes the controller under the next unit, unless it is not a removable card's slot or does not answer. */
+		empty->config.unit = state->unit_count;
+		error = drv_sdhci_attach_empty(&empty->config);
+		if (error != 0) {
+			log_attach_failure(empty->config.physical_base, empty->path, ETIMEDOUT);
+			kern_logf("sdhci-acpi: %s is not watched (%d)\n", empty->path, error);
+			(void)kern_device_unmap(registers, empty->length);
+			continue;
+		}
+
+		/* The unit is the slot's from now on. */
+		state->unit_count++;
+
+		/* The watcher brings up a card put into the slot later. */
+		error = watch_slot(empty->config.unit, NULL, empty->path);
+		if (error != 0)
+			continue;
+
+		/* Says which disk a card put into the slot becomes. */
+		kern_logf_debug(KERN_LOG_CLASS_STORAGE,
+				"sdhci-acpi: %s at 0x%llx has no card, watched as mmcblk%u\n",
+				empty->path,
+				(unsigned long long)empty->config.physical_base,
+				empty->config.unit);
+	}
+}
+
+/* Registers a unit's slot with the watcher; without a detect line the card is asked. */
+static int
+watch_slot(
+	unsigned unit,
+	struct disk *disk,
+	const char *path)
+{
+	struct mmc_slot_config slot;
+	int error;
+
+	/* Describes the slot to the watcher. */
+	slot.unit = unit;
 	slot.check = drv_sdhci_check;
 	slot.attach = drv_sdhci_reattach;
 	slot.card_present = NULL;
 	slot.context = NULL;
-	error = mmc_slot_register(&slot, disk);
-	if (error != 0)
-		kern_logf("sdhci-acpi: %s is not watched (%d)\n", path, error);
 
-	/* Return 1 to skip children of this controller device */
-	return 1;
+	/* Hands it over, with the disk of the card or none yet. */
+	error = mmc_slot_register(&slot, disk);
+	if (error != 0) {
+		kern_logf("sdhci-acpi: %s is not watched (%d)\n", path, error);
+		return error;
+	}
+
+	/* Succeeded: the slot is watched. */
+	return 0;
 }
 
 /*
@@ -291,8 +411,13 @@ drv_sdhci_acpi_probe(
 
 	state.unit_count = 0;
 	state.attached = 0;
+	state.empty_count = 0;
 
 	error = drv_acpi_walk(NULL, sdhci_acpi_visitor, &state);
+
+	/* Watches the empty slots with the units left over, even when the walk ended early. */
+	watch_empty_slots(&state);
+
 	if (error < 0 && state.attached == 0)
 		return error;
 

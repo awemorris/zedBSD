@@ -107,7 +107,7 @@ static void start_worker(void);
 static void worker_run(void *argument);
 
 /*
- * Watches a slot whose card was brought up and published as a disk.
+ * Watches a slot, with the disk of its card or with none yet.
  */
 int
 mmc_slot_register(
@@ -119,7 +119,7 @@ mmc_slot_register(
 	uint64_t now;
 
 	/* Refuses a slot that could not be asked or brought up again. */
-	if (config == NULL || config->check == NULL || config->attach == NULL || disk == NULL)
+	if (config == NULL || config->check == NULL || config->attach == NULL)
 		return EINVAL;
 
 	/* Takes the next slot of the table. */
@@ -128,17 +128,21 @@ mmc_slot_register(
 		return ENOSPC;
 	slot = &mmc_slots[count];
 
-	/* Fills the slot with the glue's description and the disk that works. */
+	/* Fills the slot with the glue's description and the disk, if there is one. */
 	now = clock_ticks();
 	slot->config = *config;
 	slot->disk = disk;
-	slot->detect_trusted = line_trusted(slot);
 	slot->retired = 0;
 	slot->partitions_pending = 0;
 	slot->gone_reported = 0;
 	slot->next_check = deadline_after(now, SLOT_CHECK_MS);
 	slot->next_attach = 0;
 	slot->next_retire = 0;
+
+	/* A line is believed only after a card has worked, which a slot without a disk has not shown. */
+	slot->detect_trusted = 0;
+	if (disk != NULL)
+		slot->detect_trusted = line_trusted(slot);
 
 	/* Shows the slot to the watcher, and starts the watcher for the first one. */
 	atomic_raw_store_release(&mmc_slot_count, count + 1U);
