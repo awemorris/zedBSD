@@ -108,6 +108,7 @@ static void turn(struct browser_view *view);
 static void wait_ms(struct browser_view *view, int ms);
 static void start(struct browser_view *view, const char *script);
 static void right(struct browser_view *view, float x, float y);
+static void middle(struct browser_view *view, float x, float y);
 static void finger(struct browser_view *view, float x, float y);
 static void expect_copy(struct browser_view *view, const char *what, const char *wanted);
 static const char *value_of(struct browser_view *view, const char *script);
@@ -261,6 +262,23 @@ right(
 	(void)browser_view_pointer_button(view, x, y, BROWSER_BUTTON_SECONDARY, 1, 0);
 	turn(view);
 	(void)browser_view_pointer_button(view, x, y, BROWSER_BUTTON_SECONDARY, 0, 0);
+	turn(view);
+}
+
+/* Presses the middle button at a place and lets it go there. */
+static void
+middle(
+	struct browser_view *view,
+	float x,
+	float y)
+{
+	/* The pointer goes there, and the button goes down. */
+	(void)browser_view_pointer_move(view, x, y, 0);
+	(void)browser_view_pointer_button(view, x, y, BROWSER_BUTTON_MIDDLE, 1, 0);
+	turn(view);
+
+	/* It comes up at the same place. */
+	(void)browser_view_pointer_button(view, x, y, BROWSER_BUTTON_MIDDLE, 0, 0);
 	turn(view);
 }
 
@@ -620,6 +638,12 @@ remote_cases(
 	finger(view, 80, 350);
 	expect_menu("H4", 1, 80, 350, C | A);
 	expect_copy(view, "H4: the word at the point", "words");
+
+	/* H5: the middle button outside the selection puts a caret there and asks for no menu. */
+	menu_calls = 0;
+	middle(view, 135, 350);
+	expect_menu("H5", 0, 0, 0, 0);
+	expect_copy(view, "H5: nothing is selected after the middle button's press", "");
 }
 
 int
