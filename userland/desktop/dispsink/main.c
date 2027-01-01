@@ -24,6 +24,7 @@
 #include <errno.h>
 #include <math.h>
 #include <stdarg.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -86,6 +87,7 @@ static void send_adv_packet(struct dispsink_adv_state *st);
 static void adv_thread_main(void *arg);
 static int adv_start(struct dispsink_adv_state *st);
 static void adv_stop(struct dispsink_adv_state *st);
+static int canvas_fit(uint32_t **canvas, size_t *capacity, uint32_t width, uint32_t height);
 static void send_wheel(struct rdp_app_session *session, int down, uint16_t px, uint16_t py);
 
 /* Writes a diagnostic line to stderr when DISPSINK_LOG is set. */
@@ -416,16 +418,55 @@ adv_stop(
 	adv_release(st);
 }
 
+/*
+ * Makes the canvas hold a frame of WIDTH by HEIGHT words, CAPACITY being
+ * the words it holds.  The canvas is only ever made larger, and stays as it
+ * was when there is no memory: nothing may be drawn or shown then, for a
+ * frame is always read at the window's size.  Returns 0, or ENOMEM.
+ */
+static int
+canvas_fit(
+	uint32_t **canvas,
+	size_t *capacity,
+	uint32_t width,
+	uint32_t height)
+{
+	uint32_t *larger;
+	uint64_t need;
+
+	/* The words of the frame, which a 32-bit size may not hold. */
+	need = (uint64_t)width * (uint64_t)height;
+	if (need > SIZE_MAX / sizeof(**canvas))
+		return ENOMEM;
+
+	/* Large enough already. */
+	if ((size_t)need <= *capacity)
+		return 0;
+
+	/* A larger one. */
+	larger = (uint32_t *)realloc(*canvas, (size_t)need * sizeof(**canvas));
+	if (larger == NULL)
+		return ENOMEM;
+
+	/* Succeeded. */
+	*canvas = larger;
+	*capacity = (size_t)need;
+	return 0;
+}
+
 static void
 draw_waiting_screen(
 	struct kl_window *win,
 	struct kl_text *text,
 	int have_text,
 	const struct dispsink_adv_state *st,
-	uint32_t *canvas,
+	uint32_t **canvas_store,
+	size_t *canvas_cap,
 	uint32_t w,
 	uint32_t h)
 {
+	uint32_t *canvas;
+	int error;
 	struct kl_canvas c;
 	struct kl_rect full;
 	float cw;
@@ -435,8 +476,16 @@ draw_waiting_screen(
 	char line1[160];
 	char line2[160];
 
-	if (canvas == NULL || w == 0U || h == 0U)
+	/* Nothing to draw on a window without an area. */
+	if (w == 0U || h == 0U)
 		return;
+
+	/* Without memory for the frame nothing is shown; the next event that draws tries again. */
+	error = canvas_fit(canvas_store, canvas_cap, w, h);
+	if (error != 0)
+		return;
+	canvas = *canvas_store;
+
 	if (kl_canvas_init(&c, canvas, (size_t)w, (int)w, (int)h) != 0)
 		return;
 	full.x = 0;
@@ -521,16 +570,24 @@ compute_letterbox(
 	*dy = (win_h - h) / 2U;
 }
 
-static void
+/*
+ * Draws the remote picture in the middle of a frame of the window's size
+ * and shows it.  Returns 1, or 0 without memory for the frame: nothing is
+ * shown then, and the next frame tries again.
+ */
+static int
 present_rdp_canvas(
 	struct kl_window *win,
 	struct rdp_app_session *session,
-	uint32_t *canvas,
+	uint32_t **canvas_store,
+	size_t *canvas_cap,
 	uint32_t w,
 	uint32_t h,
 	uint32_t **src_buf,
 	size_t *src_cap)
 {
+	uint32_t *canvas;
+	int error;
 	size_t i;
 	size_t total;
 	uint32_t fw = 0U;
@@ -541,6 +598,12 @@ present_rdp_canvas(
 	uint32_t dh;
 	uint32_t y;
 	uint32_t x;
+
+	/* The memory of a frame of the window's size. */
+	error = canvas_fit(canvas_store, canvas_cap, w, h);
+	if (error != 0)
+		return 0;
+	canvas = *canvas_store;
 
 	total = (size_t)w * (size_t)h;
 	for (i = 0U; i < total; i++)
@@ -577,7 +640,10 @@ present_rdp_canvas(
 			}
 		}
 	}
+
+	/* Succeeded: the frame is handed to the window. */
 	(void)kl_window_present(win, canvas, (size_t)w);
+	return 1;
 }
 
 static void
@@ -833,7 +899,7 @@ main(
 		kl_mutex_destroy(&adv.lock);
 		return 1;
 	}
-	draw_waiting_screen(win, &text, have_text, &adv, canvas, win_w, win_h);
+	draw_waiting_screen(win, &text, have_text, &adv, &canvas, &canvas_cap, win_w, win_h);
 
 	session = NULL;
 	running = 1;
@@ -863,25 +929,17 @@ main(
 					uint32_t rh = win_h;
 					if (kl_window_present_resize(win, &rw, &rh) == 0 &&
 					    rw > 0U && rh > 0U) {
-						size_t need = (size_t)rw * (size_t)rh;
 						win_w = rw;
 						win_h = rh;
-						if (need > canvas_cap) {
-							uint32_t *nb = (uint32_t *)realloc(canvas, need * sizeof(*canvas));
-							if (nb != NULL) {
-								canvas = nb;
-								canvas_cap = need;
-							}
-						}
 						kl_mutex_lock(&adv.lock);
 						adv.width = (rw + 1U) & ~1U;
 						adv.height = (rh + 1U) & ~1U;
 						kl_mutex_unlock(&adv.lock);
 						if (session != NULL) {
 							rdp_app_session_request_resize(session, rw, rh);
-							present_rdp_canvas(win, session, canvas, rw, rh, &src_buf, &src_cap);
+							(void)present_rdp_canvas(win, session, &canvas, &canvas_cap, rw, rh, &src_buf, &src_cap);
 						} else {
-							draw_waiting_screen(win, &text, have_text, &adv, canvas, rw, rh);
+							draw_waiting_screen(win, &text, have_text, &adv, &canvas, &canvas_cap, rw, rh);
 						}
 					}
 					continue;
@@ -955,7 +1013,7 @@ main(
 				if (start_rc != 0) {
 					session = NULL;
 					if (adv_start(&adv) == 0)
-						draw_waiting_screen(win, &text, have_text, &adv, canvas, win_w, win_h);
+						draw_waiting_screen(win, &text, have_text, &adv, &canvas, &canvas_cap, win_w, win_h);
 					else
 						running = 0;
 				} else {
@@ -965,8 +1023,10 @@ main(
 			} else if (ev.kind == KL_APP_POST &&
 				   ev.code == RDP_APP_POST_FRAME) {
 				if (session != NULL) {
-					present_rdp_canvas(win, session, canvas, win_w, win_h, &src_buf, &src_cap);
-					if (logged_first_frame < 3) {
+					int shown;
+
+					shown = present_rdp_canvas(win, session, &canvas, &canvas_cap, win_w, win_h, &src_buf, &src_cap);
+					if (shown && logged_first_frame < 3) {
 						uint32_t cx = win_w / 2U;
 						uint32_t cy = win_h / 2U;
 						uint32_t px = canvas[(size_t)cy * win_w + cx];
@@ -987,7 +1047,7 @@ main(
 					session = NULL;
 				}
 				if (adv_start(&adv) == 0)
-					draw_waiting_screen(win, &text, have_text, &adv, canvas, win_w, win_h);
+					draw_waiting_screen(win, &text, have_text, &adv, &canvas, &canvas_cap, win_w, win_h);
 				else
 					running = 0;
 			}
