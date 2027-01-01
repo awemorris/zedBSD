@@ -9,7 +9,8 @@
  * The places of the card and the keys.
  *
  * The window holds the card of the expression and its answer above the card
- * of the keys.  The upper card takes about a third of the height, more when
+ * of the keys.  The cards reach the window's edges, and a gap parts one from
+ * another.  The upper card takes about a third of the height, more when
  * the keys would grow too tall and less when they would grow too short.  The
  * keys share their card evenly, the leftover units spread among them.
  *
@@ -86,7 +87,7 @@ static const enum calc_key layout_folded_top[LAYOUT_FUNCTION_COLUMNS] = {
 	CALC_KEY_FUNCTIONS, CALC_KEY_CLEAR, CALC_KEY_PARENTHESIS, CALC_KEY_PERCENT, CALC_KEY_DIVIDE
 };
 
-static void layout_history_pane(struct calc_layout *layout, int width, int height, int gap, int history_width);
+static void layout_history_pane(struct calc_layout *layout, int width, int height, int history_width);
 static int layout_display_height(int height, int gap);
 static int layout_at_least_one(int value);
 static void layout_keys(struct calc_layout *layout, const struct calc_layout_wish *wish);
@@ -96,7 +97,8 @@ static void layout_digits(struct calc_layout *layout, int folded);
 static void layout_place(struct calc_layout *layout, enum calc_key key, int row, int column, int columns, int width, int shift);
 
 /*
- * Lays a window of width by height units out, its cards gap apart.
+ * Lays a window of width by height units out, its cards gap apart and reaching
+ * the window's edges.
  *
  * The wish says where the history stands, if anywhere, and which keys are
  * wanted; NULL means no history and the Basic keys.  A history over the keys
@@ -116,7 +118,7 @@ calc_layout_make(
 
 	/* The pane at the right, if any, narrows the cards at its left. */
 	memset(layout, 0, sizeof(*layout));
-	card_width = layout_at_least_one(width - 2 * gap);
+	card_width = layout_at_least_one(width);
 	over = 0;
 	if (wish != NULL)
 		over = wish->history_over;
@@ -125,20 +127,20 @@ calc_layout_make(
 	if (wish != NULL &&
 	    over == 0 &&
 	    wish->history_width > 0) {
-		layout_history_pane(layout, width, height, gap, wish->history_width);
-		card_width = layout_at_least_one(layout->history.x - 2 * gap);
+		layout_history_pane(layout, width, height, wish->history_width);
+		card_width = layout_at_least_one(layout->history.x - gap);
 	}
 
-	/* The two cards, one above the other, gap from each other and the edges. */
+	/* The two cards, one above the other with the gap between them, out to the edges. */
 	display = layout_display_height(height, gap);
-	layout->display.x = gap;
-	layout->display.y = gap;
+	layout->display.x = 0;
+	layout->display.y = 0;
 	layout->display.width = card_width;
 	layout->display.height = display;
-	layout->keypad.x = gap;
-	layout->keypad.y = gap + display + gap;
+	layout->keypad.x = 0;
+	layout->keypad.y = display + gap;
 	layout->keypad.width = card_width;
-	layout->keypad.height = layout_at_least_one(height - layout->keypad.y - gap);
+	layout->keypad.height = layout_at_least_one(height - layout->keypad.y);
 
 	/* The history in the keys' place, or the keys on the lower card. */
 	if (over != 0) {
@@ -178,19 +180,18 @@ calc_layout_key_at(
 	return -1;
 }
 
-/* Places the history's pane at the right edge, as tall as the window inside the margins. */
+/* Places the history's pane at the right edge, as tall as the window. */
 static void
 layout_history_pane(
 	struct calc_layout *layout,
 	int width,
 	int height,
-	int gap,
 	int history_width)
 {
-	layout->history.x = width - gap - history_width;
-	layout->history.y = gap;
+	layout->history.x = width - history_width;
+	layout->history.y = 0;
 	layout->history.width = history_width;
-	layout->history.height = layout_at_least_one(height - 2 * gap);
+	layout->history.height = layout_at_least_one(height);
 }
 
 /* Gives the height of the upper card. */
@@ -214,7 +215,7 @@ layout_display_height(
 		display = LAYOUT_DISPLAY_MAX;
 
 	/* The keys do not grow too tall, nor too short while this card can give. */
-	rest = height - 3 * gap;
+	rest = height - gap;
 	tallest = LAYOUT_KEYPAD_FOR(LAYOUT_KEY_TALLEST);
 	shortest = LAYOUT_KEYPAD_FOR(LAYOUT_KEY_SHORTEST);
 	if (rest - display > tallest)

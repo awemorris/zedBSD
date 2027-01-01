@@ -1798,7 +1798,7 @@ window_layout(
 
 	/* The pane takes its width from the window. */
 	normal[0] = WINDOW_PANE_NORMAL;
-	pn_layout(&w->panes, width - 2 * gap, gap, normal, shown);
+	pn_layout(&w->panes, width, gap, normal, shown);
 
 	/* The keys the mode and the group ask for. */
 	w->view.wish.scientific = w->scientific;

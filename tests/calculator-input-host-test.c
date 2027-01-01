@@ -55,10 +55,10 @@ static struct calc_engine test_engine;
  * The places of the specification.
  */
 static const struct test_window test_windows[] = {
-	{320, 480, 10, {10, 10, 300, 163}, {10, 183, 300, 287}, 66, 49},
-	{360, 540, 10, {10, 10, 340, 183}, {10, 203, 340, 327}, 76, 57},
-	{360, 540, 8, {8, 8, 344, 183}, {8, 199, 344, 333}, 77, 58},
-	{1200, 1000, 10, {10, 10, 1180, 450}, {10, 470, 1180, 520}, 286, 96}
+	{320, 480, 10, {0, 0, 320, 163}, {0, 173, 320, 307}, 71, 53},
+	{360, 540, 10, {0, 0, 360, 183}, {0, 193, 360, 347}, 81, 61},
+	{360, 540, 8, {0, 0, 360, 183}, {0, 191, 360, 349}, 81, 61},
+	{1200, 1000, 10, {0, 0, 1200, 470}, {0, 480, 1200, 520}, 291, 96}
 };
 
 /*
@@ -344,21 +344,21 @@ test_history_places(void)
 	memset(&wish, 0, sizeof(wish));
 	calc_layout_make(&layout, 720, 540, 10, &wish);
 	test_expect(layout.history.width == 0 && layout.key_count == 20, "no history wished");
-	test_expect(layout.keypad.width == 700, "cards full width");
+	test_expect(layout.keypad.width == 720, "cards full width");
 
-	/* In a pane: at the right edge inside the margin, the cards at its left. */
+	/* In a pane: at the window's right edge, the cards at its left past the gap. */
 	wish.history_width = 260;
 	calc_layout_make(&layout, 720, 540, 10, &wish);
-	test_expect(layout.history.x == 450 && layout.history.y == 10, "pane place");
-	test_expect(layout.history.width == 260 && layout.history.height == 520, "pane size");
-	test_expect(layout.display.x == 10 && layout.display.width == 430, "display narrowed");
-	test_expect(layout.keypad.x == 10 && layout.keypad.width == 430, "keypad narrowed");
+	test_expect(layout.history.x == 460 && layout.history.y == 0, "pane place");
+	test_expect(layout.history.width == 260 && layout.history.height == 540, "pane size");
+	test_expect(layout.display.x == 0 && layout.display.width == 450, "display narrowed");
+	test_expect(layout.keypad.x == 0 && layout.keypad.width == 450, "keypad narrowed");
 	test_expect(layout.key_count == 20, "keys beside the pane");
 	bad = 0;
 	for (i = 0; i < layout.key_count; i++) {
 		rect = &layout.keys[i].rect;
 		overlaps = test_overlap(rect, &layout.history);
-		if (rect->x + rect->width > 440 || overlaps != 0)
+		if (rect->x + rect->width > 450 || overlaps != 0)
 			bad = 1;
 	}
 
@@ -368,9 +368,9 @@ test_history_places(void)
 	/* Over the keys: the keys' card holds the history and no key; the width is not used. */
 	wish.history_over = 1;
 	calc_layout_make(&layout, 360, 540, 10, &wish);
-	test_expect(layout.history.x == 10 && layout.history.y == 203, "over place");
-	test_expect(layout.history.width == 340 && layout.history.height == 327, "over size");
-	test_expect(layout.keypad.width == 340 && layout.display.height == 183, "display stays");
+	test_expect(layout.history.x == 0 && layout.history.y == 193, "over place");
+	test_expect(layout.history.width == 360 && layout.history.height == 347, "over size");
+	test_expect(layout.keypad.width == 360 && layout.display.height == 183, "display stays");
 	test_expect(layout.key_count == 0, "no key under the history");
 	test_expect(calc_layout_key_at(&layout, 180.0, 400.0) == -1, "no key at a place");
 }
@@ -674,7 +674,7 @@ test_scientific_places(void)
 	int i;
 
 	/* A card of 580 holds both groups, 14 apart, keys of 56. */
-	calc_layout_make(&layout, 596, 540, 8, &wish);
+	calc_layout_make(&layout, 580, 540, 8, &wish);
 	test_expect(layout.folded == 0 && layout.key_count == 45, "wide at 580");
 	least = 100000;
 	for (i = 0; i < layout.key_count; i++) {
@@ -694,10 +694,10 @@ test_scientific_places(void)
 	test_expect(right->rect.x + right->rect.width == layout.keypad.x + layout.keypad.width - 8, "right margin");
 
 	/* A unit narrower shows the digits, with the key of the functions. */
-	calc_layout_make(&layout, 595, 540, 8, &wish);
+	calc_layout_make(&layout, 579, 540, 8, &wish);
 	test_expect(layout.folded == 1 && layout.key_count == 21, "folded digits");
 	test_expect(test_has(&layout, CALC_KEY_FUNCTIONS) != 0 && test_has(&layout, CALC_KEY_SIN) == 0, "digits shown");
-	calc_layout_make(&layout, 595, 540, 8, &functions);
+	calc_layout_make(&layout, 579, 540, 8, &functions);
 	test_expect(layout.folded == 1 && layout.key_count == 25, "folded functions");
 	test_expect(test_has(&layout, CALC_KEY_DIGITS) != 0 && test_has(&layout, CALC_KEY_SIN) != 0, "functions shown");
 	test_expect(test_has(&layout, CALC_KEY_EXPONENT) == 0, "Digits in the place of EXP");

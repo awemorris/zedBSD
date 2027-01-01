@@ -61,7 +61,7 @@
 #define VIEW_CARET_WIDTH	2
 
 /*
- * The margins and the corner of the cards: on an opaque window, and on glass.
+ * The gap between the cards and their corner: on an opaque window, and on glass.
  */
 static const struct {
 	int gap;
