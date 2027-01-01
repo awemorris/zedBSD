@@ -7846,7 +7846,7 @@ page_hit_image_map(
 }
 
 /*
- * Reads how many decode threads there may be (once, under the queue's lock): the processors there are, one left to the
+ * Reads how many decode threads there may be (once, under the queue's lock): the processors the process may use, one left to the
  * page's thread (BROWSER_DECODE_WORKERS, from 1 to IMAGES_WORKERS_MOST, sets it for a test).  The lock is held.
  */
 static void
@@ -7859,9 +7859,9 @@ images_limit_make(void)
 	if (images_limit_known)
 		return;
 
-	/* The threads' number, fixed by the processors there are: one is left to the page's thread, and one thread there is even on a single processor (the page's thread does not decode). */
+	/* The threads' number, fixed by the processors the process may use: one is left to the page's thread, and one thread there is even on a single processor (the page's thread does not decode). */
 	processors = 0U;
-	if (wb_os_processor_count(&processors) != 0)
+	if (wb_os_processor_usable(&processors) != 0)
 		processors = 0U;
 	images_limit = processors >= 2U ? processors - 1U : 1U;
 	setting = getenv("BROWSER_DECODE_WORKERS");
