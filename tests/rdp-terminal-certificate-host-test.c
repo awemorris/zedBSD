@@ -1405,7 +1405,7 @@ test_prompt_and_known_hosts(void)
 	check_cond(strcmp(pin, test_leaf_fp) == 0, "prompt CA outputs leaf fingerprint as pin");
 	atomic_store(&test_use_ca, 0);
 
-	/* 5. CHANGED -> warns with frame + line number, does NOT ask, does NOT modify file, returns EAGAIN. */
+	/* 5. CHANGED -> warns with frame + line number, waits for Enter, accepts no answer, does NOT modify file, returns EAGAIN. */
 	setup_fresh_folder(folder, sizeof(folder));
 	assert(mikuterm_path(kh_path, sizeof(kh_path), "rdp/known_hosts") == 0);
 	server_start(&srv, SRV_SESSION, "self", 0U);
@@ -1423,7 +1423,10 @@ test_prompt_and_known_hosts(void)
 	rc = thread_rdp_certificate_run(&entry, 5U, &io, pin, sizeof(pin));
 	server_stop(&srv);
 	check_cond(rc == EAGAIN, "prompt CHANGED -> EAGAIN");
-	check_cond(fio.ask_calls == 0U, "prompt CHANGED did not ask");
+	check_cond(pin[0] == '\0', "prompt CHANGED yes gives no pin");
+	check_cond(fio.ask_calls == 1U, "prompt CHANGED waits once");
+	check_cond(strcmp(fio.prompts[0], "Press Enter to go back. ") == 0,
+		   "prompt CHANGED waits for Enter only");
 	check_cond(strstr(fio.output, "WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!") != NULL,
 		   "prompt CHANGED shows warning frame");
 	check_cond(strstr(fio.output, grouped_self) != NULL,
@@ -1434,6 +1437,20 @@ test_prompt_and_known_hosts(void)
 	saved = read_text_file(kh_path, &saved_size);
 	check_cond(strcmp(saved, seed) == 0, "prompt CHANGED left known_hosts unchanged");
 	free(saved);
+
+	/* A tab closed while the warning waits ends the launch. */
+	fake_io_init(&fio);
+	fio.answer_errors[0] = EPIPE;
+	fio.answer_count = 1U;
+	server_start(&srv, SRV_SESSION, "self", 0U);
+	(void)snprintf(seed, sizeof(seed), "127.0.0.1:%u sha256:%s\n",
+		       (unsigned)srv.port, test_other_fp);
+	write_text_file(kh_path, seed);
+	make_entry(&entry, "127.0.0.1", srv.port);
+	rc = thread_rdp_certificate_run(&entry, 5U, &io, pin, sizeof(pin));
+	server_stop(&srv);
+	check_cond(rc == EPIPE, "prompt CHANGED EPIPE propagates");
+	check_cond(atomic_load(&srv.tls_bytes) == 0U, "prompt CHANGED EPIPE sent 0 TLS bytes");
 
 	/* 6. Unreadable rdp/known_hosts (directory -> EIO, and oversized -> EFBIG) -> refuses without probing or asking. */
 	setup_fresh_folder(folder, sizeof(folder));
