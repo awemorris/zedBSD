@@ -23,5 +23,6 @@ $CC $FLAGS -no-pie -Wl,--unresolved-symbols=ignore-all \
     "$WORK/objects.o" \
     userland/desktop/wayland/scanout-rules.c \
     userland/desktop/wayland/viewport.c \
+    userland/desktop/wayland/client-units.c \
     -o "$WORK/scanout-tag" -pthread -lm
 timeout 20 "$WORK/scanout-tag"
