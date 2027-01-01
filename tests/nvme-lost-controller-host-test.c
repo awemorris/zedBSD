@@ -20,7 +20,8 @@
  *
  * A controller that does not leave its ready state is taken off the bus.
  * Only a settle time, and a device status without a pending transaction,
- * show that no access of it is still on the way.
+ * show that no access of it is still on the way.  The same holds for one
+ * whose ready bit is clear before the disable asks for it.
  *
  * Without an argument the scenarios are listed:
  *
@@ -38,6 +39,8 @@
  *   other-device      the configuration space reads as all zeros
  *   master-returns    the bus master comes back while the driver waits
  *   disable-worked    the controller stops but does not start again
+ *   fell              the ready bit clears by itself, and accesses end later
+ *   fell-busy         the same, and they never end
  *   owner-stuck       another request holds a slot longer than the recovery
  *   suspend-refused   a suspend of a controller that was given up
  *   stopped-clock     the settle wait with a clock that stands still
@@ -108,6 +111,7 @@ char *strstr(const char *, const char *);
 enum fate {
 	FATE_SOUND,
 	FATE_HUNG,
+	FATE_FELL,
 	FATE_GONE
 };
 
@@ -256,6 +260,8 @@ static void scenario_no_express(void);
 static void scenario_other_device(void);
 static void scenario_master_returns(void);
 static void scenario_disable_worked(void);
+static void scenario_fell(void);
+static void scenario_fell_busy(void);
 static void scenario_owner_stuck(void);
 static void scenario_suspend_refused(void);
 static void scenario_stopped_clock(void);
@@ -311,6 +317,8 @@ static const struct scenario scenarios[] = {
 	{ "other-device", scenario_other_device },
 	{ "master-returns", scenario_master_returns },
 	{ "disable-worked", scenario_disable_worked },
+	{ "fell", scenario_fell },
+	{ "fell-busy", scenario_fell_busy },
 	{ "owner-stuck", scenario_owner_stuck },
 	{ "suspend-refused", scenario_suspend_refused },
 	{ "stopped-clock", scenario_stopped_clock },
@@ -641,7 +649,7 @@ scenario_master_returns(void)
 	wait_forever();
 }
 
-/* A controller that stops needs no look at the device status, though it does not start again. */
+/* A controller that does not start again is given up once its accesses have had their time. */
 static void
 scenario_disable_worked(void)
 {
@@ -656,9 +664,40 @@ scenario_disable_worked(void)
 	CHECK(error == 0);
 	CHECK(request_ended == 1);
 	CHECK(request_error == ETIMEDOUT);
-	CHECK(status_reads == 0);
+	CHECK(status_reads >= 1U);
 	CHECK(gone_told == 1);
 	CHECK(failures_logged == 1);
+}
+
+/* A controller that left its ready state by itself is brought back once its accesses have ended. */
+static void
+scenario_fell(void)
+{
+	setup();
+
+	/* The accesses end long after the settle time, within the wait's bound. */
+	model.drop = 1;
+	model.fate = FATE_FELL;
+	pending_ticks = 2000U;
+	expect_recovered();
+	CHECK(pending_at_end == 0);
+	CHECK(ticks_at_end - first_off >= pending_ticks);
+
+	/* The controller works on. */
+	expect_recovered();
+}
+
+/* Accesses of such a controller that never end keep the request waiting. */
+static void
+scenario_fell_busy(void)
+{
+	setup();
+	model.drop = 1;
+	model.fate = FATE_FELL;
+	pending_ticks = TEST_PENDING_FOREVER;
+	at_limit = still_gone;
+	(void)request();
+	CHECK(!"a request ended without a proof that its pages are safe");
 }
 
 /* A recovery given up for another request's slot does not start the controller again. */
@@ -798,6 +837,9 @@ scenario_after_shutdown(void)
 	CHECK(request_error == ETIMEDOUT);
 	CHECK(master_ons == 0);
 	CHECK((*model_register(DRV_NVME_REG_CC) & DRV_NVME_CC_ENABLE) == 0);
+
+	/* A disable that the ready bit answered needs no look at the device status. */
+	CHECK(status_reads == 0);
 }
 
 /*
@@ -1273,6 +1315,11 @@ model_step(void)
 	if (model.state == FATE_HUNG)
 		return;
 
+	/* One that fell does nothing until the enable bit is off. */
+	if (model.state == FATE_FELL &&
+	    (*model_register(DRV_NVME_REG_CC) & DRV_NVME_CC_ENABLE) != 0)
+		return;
+
 	/* The enable bit off resets it. */
 	if ((*model_register(DRV_NVME_REG_CC) & DRV_NVME_CC_ENABLE) == 0) {
 		/* One that is slow to stop keeps its ready bit a while. */
@@ -1337,6 +1384,10 @@ model_step(void)
 			model.drop--;
 			model.state = model.fate;
 			dropped_at = ticks;
+
+			/* One that falls clears its ready bit with the command. */
+			if (model.state == FATE_FELL)
+				*model_register(DRV_NVME_REG_CSTS) = 0;
 			break;
 		}
 

@@ -534,6 +534,8 @@ struct nvme_controller {
 	unsigned irq_allocated;
 	unsigned controller_owned;
 	unsigned controller_enabled;
+	/* The last disable found the ready bit clear before it asked for it. */
+	unsigned stop_unproven;
 	unsigned probe_started;
 	unsigned probe_busy;
 	unsigned detach_busy;
@@ -3609,6 +3611,7 @@ nvme_controller_disable(
 	uint64_t timeout_ticks)
 {
 	uint32_t configuration;
+	uint32_t status;
 	int error;
 
 	/*
@@ -3627,6 +3630,13 @@ nvme_controller_disable(
 
 	/* Handles the configuration condition. */
 	if ((configuration & DRV_NVME_CC_ENABLE) != 0U) {
+		/* A ready bit that is clear by now cannot answer the disable below. */
+		status = nvme_read32(controller, DRV_NVME_REG_CSTS);
+		if ((status & DRV_NVME_CSTS_READY) == 0U)
+			controller->stop_unproven = 1;
+		else
+			controller->stop_unproven = 0;
+
 		configuration &= ~(DRV_NVME_CC_ENABLE | DRV_NVME_CC_SHN_MASK);
 		nvme_write32(controller, DRV_NVME_REG_CC, configuration);
 
@@ -7371,6 +7381,9 @@ nvme_controller_enable(
 	if (controller->irq.type != DRV_PCI_IRQ_MSIX)
 		nvme_write32(controller, DRV_NVME_REG_INTMC, 1U);
 
+	/* A controller that became ready can answer the next disable. */
+	controller->stop_unproven = 0;
+
 	/* Succeeded. */
 	return 0;
 }
@@ -7606,6 +7619,13 @@ nvme_io_recover(
 	if (error != 0)
 		goto fail;
 
+	/* A disable that showed nothing is followed by the wait for the accesses to end. */
+	if (controller->stop_unproven != 0) {
+		error = nvme_dma_settle(controller);
+		if (error != 0)
+			goto fail;
+	}
+
 	/* Checks the operation status. */
 	error = nvme_irq_drain(controller);
 	if (error != 0)
@@ -7711,9 +7731,9 @@ fail:
 		/* Takes it off the bus. */
 		master_error = nvme_bus_master_disable(controller);
 
-		/* A disable that failed shows nothing by itself; waits for the accesses to end. */
+		/* A disable that failed, or found the ready bit clear, shows nothing by itself; waits for the accesses to end. */
 		settle_error = 0;
-		if (disable_error != 0 && master_error == 0)
+		if ((disable_error != 0 || controller->stop_unproven != 0) && master_error == 0)
 			settle_error = nvme_dma_settle(controller);
 
 		/* A controller that shows nothing by itself is cut off at its own bridge. */
