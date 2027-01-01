@@ -395,6 +395,17 @@ buf_direct_prepare(
 	int invalidate);
 
 /*
+ * Does the same with invalidate, and tells in *pinned whether an EBUSY is
+ * that of a line a journal pins (1) or the device's own (0).
+ */
+int
+buf_direct_drop(
+	struct disk *disk,
+	uint64_t block,
+	uint32_t count,
+	int *pinned);
+
+/*
  * Readies a range of at most BUF_DIRECT_LINES lines for a write past the
  * cache and holds it until buf_direct_end(): the lines the cache holds are
  * written and dropped as buf_direct_prepare() does, and stay owned, and a

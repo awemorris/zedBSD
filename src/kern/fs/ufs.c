@@ -28243,16 +28243,19 @@ j3_zero_batch_start(
 	uint32_t per_block;
 	uint32_t done;
 	uint32_t amount;
+	int pinned;
 	int error;
 
 	/* Brings the cache's lines over the pages in line with the disk, and drops them. */
 	disk = mountp->m_disk;
 	ufs_sector_blocks(disk, sector, count, &block, &blocks);
-	error = buf_direct_prepare(disk, block, blocks, 1);
-	if (error == EBUSY) {
+	error = buf_direct_drop(disk, block, blocks, &pinned);
+	if (error == EBUSY && pinned) {
 		j3_ordered_line_busy(mountp, j3);
 		return 0;
 	}
+
+	/* A device that could not take a line leaves the pages to another try of the commit. */
 	if (error != 0)
 		return error;
 
@@ -28490,15 +28493,18 @@ j3_ordered_zero(
 	uint32_t blocks;
 	uint32_t done;
 	uint32_t amount;
+	int pinned;
 	int error;
 
 	/* Brings the cache's lines over the pages in line with the disk, and drops them. */
 	ufs_sector_blocks(mountp->m_disk, sector, count, &block, &blocks);
-	error = buf_direct_prepare(mountp->m_disk, block, blocks, 1);
-	if (error == EBUSY) {
+	error = buf_direct_drop(mountp->m_disk, block, blocks, &pinned);
+	if (error == EBUSY && pinned) {
 		j3_ordered_line_busy(mountp, j3);
 		return 0;
 	}
+
+	/* A device that could not take a line leaves the pages to another try of the commit. */
 	if (error != 0)
 		return error;
 
