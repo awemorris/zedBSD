@@ -217,6 +217,8 @@ static void plan_request(uint64_t when, const char *request);
 static int answer_has(int client, const char *text);
 static void run_console_log(char *text, size_t size);
 static void case_console_log(void);
+static void run_ready_notice(const char *name, uint64_t ready_at, char *text, size_t size);
+static void case_ready_notice(void);
 static void case_slow_ready(void);
 static void case_ready_timeout(void);
 static void case_ready_signal(void);
@@ -2436,6 +2438,7 @@ main(
 	case_rcconf_broken();
 	case_rcconf_defaults_broken();
 	case_console_log();
+	case_ready_notice();
 	reset();
 
 	/* Reports the failed checks. */
@@ -2593,4 +2596,69 @@ case_console_log(
 	run_console_log(text, sizeof(text));
 	CHECK(console_log_count == 0, "console log no open: not asked");
 	CHECK(strncmp(text, refused, sizeof(refused) - 1U) == 0, "console log no open: says so");
+}
+
+/* Starts a service that is ready at a moment, and takes what init wrote on the standard error meanwhile. */
+static void
+run_ready_notice(
+	const char *name,
+	uint64_t ready_at,
+	char *text,
+	size_t size)
+{
+	struct service *service;
+	int ends[2];
+	int saved;
+	int made;
+	int status;
+	ssize_t got;
+
+	/* The service, and a pipe in the place of the standard error. */
+	reset();
+	service = add_service(name, 1);
+	service->notify_timeout = 300;
+	record_at = ready_at;
+	made = pipe(ends);
+	CHECK(made == 0, "ready notice: a pipe for the standard error");
+	saved = dup(2);
+	(void)dup2(ends[1], 2);
+	(void)close(ends[1]);
+
+	status = -2;
+	RUN(status = spawn_service(service), "ready_notice");
+
+	/* The standard error is back before anything is checked. */
+	(void)dup2(saved, 2);
+	(void)close(saved);
+	CHECK(status == 0, "ready notice: started");
+	got = read(ends[0], text, size - 1U);
+	if (got < 0)
+		got = 0;
+	text[got] = '\0';
+	(void)close(ends[0]);
+}
+
+/* A wait longer than a moment is said once, with the service's name; a usual one is silent. */
+static void
+case_ready_notice(
+	void)
+{
+	static const char notice[] = "init: waiting for slow to be ready\n";
+	char text[512];
+	const char *found;
+	const char *again;
+
+	/* Ready after two seconds: nothing is said of the wait. */
+	run_ready_notice("slow", 2000U, text, sizeof(text));
+	found = strstr(text, "waiting for");
+	CHECK(found == NULL, "ready notice: a short wait is silent");
+
+	/* Ready after thirty: one line, no more. */
+	run_ready_notice("slow", 30000U, text, sizeof(text));
+	found = strstr(text, notice);
+	CHECK(found != NULL, "ready notice: a long wait is said");
+	again = NULL;
+	if (found != NULL)
+		again = strstr(found + sizeof(notice) - 1U, "waiting for");
+	CHECK(again == NULL, "ready notice: said once");
 }
