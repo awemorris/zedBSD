@@ -381,6 +381,7 @@ venus_publish(
 		&jobs,
 		&recovery,
 		NULL,
+		NULL,
 		NULL
 	};
 	struct venus_controller *controller;
