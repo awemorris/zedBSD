@@ -58,6 +58,7 @@ static const struct gpu_native gpu_operations[] = {
 	{ "GPUDevice", "createComputePipelineAsync", gpu_create_compute_pipeline_async },
 	{ "GPUDevice", "createPipelineLayout", gpu_create_pipeline_layout },
 	{ "GPUDevice", "createShaderModule", gpu_create_shader_module },
+	{ "GPUDevice", "createTexture", gpu_create_texture },
 	{ "GPUDevice", "destroy", gpu_device_destroy },
 	{ "GPUDevice", "popErrorScope", gpu_pop_error_scope },
 	{ "GPUDevice", "pushErrorScope", gpu_push_error_scope },
@@ -70,6 +71,8 @@ static const struct gpu_native gpu_operations[] = {
 	{ "GPUSupportedFeatures", "has", gpu_setlike_has },
 	{ "GPUSupportedFeatures", "keys", gpu_setlike_values },
 	{ "GPUSupportedFeatures", "values", gpu_setlike_values },
+	{ "GPUTexture", "createView", gpu_create_view },
+	{ "GPUTexture", "destroy", gpu_texture_destroy },
 	{ NULL, NULL, NULL }
 };
 
@@ -104,6 +107,9 @@ static const struct gpu_native gpu_getters[] = {
 	{ "GPUShaderModule", "label", gpu_made_label },
 	{ "GPUSupportedFeatures", "size", gpu_setlike_size },
 	{ "GPUSupportedLimits", NULL, gpu_limit_member },
+	{ "GPUTexture", "label", gpu_made_label },
+	{ "GPUTexture", NULL, gpu_texture_member },
+	{ "GPUTextureView", "label", gpu_made_label },
 	{ NULL, NULL, NULL }
 };
 
@@ -121,6 +127,8 @@ static const struct gpu_native gpu_setters[] = {
 	{ "GPUPipelineLayout", "label", gpu_made_label_set },
 	{ "GPUQueue", "label", gpu_queue_label_set },
 	{ "GPUShaderModule", "label", gpu_made_label_set },
+	{ "GPUTexture", "label", gpu_made_label_set },
+	{ "GPUTextureView", "label", gpu_made_label_set },
 	{ NULL, NULL, NULL }
 };
 

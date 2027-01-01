@@ -31,6 +31,7 @@
 #include "webgpu/device.h"
 #include "webgpu/format.h"
 #include "webgpu/run.h"
+#include "webgpu/texture.h"
 
 #include <stdint.h>
 
@@ -66,6 +67,8 @@ enum gpu_object_kind {
 	GPU_OBJECT_ENCODER,
 	GPU_OBJECT_COMPUTE_PASS,
 	GPU_OBJECT_COMMANDS,
+	GPU_OBJECT_TEXTURE,
+	GPU_OBJECT_VIEW,
 	GPU_OBJECT_KINDS
 };
 
@@ -173,6 +176,13 @@ struct gpu_device {
 	uint8_t reason_destroyed;	/* the loss was of destroy() */
 	uint32_t reported;		/* the errors written on the console */
 	char message[WEBGPU_ERROR_ROOM];	/* of the loss */
+};
+
+/* The C values of a texture's body, from malloc: what the page asked for, which its getters answer. */
+struct gpu_texture_own {
+	struct webgpu_texture_shape shape;	/* as the page asked; view_formats NULL */
+	enum webgpu_view_dimension bound_as;	/* textureBindingViewDimension; DEFAULT for none */
+	uint8_t expired;			/* a canvas's or a video's, whose time is over */
 };
 
 /* The C values of a GPUDeviceLostInfo's body, from malloc. */
@@ -310,6 +320,21 @@ int gpu_setlike_has(struct vm_realm *realm, vm_value this_value, const vm_value 
 int gpu_setlike_for_each(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int gpu_setlike_values(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int gpu_setlike_entries(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+
+/* webgpu-value.c: the values that are a sequence or a dictionary; custom functions of a dictionary's rows and of arguments. */
+int gpu_read_extent(struct gpu_reading *reading, vm_value value, void *place);		/* struct webgpu_extent */
+int gpu_read_origin(struct gpu_reading *reading, vm_value value, void *place);		/* struct webgpu_extent: x, y, z; what is left out is 0 */
+int gpu_read_origin2(struct gpu_reading *reading, vm_value value, void *place);		/* the same, of two at the most */
+int gpu_read_color(struct gpu_reading *reading, vm_value value, void *place);		/* double[4]: a sequence of exactly 4, or r, g, b and a */
+int gpu_read_format(struct gpu_reading *reading, vm_value value, void *place);		/* uint32_t */
+
+/* webgpu-texture.c: textures and their views. */
+int gpu_create_texture(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int gpu_create_view(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int gpu_texture_destroy(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int gpu_texture_member(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+/* Makes the page's object of a texture whose handle may be NULL (a husk). */
+int gpu_texture_object(struct vm_realm *realm, vm_value device, struct webgpu_object *handle, const struct gpu_texture_own *own, vm_value label, struct gpu_body **made, vm_value *result);
 
 /* webgpu-error.c: the errors, their scopes, and the events of those no scope caught. */
 int gpu_error_make(struct vm_realm *realm, enum webgpu_error error, const char *text, vm_value *result);

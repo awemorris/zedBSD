@@ -156,7 +156,6 @@ static int gpu_read_group_layout(struct gpu_reading *reading, vm_value value, vo
 static int gpu_read_buffer(struct gpu_reading *reading, vm_value value, void *place);
 static int gpu_read_module(struct gpu_reading *reading, vm_value value, void *place);
 static int gpu_read_resource(struct gpu_reading *reading, vm_value value, void *place);
-static int gpu_read_format(struct gpu_reading *reading, vm_value value, void *place);
 
 /* GPUBufferBindingType. */
 static const struct gpu_name gpu_buffer_types[] = {
@@ -401,6 +400,8 @@ static const struct {
 	{ "GPUComputePipeline", GPU_OBJECT_COMPUTE_PIPELINE },
 	{ "GPUPipelineLayout", GPU_OBJECT_PIPELINE_LAYOUT },
 	{ "GPUShaderModule", GPU_OBJECT_SHADER_MODULE },
+	{ "GPUTexture", GPU_OBJECT_TEXTURE },
+	{ "GPUTextureView", GPU_OBJECT_VIEW },
 	{ NULL, GPU_OBJECT_KINDS }
 };
 
@@ -1686,50 +1687,6 @@ gpu_read_resource(
 
 	/* Succeeded: the range is read. */
 	return 0;
-}
-
-/*
- * A GPUTextureFormat by the layer's names.  A name the layer does not know is
- * of a feature no device here has, which is a TypeError as an unknown one is.
- */
-static int
-gpu_read_format(
-	struct gpu_reading *reading,
-	vm_value value,
-	void *place)
-{
-	struct vm_string *string;
-	struct wb_buffer bytes;
-	enum webgpu_format format;
-	uint32_t number;
-	size_t mark;
-	int status;
-
-	/* The string, as UTF-8. */
-	mark = vm_pin_enter(reading->realm->heap);
-	vm_pin_argument(reading->realm->heap, &value);
-	status = vm_to_string(reading->realm, value, &string);
-	if (status != 0)
-		return vm_pin_return(reading->realm->heap, mark, status);
-	wb_buffer_init(&bytes);
-	status = vm_string_to_utf8(string, &bytes);
-	if (status != 0) {
-		wb_buffer_release(&bytes);
-		return vm_pin_return(reading->realm->heap, mark, status);
-	}
-
-	/* The format of the name. */
-	format = webgpu_format_find((const char *)bytes.data, bytes.length);
-	wb_buffer_release(&bytes);
-	if (format == WEBGPU_FORMAT_NONE) {
-		status = gpu_reading_refuse(reading, "is not a texture format this device has");
-		return vm_pin_return(reading->realm->heap, mark, status);
-	}
-	number = (uint32_t)format;
-	memcpy(place, &number, sizeof(number));
-
-	/* Succeeded: the format. */
-	return vm_pin_return(reading->realm->heap, mark, 0);
 }
 
 /* The task of getCompilationInfo's answer: a GPUCompilationInfo of the messages. */

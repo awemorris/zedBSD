@@ -4,8 +4,9 @@
  * One set of tables has every type of member, a nested dictionary, a
  * sequence of sequences, records and two levels of inheritance; read() reads
  * its argument by them and answers what the struct holds as one line, and
- * readValue() reads one value by one row.  Each expected line is worked out
- * from WebIDL's conversions.
+ * readValue() reads one value by one row, also by the custom rows of
+ * bind/webgpu-value.c.  Each expected line is worked out from WebIDL's
+ * conversions.
  *
  * Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
  */
@@ -15,7 +16,7 @@
 #include "js/js.h"
 #include "js/builtin.h"
 #include "base/base.h"
-#include "bind/webgpu-dictionary.h"
+#include "bind/webgpu-internal.h"
 #include "userland/desktop/portable.h"
 
 #include <errno.h>
@@ -96,6 +97,8 @@ union test_value {
 	double number;
 	struct gpu_text text;
 	struct gpu_sequence sequence;
+	struct webgpu_extent extent;
+	double color[4];
 };
 
 static int test_thing_read(struct gpu_reading *reading, vm_value value, void *place);
@@ -183,9 +186,15 @@ static const struct gpu_member value_rows[] = {
 	{ "value", GPU_MEMBER_U32, 0, 1, 0, 0, 99U, NULL, NULL, NULL, NULL },
 	{ "value", GPU_MEMBER_U32, 1, 0, 0, 0, 0U, NULL, NULL, NULL, NULL },
 	{ "value", GPU_MEMBER_U64, 0, 0, 0, 0, 7U, NULL, NULL, NULL, NULL },
-	{ "value", GPU_MEMBER_SEQUENCE, 0, 0, 0, 0, 0U, NULL, NULL, &u32_element, NULL }
+	{ "value", GPU_MEMBER_SEQUENCE, 0, 0, 0, 0, 0U, NULL, NULL, &u32_element, NULL },
+	{ "value", GPU_MEMBER_CUSTOM, 0, 0, 0, 0, 0U, NULL, NULL, NULL, gpu_read_extent },
+	{ "value", GPU_MEMBER_CUSTOM, 0, 0, 0, 0, 0U, NULL, NULL, NULL, gpu_read_origin },
+	{ "value", GPU_MEMBER_CUSTOM, 0, 0, 0, 0, 0U, NULL, NULL, NULL, gpu_read_origin2 },
+	{ "value", GPU_MEMBER_CUSTOM, 0, 0, 0, 0, 0U, NULL, NULL, NULL, gpu_read_color },
+	{ "value", GPU_MEMBER_CUSTOM, 0, 0, 0, 0, 0U, NULL, NULL, NULL, gpu_read_format }
 };
-static const char *const value_kinds[] = { "u32", "i32", "u64", "float", "double", "boolean", "enum", "text", "maybe", "needed", "offset", "count" };
+static const char *const value_kinds[] = { "u32", "i32", "u64", "float", "double", "boolean", "enum", "text", "maybe", "needed", "offset", "count",
+	"extent", "origin", "origin2", "color", "format" };
 
 /* The checks that failed. */
 static unsigned failures;
@@ -206,6 +215,7 @@ static void describe_numbers(const struct gpu_sequence *sequence, struct wb_buff
 static void append(struct wb_buffer *out, const char *format, ...) PORTABLE_PRINTF(2, 3);
 static int answer(struct vm_realm *realm, const struct wb_buffer *out, vm_value *result);
 static void case_values(void);
+static void case_unions(void);
 static void case_dictionary(void);
 static void case_sequences(void);
 static void case_records(void);
@@ -220,6 +230,7 @@ main(
 	void)
 {
 	case_values();
+	case_unions();
 	case_dictionary();
 	case_sequences();
 	case_records();
@@ -445,6 +456,14 @@ native_read_value(
 			break;
 		case GPU_MEMBER_TEXT:
 			describe_text(&value.text, &out);
+			break;
+		case GPU_MEMBER_CUSTOM:
+			if (value_rows[index].custom == gpu_read_color)
+				append(&out, "%g/%g/%g/%g", value.color[0], value.color[1], value.color[2], value.color[3]);
+			else if (value_rows[index].custom == gpu_read_format)
+				append(&out, "%lu", (unsigned long)value.u32);
+			else
+				append(&out, "%lu/%lu/%lu", (unsigned long)value.extent.width, (unsigned long)value.extent.height, (unsigned long)value.extent.layers);
 			break;
 		default:
 			append(&out, "%lu", (unsigned long)value.sequence.count);
@@ -794,6 +813,49 @@ case_values(
 	says(heap, realm, "t(() => readValue('needed', undefined))", "TypeError: readValue: value is required.", "value: a required row");
 	says(heap, realm, "readValue('needed', null)", "0", "value: null of a row that is not nullable converts");
 	says(heap, realm, "[undefined, 3].map(v => readValue('offset', v)).join()", "7,3", "value: the default of a row");
+
+	vm_realm_destroy(realm);
+	vm_heap_destroy(heap);
+}
+
+/* The custom rows of bind/webgpu-value.c: a size, an origin and a color as a sequence or a dictionary, and a format's name. */
+static void
+case_unions(
+	void)
+{
+	struct vm_heap *heap;
+	struct vm_realm *realm;
+
+	open_realm(&heap, &realm);
+
+	/* GPUExtent3D: one to three sizes, the missing ones 1; the dictionary's width is required. */
+	says(heap, realm, "[[5], [5, 6], [5, 6, 7], new Set([8, 9]), [1.9]].map(v => readValue('extent', v)).join()", "5/1/1,5/6/1,5/6/7,8/9/1,1/1/1", "extent: sequences");
+	says(heap, realm, "[{ width: 2 }, { width: 2, height: 3, depthOrArrayLayers: 4 }, undefined].map(v => readValue('extent', v)).join()", "2/1/1,2/3/4,0/0/0", "extent: dictionaries, and left out");
+	says(heap, realm, "t(() => readValue('extent', []))", "TypeError: readValue: value does not have 1 to 3 elements.", "extent: no size");
+	says(heap, realm, "t(() => readValue('extent', [1, 2, 3, 4]))", "TypeError: readValue: value does not have 1 to 3 elements.", "extent: four sizes");
+	says(heap, realm, "t(() => readValue('extent', [-1]))", "TypeError: readValue: value is out of range.", "extent: a negative size");
+	says(heap, realm, "t(() => readValue('extent', {}))", "TypeError: readValue: GPUExtent3DDict.width is required.", "extent: no width");
+	says(heap, realm, "t(() => readValue('extent', null))", "TypeError: readValue: GPUExtent3DDict.width is required.", "extent: null is the empty dictionary");
+	says(heap, realm, "t(() => readValue('extent', 5))", "TypeError: readValue: value is not an object.", "extent: a number");
+	says(heap, realm, "t(() => readValue('extent', 'abc'))", "TypeError: readValue: value is not an object.", "extent: a string");
+	says(heap, realm, "var order = []; var seen = {}; for (const n of ['width', 'height', 'depthOrArrayLayers']) Object.defineProperty(seen, n, { get() { order.push(n); return 1; } }); readValue('extent', seen); order.join()", "depthOrArrayLayers,height,width", "extent: the order the members are read");
+	says(heap, realm, "t(() => readValue('extent', { [Symbol.iterator]() { throw new RangeError('mine'); } }))", "RangeError: mine", "extent: the iterator's throw is the page's");
+
+	/* GPUOrigin3D and GPUOrigin2D: what is left out is 0. */
+	says(heap, realm, "[[], [1, 2, 3], {}, { z: 3 }, null].map(v => readValue('origin', v)).join()", "0/0/0,1/2/3,0/0/0,0/0/3,0/0/0", "origin: sequences and dictionaries");
+	says(heap, realm, "t(() => readValue('origin', [1, 2, 3, 4]))", "TypeError: readValue: value has more than 3 elements.", "origin: four");
+	says(heap, realm, "[[1, 2], { x: 4 }].map(v => readValue('origin2', v)).join()", "1/2/0,4/0/0", "origin2: two at the most");
+	says(heap, realm, "t(() => readValue('origin2', [1, 2, 3]))", "TypeError: readValue: value has more than 2 elements.", "origin2: three");
+
+	/* GPUColor: four channels, each finite. */
+	says(heap, realm, "[[1, 2, 3, 4], { r: 1, g: 0.5, b: 0, a: 1 }].map(v => readValue('color', v)).join()", "1/2/3/4,1/0.5/0/1", "color: a sequence and a dictionary");
+	says(heap, realm, "t(() => readValue('color', [1, 2, 3]))", "TypeError: readValue: value does not have 4 elements.", "color: three");
+	says(heap, realm, "t(() => readValue('color', { r: 1, g: 2, b: 3 }))", "TypeError: readValue: GPUColorDict.a is required.", "color: no alpha");
+	says(heap, realm, "t(() => readValue('color', [1, 2, 3, Infinity]))", "TypeError: readValue: value is not a finite number.", "color: Infinity");
+
+	/* GPUTextureFormat: rgba8unorm is the tenth of the layer's formats, none being the first. */
+	says(heap, realm, "readValue('format', 'rgba8unorm')", "9", "format: a name");
+	says(heap, realm, "t(() => readValue('format', 'xyz'))", "TypeError: readValue: value is not a texture format this device has.", "format: an unknown name");
 
 	vm_realm_destroy(realm);
 	vm_heap_destroy(heap);
