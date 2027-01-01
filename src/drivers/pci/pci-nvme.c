@@ -24,6 +24,7 @@
 #include <drivers/kapi/page.h>
 #include <drivers/kapi/platform.h>
 #include <drivers/kapi/pmem.h>
+#include <drivers/kapi/sleep.h>
 #include <drivers/kapi/thread.h>
 #include <drivers/kapi/waitq.h>
 
@@ -210,7 +211,9 @@ _Static_assert(NVME_IO_MAX_SLOTS <= 64U, "the free-slot hint is one 64-bit word"
  * takes the disk away for good.  The resume waits at most
  * NVME_RESUME_READY_MAX_MS, because it waits twice (disable and enable) and
  * the sleep watchdog (SLEEP_WATCH_MS in src/kern/power/sleep.c, 60 seconds)
- * resets a machine whose wake takes too long.
+ * resets a machine when one step of its sleep or wake takes too long.  The
+ * two waits are one step; the stop before them and each command after them
+ * are steps of their own (kern_sleep_progress()).
  */
 #define NVME_TIMEOUT_POLICY_MAX_MS 10000U
 #define NVME_RESUME_READY_MAX_MS 20000U
@@ -2633,6 +2636,9 @@ nvme_resume_start(
 {
 	int error;
 
+	/* The sleep's watch counts anew: after a suspend that failed, its waits are over. */
+	kern_sleep_progress();
+
 	/* Starts it. */
 	error = nvme_resume_steps(controller);
 	if (error != 0) {
@@ -4802,6 +4808,11 @@ nvme_admin_execute_mode(
 	/* Handles the controller availability. */
 	if (controller == NULL || command == NULL)
 		return EINVAL;
+
+	/* In a suspend or a resume, each command has the time of the sleep's watch. */
+	if (controller->suspended)
+		kern_sleep_progress();
+
 	deadline = clock_ticks() + controller->command_timeout_ticks;
 	irq = spin_lock_irqsave(&controller->command_lock);
 

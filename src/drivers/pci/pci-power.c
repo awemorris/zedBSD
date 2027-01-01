@@ -42,6 +42,7 @@
 #include <drivers/pci/pci.h>
 #include <drivers/kapi/kcrt.h>
 #include <drivers/kapi/clock.h>
+#include <drivers/kapi/sleep.h>
 #include <drivers/kapi/thread.h>
 
 #include <uapi/errno.h>
@@ -988,6 +989,9 @@ suspend_entry(
 	struct drv_pci_driver *driver;
 	int error;
 
+	/* The sleep's watch counts anew for each function. */
+	kern_sleep_progress();
+
 	/* Only saves a function without a driver. */
 	if (entry->save_only) {
 		error = save_entry(entry);
@@ -1123,6 +1127,9 @@ resume_entry(
 	struct drv_pci_driver *driver;
 	int first_error;
 	int error;
+
+	/* The sleep's watch counts anew for each function. */
+	kern_sleep_progress();
 
 	/* Only writes back the configuration of a function without a driver. */
 	if (entry->save_only) {

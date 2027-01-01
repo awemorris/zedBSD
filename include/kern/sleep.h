@@ -40,6 +40,7 @@
 
 void kern_sleep_note_wake(unsigned reason);
 int kern_sleep_overdue(uint64_t now);
+void kern_sleep_progress(void);
 
 #ifndef KERN_HEADER_DRIVER_ONLY
 /* The sleep coordinator's own calls, which only the kernel uses. */
