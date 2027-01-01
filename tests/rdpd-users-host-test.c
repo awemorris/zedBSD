@@ -60,6 +60,9 @@ static long read_limit;
 /* The bytes the failing stream has given so far. */
 static long read_done;
 
+/* How many passwords the fake account check has refused. */
+static unsigned account_refusals;
+
 static ssize_t limited_read(void *cookie, char *out, size_t size);
 static int limited_close(void *cookie);
 static void check(int ok, const char *test, const char *what);
@@ -68,6 +71,7 @@ static int file_is(const char *text);
 static int temporary_is_gone(void);
 static int add_user(const char *name, const char *password);
 static void test_add(void);
+static void test_other_password(void);
 static void test_empty_password(void);
 static void test_password_length(void);
 static void test_unreadable(void);
@@ -77,6 +81,43 @@ static void test_long_lines_read(void);
 static int signs_in(const char *name, const char *password);
 static void test_entries(void);
 static void test_accept(void);
+
+/* The fake account check. */
+
+/*
+ * Takes "new" as the password of every account.
+ */
+int
+rdpd_auth_user(
+	const char *user,
+	const char *password,
+	uid_t *out_uid,
+	gid_t *out_gid,
+	char *out_home,
+	size_t home_cap,
+	char *out_shell,
+	size_t shell_cap)
+{
+	int differs;
+
+	(void)user;
+	(void)out_uid;
+	(void)out_gid;
+	(void)out_home;
+	(void)home_cap;
+	(void)out_shell;
+	(void)shell_cap;
+
+	/* The one password. */
+	differs = strcmp(password, "new");
+	if (differs != 0) {
+		account_refusals++;
+		return EACCES;
+	}
+
+	/* Succeeded: the password is right. */
+	return 0;
+}
 
 /* The fake library. */
 
@@ -338,6 +379,26 @@ test_add(void)
 	status = add_user("alice", "new\n");
 	same = file_is("bob:secret\n" ALICE_NEW);
 	check(status == 0 && same, "add", "in place of a line without its ending");
+}
+
+/* A password that is not the account's is checked and saved all the same. */
+static void
+test_other_password(void)
+{
+	int status;
+	int same;
+
+	/* The account's password is not asked about again. */
+	account_refusals = 0U;
+	put_file(RDPD_NTLM_USERS_PATH, "");
+	status = add_user("alice", "new\n");
+	check(status == 0 && account_refusals == 0U, "other", "the account's password");
+
+	/* Another one is noticed, and its entry takes the old one's place. */
+	status = add_user("alice", "another\n");
+	same = file_is(ALICE_NEW);
+	check(status == 0 && account_refusals == 1U, "other", "another password is noticed");
+	check(!same, "other", "another password is saved");
 }
 
 /* An empty password is refused, and the user's old entry stays. */
@@ -643,6 +704,7 @@ main(void)
 
 	/* The groups. */
 	test_add();
+	test_other_password();
 	test_empty_password();
 	test_password_length();
 	test_unreadable();

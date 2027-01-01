@@ -777,6 +777,7 @@ cb_on_auth_request(
 	long long asked_ms;
 	size_t i;
 	int looked_up;
+	int printable;
 	int rc;
 
 	UNUSED_PARAMETER(domain);
@@ -841,6 +842,15 @@ cb_on_auth_request(
 		signed_in(ctx);
 		(void)rdp_server_accept_auth(ctx->srv);
 	} else {
+		/* The client is told little, so the system log says which check refused it. */
+		printable = valid_ntlm_username(user_name);
+		if (printable) {
+			syslog(LOG_NOTICE, "sign-in refused for %s: not the password of the account",
+			       user_name);
+		} else {
+			syslog(LOG_NOTICE, "sign-in refused: not the name of an account");
+		}
+
 		/* Refuses the client, not too soon, and ends its loop. */
 		refusal_wait(asked_ms);
 		(void)rdp_server_reject_auth(ctx->srv, RDPD_ERRINFO_DENIED);
@@ -1790,6 +1800,7 @@ cmd_add_user(
 	int order;
 	int put;
 	int too_long;
+	int refused;
 	int line_start;
 	int left_out;
 	int failed;
@@ -1832,6 +1843,13 @@ cmd_add_user(
 		OPENSSL_cleanse(password, sizeof(password));
 		fprintf(stderr, "rdpd: the password is longer than %u bytes\n", RDPD_PASSWORD_MAX);
 		return 1;
+	}
+
+	/* The entry is saved all the same: the account's password may be set afterwards. */
+	refused = rdpd_auth_user(username, password, NULL, NULL, NULL, 0U, NULL, 0U);
+	if (refused != 0) {
+		fprintf(stderr, "rdpd: warning: this is not the password of the account %s; "
+			"sign-in is refused until the two are the same\n", username);
 	}
 
 	/* Hashes it and erases the password at once. */
