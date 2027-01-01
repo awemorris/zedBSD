@@ -50,6 +50,7 @@
 #include "kern/vmspace.h"
 #include "kern/mount.h"
 #include "kern/poll.h"
+#include "kern/sysctl.h"
 #include "kern/tty.h"
 #include <uapi/system.h>
 #include <uapi/process.h>
@@ -1777,10 +1778,12 @@ system_get_process_memory(
 	struct system_process_memory query;
 	struct system_process_memory output;
 	struct vm_memory_usage usage;
+	struct kern_gpu_memory gpu;
 	struct process *process;
 	struct vmspace *vmspace;
 	uint32_t valid;
 	int detail;
+	int known;
 	int error;
 
 	/* Reads and validates the query. */
@@ -1822,6 +1825,11 @@ system_get_process_memory(
 	if (detail)
 		valid |= KERN_SYSTEM_PROCESS_MEMORY_HAS_DETAIL;
 
+	/* Adds what the GPUs hold for the process, when their drivers tell. */
+	known = kern_gpu_memory_read(query.pid, &gpu);
+	if (known)
+		valid |= KERN_SYSTEM_PROCESS_MEMORY_HAS_GPU;
+
 	/* Fills the answer. */
 	kern_memset(&output, 0, sizeof(output));
 	output.pid = query.pid;
@@ -1833,6 +1841,9 @@ system_get_process_memory(
 	output.proportional = usage.proportional;
 	output.unique = usage.unique;
 	output.swapped = usage.swapped;
+	output.gpu_system = gpu.system_bytes;
+	output.gpu_local = gpu.local_bytes;
+	output.gpu_imported = gpu.imported_bytes;
 
 	/* Gives the caller the answer. */
 	error = copyout(&output, argument, sizeof(output));

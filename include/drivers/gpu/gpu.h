@@ -179,6 +179,16 @@ struct drv_gpu_mapping {
  *  - Unregister preserves private_data until all sessions close; the owner
  *    must retry EBUSY before releasing device state.
  */
+/*
+ * What one session's memory is counted in, in bytes: system memory the
+ * driver took for it, and memory of the GPU's own.  The framework owns it,
+ * and keeps it until the session's close has returned.
+ */
+struct drv_gpu_memory_account {
+	volatile uint64_t system_bytes;
+	volatile uint64_t local_bytes;
+};
+
 struct drv_gpu_ops {
 	uint32_t version;
 	uint32_t size;
@@ -219,6 +229,17 @@ struct drv_gpu_ops {
 
 	/* Optional reset at root's request and the driver's reports. */
 	const struct drv_gpu_service_ops *service;
+
+	/*
+	 * Optional count of a session's memory: called once after each open
+	 * with the session, before any other call for it.  The driver adds
+	 * what the open took, and from then on keeps the account as it takes
+	 * and gives back memory: the objects the session made, its page
+	 * tables and its command buffers, but no object another session
+	 * shared with it.  It forgets the account before close returns.  A
+	 * driver without it is one whose memory is not known.
+	 */
+	void (*memory_account)(void *, void *, struct drv_gpu_memory_account *);
 };
 
 /*

@@ -38,6 +38,7 @@
 #include <drivers/kapi/atomic.h>
 #include <drivers/kapi/sched-priority.h>
 #include <drivers/kapi/syscall.h>
+#include <drivers/kapi/sysctl.h>
 
 #include <uapi/errno.h>
 #include <limits.h>
@@ -245,6 +246,9 @@ struct gpu_resource {
 	 */
 	struct gpu_image_held held;
 
+	/* The bytes the session's imported count has for an import; zero for what the session made. */
+	uint64_t imported_bytes;
+
 	/*
 	 * The ungated display operations using the resource now (the session's
 	 * table_lock protects it); destruction waits until it is zero, so the
@@ -337,6 +341,18 @@ struct gpu_session {
 	uint8_t *stream;
 	struct gpu_resource *resources;
 	uint32_t resource_count;
+
+	/*
+	 * The process that opened the node, and the memory held for it: what
+	 * the driver counts, and the imports the framework counts.  The open
+	 * sets the process once.  The counts are atomic and read under the
+	 * registry lock, which keeps the session on the list; accounted is
+	 * nonzero once the driver counts.
+	 */
+	int32_t pid;
+	atomic_uint_t accounted;
+	struct drv_gpu_memory_account memory;
+	volatile uint64_t imported_bytes;
 	uint64_t next_mapping_offset;
 	unsigned writable;
 	unsigned readable;
@@ -704,6 +720,9 @@ static int gpu_reset_begin(struct gpu_session *session, uint64_t deadline, uint3
 static int gpu_reset_wait_locked(struct gpu_session *session, uint64_t deadline, unsigned alone);
 static bool gpu_reset_alone_locked(const struct drv_gpu_device *device, const struct gpu_session *session);
 static bool gpu_session_untouched_locked(const struct gpu_session *session);
+static void gpu_account_start(struct gpu_session *session, void *backend);
+static void gpu_account_import(struct gpu_session *session, struct gpu_resource *resource);
+static int gpu_memory_read(int32_t pid, struct kern_gpu_memory *memory);
 static int gpu_reset_run(struct gpu_session *session, uint32_t *milliseconds, int *reopened);
 static int gpu_reset_end(struct gpu_session *session, int result, int reopened, uint64_t epoch);
 static int gpu_diagnose_ioctl(struct gpu_session *session, uintptr_t argument);
@@ -1094,6 +1113,9 @@ drv_gpu_register(
 	*position = device;
 
 	spin_unlock_irqrestore(&gpu_registry_lock, irq);
+
+	/* A process's GPU memory can be asked for from the first device on. */
+	kern_gpu_memory_set(gpu_memory_read);
 
 	*result = device;
 	atomic_store_release(&gpu_lifecycle, 0);
@@ -2080,6 +2102,9 @@ gpu_open(
 	session->owner_uid = euid;
 #endif
 
+	/* The memory of the open is counted to the process that opens. */
+	session->pid = (int32_t)kern_thread_pid(curthread);
+
 	/* Session ownership excludes hardware detach, including during open. */
 	error = 0;
 	irq = spin_lock_irqsave(&gpu_registry_lock);
@@ -2163,6 +2188,9 @@ gpu_open(
 		gpu_session_drop(session);
 		return error;
 	}
+
+	/* The driver counts the session's memory from here on. */
+	gpu_account_start(session, session->backend);
 
 	/* Links the initialized open so removal and failure wake all its waiters; it is no longer opening. */
 	irq = spin_lock_irqsave(&gpu_registry_lock);
@@ -2276,6 +2304,7 @@ gpu_close(
 			resource->object);
 		if (resource->scanout_source != NULL)
 			handle_put(resource->scanout_source);
+		(void)atomic_u64_fetch_add_relaxed(&session->imported_bytes, 0U - resource->imported_bytes);
 		kern_free(resource);
 
 		/* Final close consumes the session count after each retained object retires. */
@@ -4912,6 +4941,7 @@ gpu_destroy_ioctl(
 
 	/* The destroyed object no longer consumes the backend's per-session capacity. */
 	session->resource_count--;
+	(void)atomic_u64_fetch_add_relaxed(&session->imported_bytes, 0U - resource->imported_bytes);
 	kern_free(resource);
 
 	/* Succeeded: the released handle can never identify a future object. */
@@ -7272,6 +7302,7 @@ gpu_allocation_import_ioctl(
 	/* Publish the alias only after the caller has a complete immutable import result. */
 	resource->object = object;
 	resource->kind = GPU_RESOURCE_BLOB;
+	gpu_account_import(session, resource);
 	gpu_resource_publish(session, resource);
 
 	/* The session retains each imported allocation until explicit destruction or final close. */
@@ -8260,6 +8291,7 @@ gpu_import_ioctl(
 	/* Publication makes the new handle reachable only through this destination session. */
 	resource->object = object;
 	resource->kind = foreign != 0 ? GPU_RESOURCE_SCANOUT : GPU_RESOURCE_BLOB;
+	gpu_account_import(session, resource);
 	gpu_resource_publish(session, resource);
 
 	/* This session's resource count includes each independently owned import. */
@@ -11752,6 +11784,7 @@ gpu_reset_run(
 	backend = NULL;
 	error = device->ops->open(device->private_data, &backend);
 	if (error == 0) {
+		gpu_account_start(session, backend);
 		irq = spin_lock_irqsave(&gpu_registry_lock);
 
 		session->backend = backend;
@@ -12217,3 +12250,78 @@ drv_gpu_other_user_open(
 	return other;
 }
 #endif
+
+/* Gives the driver the session's account, which starts at nothing, when it counts memory. */
+static void
+gpu_account_start(
+	struct gpu_session *session,
+	void *backend)
+{
+	struct drv_gpu_device *device;
+
+	/* A driver that does not count leaves the session's memory not known. */
+	device = session->device;
+	if (device->ops->memory_account == NULL)
+		return;
+
+	/* The backend session before this one, if any, gave everything back in its close. */
+	atomic_u64_store_release(&session->memory.system_bytes, 0U);
+	atomic_u64_store_release(&session->memory.local_bytes, 0U);
+	device->ops->memory_account(device->private_data, backend, &session->memory);
+	atomic_store_release(&session->accounted, 1U);
+}
+
+/* Counts a resource that another session made, until its destruction here. */
+static void
+gpu_account_import(
+	struct gpu_session *session,
+	struct gpu_resource *resource)
+{
+	resource->imported_bytes = resource->bytes;
+	(void)atomic_u64_fetch_add_relaxed(&session->imported_bytes, resource->bytes);
+}
+
+/*
+ * Counts the memory the GPUs hold for the process with an ID.  Returns 1,
+ * or 0 when one of its sessions is with a driver that does not count.
+ */
+static int
+gpu_memory_read(
+	int32_t pid,
+	struct kern_gpu_memory *memory)
+{
+	struct drv_gpu_device *device;
+	struct gpu_session *session;
+	unsigned long irq;
+	unsigned accounted;
+	int known;
+
+	/* The lock keeps every session looked at on its device's list. */
+	known = 1;
+	irq = spin_lock_irqsave(&gpu_registry_lock);
+
+	for (device = gpu_devices; device != NULL; device = device->next) {
+		for (session = device->open_sessions; session != NULL; session = session->next_open) {
+			if (session->pid != pid)
+				continue;
+
+			/* An open that only asks for a reset has no memory. */
+			accounted = atomic_load_acquire(&session->accounted);
+			if (!accounted) {
+				if (session->backend != NULL)
+					known = 0;
+				continue;
+			}
+
+			/* Adds what this open holds. */
+			memory->system_bytes += atomic_u64_load_acquire(&session->memory.system_bytes);
+			memory->local_bytes += atomic_u64_load_acquire(&session->memory.local_bytes);
+			memory->imported_bytes += atomic_u64_load_acquire(&session->imported_bytes);
+		}
+	}
+
+	spin_unlock_irqrestore(&gpu_registry_lock, irq);
+
+	/* 1 when every open of the process was counted. */
+	return known;
+}

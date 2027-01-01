@@ -914,8 +914,17 @@ _Static_assert(offsetof(struct system_mqueue_info, name) == 56U,
  * root and a caller with the process's user are given these; others have
  * resident and shared alone.
  *
+ * gpu_system and gpu_local are the system memory and the GPU's own memory
+ * that the GPU drivers hold for the process: the buffers it made, and the
+ * page tables and command buffers of its opens.  They are not in resident
+ * nor in the fields of the measure, also when the process maps a buffer, so
+ * gpu_system can be added to proportional.  gpu_imported is the buffers of
+ * other processes that it opened; each is in gpu_system or gpu_local of the
+ * process that made it, so it is not to be added to them.  The count is
+ * for the process that opened the GPU, and for any caller.
+ *
  * valid names the groups of fields that are filled in; a reader shows the
- * others as not known.  The gpu fields are zero for now.
+ * others as not known.
  *
  * Errors: EINVAL for another version, size or flag, ENOENT for a pid no
  * process has, and ENOTTY from a kernel without this request.
@@ -928,6 +937,7 @@ _Static_assert(offsetof(struct system_mqueue_info, name) == 56U,
 /* What an answer has, in valid. */
 #define KERN_SYSTEM_PROCESS_MEMORY_HAS_RESIDENT	0x1U	/* resident and shared */
 #define KERN_SYSTEM_PROCESS_MEMORY_HAS_DETAIL	0x2U	/* proportional, unique and swapped */
+#define KERN_SYSTEM_PROCESS_MEMORY_HAS_GPU	0x4U	/* gpu_system, gpu_local and gpu_imported */
 
 struct system_process_memory {
 	int32_t pid;
