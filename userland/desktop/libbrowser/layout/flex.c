@@ -206,6 +206,9 @@ static int flex_item_layout(struct layout_tree *tree, struct layout_box *child, 
 /* The seed of the hashes of a record. */
 #define FLEX_MEMO_SEED	0xcbf29ce484222325ULL
 
+/* How deep a box of another writing mode lies in others of their own before its layouts are kept (layout_block_kept). */
+#define FLEX_ACROSS_DEPTH	3
+
 /* The largest size a ratio gives, in layout units: what a layout unit holds, less a room for the frame and the margins added to it. */
 #define FLEX_RATIO_LIMIT	((layout_unit)(INT32_MAX - (1 << 24)))
 
@@ -1540,6 +1543,56 @@ layout_grid_item(
 	/* The width is kept while the item still has the sizes the grid wrote in its style, which no grid reads it for. */
 	if (error == 0)
 		flex_memo_keep_inner(tree, child);
+	return error;
+}
+
+/*
+ * Lays out a block, a table cell, a float or an inline block in a containing
+ * block of a width as layout_block does, through a record of its layouts when
+ * it has coordinates of its own and lies deep in boxes that have theirs.  Such a
+ * box is measured without a limit and in no room before it is laid out, each
+ * time it is laid out, so a nest of them would otherwise lay its innermost one
+ * out a number of times that is a power of its depth.  An item of a flex
+ * container or a grid has its container's record already, and is laid out
+ * without this one.
+ */
+int
+layout_block_kept(
+	struct layout_tree *tree,
+	struct layout_box *box,
+	layout_unit containing_width)
+{
+	int display;
+	int wanted;
+	int vertical;
+	int outer;
+	int error;
+
+	/* Only a box whose lines run across the system it is laid out in, deep among such boxes. */
+	wanted = layout_logical_wanted(tree, box);
+	vertical = box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB;
+	outer = tree->logical_mode != CSS_WRITING_HORIZONTAL_TB;
+	if (!wanted || vertical == outer || tree->across_depth < FLEX_ACROSS_DEPTH || box->parent == NULL) {
+		error = layout_block(tree, box, containing_width);
+		return error;
+	}
+
+	/* An item is recorded by its container. */
+	display = box->parent->style->display;
+	if (display == CSS_DISPLAY_FLEX || display == CSS_DISPLAY_INLINE_FLEX ||
+	    display == CSS_DISPLAY_GRID || display == CSS_DISPLAY_INLINE_GRID) {
+		error = layout_block(tree, box, containing_width);
+		return error;
+	}
+
+	/* The baseline an inline block stood on its line with is the line's, written after its layout: it is no part of what the layout makes. */
+	if (box->atomic) {
+		box->has_baseline = 0;
+		box->control_baseline = 0;
+	}
+
+	/* The layout, or what a layout given the same made. */
+	error = layout_grid_item(tree, box, containing_width);
 	return error;
 }
 
