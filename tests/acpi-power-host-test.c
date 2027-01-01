@@ -58,6 +58,8 @@
 #define KERN_SLEEP_NOTE_BATTERY		3U
 #define KERN_SLEEP_WAKE_POWER_BUTTON	4U
 
+#define KERN_LOG_CLASS_ACPI		0
+
 #define LOCK_RANK_DEVICE		1U
 #define SCHED_PRIORITY_DEFAULT		0U
 
@@ -208,6 +210,16 @@ kern_logf(
 	const char *fmt,
 	...)
 {
+	(void)fmt;
+}
+
+static void
+kern_logf_debug(
+	int log_class,
+	const char *fmt,
+	...)
+{
+	(void)log_class;
 	(void)fmt;
 }
 
@@ -419,6 +431,14 @@ kern_sleep_note_wake(
 	unsigned reason)
 {
 	(void)reason;
+}
+
+/* The 2-in-1's form, which the Intel HID driver keeps; this machine has none. */
+void
+drv_acpi_intel_hid_form(
+	struct system_power_info *info)
+{
+	(void)info;
 }
 
 #include "../src/drivers/acpi/acpi-power.c"

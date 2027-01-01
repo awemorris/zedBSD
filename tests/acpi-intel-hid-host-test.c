@@ -7,11 +7,13 @@
 
 /*
  * Host tests for src/drivers/acpi/acpi-intel-hid.c over a fake events
- * device: the order in which the attach starts the answering thread and
+ * device and display sensor: the order in which the attach starts the answering thread and
  * turns the firmware's events on, that a Notify handler evaluates nothing,
  * that each announced event is asked for once and only the wireless key
  * presses a key, which controls go through the _DSM when a method is
- * missing, and that the events stay off when nothing could answer them.
+ * missing, that the events stay off when nothing could answer them, and the
+ * form of a 2-in-1: read only with a present display sensor, after its _STA,
+ * and posted only when it changes between laptop and tablet.
  */
 
 #include <errno.h>
@@ -71,12 +73,20 @@ struct drv_acpi_node {
 	const char *hid;
 };
 
+/* How the fake sensor's _CID answers. */
+enum test_cid {
+	TEST_CID_STRING,
+	TEST_CID_NUMBER,
+	TEST_CID_PACKAGE
+};
+
 struct drv_acpi_object {
 	enum drv_acpi_type type;
 	uint64_t integer;
 	uint8_t bytes[16];
 	size_t length;
 	struct drv_acpi_object *element;
+	struct drv_acpi_object *second;
 	unsigned count;
 	unsigned references;
 };
@@ -92,6 +102,14 @@ struct test_event {
 	int32_t value;
 };
 
+/* One system event the driver posted. */
+struct test_post {
+	uint32_t class_bit;
+	uint32_t action;
+	int32_t value;
+	char subject[32];
+};
+
 /* The fake firmware. */
 static struct drv_acpi_node hid_node;
 static unsigned methods;
@@ -100,6 +118,14 @@ static uint64_t mode_value;
 static uint64_t event_value;
 static uint8_t dsm_mask[2];
 static drv_acpi_notify_handler_t handler;
+
+/* The display sensor: whether the namespace has one, its _STA, its _CID's form, and the state VGBS answers. */
+static struct drv_acpi_node sensor_node;
+static bool sensor_present;
+static uint64_t sensor_sta;
+static enum test_cid sensor_cid;
+static uint64_t state_value;
+static bool state_fails;
 
 /* What happened. */
 static struct input_device device;
@@ -115,6 +141,8 @@ static unsigned evaluations;
 static unsigned sleeps;
 static unsigned wakes;
 static unsigned log_lines;
+static struct test_post posts[TEST_EVENTS];
+static unsigned post_count;
 static int thread_error;
 static int install_error;
 static int failures;
@@ -143,6 +171,28 @@ kern_logf_debug(
 {
 	(void)log_class;
 	(void)format;
+}
+
+void
+kern_system_event_post(
+	uint32_t class_bit,
+	uint32_t action,
+	int32_t value,
+	const char *subject,
+	const char *detail)
+{
+	(void)detail;
+	if (post_count >= TEST_EVENTS) {
+		printf("FAIL: too many posts\n");
+		failures++;
+		return;
+	}
+
+	posts[post_count].class_bit = class_bit;
+	posts[post_count].action = action;
+	posts[post_count].value = value;
+	snprintf(posts[post_count].subject, sizeof(posts[post_count].subject), "%s", subject);
+	post_count++;
 }
 
 static void
@@ -324,6 +374,7 @@ drv_acpi_object_release(
 		return;
 
 	drv_acpi_object_release(object->element);
+	drv_acpi_object_release(object->second);
 	objects_alive--;
 	free(object);
 }
@@ -360,6 +411,24 @@ drv_acpi_object_buffer(
 	return object->bytes;
 }
 
+unsigned
+drv_acpi_object_package_count(
+	const struct drv_acpi_object *object)
+{
+	return object->count;
+}
+
+struct drv_acpi_object *
+drv_acpi_object_package_element(
+	const struct drv_acpi_object *object,
+	unsigned index)
+{
+	if (index == 0U)
+		return object->element;
+
+	return object->second;
+}
+
 int
 drv_acpi_walk(
 	struct drv_acpi_node *scope,
@@ -370,6 +439,12 @@ drv_acpi_walk(
 
 	(void)scope;
 	decision = visitor(&hid_node, 0U, argument);
+	if (decision < 0)
+		return decision;
+	if (!sensor_present)
+		return 0;
+
+	decision = visitor(&sensor_node, 0U, argument);
 	if (decision < 0)
 		return decision;
 
@@ -466,11 +541,41 @@ evaluate_dsm(
 	case 4U:
 		*result = drv_acpi_object_integer_new(ask_event());
 		break;
+	case 8U:
+		if (state_fails)
+			*result = drv_acpi_object_buffer_new("", 1U);
+		else
+			*result = drv_acpi_object_integer_new(state_value);
+		break;
 	default:
 		break;
 	}
 
 	return 0;
+}
+
+/* The sensor's _CID in the form the case asks for. */
+static struct drv_acpi_object *
+sensor_identifier(void)
+{
+	struct drv_acpi_object *object;
+	struct drv_acpi_object *package;
+
+	if (sensor_cid == TEST_CID_NUMBER)
+		return drv_acpi_object_integer_new(0x600cd041U);
+
+	object = new_object(DRV_ACPI_TYPE_STRING);
+	snprintf((char *)object->bytes, sizeof(object->bytes), "PNP0C60");
+	object->length = 7U;
+	if (sensor_cid == TEST_CID_STRING)
+		return object;
+
+	/* A package of another identifier and the sensor's. */
+	package = new_object(DRV_ACPI_TYPE_PACKAGE);
+	package->count = 2U;
+	package->element = drv_acpi_object_integer_new(0x400cd041U);
+	package->second = object;
+	return package;
 }
 
 int
@@ -485,6 +590,12 @@ drv_acpi_evaluate(
 	char text[TEST_CALL_TEXT];
 
 	*result = NULL;
+	if (strcmp(path, "_CID") == 0) {
+		if (scope != &sensor_node)
+			return ENOENT;
+		*result = sensor_identifier();
+		return 0;
+	}
 	if (strcmp(path, "_HID") == 0) {
 		object = new_object(DRV_ACPI_TYPE_STRING);
 		snprintf((char *)object->bytes, sizeof(object->bytes), "%s", scope->hid);
@@ -513,9 +624,13 @@ drv_acpi_evaluate_integer(
 	const char *path,
 	uint64_t *value)
 {
-	(void)scope;
 	if (strcmp(path, "_STA") == 0) {
-		*value = sta_value;
+		if (scope == &sensor_node) {
+			record("sensor._STA");
+			*value = sensor_sta;
+		} else {
+			*value = sta_value;
+		}
 		return 0;
 	}
 
@@ -702,6 +817,17 @@ reset(void)
 	intel_hid_node = NULL;
 	intel_hid_dsm_mask = 0U;
 	intel_hid_event_waiting = false;
+	intel_hid_sensor = false;
+	intel_hid_form_stale = false;
+	intel_hid_form = INTEL_HID_FORM_UNKNOWN;
+	sensor_node.hid = "INT33D3";
+	sensor_present = true;
+	sensor_sta = 0x0fU;
+	sensor_cid = TEST_CID_STRING;
+	state_value = 0x40U;
+	state_fails = false;
+	memset(posts, 0, sizeof(posts));
+	post_count = 0U;
 }
 
 /* Tells whether the events from an index are one press and release of a key, each with its SYN. */
@@ -744,6 +870,7 @@ test_attach_order(void)
 	int error;
 
 	reset();
+	sensor_present = false;
 	error = drv_acpi_intel_hid_attach();
 	check(error == 0, "order: attach succeeds");
 	check(place_of("input") < place_of("thread"), "order: the input device first");
@@ -765,6 +892,7 @@ test_wireless_key(void)
 	unsigned before;
 
 	reset();
+	sensor_present = false;
 	(void)drv_acpi_intel_hid_attach();
 	before = evaluations;
 	handler(&hid_node, 0xc0U, NULL);
@@ -783,6 +911,7 @@ static void
 test_other_event(void)
 {
 	reset();
+	sensor_present = false;
 	(void)drv_acpi_intel_hid_attach();
 	event_value = 1U;
 	handler(&hid_node, 0xc0U, NULL);
@@ -796,12 +925,14 @@ static void
 test_waiting(void)
 {
 	reset();
+	sensor_present = false;
 	(void)drv_acpi_intel_hid_attach();
 	notify_on_sleep = true;
 	intel_hid_step();
 	check(sleeps == 1U && count_of("HDEM") == 1U, "waiting: woken and asked once");
 
 	reset();
+	sensor_present = false;
 	(void)drv_acpi_intel_hid_attach();
 	handler(&hid_node, 0xc0U, NULL);
 	notify_during_event = true;
@@ -862,6 +993,7 @@ static void
 test_dsm_only(void)
 {
 	reset();
+	sensor_present = false;
 	methods = HAS_DSM;
 	(void)drv_acpi_intel_hid_attach();
 	check(count_of("_DSM:6:1") == 1U, "dsm: BTNE is function 6");
@@ -881,6 +1013,7 @@ static void
 test_methods_only(void)
 {
 	reset();
+	sensor_present = false;
 	methods = HAS_BTNE | HAS_HDMM | HAS_HDSM | HAS_HDEM;
 	(void)drv_acpi_intel_hid_attach();
 	check(count_of("HDSM:1") == 1U, "methods: the events turned on");
@@ -934,6 +1067,203 @@ test_failures(void)
 	check(objects_alive == 0U, "other device: every object released");
 }
 
+/* The power's state as KERN_SYSTEM_GET_POWER would fill it with the form. */
+static struct system_power_info
+form_info(void)
+{
+	struct system_power_info info;
+
+	memset(&info, 0, sizeof(info));
+	drv_acpi_intel_hid_form(&info);
+	return info;
+}
+
+/* Whether the state says a known form, and which. */
+static bool
+form_is(
+	bool known,
+	bool tablet)
+{
+	struct system_power_info info;
+	bool said_known;
+	bool said_tablet;
+
+	info = form_info();
+	said_known = (info.known & KERN_SYSTEM_POWER_HAS_FORM) != 0U;
+	said_tablet = (info.flags & KERN_SYSTEM_POWER_FLAG_TABLET) != 0U;
+	return said_known == known && said_tablet == tablet;
+}
+
+/* Whether a post is the form's change to a value. */
+static bool
+posted_form(
+	unsigned index,
+	int32_t value)
+{
+	return posts[index].class_bit == KERN_SYSTEM_EVENT_FORM && posts[index].action == KERN_SYSTEM_EVENT_CHANGE &&
+	    posts[index].value == value && strcmp(posts[index].subject, "tablet-form") == 0;
+}
+
+/* The values read from a Latitude 5350, which is not a 2-in-1: the sensor's _STA 0 and VGBS 0. */
+static void
+test_not_a_two_in_one(void)
+{
+	reset();
+	sensor_sta = 0U;
+	state_value = 0U;
+	(void)drv_acpi_intel_hid_attach();
+	check(count_of("sensor._STA") == 1U, "5350: the sensor's _STA is read");
+	handler(&hid_node, 0xccU, NULL);
+	handler(&hid_node, 0xcdU, NULL);
+	check(wakes == 0U && !intel_hid_form_stale, "5350: the form's notifications read nothing");
+	drv_acpi_intel_hid_resumed();
+	check(!intel_hid_form_stale, "5350: a resume reads nothing");
+	check(count_of("_DSM:8") == 0U, "5350: VGBS is never asked");
+	check(form_is(false, false), "5350: the form is unknown");
+	check(post_count == 0U, "5350: no switch is posted");
+	check(objects_alive == 0U, "5350: every object released");
+
+	reset();
+	sensor_present = false;
+	state_value = 0U;
+	(void)drv_acpi_intel_hid_attach();
+	check(count_of("_DSM:8") == 0U && form_is(false, false) && post_count == 0U, "no sensor: the form is unknown");
+}
+
+/* The sensor's _STA comes before any VGBS, and a laptop at boot posts nothing. */
+static void
+test_laptop_form(void)
+{
+	unsigned before;
+
+	reset();
+	(void)drv_acpi_intel_hid_attach();
+	check(count_of("_DSM:8") == 0U, "laptop: the attach leaves the read to the thread");
+	intel_hid_step();
+	check(place_of("sensor._STA") < place_of("_DSM:8"), "laptop: _STA before VGBS");
+	check(count_of("_DSM:8") == 1U, "laptop: VGBS asked once");
+	check(form_is(true, false), "laptop: a known laptop");
+	check(post_count == 0U, "laptop: nothing posted at boot");
+
+	before = evaluations;
+	handler(&hid_node, 0xcdU, NULL);
+	check(evaluations == before, "laptop: the handler evaluates nothing");
+	intel_hid_step();
+	handler(&hid_node, 0xcdU, NULL);
+	intel_hid_step();
+	handler(&hid_node, 0xcdU, NULL);
+	intel_hid_step();
+	check(post_count == 0U, "laptop: the same form three times posts nothing");
+	check(objects_alive == 0U, "laptop: every object released");
+}
+
+/* Folding and opening post one change each. */
+static void
+test_fold(void)
+{
+	reset();
+	(void)drv_acpi_intel_hid_attach();
+	intel_hid_step();
+
+	state_value = 0U;
+	handler(&hid_node, 0xccU, NULL);
+	intel_hid_step();
+	check(post_count == 1U && posted_form(0U, 1), "fold: one change to a tablet");
+	check(form_is(true, true), "fold: the state says a tablet");
+
+	handler(&hid_node, 0xccU, NULL);
+	intel_hid_step();
+	check(post_count == 1U, "fold: a repeated notification posts nothing");
+
+	state_value = 0x40U;
+	handler(&hid_node, 0xcdU, NULL);
+	intel_hid_step();
+	check(post_count == 2U && posted_form(1U, 0), "fold: one change back to a laptop");
+	check(form_is(true, false), "fold: the state says a laptop");
+}
+
+/* VGBS, not the notification, decides; a notification that contradicts it changes nothing. */
+static void
+test_contradiction(void)
+{
+	reset();
+	(void)drv_acpi_intel_hid_attach();
+	intel_hid_step();
+	handler(&hid_node, 0xccU, NULL);
+	intel_hid_step();
+	check(post_count == 0U && form_is(true, false), "contradiction: 0xCC with a laptop's state stays a laptop");
+}
+
+/* A boot folded, and a state that stops being readable, which counts as a laptop's. */
+static void
+test_unreadable(void)
+{
+	reset();
+	state_value = 0U;
+	(void)drv_acpi_intel_hid_attach();
+	intel_hid_step();
+	check(post_count == 1U && posted_form(0U, 1), "boot folded: the tablet is posted");
+
+	state_fails = true;
+	handler(&hid_node, 0xcdU, NULL);
+	intel_hid_step();
+	check(post_count == 2U && posted_form(1U, 0), "unreadable: the tablet is taken back");
+	check(form_is(false, false), "unreadable: the form is unknown");
+	check(objects_alive == 0U, "unreadable: every object released");
+}
+
+/* A resume reads the form again and posts only what changed. */
+static void
+test_resume(void)
+{
+	reset();
+	(void)drv_acpi_intel_hid_attach();
+	intel_hid_step();
+
+	drv_acpi_intel_hid_resumed();
+	intel_hid_step();
+	check(post_count == 0U, "resume: an unchanged form posts nothing");
+
+	state_value = 0U;
+	drv_acpi_intel_hid_resumed();
+	intel_hid_step();
+	check(post_count == 1U && posted_form(0U, 1), "resume: a fold while asleep is posted once");
+}
+
+/* One cycle answers an announcement and reads the form, and the other forms of _CID name a sensor. */
+static void
+test_both_and_identifiers(void)
+{
+	reset();
+	sensor_cid = TEST_CID_NUMBER;
+	(void)drv_acpi_intel_hid_attach();
+	state_value = 0U;
+	handler(&hid_node, 0xc0U, NULL);
+	intel_hid_step();
+	check(count_of("HDEM") == 1U && event_count == 4U, "both: the key answered");
+	check(form_is(true, true), "both: the form read, with a _CID as a number");
+	check(sleeps == 0U, "both: no sleep");
+	check(objects_alive == 0U, "both: every object released");
+
+	reset();
+	sensor_cid = TEST_CID_PACKAGE;
+	(void)drv_acpi_intel_hid_attach();
+	intel_hid_step();
+	check(form_is(true, false), "a _CID package names the sensor");
+	check(objects_alive == 0U, "package: every object released");
+}
+
+/* Without the thread nothing reads the form. */
+static void
+test_form_without_thread(void)
+{
+	reset();
+	thread_error = ENOMEM;
+	(void)drv_acpi_intel_hid_attach();
+	handler(&hid_node, 0xccU, NULL);
+	check(form_is(false, false) && post_count == 0U, "no thread: the form stays unknown");
+}
+
 int
 main(void)
 {
@@ -947,6 +1277,14 @@ main(void)
 	test_methods_only();
 	test_buttons();
 	test_failures();
+	test_not_a_two_in_one();
+	test_laptop_form();
+	test_fold();
+	test_contradiction();
+	test_unreadable();
+	test_resume();
+	test_both_and_identifiers();
+	test_form_without_thread();
 
 	if (failures != 0) {
 		printf("acpi-intel-hid host test: %d FAILED\n", failures);

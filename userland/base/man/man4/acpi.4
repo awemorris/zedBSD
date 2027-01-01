@@ -67,6 +67,10 @@ headers do not name.
 The wireless key is reported only after the kernel asks the firmware to announce
 its events, which it does when the device is in its ordinary mode and the event
 can be read back; the firmware waits for that read.
+The form of a 2-in-1 is read from the same device, only when the machine has a
+display sensor (PNP0C60) that is present, and posted as a system event (see
+.BR system (4));
+without the sensor the form is not known.
 .TP
 The PCI root bridges
 The devices PNP0A03 and PNP0A08 give the windows of address space that

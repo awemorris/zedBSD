@@ -181,7 +181,8 @@ drv_acpi_power_attach(void)
 
 /*
  * Copies the power's present state for KERN_SYSTEM_GET_POWER: the lid, the
- * AC adapter and the first battery, when there are such devices.
+ * AC adapter and the first battery, when there are such devices, and the
+ * form of a 2-in-1 (acpi-intel-hid.c).
  */
 void
 drv_acpi_power_get(
@@ -225,6 +226,9 @@ drv_acpi_power_get(
 	}
 
 	spin_unlock_irqrestore(&power_lock, irq);
+
+	/* The form, which the Intel HID driver keeps. */
+	drv_acpi_intel_hid_form(info);
 }
 
 /* Takes each present power device of the namespace. */
