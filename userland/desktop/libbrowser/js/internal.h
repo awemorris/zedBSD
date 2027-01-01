@@ -472,6 +472,7 @@ struct js_node *js_parse_lhs(struct js_parser *parser);
 struct js_node *js_parse_expression_cover(struct js_parser *parser);
 int js_next_is_name(struct js_parser *parser, int star);
 void js_name_default_export(struct js_node *node);
+int js_names_default_export(const uint16_t *name);
 struct js_node *js_parse_function(struct js_parser *parser, uint32_t flags, int declaration, int name_optional, uint32_t start, uint32_t line, uint32_t column);
 struct js_node *js_parse_method(struct js_parser *parser, struct js_node *key, uint32_t key_flags, int kind, uint32_t flags, uint32_t start, uint32_t line, uint32_t column, uint32_t form);
 struct js_node *js_parse_property_definition(struct js_parser *parser);
