@@ -92,8 +92,13 @@
 #define PAGE_ID_EXTDISP_DISCONNECT	127U
 #define PAGE_ID_EXTDISP_CONNECT		128U
 
-/* The layout: the margin round the panels, the sidebar's width, a pane's padding and the gap between cards, in pixels. */
+/*
+ * The layout, in pixels: the margin round the panels in a window with
+ * square corners, the space between the two panels, the sidebar's width, a
+ * pane's padding and the gap between cards.
+ */
 #define PAGE_MARGIN		12
+#define PAGE_BETWEEN		12
 #define PAGE_SIDEBAR		196
 #define PAGE_SIDEBAR_NARROW	150
 #define PAGE_NARROW		640
@@ -1171,12 +1176,17 @@ page_units(
 	return units;
 }
 
-/* Places the sidebar on the left and the content's panel beside it, narrower in a narrow window. */
+/*
+ * Places the sidebar on the left and the content's panel beside it, narrower
+ * in a narrow window.  In a window with rounded corners the panels reach its
+ * edges; otherwise a margin is kept round them.
+ */
 static void
 page_layout(
 	struct kl_rect *sidebar,
 	struct kl_rect *content)
 {
+	int margin;
 	int side;
 
 	/* The sidebar's width for the window's. */
@@ -1184,15 +1194,20 @@ page_layout(
 	if ((int)page.width < PAGE_NARROW)
 		side = PAGE_SIDEBAR_NARROW;
 
-	/* The two panels, the margin round them. */
-	sidebar->x = PAGE_MARGIN;
-	sidebar->y = PAGE_MARGIN;
+	/* The margin round the panels, none in a window with rounded corners. */
+	margin = PAGE_MARGIN;
+	if (page.program != NULL && page.program->rounded)
+		margin = 0;
+
+	/* The two panels, the margin round them and the space between them. */
+	sidebar->x = margin;
+	sidebar->y = margin;
 	sidebar->width = side;
-	sidebar->height = (int)page.height - 2 * PAGE_MARGIN;
-	content->x = PAGE_MARGIN + side + PAGE_MARGIN;
-	content->y = PAGE_MARGIN;
-	content->width = (int)page.width - content->x - PAGE_MARGIN;
-	content->height = (int)page.height - 2 * PAGE_MARGIN;
+	sidebar->height = (int)page.height - 2 * margin;
+	content->x = margin + side + PAGE_BETWEEN;
+	content->y = margin;
+	content->width = (int)page.width - content->x - margin;
+	content->height = (int)page.height - 2 * margin;
 }
 
 /* Draws the sidebar: its section's title and the panes, the one shown lit; a click shows another. */

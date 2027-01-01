@@ -620,6 +620,7 @@ main_page_init(
 	main_page.program.check = main_page_check;
 	main_page.program.open_editor = main_page_editor;
 	main_page.program.has_vi = 1;
+	main_page.program.rounded = 1;
 	main_page.program.items = main_items;
 	main_page.program.item_count = sizeof(main_items) / sizeof(main_items[0]);
 	main_page.program.item_get = main_item_get;

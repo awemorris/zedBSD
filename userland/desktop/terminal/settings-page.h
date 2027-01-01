@@ -116,7 +116,9 @@ struct terminal_extdisp_ops {
  * shown).  connection is the word for what a setting of the next
  * connection waits for ("tab" for a program whose tabs are shells; NULL:
  * "connection").  key_paste says the Keys pane offers to paste a private
- * key (a program that has no file to bring one by).  data is the program's
+ * key (a program that has no file to bring one by).  rounded says the
+ * desktop rounds the corners of the program's window: the page's panels then
+ * reach its edges (0: a margin is kept round them).  data is the program's
  * own, given to every call.
  */
 struct terminal_page_program {
@@ -142,6 +144,7 @@ struct terminal_page_program {
 	const char *connection;
 	void *data;
 	int key_paste;
+	int rounded;
 	int has_vi;
 	int (*rdp_password_get)(void *data, const char *host, uint16_t port, const char *user, char *password, size_t size);
 	int (*rdp_password_set)(void *data, const char *host, uint16_t port, const char *user, const char *password);
