@@ -149,7 +149,8 @@ enum ipv6_dhcp_mode {
 };
 
 /*
- * An interface's DHCPv6: its mode, what its last Reply gave the resolver,
+ * An interface's DHCPv6: its name and index (the index still finds it once
+ * the device has gone), its mode, what its last Reply gave the resolver,
  * when it runs again (monotonic microseconds; 0: not again), and the wait
  * after the last failure; and the dhcpc that runs (its process, when it
  * started, when it was told to stop, and whether to run again when it
@@ -158,6 +159,7 @@ enum ipv6_dhcp_mode {
 struct ipv6_dhcp {
 	int used;
 	char name[IF_NAMESIZE];
+	unsigned ifindex;
 	enum ipv6_dhcp_mode mode;
 	struct resolvconf_part dns;
 	uint64_t due;
@@ -178,10 +180,9 @@ static unsigned ipv6_route_ifindex;
 static struct in6_addr ipv6_route_router;
 static struct ipv6_dns ipv6_dns_entries[IPV6_DNS_ENTRIES];
 static struct ipv6_search ipv6_searches[IPV6_SEARCHES];
-static struct resolvconf_part ipv6_dns_owned;
 static struct ipv6_file_identity ipv6_resolv_seen;
 static char ipv6_resolv_current[IPV6_RESOLV_SIZE];
-static char ipv6_resolv_output[IPV6_RESOLV_SIZE + RESOLVCONF_SERVERS * (RESOLVCONF_SERVER_TEXT + 12U) + RESOLVCONF_LINE + 64U];
+static char ipv6_resolv_output[IPV6_RESOLV_SIZE + RESOLVCONF_SERVERS * (RESOLVCONF_SERVER_TEXT + 12U) + RESOLVCONF_LINE + RESOLVCONF_PART_TEXT + 128U];
 static struct netconf ipv6_configuration;
 static struct ipv6_dhcp ipv6_dhcps[IPV6_DHCP_INTERFACES];
 
@@ -213,8 +214,9 @@ static void ipv6_dns_wanted(struct resolvconf_part *wanted);
 static void ipv6_resolver_sync(int changed);
 static int ipv6_resolver_write(const char *text);
 static void ipv6_resolver_look(struct ipv6_file_identity *identity);
-static void ipv6_dhcp_advertised(const char *name, const struct netconf_interface *item, const struct slaac_ra *ra);
+static void ipv6_dhcp_advertised(unsigned ifindex, const char *name, const struct netconf_interface *item, const struct slaac_ra *ra);
 static struct ipv6_dhcp *ipv6_dhcp_find(const char *name, int make);
+static void ipv6_dhcp_forget_index(unsigned ifindex);
 static void ipv6_dhcp_forget(struct ipv6_dhcp *entry);
 static void ipv6_dhcp_run(struct ipv6_dhcp *entry);
 static void ipv6_dhcp_wait(struct ipv6_dhcp *entry, uint64_t now);
@@ -762,7 +764,6 @@ ipv6_carrier_down(
 	const char *name)
 {
 	struct in6_ifaddrs addresses;
-	struct ipv6_dhcp *entry;
 	unsigned index;
 	unsigned removed;
 	int routers;
@@ -819,12 +820,8 @@ ipv6_carrier_down(
 	if (status)
 		ipv6_resolver_sync(1);
 
-	/* Its DHCPv6 starts again with the next advertisement. */
-	if (name != NULL) {
-		entry = ipv6_dhcp_find(name, 0);
-		if (entry != NULL)
-			ipv6_dhcp_forget(entry);
-	}
+	/* Its DHCPv6 starts again with the next advertisement, found by index: a device that went has no name. */
+	ipv6_dhcp_forget_index(ifindex);
 
 	/* Said in the log when anything went. */
 	if (name != NULL && (removed != 0U || routers)) {
@@ -986,7 +983,7 @@ ipv6_advertisement(
 	ipv6_router(record->rtm_ifindex, &record->rtm_source, ra.router_lifetime);
 	if (dns_dynamic)
 		ipv6_dns_advertised(record->rtm_ifindex, name, &ra);
-	ipv6_dhcp_advertised(name, &item, &ra);
+	ipv6_dhcp_advertised(record->rtm_ifindex, name, &item, &ra);
 
 	/*
 	 * Each advertisement is not logged: routers send them every few
@@ -1613,13 +1610,12 @@ ipv6_dns_forget(
 /*
  * Gives the RDNSS servers and DNSSL search list, then DHCPv6's, that
  * networkd wants in resolv.conf (the preferred interface's first, each
- * server once, three at most), none when net.conf names the servers (dns static).
+ * server once, three at most), none when the servers are named by hand.
  */
 static void
 ipv6_dns_wanted(
 	struct resolvconf_part *wanted)
 {
-	struct netconf_interface item;
 	char name[IF_NAMESIZE];
 	unsigned ranks[IPV6_DNS_ENTRIES];
 	int taken[IPV6_DNS_ENTRIES];
@@ -1627,14 +1623,14 @@ ipv6_dns_wanted(
 	unsigned index;
 	unsigned prior;
 	int best;
-	int dns_dynamic;
+	int by_hand;
 	int same;
 	int fresh;
 
-	/* None yet; none at all when the servers are net.conf's. */
+	/* None yet; none at all when the servers are named by hand. */
 	memset(wanted, 0, sizeof(*wanted));
-	ipv6_config("", &item, &dns_dynamic);
-	if (!dns_dynamic)
+	by_hand = networkd_dns_named();
+	if (by_hand)
 		return;
 
 	/* Each server's interface's rank. */
@@ -1733,14 +1729,15 @@ ipv6_dns_wanted_dhcp(
 /*
  * Puts the name servers and search domains networkd wants into
  * resolv.conf when they changed or another writer rewrote the file since
- * networkd last looked at it.
+ * networkd last looked at it.  Which of the file's entries are networkd's
+ * is read from the file, so the first look after networkd starts takes out
+ * what an earlier one left.
  */
 static void
 ipv6_resolver_sync(
 	int changed)
 {
 	struct resolvconf_part wanted;
-	struct resolvconf_part owned;
 	struct ipv6_file_identity identity;
 	char extra;
 	ssize_t count;
@@ -1770,14 +1767,8 @@ ipv6_resolver_sync(
 	if (same && !changed)
 		return;
 
-	/* What networkd wants there; nothing wanted and nothing put there before, nothing to do. */
+	/* What networkd wants there. */
 	ipv6_dns_wanted(&wanted);
-	if (wanted.server_count == 0U &&
-	    wanted.search[0] == '\0' &&
-	    resolvconf_part_empty(&ipv6_dns_owned)) {
-		ipv6_resolv_seen = identity;
-		return;
-	}
 
 	/* Reads the existing file without truncating an oversized file. */
 	length = 0U;
@@ -1827,13 +1818,11 @@ ipv6_resolver_sync(
 
 	/* The merge, written when it changes the file. */
 	if (status == 0) {
-		status = resolver6_merge(ipv6_resolv_current,
-					 length,
-					 &ipv6_dns_owned,
-					 &wanted,
-					 ipv6_resolv_output,
-					 sizeof(ipv6_resolv_output),
-					 &owned);
+		status = resolver6_update(ipv6_resolv_current,
+					  length,
+					  &wanted,
+					  ipv6_resolv_output,
+					  sizeof(ipv6_resolv_output));
 		if (status < 0)
 			errno = EOVERFLOW;
 	}
@@ -1841,8 +1830,6 @@ ipv6_resolver_sync(
 		status = ipv6_resolver_write(ipv6_resolv_output);
 	if (status < 0)
 		fprintf(stderr, "networkd: %s: the IPv6 DNS servers: %s\n", IPV6_RESOLV_PATH, strerror(errno));
-	else
-		ipv6_dns_owned = owned;
 
 	/* Succeeded or not, looked at as it is now (a failure is tried again on the next change). */
 	ipv6_resolver_look(&ipv6_resolv_seen);
@@ -1924,6 +1911,7 @@ ipv6_resolver_look(
  */
 static void
 ipv6_dhcp_advertised(
+	unsigned ifindex,
 	const char *name,
 	const struct netconf_interface *item,
 	const struct slaac_ra *ra)
@@ -1957,6 +1945,12 @@ ipv6_dhcp_advertised(
 	if (mode == IPV6_DHCP_NONE) {
 		ipv6_dhcp_forget(entry);
 		return;
+	}
+
+	/* Another device took the name: it is run anew, whatever the last one's mode was. */
+	if (entry->ifindex != ifindex) {
+		entry->ifindex = ifindex;
+		entry->mode = IPV6_DHCP_NONE;
 	}
 
 	/* Run in this mode already: its schedule runs it again. */
@@ -2006,6 +2000,25 @@ ipv6_dhcp_find(
 
 	/* The table is full. */
 	return NULL;
+}
+
+/* Forgets the DHCPv6 of the interface an index named, whether or not the interface is still there. */
+static void
+ipv6_dhcp_forget_index(
+	unsigned ifindex)
+{
+	struct ipv6_dhcp *entry;
+	unsigned index;
+
+	/* Looks for the entry an advertisement of the interface made. */
+	for (index = 0; index < IPV6_DHCP_INTERFACES; index++) {
+		entry = &ipv6_dhcps[index];
+		if (!entry->used || entry->ifindex != ifindex)
+			continue;
+
+		/* Its schedule ends, and what it gave the resolver goes. */
+		ipv6_dhcp_forget(entry);
+	}
 }
 
 /*

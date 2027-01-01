@@ -33,4 +33,7 @@ void networkd_ipv6_run_due(void);
 /* From main.c: an interface's rank for the default route and the DNS servers (the lower is preferred: wired before Wi-Fi). */
 unsigned networkd_interface_rank(const char *name);
 
+/* From main.c: whether the name servers are named by hand, so that none of the network's are put in. */
+int networkd_dns_named(void);
+
 #endif
