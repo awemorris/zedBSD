@@ -1544,6 +1544,7 @@ static const struct file_ops ufs_directory_ops;
 static unsigned snapshot_disk_sequence;
 
 extern void io_error_record(struct io_error_state *, int) __attribute__((weak));
+extern void vm_object_content_lost(struct inode *inode, int error) __attribute__((weak));
 
 /*
  * XXX: The following should be privatized. Dependent tests should be removed.
@@ -5190,9 +5191,15 @@ lost_file_tell(
 
 	spin_unlock_irqrestore(&ms->lost_lock, irq);
 
-	/* The next fsync() of the file says so. */
-	if (error != 0 && io_error_record != NULL)
+	/* Nothing of the file was lost. */
+	if (error == 0)
+		return;
+
+	/* The next fsync() of the file says so, and the next msync() of a mapping of it. */
+	if (io_error_record != NULL)
 		io_error_record(&inode->i_write_error, error);
+	if (vm_object_content_lost != NULL)
+		vm_object_content_lost(inode, error);
 }
 
 /* Takes the private state this driver keeps beside a mount. */

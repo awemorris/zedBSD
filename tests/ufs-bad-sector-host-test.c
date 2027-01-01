@@ -181,6 +181,7 @@
  *   drop-range           invalidations of ranges, against a model of the lines
  *   drop-range-wide      the same with ranges wider than the hash table
  *   drop-range-many      many one-block ranges of a large cache, and its time
+ *   told-mapping  the page cache is told of content given up, as a barrier then answers 0
  *   told-evicted  a file with a loss nobody was told of leaves the memory last
  *   told-absent   a file out of memory when it lost content is told when it is back
  *   told-full     a file with a loss leaves the memory when no other can
@@ -249,6 +250,10 @@ struct drop_model {
 
 /* The stored blocks of the wide disk; the rest of it reads as zero. */
 static uint8_t wide_stored[WIDE_STORED * TEST_SECTOR];
+
+/* The file the page cache was told of last that it lost content, and why. */
+static struct inode *mapping_lost;
+static int mapping_error;
 
 /* The processor time used, in microseconds on the host. */
 long clock(void);
@@ -375,10 +380,12 @@ static void scenario_left_revoked_backing(void);
 static void scenario_number_again(void);
 static void scenario_rename_shorter(void);
 static void scenario_sync_flushes_rest(void);
+void vm_object_content_lost(struct inode *inode, int error);
 static void put_out(ino_t number);
 static int in_memory(ino_t number);
 static struct inode *find_file(const char *name);
 static int fsync_opened(const char *name);
+static void scenario_told_mapping(void);
 static void scenario_told_evicted(void);
 static void scenario_told_absent(void);
 static void scenario_told_full(void);
@@ -654,6 +661,7 @@ static const struct scenario scenarios[] = {
 	{ "number-again", scenario_number_again },
 	{ "rename-shorter", scenario_rename_shorter },
 	{ "sync-flushes-rest", scenario_sync_flushes_rest },
+	{ "told-mapping", scenario_told_mapping },
 	{ "told-evicted", scenario_told_evicted },
 	{ "told-absent", scenario_told_absent },
 	{ "told-full", scenario_told_full }
@@ -6270,6 +6278,48 @@ scenario_sync_flushes_rest(void)
 	ANSWER(disk_sync(volume_disk), EIO);
 	CHECK(image_byte(1600) == 0x22);
 	CHECK(flushes > flushed);
+}
+
+/* The page cache's side of a loss: notes the file and why, for the next msync() of it. */
+void
+vm_object_content_lost(
+	struct inode *inode,
+	int error)
+{
+	mapping_lost = inode;
+	mapping_error = error;
+}
+
+/* A file's barrier, which an msync() calls, answers 0 once the bytes are given up, so the page cache is told. */
+static void
+scenario_told_mapping(void)
+{
+	struct inode *a;
+	struct file file;
+	uint64_t sa;
+	unsigned n;
+
+	/* Its bytes are given up at the third sync, and not before. */
+	volume_mount(0);
+	a = small_file("a", 3000, 1);
+	ANSWER(mount_sync_all(), 0);
+	sa = small_sector(a, 3000);
+	ANSWER(small_write(a, 3000, 2), 0);
+	bad(sa + 1, 1);
+	for (n = 0; n < 3; n++) {
+		CHECK(mapping_lost == NULL);
+		pass_time(5000);
+		ANSWER(mount_sync_all(), EIO);
+	}
+
+	/* The barrier finds nothing left to write. */
+	kern_memset(&file, 0, sizeof(file));
+	file.f_inode = a;
+	ANSWER(a->i_fop->fsync(&file), 0);
+	CHECK(mapping_lost == a);
+	CHECK(mapping_error == EIO);
+	inode_release(a);
+	ANSWER(unmount("/vol", 0), 0);
 }
 
 /* Opens new files until the volume's inode of a number has left the memory, and closes them. */
