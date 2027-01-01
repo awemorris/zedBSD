@@ -310,9 +310,8 @@ struct shell_tab {
  *
  * What is held on the page shown, which a switch lets go of: focused says
  * the window has the keyboard, held_keys (held_count of them) are the keys
- * pressed on the page and not let go, held_buttons the pointer's buttons
- * (bit N for the DOM's button N), and composing says an input method
- * composes text in it.
+ * pressed on the page and not let go, and held_buttons the pointer's buttons
+ * (bit N for the DOM's button N).
  *
  * menu_asked says a view asked for the menu over its page and it is not yet
  * shown: menu_tab is that view's tab, menu_edits what can be done there
@@ -412,7 +411,6 @@ struct shell_state {
 	uint32_t held_keys[SHELL_HELD_KEYS];
 	unsigned held_count;
 	unsigned held_buttons;
-	int composing;
 	/* The rows above the page (top), and those of the row of tabs among them (row_top), the rest the bar's. */
 	uint32_t top;
 	uint32_t row_top;
@@ -1586,7 +1584,7 @@ shell_tab_leave(
 	/* So is a file chooser of the page's, which is answered with nothing. */
 	shell_files_abort(&state->files, view);
 
-	/* What is about this page: its question, a press that may drag its picture, its held keys, buttons, composed text and fingers, and the field a mail code was asked for. */
+	/* What is about this page: its question, a press that may drag its picture, its held keys, buttons and fingers, and the field a mail code was asked for. */
 	shell_prompt_switch(&state->prompt, &state->render);
 	state->drag_armed = 0;
 	state->drag_asked = 0;
@@ -1751,8 +1749,10 @@ shell_tab_end_fullscreen(
 
 /*
  * Lets go of what is held on the front page: its keys, the pointer's
- * buttons, the pointer itself, and composed text.  A press under way is
- * given up, not let go: nothing is clicked, and Space presses nothing.
+ * buttons and the pointer itself.  A press under way is given up, not let
+ * go: nothing is clicked, and Space presses nothing.  The text an input
+ * method composes is not touched: the page puts it into its field when it
+ * loses the focus.
  */
 static void
 shell_page_release(
@@ -1788,13 +1788,6 @@ shell_page_release(
 	/* None is held any more, and the pointer leaves. */
 	shell_held_forget(state, SHELL_FORGET_KEYS | SHELL_FORGET_PAGE_BUTTONS);
 	(void)browser_view_pointer_leave(view);
-
-	/* The text an input method composes, dropped. */
-	if (state->composing)
-		(void)browser_view_compose(view, "", -1, -1);
-
-	/* Nothing is composed any more. */
-	state->composing = 0;
 }
 
 /*
@@ -5239,14 +5232,6 @@ shell_text(
 {
 	const char *composed;
 	int error;
-
-	/* Whether text is composed from now on, which a switch of tabs drops. */
-	if (event->type == SHELL_EVENT_TEXT_PREEDIT)
-		state->composing = event->text[0] != '\0';
-
-	/* A commit ends the composition. */
-	if (event->type == SHELL_EVENT_TEXT_COMMIT)
-		state->composing = 0;
 
 	/* Each kind to its call; what is committed is for the field the window's text input was asked for (another field's text is dropped). */
 	switch (event->type) {

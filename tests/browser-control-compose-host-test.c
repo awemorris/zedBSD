@@ -79,6 +79,8 @@ static size_t count_rects(const struct rect *rects, size_t count, const char *co
 static void test_sequences(void);
 static void test_selections(void);
 static void test_endings(void);
+static void test_window(void);
+static void leave_window(const char *label, const char *html, const char *setup, const char *heard, const char *left, const char *typed);
 static void test_maxlength(void);
 static void test_maxlength_caret(void);
 static void test_number(void);
@@ -175,6 +177,7 @@ main(
 	test_sequences();
 	test_selections();
 	test_endings();
+	test_window();
 	test_maxlength();
 	test_maxlength_caret();
 	test_number();
@@ -767,6 +770,98 @@ test_endings(void)
 	ime("kn");
 	commit("K");
 	state("offer-blur", "(abkn)0,0");
+}
+
+/*
+ * Tests the program's window losing the focus while a text is composed: the
+ * text stays in the field once.  Chromium keeps the same value, and tells
+ * the end of the composition after the blur instead of before it.
+ */
+static void
+test_window(void)
+{
+	uint64_t session;
+
+	/* A field, a field of several lines and an editing host. */
+	leave_window("window-input",
+	    "<input class=h value=abcd>",
+	    "h.setSelectionRange(2,2);",
+	    "ce[kn](abkncd)4,4|ch(abkncd)4,4|bl(abkncd)4,4",
+	    "(abkncd)4,4",
+	    "(abknxcd)5,5");
+	leave_window("window-textarea",
+	    "<textarea class=h>abcd</textarea>",
+	    "h.setSelectionRange(2,2);",
+	    "ce[kn](abkncd)4,4|ch(abkncd)4,4|bl(abkncd)4,4",
+	    "(abkncd)4,4",
+	    "(abknxcd)5,5");
+	leave_window("window-host",
+	    "<div class=h contenteditable>abcd</div>",
+	    "Object.defineProperty(h,'value',{get:function(){return h.textContent}});getSelection().collapse(h.firstChild,2);",
+	    "ce[kn](abkncd)|bl(abkncd)",
+	    "(abkncd)",
+	    "(abknxcd)");
+
+	/* The text committed before the focus goes ends the composition, and nothing more goes in. */
+	load("<input class=h value=abcd>", "h.setSelectionRange(2,2);");
+	ime("kn");
+	session = browser_view_text_session(view);
+	clear();
+	(void)browser_view_commit_text_in(view, session, "kn", 0U, 0U);
+	(void)browser_view_focus(view, 0);
+	settle();
+	events("window-commit-first",
+	    "kd|cu[kn](abkncd)2,4|bi:C[kn](abkncd)2,4|ti[kn](abkncd)2,4|in:C[kn](abkncd)4,4|ce[kn](abkncd)4,4|ku|ch(abkncd)4,4|bl(abkncd)4,4");
+	(void)browser_view_focus(view, 1);
+	settle();
+	state("window-commit-first-value", "(abkncd)4,4");
+}
+
+/*
+ * Composes a text in the control of class h and takes the window's focus
+ * away: checks what the page heard, that the same text committed late by the
+ * input method and an empty composed text change nothing, and where typing
+ * goes on when the focus is back.
+ */
+static void
+leave_window(
+	const char *label,
+	const char *html,
+	const char *setup,
+	const char *heard,
+	const char *left,
+	const char *typed)
+{
+	uint64_t session;
+	uint64_t now;
+
+	/* The text, composed. */
+	load(html, setup);
+	ime("k");
+	ime("kn");
+	session = browser_view_text_session(view);
+	clear();
+
+	/* The focus goes, and the composition ends with its text in the value. */
+	(void)browser_view_focus(view, 0);
+	settle();
+	events(label, heard);
+	now = browser_view_text_session(view);
+	truth("window-session", now != session);
+
+	/* What the input method was told to commit in the session before goes in no second time. */
+	(void)browser_view_commit_text_in(view, session, "kn", 0U, 0U);
+	(void)browser_view_compose(view, "", -1, -1);
+	settle();
+	events("window-late", "");
+
+	/* The focus is back: the text is there once, and typing goes on after it. */
+	(void)browser_view_focus(view, 1);
+	settle();
+	clear();
+	state("window-back", left);
+	type("x");
+	state("window-typed", typed);
 }
 
 /* Tests maxlength: a composition may go past it, and the commit cuts it. */
