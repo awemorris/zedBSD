@@ -80,6 +80,45 @@ static unsigned removed;
 /* The lock's balance: every lock taken is released. */
 static int locks_held;
 
+/* Takes a reference of the object, which no case here needs. */
+void
+vm_object_ref(
+	struct vm_object *object)
+{
+	(void)object;
+	unexpected("vm_object_ref");
+}
+
+/* Gives a reference of the object back, which no case here needs. */
+void
+vm_object_put(
+	struct vm_object *object)
+{
+	(void)object;
+	unexpected("vm_object_put");
+}
+
+/* Takes a reference of a file, which no case here needs. */
+void
+file_ref(
+	struct file *file)
+{
+	(void)file;
+	unexpected("file_ref");
+}
+
+/* Gives a reference of a file back, which no case here needs. */
+int
+file_close(
+	struct file *file)
+{
+	(void)file;
+	unexpected("file_close");
+
+	/* Never reached. */
+	return 0;
+}
+
 unsigned long
 spin_lock_irqsave(
 	struct spinlock *lock)

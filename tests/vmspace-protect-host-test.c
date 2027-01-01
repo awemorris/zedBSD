@@ -1218,6 +1218,7 @@ vm_object_fault(
 	struct vm_object *object,
 	off_t offset,
 	int store,
+	int *storable,
 	struct vm_object_page **result)
 {
 	struct vm_object_page *page;
@@ -1231,6 +1232,8 @@ vm_object_fault(
 	if (object_fault_hook != NULL)
 		object_fault_hook(object, page);
 	page->hold_count++;
+	if (storable != NULL)
+		*storable = 1;
 	*result = page;
 	return 0;
 }
@@ -1273,12 +1276,15 @@ vm_object_fault_resident(
 	struct vm_object *object,
 	off_t offset,
 	int store,
+	int *storable,
 	struct vm_object_page **result)
 {
 	(void)object;
 	(void)offset;
 	(void)store;
 	(void)result;
+	if (storable != NULL)
+		*storable = 1;
 	return EAGAIN;
 }
 

@@ -981,6 +981,7 @@ retry:
 					region->object,
 					object_offset,
 					may_store,
+					NULL,
 					&object_page);
 		if (error != 0)
 			goto remove_placeholder;
@@ -1738,7 +1739,7 @@ vmspace_fault_around_page_locked(
 	object_page = NULL;
 	store = !copy_on_write &&
 	    ((region->prot | region->max_prot) & HAL_SPACE_WRITE) != 0;
-	error = vm_object_fault_resident(object, offset, store, &object_page);
+	error = vm_object_fault_resident(object, offset, store, NULL, &object_page);
 	if (error != 0)
 		return 0;
 	if (region->snapshot != NULL) {

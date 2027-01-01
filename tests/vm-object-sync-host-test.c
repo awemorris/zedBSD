@@ -845,12 +845,14 @@ vm_object_fault(
 	struct vm_object *owner,
 	off_t offset,
 	int store,
+	int *storable,
 	struct vm_object_page **result)
 {
 	unsigned index;
 
 	CHECK(owner == &object);
 	CHECK(!store);
+	CHECK(storable == NULL);
 	index = (unsigned)(offset / PAGE_SIZE);
 	CHECK(index < TEST_PAGES);
 	if (fault_short[index] != 0) {
