@@ -9197,7 +9197,11 @@ test_cut_saved_sending(void)
 	(void)pthread_mutex_unlock(&spy.lock);
 	scene_close(&scene);
 
-	/* The same with a save over it: the new change reads what the server has before it writes. */
+	/*
+	 * The same with a save over it, and its first write done only in part: the
+	 * new change reads what the server has before it writes, so what the older
+	 * one sent and this write did not reach is known.
+	 */
 	scene_open(&scene, 40U * UNIT - 100U);
 	spy_plan(0, 0, SPY_PASS, 0, 0);
 	(void)pthread_mutex_lock(&spy.lock);
@@ -9206,7 +9210,7 @@ test_cut_saved_sending(void)
 	scene_first(&scene, 40U * UNIT - 100U, 2, 1);
 	wait_calls(SPY_WRITE, 2);
 	CHECK(scene_over(&scene, 40U * UNIT - 100U, 3));
-	scene_cut(SPY_WRITE, 1, SPY_CUT_BEFORE);
+	scene_cut_part(1, 32768U, 1U);
 	CHECK(scene_offline(&scene));
 	spy_plan(0, 0, SPY_PASS, 0, 0);
 	scene_back(&scene);
