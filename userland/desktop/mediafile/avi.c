@@ -42,10 +42,12 @@
 
 /* The sound formats (wFormatTag) known. */
 #define AVI_FORMAT_PCM		0x0001U
+#define AVI_FORMAT_FLOAT	0x0003U
 #define AVI_FORMAT_MP3		0x0055U
 #define AVI_FORMAT_AAC		0x00ffU
 #define AVI_FORMAT_ADTS		0x1600U
 #define AVI_FORMAT_AAC_LATM	0x706dU
+#define AVI_FORMAT_EXTENSIBLE	0xfffeU
 
 /*
  * One packet in the file's order: where its bytes are, how many, its
@@ -695,15 +697,24 @@ read_sound_format(
 	info->sample_rate = le32(strf + 4);
 	bits = le16(strf + 14);
 
-	/* The codec by its tag; PCM's name says its samples. */
+	/* The extensible form: its sub-format's first two bytes are the tag. */
+	if (tag == AVI_FORMAT_EXTENSIBLE && size >= 40U)
+		tag = le16(strf + 24);
+
+	/* The codec by its tag; PCM's name says its samples, and samples of another size have none, so that no decoder takes them. */
 	if (tag == AVI_FORMAT_PCM) {
 		info->codec = MEDIA_CODEC_PCM;
 		if (bits == 8U)
 			mf_set_codec_name(info, "pcm_u8", 6U);
+		else if (bits == 16U)
+			mf_set_codec_name(info, "pcm_s16le", 9U);
 		else if (bits == 24U)
 			mf_set_codec_name(info, "pcm_s24le", 9U);
-		else
-			mf_set_codec_name(info, "pcm_s16le", 9U);
+		else if (bits == 32U)
+			mf_set_codec_name(info, "pcm_s32le", 9U);
+	} else if (tag == AVI_FORMAT_FLOAT && bits == 32U) {
+		info->codec = MEDIA_CODEC_PCM;
+		mf_set_codec_name(info, "pcm_f32le", 9U);
 	} else if (tag == AVI_FORMAT_MP3) {
 		info->codec = MEDIA_CODEC_MP3;
 		mf_set_codec_name(info, "mp3", 3U);
