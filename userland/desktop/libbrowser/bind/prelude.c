@@ -449,6 +449,7 @@ static int prelude_blob_argument(const vm_value *args, unsigned count, unsigned 
 static int prelude_post_argument(struct vm_realm *realm, const vm_value *args, unsigned count, unsigned first, struct bind_post **post, int *refused);
 static int prelude_form_type(const char *type);
 static int prelude_header_line(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_encode(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_decode(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_decode_text(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_integrity_matches(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -17896,6 +17897,38 @@ prelude_header_line(
 	return 0;
 }
 
+/* encode(string): the UTF-8 of a string as a Uint8Array, a lone surrogate as U+FFFD.  Another value throws a TypeError. */
+static int
+prelude_encode(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct wb_buffer out;
+	int present;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The bytes, gathered outside the heap. */
+	wb_buffer_init(&out);
+	status = prelude_utf8_argument(args, count, 0, &out, &present);
+	if (status == 0 && !present)
+		status = vm_throw_type_error(realm, "Only a string can be encoded.");
+
+	/* The array has a copy of them. */
+	if (status == 0)
+		status = js_typed_uint8_from(realm, out.data, out.length, result);
+	wb_buffer_release(&out);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the bytes. */
+	return 0;
+}
+
 /*
  * decode(buffer): the text of an ArrayBuffer, typed array or DataView read as UTF-8, less one byte order mark at its
  * start.  A sequence that is not UTF-8 reads as U+FFFD.  Another value throws a TypeError.
@@ -19617,6 +19650,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "headerLine", 2, prelude_header_line, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "headerLine", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "encode", 1, prelude_encode, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "encode", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "decode", 1, prelude_decode, NULL, &function);
 	if (status == 0)
