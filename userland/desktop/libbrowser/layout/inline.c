@@ -8200,8 +8200,6 @@ inline_align(
 			if (!quirk || fragment->edge == 0 || !inline_quirky(fragment->box))
 				inline_align_hold(&line_reach, &held, &reach[index], 0);
 			start = fragment->box->parent;
-			if (fragment->box->kind == LAYOUT_TEXT && start != NULL && start != box && fragment->box->style == start->style)
-				start = start->parent;
 			for (up = start; up != NULL && up != box && up->kind == LAYOUT_INLINE; up = up->parent) {
 				if (inline_walked_met(&walked, up))
 					break;

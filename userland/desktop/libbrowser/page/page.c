@@ -14005,6 +14005,7 @@ page_paint_patch_texts(
 	int depth)
 {
 	struct layout_box *child;
+	struct css_style *style;
 	int recolored;
 	int error;
 
@@ -14015,8 +14016,11 @@ page_paint_patch_texts(
 		if ((child->kind == LAYOUT_ANONYMOUS_BLOCK && child->node == NULL) || child->bidi_control) {
 			/* Its style has the element's color (box_anonymous_style), and so the marker and the ellipses of its lines. */
 			if (child->style->paint_color != from->paint_color || child->style->color != from->color) {
-				child->own_style->color = from->color;
-				child->own_style->paint_color = from->paint_color;
+				style = layout_style_own(tree, child);
+				if (style == NULL)
+					return ENOMEM;
+				style->color = from->color;
+				style->paint_color = from->paint_color;
 				page_paint_patch_own_lines(child);
 			}
 			error = page_paint_patch_texts(tree, child, element_box, from, depth + 1);

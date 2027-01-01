@@ -666,12 +666,12 @@ struct layout_box {
 	/* Whether a table's own width is that of its content, which keeps the automatic layout however wide its container's layout makes it. */
 	unsigned char table_auto;
 	struct dom_node *node;
-	/* The computed style the box was built with, which the layout reads: its own copy (own_style) in the tree's arena. */
+	/* The computed style the box was built with, which the layout reads, in the tree's arena: its own copy (own_style), or one that boxes of the same style share. */
 	const struct css_style *style;
 	/*
-	 * The box's own copy of its style, which the layout of the box writes through layout_style_w (style points at it).
-	 * style == own_style: every box has a copy of its own.
-	 * Only a pointer layout_style_w returned writes own_style; ->own_style is written only in layout_style_w, box_new and layout_style_clone,
+	 * The box's own copy of its style, which the layout of the box writes through layout_style_w (style points at it), or NULL
+	 * while the box shows a style that others share, which nothing writes.  The first write of such a box gives it a copy (layout_style_own).
+	 * Only a pointer layout_style_w or layout_style_own returned writes own_style; ->own_style is written only in layout_style_own, box_new and layout_style_clone,
 	 * and in layout_box_patch_paint, which gives a box of a tree that stands the new values of what is painted of it and of its transform.
 	 * A whole copy of a box (the saved box of a placement, a paint's placed and snapped boxes) keeps pointing at the original's own_style, and nothing writes through it.
 	 */
@@ -1669,6 +1669,13 @@ struct layout_tree {
 	/* Gives the cues drawn over a video (its captions), for the painting. */
 	layout_caption_lookup caption_lookup;
 	struct wb_arena arena;
+	/*
+	 * The styles that boxes share, found by their bytes: a hash table of shared_style_room slots (a power of two; a free slot
+	 * is NULL), shared_style_count of them taken and at most half, in the arena as the styles are.  NULL before the first style.
+	 */
+	const struct css_style **shared_styles;
+	size_t shared_style_count;
+	size_t shared_style_room;
 	struct layout_box *root;
 	/* Whether the document is in quirks or limited-quirks mode, where an inline box without text brings no strut to its line. */
 	int line_height_quirk;
@@ -2283,18 +2290,25 @@ int layout_before_scroll_start(const struct layout_tree *tree, const struct layo
 void layout_style_late(struct layout_box *box);
 
 /*
- * Gives the style of a box for the layout to write: the box's own copy.  A box not found to be written when it
- * was made is recorded (layout_style_late).  NULL when there is no memory for a copy (never while every box
- * has one).
+ * Gives a box a copy of its style of its own, when it shows one that boxes share, and returns the copy (NULL when there
+ * is no memory for it, and the box keeps the shared one).  A pointer to the box's style taken before is not to the copy.
+ */
+struct css_style *layout_style_own(struct layout_tree *tree, struct layout_box *box);
+
+/*
+ * Gives the style of a box for the layout to write: the box's own copy, made now when the box shares its
+ * style.  A box not found to be written when it was made is recorded (layout_style_late).  NULL when there is no
+ * memory for the copy.
  */
 static inline struct css_style *
 layout_style_w(
 	struct layout_tree *tree,
 	struct layout_box *box)
 {
-	(void)tree;
 	if (box->writable == LAYOUT_WRITABLE_NO)
 		layout_style_late(box);
+	if (box->own_style == NULL)
+		return layout_style_own(tree, box);
 	return box->own_style;
 }
 
