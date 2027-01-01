@@ -10,9 +10,9 @@
  * application with one window that shows the view (view.c), its menu
  * (File: Quit; View: Today, Previous Month, Next Month, Reduce Motion),
  * and the view's input, a text dropped from another window among it (which
- * makes an event); today is the system's day.  The events and memos
- * are read from ~/Documents/Calendar by the model's thread (model.c, on
- * the store, store.c) at the start, when the window comes to the front and
+ * makes an event); today is the system's day, also after a midnight while
+ * the window is open.  The events and memos are read from
+ * ~/Documents/Calendar by the model's thread (model.c, on the store, store.c) at the start, when the window comes to the front and
  * once a minute.  The events of online accounts are read by the feed's
  * thread (feed.c) from the tables their daemon writes, and shown with the
  * others; which calendars show, and in which color, is kept in the user's
@@ -286,7 +286,6 @@ static int cal_date_read(const char *text, struct cal_date *date);
 static void cal_handed_over(struct cal_window *calendar);
 static void cal_clicks(struct cal_window *calendar);
 static void cal_troubles(struct cal_window *calendar);
-static void cal_today(struct cal_date *today);
 static int cal_day_first(void);
 static void cal_drop_over(struct cal_window *calendar, const struct kl_window_event *event);
 static void cal_drop_leave(struct cal_window *calendar);
@@ -399,7 +398,8 @@ main(
 	cal_store_start(&calendar);
 	calendar.drop_taken = -1;
 	calendar.day_first = cal_day_first();
-	cal_today(&today);
+	memset(&today, 0, sizeof(today));
+	(void)cal_view_date_at(time(NULL), &today);
 	error = cal_view_init(&calendar.view, &today, kl_clock_us());
 	if (error != 0) {
 		cal_log("FAILED operation=view error=%d", error);
@@ -701,6 +701,7 @@ cal_loop(
 	unsigned pane_flags;
 	unsigned cursor;
 	int animating;
+	int changed;
 	int ended;
 	int status;
 	int taken;
@@ -807,6 +808,11 @@ cal_loop(
 			if (status != 0)
 				return -1;
 		}
+
+		/* Another day on the system's clock: today moves in the view.  The time is only looked at when the loop wakes, which it does each second. */
+		changed = cal_view_clock(&calendar->view, time(NULL), now);
+		if (changed)
+			cal_dirty(calendar, "today");
 
 		/* The view's notice gone: drawn without it. */
 		if (calendar->view.notice[0] != '\0' && now >= calendar->view.notice_until) {
@@ -1767,7 +1773,8 @@ cal_drop(
 	action = 0U;
 	error = kl_window_receive_drop(calendar->window, &text, &length, &type);
 	if (error == 0 && type == KL_DROP_TEXT) {
-		cal_today(&today);
+		today = calendar->view.today;
+		(void)cal_view_date_at(time(NULL), &today);
 		taken = cal_view_text_drop(&calendar->view, text, length, &today, calendar->day_first, kl_clock_us());
 		if (taken)
 			action = KL_DND_COPY;
@@ -1780,27 +1787,6 @@ cal_drop(
 	kl_window_finish_drop(calendar->window, action);
 	free(text);
 	cal_dirty(calendar, "drop");
-}
-
-/*
- * Finds today in the system's local time.
- */
-static void
-cal_today(
-	struct cal_date *today)
-{
-	struct tm local;
-	time_t now;
-
-	/* The time now, in the local time zone. */
-	now = time(NULL);
-	memset(&local, 0, sizeof(local));
-	(void)localtime_r(&now, &local);
-
-	/* Its day. */
-	today->year = local.tm_year + 1900;
-	today->month = local.tm_mon + 1;
-	today->day = local.tm_mday;
 }
 
 /*
