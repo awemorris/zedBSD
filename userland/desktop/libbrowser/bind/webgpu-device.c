@@ -53,11 +53,12 @@ static const struct gpu_name gpu_language_names[] = {
 	{ "packed_4x8_integer_dot_product", 1U },
 	{ "unrestricted_pointer_parameters", 1U },
 	{ "pointer_composite_access", 1U },
+	{ "texture_formats_tier1", 1U },
 	{ NULL, 0U }
 };
 
 /* The mask that has every name of the language. */
-#define GPU_LANGUAGE_MASK	0xfU
+#define GPU_LANGUAGE_MASK	0x1fU
 
 /*
  * The names of GPUFeatureName, each with its bit of the device layer, 0 for

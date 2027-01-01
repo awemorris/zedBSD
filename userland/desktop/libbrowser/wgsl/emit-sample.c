@@ -88,7 +88,7 @@ struct sample_format {
 };
 
 /* By WGSL's texel format.  The table is constant, so any thread may read it. */
-static const struct sample_format sample_formats[WGSL_FORMAT_BGRA8UNORM + 1] = {
+static const struct sample_format sample_formats[WGSL_FORMAT_RG11B10UFLOAT + 1] = {
 	[WGSL_FORMAT_RGBA8UNORM] = { 4U, WGSL_TYPE_F32, 0 },
 	[WGSL_FORMAT_RGBA8SNORM] = { 5U, WGSL_TYPE_F32, 0 },
 	[WGSL_FORMAT_RGBA8UINT] = { 32U, WGSL_TYPE_U32, 0 },

@@ -26,8 +26,12 @@
 #define WEBGPU_NEED_USED	0x1U
 #define WEBGPU_NEED_SAMPLED	0x2U
 
-/* The texel formats of WGSL as WebGPU's formats, by enum wgsl_format; every one of them is a format of WebGPU. */
-static const enum webgpu_format webgpu_need_formats[WGSL_FORMAT_BGRA8UNORM + 1] = {
+/*
+ * The texel formats of WGSL as WebGPU's formats, by enum wgsl_format.  The
+ * 16 bit unorm and snorm formats are none this implementation has, so a
+ * pipeline's layout refuses a storage texture of one of them.
+ */
+static const enum webgpu_format webgpu_need_formats[WGSL_FORMAT_RG11B10UFLOAT + 1] = {
 	WEBGPU_FORMAT_NONE,
 	WEBGPU_FORMAT_RGBA8UNORM,
 	WEBGPU_FORMAT_RGBA8SNORM,
@@ -45,7 +49,30 @@ static const enum webgpu_format webgpu_need_formats[WGSL_FORMAT_BGRA8UNORM + 1] 
 	WEBGPU_FORMAT_RGBA32UINT,
 	WEBGPU_FORMAT_RGBA32SINT,
 	WEBGPU_FORMAT_RGBA32FLOAT,
-	WEBGPU_FORMAT_BGRA8UNORM
+	WEBGPU_FORMAT_BGRA8UNORM,
+	WEBGPU_FORMAT_NONE,
+	WEBGPU_FORMAT_NONE,
+	WEBGPU_FORMAT_RG8UNORM,
+	WEBGPU_FORMAT_RG8SNORM,
+	WEBGPU_FORMAT_RG8UINT,
+	WEBGPU_FORMAT_RG8SINT,
+	WEBGPU_FORMAT_R8UNORM,
+	WEBGPU_FORMAT_R8SNORM,
+	WEBGPU_FORMAT_R8UINT,
+	WEBGPU_FORMAT_R8SINT,
+	WEBGPU_FORMAT_NONE,
+	WEBGPU_FORMAT_NONE,
+	WEBGPU_FORMAT_RG16UINT,
+	WEBGPU_FORMAT_RG16SINT,
+	WEBGPU_FORMAT_RG16FLOAT,
+	WEBGPU_FORMAT_NONE,
+	WEBGPU_FORMAT_NONE,
+	WEBGPU_FORMAT_R16UINT,
+	WEBGPU_FORMAT_R16SINT,
+	WEBGPU_FORMAT_R16FLOAT,
+	WEBGPU_FORMAT_RGB10A2UNORM,
+	WEBGPU_FORMAT_RGB10A2UINT,
+	WEBGPU_FORMAT_RG11B10UFLOAT
 };
 
 /* The view dimensions of WebGPU, by enum wgsl_dimension. */
@@ -245,7 +272,7 @@ webgpu_need_texture(
 		assert(store->kind == WGSL_TYPE_TEXTURE_STORAGE);
 		format = store->detail >> WGSL_TEXTURE_FORMAT_SHIFT;
 		assert(format > (uint32_t)WGSL_FORMAT_NONE);
-		assert(format <= (uint32_t)WGSL_FORMAT_BGRA8UNORM);
+		assert(format <= (uint32_t)WGSL_FORMAT_RG11B10UFLOAT);
 		need->kind = WEBGPU_BINDING_STORAGE_TEXTURE;
 		need->format = (uint32_t)webgpu_need_formats[format];
 		need->dimension = (uint8_t)webgpu_need_dimensions[dimension];

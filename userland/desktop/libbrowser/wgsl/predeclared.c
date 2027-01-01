@@ -11,7 +11,7 @@
  *
  * The table holds one row for each enum wgsl_predeclared, in that order.  A
  * directive may ask for an extension: no enable-extension is available yet,
- * and four language features are.
+ * and five language features are.
  */
 
 #include "wgsl/names.h"
@@ -141,29 +141,29 @@ static const struct wgsl_predeclared_name predeclared_names[WGSL_PREDECLARED_COU
 	{ "rgba32sint", WGSL_PREDECLARED_FORMAT, WGSL_NEED_NONE },
 	{ "rgba32float", WGSL_PREDECLARED_FORMAT, WGSL_NEED_NONE },
 	{ "bgra8unorm", WGSL_PREDECLARED_FORMAT, WGSL_NEED_NONE },
-	{ "rgba16unorm", WGSL_PREDECLARED_FORMAT, WGSL_NEED_TEXTURE_FORMATS_TIER1 },
-	{ "rgba16snorm", WGSL_PREDECLARED_FORMAT, WGSL_NEED_TEXTURE_FORMATS_TIER1 },
-	{ "rg8unorm", WGSL_PREDECLARED_FORMAT, WGSL_NEED_TEXTURE_FORMATS_TIER1 },
-	{ "rg8snorm", WGSL_PREDECLARED_FORMAT, WGSL_NEED_TEXTURE_FORMATS_TIER1 },
-	{ "rg8uint", WGSL_PREDECLARED_FORMAT, WGSL_NEED_TEXTURE_FORMATS_TIER1 },
-	{ "rg8sint", WGSL_PREDECLARED_FORMAT, WGSL_NEED_TEXTURE_FORMATS_TIER1 },
-	{ "r8unorm", WGSL_PREDECLARED_FORMAT, WGSL_NEED_TEXTURE_FORMATS_TIER1 },
-	{ "r8snorm", WGSL_PREDECLARED_FORMAT, WGSL_NEED_TEXTURE_FORMATS_TIER1 },
-	{ "r8uint", WGSL_PREDECLARED_FORMAT, WGSL_NEED_TEXTURE_FORMATS_TIER1 },
-	{ "r8sint", WGSL_PREDECLARED_FORMAT, WGSL_NEED_TEXTURE_FORMATS_TIER1 },
-	{ "rg16unorm", WGSL_PREDECLARED_FORMAT, WGSL_NEED_TEXTURE_FORMATS_TIER1 },
-	{ "rg16snorm", WGSL_PREDECLARED_FORMAT, WGSL_NEED_TEXTURE_FORMATS_TIER1 },
-	{ "rg16uint", WGSL_PREDECLARED_FORMAT, WGSL_NEED_TEXTURE_FORMATS_TIER1 },
-	{ "rg16sint", WGSL_PREDECLARED_FORMAT, WGSL_NEED_TEXTURE_FORMATS_TIER1 },
-	{ "rg16float", WGSL_PREDECLARED_FORMAT, WGSL_NEED_TEXTURE_FORMATS_TIER1 },
-	{ "r16unorm", WGSL_PREDECLARED_FORMAT, WGSL_NEED_TEXTURE_FORMATS_TIER1 },
-	{ "r16snorm", WGSL_PREDECLARED_FORMAT, WGSL_NEED_TEXTURE_FORMATS_TIER1 },
-	{ "r16uint", WGSL_PREDECLARED_FORMAT, WGSL_NEED_TEXTURE_FORMATS_TIER1 },
-	{ "r16sint", WGSL_PREDECLARED_FORMAT, WGSL_NEED_TEXTURE_FORMATS_TIER1 },
-	{ "r16float", WGSL_PREDECLARED_FORMAT, WGSL_NEED_TEXTURE_FORMATS_TIER1 },
-	{ "rgb10a2unorm", WGSL_PREDECLARED_FORMAT, WGSL_NEED_TEXTURE_FORMATS_TIER1 },
-	{ "rgb10a2uint", WGSL_PREDECLARED_FORMAT, WGSL_NEED_TEXTURE_FORMATS_TIER1 },
-	{ "rg11b10ufloat", WGSL_PREDECLARED_FORMAT, WGSL_NEED_TEXTURE_FORMATS_TIER1 },
+	{ "rgba16unorm", WGSL_PREDECLARED_FORMAT, WGSL_NEED_NONE },
+	{ "rgba16snorm", WGSL_PREDECLARED_FORMAT, WGSL_NEED_NONE },
+	{ "rg8unorm", WGSL_PREDECLARED_FORMAT, WGSL_NEED_NONE },
+	{ "rg8snorm", WGSL_PREDECLARED_FORMAT, WGSL_NEED_NONE },
+	{ "rg8uint", WGSL_PREDECLARED_FORMAT, WGSL_NEED_NONE },
+	{ "rg8sint", WGSL_PREDECLARED_FORMAT, WGSL_NEED_NONE },
+	{ "r8unorm", WGSL_PREDECLARED_FORMAT, WGSL_NEED_NONE },
+	{ "r8snorm", WGSL_PREDECLARED_FORMAT, WGSL_NEED_NONE },
+	{ "r8uint", WGSL_PREDECLARED_FORMAT, WGSL_NEED_NONE },
+	{ "r8sint", WGSL_PREDECLARED_FORMAT, WGSL_NEED_NONE },
+	{ "rg16unorm", WGSL_PREDECLARED_FORMAT, WGSL_NEED_NONE },
+	{ "rg16snorm", WGSL_PREDECLARED_FORMAT, WGSL_NEED_NONE },
+	{ "rg16uint", WGSL_PREDECLARED_FORMAT, WGSL_NEED_NONE },
+	{ "rg16sint", WGSL_PREDECLARED_FORMAT, WGSL_NEED_NONE },
+	{ "rg16float", WGSL_PREDECLARED_FORMAT, WGSL_NEED_NONE },
+	{ "r16unorm", WGSL_PREDECLARED_FORMAT, WGSL_NEED_NONE },
+	{ "r16snorm", WGSL_PREDECLARED_FORMAT, WGSL_NEED_NONE },
+	{ "r16uint", WGSL_PREDECLARED_FORMAT, WGSL_NEED_NONE },
+	{ "r16sint", WGSL_PREDECLARED_FORMAT, WGSL_NEED_NONE },
+	{ "r16float", WGSL_PREDECLARED_FORMAT, WGSL_NEED_NONE },
+	{ "rgb10a2unorm", WGSL_PREDECLARED_FORMAT, WGSL_NEED_NONE },
+	{ "rgb10a2uint", WGSL_PREDECLARED_FORMAT, WGSL_NEED_NONE },
+	{ "rg11b10ufloat", WGSL_PREDECLARED_FORMAT, WGSL_NEED_NONE },
 
 	/* The built-in functions (17): bit reinterpretation, logic and arrays. */
 	{ "bitcast", WGSL_PREDECLARED_FUNCTION, WGSL_NEED_NONE },
@@ -351,7 +351,7 @@ static const struct predeclared_extension predeclared_enables[] = {
 	{ "atomic_vec2u_min_max", 0 }
 };
 
-/* The language features of the language, the four the compiler gives first. */
+/* The language features of the language, the five the compiler gives marked 1. */
 static const struct predeclared_extension predeclared_features[] = {
 	{ "readonly_and_readwrite_storage_textures", 1 },
 	{ "packed_4x8_integer_dot_product", 1 },
@@ -361,7 +361,7 @@ static const struct predeclared_extension predeclared_features[] = {
 	{ "subgroup_id", 0 },
 	{ "subgroup_uniformity", 0 },
 	{ "texture_and_sampler_let", 0 },
-	{ "texture_formats_tier1", 0 },
+	{ "texture_formats_tier1", 1 },
 	{ "linear_indexing", 0 },
 	{ "immediate_address_space", 0 },
 	{ "fragment_depth", 0 },
@@ -445,9 +445,6 @@ wgsl_need_text(
 		break;
 	case WGSL_NEED_IMMEDIATE_ADDRESS_SPACE:
 		text = "the name needs the language feature immediate_address_space, which is not available";
-		break;
-	case WGSL_NEED_TEXTURE_FORMATS_TIER1:
-		text = "the name needs the language feature texture_formats_tier1, which is not available";
 		break;
 	default:
 		break;
