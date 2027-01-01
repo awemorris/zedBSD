@@ -30,6 +30,7 @@ static const char usage_text[] =
 	"  sysinst upgrade [-p [version]] [-f] [-n]                upgrade the kernel, the root file system and the packages\n"
 	"  sysinst upgrade kernel|rootfs [-p [version]] [-f] [-n]  upgrade one part of the base system\n"
 	"  sysinst [-r root] [-c conf] upgrade [-f] name           update a package to the repository's version\n"
+	"  sysinst [-r root] [-c conf] upgrade [-f] file.tar.gz    change a package to the version in a file\n"
 	"  sysinst [-r root] [-c conf] clean                       remove what was downloaded\n"
 	"  sysinst [-r root] [-c conf] install [-f] file.tar.gz    install a package file\n"
 	"  sysinst [-r root] [-c conf] install [-f] name ...       install packages from the repository\n"

@@ -148,6 +148,35 @@ install_package(
 }
 
 /*
+ * Replaces an installed package with the version in a file on disk, newer or
+ * older.
+ *
+ * Returns 0 when the file's version is installed, also when it was before,
+ * and an errno value, after saying why, when it is not; a failure leaves the
+ * system as it was.
+ */
+int
+upgrade_package_file(
+	const struct pkg_conf *conf,
+	const char *file)
+{
+	struct install_request request;
+	int error;
+
+	/* A package from a file, over the version that is installed. */
+	memset(&request, 0, sizeof(request));
+	request.replace = 1;
+
+	/* Installs it. */
+	error = install_package_as(conf, file, &request);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the file's version is installed. */
+	return 0;
+}
+
+/*
  * Installs a package from a file on disk as the request says.
  *
  * The request names where the package came from (written to +SOURCE),
@@ -213,6 +242,13 @@ install_package_as(
 		error = install_load_old(&state);
 		if (error != 0)
 			goto cleanup;
+
+		/* The same version changes nothing, unless -f asks for its files again. */
+		difference = strcmp(state.old_meta.version, state.meta.version);
+		if (difference == 0 && !conf->force) {
+			report_package_current(state.meta.name, state.meta.version);
+			goto cleanup;
+		}
 	} else if (installed) {
 		/* The same version is as good as installed now: nothing to do. */
 		error = db_load_meta(conf, state.meta.name, &old);
@@ -223,7 +259,7 @@ install_package_as(
 			report_package_present(state.meta.name, state.meta.version);
 			goto cleanup;
 		}
-		pkg_error("%s-%s is installed; use update to change its version", state.meta.name, old.version);
+		pkg_error("%s-%s is installed; use upgrade to change its version", state.meta.name, old.version);
 		error = EEXIST;
 		goto cleanup;
 	}

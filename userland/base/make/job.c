@@ -121,6 +121,9 @@ static size_t spare_tokens;
  */
 static int token_wanted;
 
+/* Whether a wait for a child failed, after which make waits for no other. */
+static int wait_failed;
+
 /*
  * The flags a recursive make inherits for the jobs in MAKEFLAGS: -jN and
  * the jobserver, set once by job_server_start.
@@ -294,6 +297,48 @@ job_wait(
 	/* The end of a child, then any others that ended with it. */
 	(void)reap(1);
 	(void)reap(0);
+}
+
+/*
+ * Lets the recipes that are running finish and gives every token back to the
+ * jobserver, before make ends on an error.  A recipe that meets an error of
+ * its own here calls this again, and the rest are waited for there.
+ */
+void
+job_finish_all(
+	void)
+{
+	static int told;
+	struct job *job;
+	size_t running;
+
+	/* Children whose end cannot be waited for stopped make: nothing is left to wait for. */
+	if (wait_failed)
+		return;
+
+	/* Says once why make does not end yet, as GNU make does. */
+	running = children_running();
+	if (running > 0 && !told) {
+		told = 1;
+		fflush(stdout);
+		fprintf(stderr, "%s: *** Waiting for unfinished jobs....\n", make_program());
+	}
+
+	/* Takes each child's end; its recipe goes on to its last command. */
+	while (running > 0) {
+		(void)reap(1);
+		running = children_running();
+	}
+
+	/* Gives back the tokens of the recipes that the error stopped, and the spare ones. */
+	for (job = jobs; job != NULL; job = job->next) {
+		if (job->holds_token) {
+			job->holds_token = 0;
+			give_token();
+		}
+	}
+
+	job_server_finish();
 }
 
 /* Returns the number of recipes that are running. */
@@ -978,7 +1023,8 @@ children_lost(
 	if (names.length > 0)
 		make_message("children whose end did not come:%s", buffer_text(&names));
 
-	/* Stops make with what the wait reported. */
+	/* Stops make with what the wait reported, without another wait. */
+	wait_failed = 1;
 	make_fatal("wait: %s", reason);
 }
 

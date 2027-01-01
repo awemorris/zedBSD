@@ -3309,9 +3309,6 @@ install_standard_predefines(
 		pp_define_option(pp, "__ZCC__", 0);
 		pp_define_option(pp, "__ZCC_MAJOR__=" ZC_DIGITS(ZC_VERSION_MAJOR), 0);
 		pp_define_option(pp, "__ZCC_MINOR__=" ZC_DIGITS(ZC_VERSION_MINOR), 0);
-
-		/* The earlier name of __ZCC__. */
-		pp_define_option(pp, "__ZEDBSD_CC__", 0);
 	}
 
 	/* With -fopenmp the program can test for OpenMP support. */

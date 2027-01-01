@@ -294,10 +294,22 @@ const size_t dis_x86_64_one_byte_count = sizeof(dis_x86_64_one_byte) / sizeof(di
  */
 const struct dis_x86_64_opcode dis_x86_64_two_byte[] = {
 	/*
-	 * syscall, ud2, the multi-byte nop, rdtsc and cpuid.
+	 * syscall and ud2.
 	 */
 	{ 0x05, 0, "syscall", { DIS_X64_OP_NONE, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, 0 },
 	{ 0x0B, 0, "ud2", { DIS_X64_OP_NONE, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, 0 },
+
+	/*
+	 * The access rights and the limit of a segment, by its selector.
+	 */
+	{ 0x02, DIS_X64_MODRM | DIS_X64_SUFFIX | DIS_X64_MEMORY_ONLY, "lar", { DIS_X64_OP_Gv, DIS_X64_OP_Ew, DIS_X64_OP_NONE }, 0 },
+	{ 0x02, DIS_X64_MODRM | DIS_X64_SUFFIX, "lar", { DIS_X64_OP_Gv, DIS_X64_OP_Ev, DIS_X64_OP_NONE }, 0 },
+	{ 0x03, DIS_X64_MODRM | DIS_X64_SUFFIX | DIS_X64_MEMORY_ONLY, "lsl", { DIS_X64_OP_Gv, DIS_X64_OP_Ew, DIS_X64_OP_NONE }, 0 },
+	{ 0x03, DIS_X64_MODRM | DIS_X64_SUFFIX, "lsl", { DIS_X64_OP_Gv, DIS_X64_OP_Ev, DIS_X64_OP_NONE }, 0 },
+
+	/*
+	 * The multi-byte nop, rdtsc and cpuid.
+	 */
 	{ 0x1F, DIS_X64_MODRM | DIS_X64_SUFFIX, "nop", { DIS_X64_OP_Ev, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, 0 },
 	{ 0x31, 0, "rdtsc", { DIS_X64_OP_NONE, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, 0 },
 	{ 0xA2, 0, "cpuid", { DIS_X64_OP_NONE, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, 0 },
@@ -423,12 +435,13 @@ const struct dis_x86_64_opcode dis_x86_64_two_byte[] = {
 	{ 0x35, DIS_X64_NAMES3 | DIS_X64_WSIZE, "/sysexitl/sysexitq", { DIS_X64_OP_NONE, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, 0 },
 
 	/*
-	 * The groups with the many rows: sldt and its kin (00), the descriptor tables (01, the ModRM byte of a register operand chooses whole), prefetchw (0D), the prefetches (18), the shifts by an immediate (71 to 73), the group of fxsave and the fences (AE, the register forms are the fences) and group 9 (C7).
+	 * The groups with the many rows: sldt and its kin (00), the descriptor tables (01, the ModRM byte of a register operand chooses whole), the prefetches of 0D and of 18, endbr32 and endbr64 (1E with F3, the whole ModRM byte chooses), the shifts by an immediate (71 to 73), the group of fxsave and the fences (AE, the register forms are the fences) and group 9 (C7).
 	 */
 	{ 0x00, DIS_X64_MODRM | DIS_X64_EXTENDED_GROUP, NULL, { DIS_X64_OP_NONE, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, DIS_X64_XGROUP_6 },
 	{ 0x01, DIS_X64_MODRM | DIS_X64_EXTENDED_GROUP | DIS_X64_EXACT, NULL, { DIS_X64_OP_NONE, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, DIS_X64_XGROUP_7 },
 	{ 0x0D, DIS_X64_MODRM | DIS_X64_EXTENDED_GROUP, NULL, { DIS_X64_OP_NONE, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, DIS_X64_XGROUP_PREFETCHW },
 	{ 0x18, DIS_X64_MODRM | DIS_X64_EXTENDED_GROUP, NULL, { DIS_X64_OP_NONE, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, DIS_X64_XGROUP_16 },
+	{ 0x1E, DIS_X64_MODRM | DIS_X64_NEED_F3 | DIS_X64_EXTENDED_GROUP | DIS_X64_EXACT, NULL, { DIS_X64_OP_NONE, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, DIS_X64_XGROUP_ENDBR },
 	{ 0x71, DIS_X64_MODRM | DIS_X64_EXTENDED_GROUP, NULL, { DIS_X64_OP_NONE, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, DIS_X64_XGROUP_12 },
 	{ 0x72, DIS_X64_MODRM | DIS_X64_EXTENDED_GROUP, NULL, { DIS_X64_OP_NONE, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, DIS_X64_XGROUP_13 },
 	{ 0x73, DIS_X64_MODRM | DIS_X64_EXTENDED_GROUP, NULL, { DIS_X64_OP_NONE, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, DIS_X64_XGROUP_14 },
@@ -837,6 +850,13 @@ const struct dis_x86_64_opcode dis_x86_64_map_0f38[] = {
 	{ 0x3F, DIS_X64_MODRM | DIS_X64_NEED_66, "pmaxud", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
 	{ 0x40, DIS_X64_MODRM | DIS_X64_NEED_66, "pmulld", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
 	{ 0x41, DIS_X64_MODRM | DIS_X64_NEED_66, "phminposuw", { DIS_X64_OP_Vx, DIS_X64_OP_Wx, DIS_X64_OP_NONE }, 0 },
+
+	/* The checksum (F2), whose suffix is the size of the source, and the moves that swap the bytes. */
+	{ 0xF0, DIS_X64_MODRM | DIS_X64_NEED_F2 | DIS_X64_WSIZE, "crc32b", { DIS_X64_OP_Gv, DIS_X64_OP_Eb, DIS_X64_OP_NONE }, 0 },
+	{ 0xF0, DIS_X64_MODRM | DIS_X64_SUFFIX, "movbe", { DIS_X64_OP_Gv, DIS_X64_OP_M, DIS_X64_OP_NONE }, 0 },
+	{ 0xF1, DIS_X64_MODRM | DIS_X64_NEED_F2 | DIS_X64_NEED_66, "crc32w", { DIS_X64_OP_Gd, DIS_X64_OP_Ew, DIS_X64_OP_NONE }, 0 },
+	{ 0xF1, DIS_X64_MODRM | DIS_X64_NEED_F2 | DIS_X64_NAMES3 | DIS_X64_WSIZE, "/crc32l/crc32q", { DIS_X64_OP_Gv, DIS_X64_OP_Ev, DIS_X64_OP_NONE }, 0 },
+	{ 0xF1, DIS_X64_MODRM | DIS_X64_SUFFIX, "movbe", { DIS_X64_OP_M, DIS_X64_OP_Gv, DIS_X64_OP_NONE }, 0 },
 };
 
 /* How many rows the table has. */
@@ -950,12 +970,14 @@ const struct dis_x86_64_opcode dis_x86_64_extended_groups[] = {
 	{ 0x07, DIS_X64_NEED_66, "clflushopt", { DIS_X64_OP_M, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, DIS_X64_XGROUP_15 },
 	{ 0x07, 0, "clflush", { DIS_X64_OP_M, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, DIS_X64_XGROUP_15 },
 
-	/* Group 16 (0F 18) and the prefetchw of 0F 0D: the cache prefetches. */
+	/* Group 16 (0F 18) and the prefetches of 0F 0D. */
 	{ 0x00, 0, "prefetchnta", { DIS_X64_OP_M, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, DIS_X64_XGROUP_16 },
 	{ 0x01, 0, "prefetcht0", { DIS_X64_OP_M, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, DIS_X64_XGROUP_16 },
 	{ 0x02, 0, "prefetcht1", { DIS_X64_OP_M, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, DIS_X64_XGROUP_16 },
 	{ 0x03, 0, "prefetcht2", { DIS_X64_OP_M, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, DIS_X64_XGROUP_16 },
+	{ 0x00, 0, "prefetch", { DIS_X64_OP_M, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, DIS_X64_XGROUP_PREFETCHW },
 	{ 0x01, 0, "prefetchw", { DIS_X64_OP_M, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, DIS_X64_XGROUP_PREFETCHW },
+	{ 0x02, 0, "prefetchwt1", { DIS_X64_OP_M, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, DIS_X64_XGROUP_PREFETCHW },
 };
 
 /* How many rows the table has. */
@@ -976,6 +998,10 @@ const struct dis_x86_64_modrm_row dis_x86_64_exact[] = {
 	{ 0x01, 0xD1, 0xD1, "xsetbv", { DIS_X64_OP_NONE, DIS_X64_OP_NONE } },
 	{ 0x01, 0xF8, 0xF8, "swapgs", { DIS_X64_OP_NONE, DIS_X64_OP_NONE } },
 	{ 0x01, 0xF9, 0xF9, "rdtscp", { DIS_X64_OP_NONE, DIS_X64_OP_NONE } },
+
+	/* The marks of the places an indirect branch may go to (F3 0F 1E). */
+	{ 0x1E, 0xFA, 0xFA, "endbr64", { DIS_X64_OP_NONE, DIS_X64_OP_NONE } },
+	{ 0x1E, 0xFB, 0xFB, "endbr32", { DIS_X64_OP_NONE, DIS_X64_OP_NONE } },
 
 	/* Group 15 (0F AE) with a register operand: the fences. */
 	{ 0xAE, 0xE8, 0xE8, "lfence", { DIS_X64_OP_NONE, DIS_X64_OP_NONE } },

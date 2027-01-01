@@ -1035,6 +1035,11 @@ d51c4105	msr sp_el1, x5	MSR: op0=3 op1=4 CRn=4 CRm=1 op2=0 is sp_el1 [0xD5000000
 d51ce105	msr cnthctl_el2, x5	MSR: op0=3 op1=4 CRn=14 CRm=1 op2=0 is cnthctl_el2 [0xD5000000 | (3<<19 | 4<<16 | 14<<12 | 1<<8 | 0<<5) | 5]
 d53df2e0	mrs x0, s3_5_c15_c2_7	MRS of a register the table does not name: the generic spelling [0xD5200000 | (3<<19 | 5<<16 | 15<<12 | 2<<8 | 7<<5) | 0]
 d517933f	msr s2_7_c9_c3_1, xzr	MSR with Rt=31 of a register without a name [0xD5000000 | (2<<19 | 7<<16 | 9<<12 | 3<<8 | 1<<5) | 31]
+d51000a2	msr dbgbcr0_el1, x2	MSR DBGBCR0_EL1: op0=2 op1=0 CRn=0 CRm=0 op2=5, Rt=2
+d5100f81	msr dbgbvr15_el1, x1	MSR DBGBVR15_EL1: CRm=15 op2=4, Rt=1
+d53003e0	mrs x0, dbgwcr3_el1	MRS DBGWCR3_EL1: CRm=3 op2=7
+d51007c9	msr dbgwvr7_el1, x9	MSR DBGWVR7_EL1: CRm=7 op2=6, Rt=9
+d5300060	mrs x0, s2_0_c0_c0_3	an op2 below 4 is not one of them
 d50342df	msr daifset, #2	MSR (immediate) op1=3 CRm=2 op2=6 [0xD500401F | 3<<16 | 2<<8 | 6<<5]
 d5034fff	msr daifclr, #15	MSR (immediate) op1=3 CRm=15 op2=7 [0xD500401F | 3<<16 | 15<<8 | 7<<5]
 d50041bf	msr spsel, #1	MSR (immediate) op1=0 CRm=1 op2=5 [0xD500401F | 0<<16 | 1<<8 | 5<<5]
