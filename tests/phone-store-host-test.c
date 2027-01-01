@@ -687,6 +687,49 @@ check_order(
 	ph_store_close();
 }
 
+/* The days' words follow the day and the zone while the store stays open. */
+static void
+check_redate(
+	void)
+{
+	const struct ph_item *item;
+	time_t now;
+	long contact;
+	int made;
+
+	/* Noon of a day in the middle of a year, in a zone without summer time. */
+	(void)setenv("TZ", "JST-9", 1);
+	tzset();
+	now = 1781578800;
+	start("redate");
+	check(ph_store_add_contact("Ken", "090-1000-0003", &contact) == 0, "a contact");
+	add_text(contact, now - 3600, "lunch");
+
+	/* The day of the message, a second time, and the day after. */
+	made = ph_store_redate(now);
+	item = &row(contact)->items[0];
+	check(made == 1 && strcmp(item->day, "Today") == 0 && strcmp(item->time, "11:00") == 0, "the day's message is of today");
+	made = ph_store_redate(now + 60);
+	check(made == 0, "the same day makes nothing again");
+	made = ph_store_redate(now + 43199);
+	check(made == 0, "the last second of the day makes nothing again");
+	made = ph_store_redate(now + 43200);
+	check(made == 1 && strcmp(item->day, "Yesterday") == 0, "after midnight it is of yesterday");
+	made = ph_store_redate(now + 43200 + 86400);
+	check(made == 1 && strcmp(item->day, "Tue, 16 Jun") == 0, "a day later it has its date");
+
+	/* Another zone on the same day. */
+	(void)setenv("TZ", "UTC0", 1);
+	tzset();
+	made = ph_store_redate(now + 43200 + 86400 + 36000);
+	check(made == 1 && strcmp(item->time, "02:00") == 0, "another zone gives the time there");
+	made = ph_store_redate(now + 43200 + 86400 + 36000);
+	check(made == 0, "the same zone makes nothing again");
+	ph_store_close();
+	(void)unsetenv("TZ");
+	tzset();
+}
+
 /* Runs every case. */
 int
 main(
@@ -708,6 +751,7 @@ main(
 	check_other_lines();
 	check_unkept();
 	check_order();
+	check_redate();
 
 	printf("phone-store: %d checks\n", checks);
 	if (failures != 0) {
