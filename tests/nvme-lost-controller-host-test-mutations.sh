@@ -116,7 +116,11 @@ mutate master-unwatched 's/if \(\(command & NVME_PCI_COMMAND_MASTER\) != 0U\)\n/
 mutate no-capability-proof 's/(NVME_PCI_EXPRESS_CAPABILITY, &capability\);\n\tif \(error != 0\)\n\t\treturn )error;/${1}0;/' \
     no-express
 # A reset that stopped the controller is settled too.
-mutate settle-after-disable 's/disable_error != 0 && master_error == 0\)/(disable_error != 0 || 1) && master_error == 0)/' disable-worked
+mutate settle-after-disable 's/controller->stop_unproven != 0\) && master_error == 0\)/controller->stop_unproven != 0 || 1) && master_error == 0)/' after-shutdown
+# A recovery does not wait after a disable that showed nothing.
+mutate fell-blind 's/if \(controller->stop_unproven != 0\) \{/if (controller->stop_unproven != 0 \&\& 0) {/' fell
+# Neither does a recovery that failed.
+mutate fell-blind-after-failure 's/\|\| controller->stop_unproven != 0\) && master_error == 0\)/|| (controller->stop_unproven != 0 \&\& 0)) \&\& master_error == 0)/' disable-worked
 # A bridge that another function needs is closed.
 mutate bridge-count-blind 's/if \(count != 1U\)/if (count != 1U && 0)/' bridge-shared
 # The bridge is closed although the controller showed enough.
