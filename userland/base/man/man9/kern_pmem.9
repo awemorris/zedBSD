@@ -1,6 +1,6 @@
 .TH KERN_PMEM 9
 .SH NAME
-kern_pmem, kern_pmem_alloc, kern_pmem_alloc_limited, kern_pmem_free, kern_pmem_to_kernel, kern_pmem_map_uncached, kern_pmem_unmap_uncached \- physical memory for drivers
+kern_pmem, kern_pmem_alloc, kern_pmem_alloc_limited, kern_pmem_alloc_limited_wait, kern_pmem_free, kern_pmem_to_kernel, kern_pmem_map_uncached, kern_pmem_unmap_uncached \- physical memory for drivers
 .SH SYNOPSIS
 .nf
 .B #include <kern/pmem.h>
@@ -15,6 +15,8 @@ kern_pmem, kern_pmem_alloc, kern_pmem_alloc_limited, kern_pmem_free, kern_pmem_t
 .BI "int kern_pmem_alloc(size_t " size ", size_t " alignment ", struct kern_pmem *" run ");"
 .BI "int kern_pmem_alloc_limited(size_t " size ", size_t " alignment ", uint64_t " max_address ,
 .BI "    size_t " boundary ", struct kern_pmem *" run ");"
+.BI "int kern_pmem_alloc_limited_wait(size_t " size ", size_t " alignment ", uint64_t " max_address ,
+.BI "    size_t " boundary ", uint32_t " wait_ms ", struct kern_pmem *" run ");"
 .BI "int kern_pmem_free(struct kern_pmem *" run ");"
 .BI "void *kern_pmem_to_kernel(kern_physaddr_t " address ");"
 .BI "int kern_pmem_map_uncached(const struct kern_pmem *" run ", void **" mapped ");"
@@ -93,6 +95,24 @@ A request larger than
 .I boundary
 cannot be satisfied.
 .TP
+.B kern_pmem_alloc_limited_wait
+Does the same as
+.B kern_pmem_alloc_limited
+for a large run that a program asked for.
+When memory is short it lets the kernel free some and asks again, for at most
+.I wait_ms
+milliseconds, and then gives
+.BR ENOMEM .
+A signal for the thread ends the wait with
+.BR EINTR .
+The page-out worker, and a thread that memory can only be freed without, such
+as one inside a page fault, are not made to wait.
+A run that could not be had is written to the kernel log, at most one in ten
+seconds, with its size, the time waited and the free memory.
+It sleeps, so the caller holds no lock and is not in interrupt context; with a
+.I wait_ms
+of 0 it tries once and does not sleep.
+.TP
 .B kern_pmem_free
 Releases the run and empties the structure
 .RB ( paddr
@@ -108,7 +128,7 @@ A null
 gives
 .BR EINVAL .
 .PP
-The allocation functions and
+The allocation functions, but for the one that waits, and
 .B kern_pmem_free
 only take a lock of the allocator with interrupts disabled, and they may be
 called from interrupt context.

@@ -436,17 +436,51 @@ drv_i915_gt_clflush(
 }
 
 /*
- * Creates a zeroed contiguous session object of the requested size.
- *
- * Returns 0, EINVAL for an empty or oversized request, ENOMEM when the
- * record cannot be had, ENOSPC when no run of pages the GPU reaches is
- * left (the GPU's memory run out), EFAULT when the run is outside the
- * direct map, or the page manager's other error.
+ * Creates a zeroed contiguous session object of the requested size and
+ * registers it.  The caller holds the device mutex, so nothing waits for
+ * memory; see drv_i915_gem_make() for the errors.
  */
 int
 drv_i915_gem_create(
 	struct i915_gem_registry *registry,
 	uint64_t bytes,
+	struct i915_gem_object **result)
+{
+	struct i915_gem_object *object;
+	int error;
+
+	/* A failed creation transfers nothing. */
+	*result = NULL;
+
+	/* Makes the object with one try for its memory. */
+	error = drv_i915_gem_make(bytes, 0U, &object);
+	if (error != 0)
+		return error;
+
+	/* Detach and reset find it from now on. */
+	drv_i915_gem_register(registry, object);
+	*result = object;
+
+	/* Succeeded: the caller owns an unbound zeroed object. */
+	return 0;
+}
+
+/*
+ * Makes a zeroed contiguous object that is not registered yet: nothing but
+ * the caller knows it, and the GPU cannot reach it.  With a wait_ms that is
+ * not zero it waits up to so many milliseconds for memory, and the caller
+ * holds no lock, the device mutex in particular.
+ *
+ * Returns 0, EINVAL for an empty or oversized request, ENOMEM when the
+ * record cannot be had, ENOSPC when no run of pages the GPU reaches is
+ * left or a signal ended the wait for one (the GPU's memory run out),
+ * EFAULT when the run is outside the direct map, or the page manager's
+ * other error.
+ */
+int
+drv_i915_gem_make(
+	uint64_t bytes,
+	uint32_t wait_ms,
 	struct i915_gem_object **result)
 {
 	struct i915_gem_object *object;
@@ -468,18 +502,23 @@ drv_i915_gem_create(
 	if (object == NULL)
 		return ENOMEM;
 
-	/* Allocates a run the GPU's address bits reach; none left is the GPU's memory run out. */
-	error = kern_pmem_alloc_limited((size_t)rounded, I915_PAGE_BYTES, I915_DMA_MAX_ADDRESS, 0U, &object->run);
+	/*
+	 * Allocates a run the GPU's address bits reach.  None left, and a wait
+	 * that a signal cut, are the GPU's memory run out: a program takes any
+	 * other error for a lost device.
+	 */
+	error = kern_pmem_alloc_limited_wait((size_t)rounded, I915_PAGE_BYTES, I915_DMA_MAX_ADDRESS, 0U, wait_ms, &object->run);
+	if (error == ENOMEM || error == EINTR)
+		error = ENOSPC;
 	if (error != 0) {
 		kern_free(object);
-		return error == ENOMEM ? ENOSPC : error;
+		return error;
 	}
 
 	/* Takes the CPU view from the direct map; a run outside managed RAM cannot be used. */
 	object->address = kern_pmem_to_kernel(object->run.paddr);
 	if (object->address == NULL) {
-		(void)kern_pmem_free(&object->run);
-		kern_free(object);
+		drv_i915_gem_discard(object);
 		return EFAULT;
 	}
 
@@ -487,15 +526,36 @@ drv_i915_gem_create(
 	kern_memset(object->address, 0, (size_t)rounded);
 	object->bytes = rounded;
 	object->pages = (unsigned)(rounded / I915_PAGE_BYTES);
-
-	/* Links the object into the registry so detach and reset find it. */
-	object->next = registry->objects;
-	registry->objects = object;
-	registry->object_count++;
 	*result = object;
 
 	/* Succeeded: the caller owns an unbound zeroed object. */
 	return 0;
+}
+
+/*
+ * Registers an object drv_i915_gem_make() made, so that detach and reset
+ * find it.  The caller holds the device mutex.
+ */
+void
+drv_i915_gem_register(
+	struct i915_gem_registry *registry,
+	struct i915_gem_object *object)
+{
+	object->next = registry->objects;
+	registry->objects = object;
+	registry->object_count++;
+}
+
+/*
+ * Frees an object drv_i915_gem_make() made and nothing registered: the GPU
+ * was never given its address, so the memory goes back at once.
+ */
+void
+drv_i915_gem_discard(
+	struct i915_gem_object *object)
+{
+	(void)kern_pmem_free(&object->run);
+	kern_free(object);
 }
 
 /*

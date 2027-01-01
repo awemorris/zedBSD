@@ -42,6 +42,8 @@ unsigned lifetime_page_resets_before_return(uint64_t address);
 unsigned lifetime_pages_live(void);
 uint64_t lifetime_last_large_run(void);
 void lifetime_fail_table_page(unsigned nth);
+void lifetime_memory_short(int short_of_memory);
+void lifetime_memory_answer(int error);
 
 /* The engine. */
 void lifetime_engine_reset_state(void);

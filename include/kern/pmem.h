@@ -69,12 +69,21 @@ struct kern_pmem {
  * device can reach: max_address is the highest address it can name,
  * and boundary, when not zero, is a power-of-two block the run must
  * not cross. All report 0 on success.
+ *
+ * kern_pmem_alloc_limited_wait() is kern_pmem_alloc_limited() for a large
+ * run: when memory is short it lets memory be freed and tries again, for at
+ * most wait_ms milliseconds, and a run that could not be had is logged. It
+ * sleeps, so the caller holds no lock, unless wait_ms is 0 (one try). It
+ * also reports EINTR, when a signal ended the wait.
  */
 int kern_pmem_alloc(size_t size, size_t alignment,
 		    struct kern_pmem *run);
 int kern_pmem_alloc_limited(size_t size, size_t alignment,
 			    uint64_t max_address, size_t boundary,
 			    struct kern_pmem *run);
+int kern_pmem_alloc_limited_wait(size_t size, size_t alignment,
+				 uint64_t max_address, size_t boundary,
+				 uint32_t wait_ms, struct kern_pmem *run);
 int kern_pmem_free(struct kern_pmem *run);
 
 /*

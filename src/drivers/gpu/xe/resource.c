@@ -20,6 +20,9 @@
  * GPU is given is the run's physical address: the node is published only
  * on a bus that maps memory one to one (node.c).
  *
+ * The run of a resource or a blob is allocated, which may wait for memory,
+ * without the session's lock; only its mapping is made under it.
+ *
  * A blob that names a Vulkan memory allocation is that allocation's
  * storage (vk/vk.h): the executor says the allocation's memory type
  * before the blob is made and learns the blob once it is.
@@ -63,7 +66,14 @@
 /* The bytes of one CPU cache line. */
 #define XE_CPU_LINE_BYTES	64U
 
+/* How long the creation of a resource waits for memory, in milliseconds, before it fails. */
+#define XE_RESOURCE_WAIT_MS	1000U
+
 static int xe_resource_create(void *opaque, void *private_session, const struct gpu_resource_create *request, void **result);
+static int xe_resource_make(struct xe_session *session, uint64_t bytes, unsigned write_combine, uint64_t handle, struct xe_user_object **result);
+static int xe_object_make(struct xe_device *device, uint64_t bytes, unsigned write_combine, uint32_t wait_ms, struct xe_user_object **result);
+static int xe_object_map(struct xe_session *session, struct xe_user_object *object, unsigned low);
+static void xe_object_discard(struct xe_user_object *object);
 static void xe_resource_destroy(void *opaque, void *private_session, void *private_object);
 static int xe_resource_read(void *opaque, void *private_session, void *private_object, uint64_t offset, void *buffer, uint32_t bytes);
 static int xe_resource_write(void *opaque, void *private_session, void *private_object, uint64_t offset, const void *buffer, uint32_t bytes);
@@ -132,7 +142,8 @@ drv_xe_resource_bind_ops(
 
 /*
  * Makes an object of a session's memory, zeroed and mapped into its
- * address space.
+ * address space.  The caller holds the session's lock, so nothing waits
+ * for memory.
  */
 int
 drv_xe_user_object_create(
@@ -142,16 +153,48 @@ drv_xe_user_object_create(
 	unsigned write_combine,
 	struct xe_user_object **result)
 {
-	struct xe_device *device;
+	struct xe_user_object *object;
+	int error;
+
+	*result = NULL;
+
+	/* Makes the object with one try for its memory. */
+	error = xe_object_make(session->device, bytes, write_combine, 0U, &object);
+	if (error != 0)
+		return error;
+
+	/* Maps it into its part of the address space. */
+	error = xe_object_map(session, object, low);
+	if (error != 0) {
+		xe_object_discard(object);
+		return error;
+	}
+
+	*result = object;
+
+	/* Succeeded: the session owns zeroed memory the GPU can address. */
+	return 0;
+}
+
+/*
+ * Makes a zeroed object that no session has yet: the GPU cannot reach it.
+ * With a wait_ms that is not zero it waits up to so many milliseconds for
+ * memory, and the caller holds no lock.  Returns 0, EINVAL, ENOMEM without
+ * a record, ENOSPC without a run of pages the GPU reaches, or EFAULT.
+ */
+static int
+xe_object_make(
+	struct xe_device *device,
+	uint64_t bytes,
+	unsigned write_combine,
+	uint32_t wait_ms,
+	struct xe_user_object **result)
+{
 	struct xe_user_object *object;
 	uint64_t rounded;
 	uint64_t limit;
-	uint64_t *next;
-	uint64_t start;
-	uint64_t end;
 	int error;
 
-	device = session->device;
 	*result = NULL;
 
 	/* Whole pages, no more than the largest object. */
@@ -159,42 +202,36 @@ drv_xe_user_object_create(
 		return EINVAL;
 	rounded = (bytes + XE_PAGE_BYTES - 1U) & ~((uint64_t)XE_PAGE_BYTES - 1U);
 
-	/* The part of the address space the object goes in, from its next 64 KiB boundary, which must have room. */
-	next = &session->next_high;
-	end = XE_SESSION_HIGH_END;
-	if (low != 0U) {
-		next = &session->next_low;
-		end = XE_SESSION_LOW_END;
-	}
-	start = (*next + XE_SESSION_OBJECT_ALIGN - 1U) & ~(XE_SESSION_OBJECT_ALIGN - 1U);
-	if (start > end || rounded > end - start)
-		return ENOSPC;
-
 	object = kern_calloc(1U, sizeof(*object));
 	if (object == NULL)
 		return ENOMEM;
 
-	/* A run the GPU's address bits reach; none left is the GPU's memory run out. */
+	/* The highest address the GPU's address bits reach. */
 	limit = ~(uint64_t)0;
 	if (device->memory.dma_bits < 64U)
 		limit = (((uint64_t)1) << device->memory.dma_bits) - 1U;
 
-	error = kern_pmem_alloc_limited((size_t)rounded, XE_PAGE_BYTES, limit, 0U, &object->run);
+	/*
+	 * A run it reaches.  None left, and a wait that a signal cut, are the
+	 * GPU's memory run out: a program takes any other error for a lost
+	 * device.
+	 */
+	error = kern_pmem_alloc_limited_wait((size_t)rounded, XE_PAGE_BYTES, limit, 0U, wait_ms, &object->run);
+	if (error == ENOMEM || error == EINTR)
+		error = ENOSPC;
 	if (error != 0) {
 		kern_free(object);
-		return error == ENOMEM ? ENOSPC : error;
+		return error;
 	}
 
 	/* The CPU's view, from the direct map; zeroed, so no earlier owner's data shows. */
 	object->address = kern_pmem_to_kernel(object->run.paddr);
 	if (object->address == NULL) {
-		(void)kern_pmem_free(&object->run);
-		kern_free(object);
+		xe_object_discard(object);
 		return EFAULT;
 	}
 
 	kern_memset(object->address, 0, (size_t)rounded);
-	object->session = session;
 	object->device = device;
 	object->bytes = rounded;
 	object->holders = 1U;
@@ -207,28 +244,69 @@ drv_xe_user_object_create(
 		drv_xe_cpu_flush(object->address, (size_t)rounded);
 	}
 
-	/* The GPU's view, at the next boundary of its part. */
-	error = drv_xe_ppgtt_map(&session->ppgtt, start, (uint64_t)object->run.paddr, rounded, object->pat_index, 1U);
-	if (error != 0) {
-		(void)kern_pmem_free(&object->run);
-		kern_free(object);
-		return error;
+	*result = object;
+
+	/* Succeeded: the caller owns zeroed memory, not mapped for the GPU. */
+	return 0;
+}
+
+/*
+ * Maps an object xe_object_make() made into a session's address space,
+ * below 4 GiB when low is nonzero, and enters it in the session's memory.
+ * The caller holds the session's lock, and keeps the object on an error.
+ */
+static int
+xe_object_map(
+	struct xe_session *session,
+	struct xe_user_object *object,
+	unsigned low)
+{
+	uint64_t *next;
+	uint64_t start;
+	uint64_t end;
+	int error;
+
+	/* The part of the address space the object goes in, from its next 64 KiB boundary, which must have room. */
+	next = &session->next_high;
+	end = XE_SESSION_HIGH_END;
+	if (low != 0U) {
+		next = &session->next_low;
+		end = XE_SESSION_LOW_END;
 	}
+	start = (*next + XE_SESSION_OBJECT_ALIGN - 1U) & ~(XE_SESSION_OBJECT_ALIGN - 1U);
+	if (start > end || object->bytes > end - start)
+		return ENOSPC;
+
+	/* The GPU's view, at the next boundary of its part. */
+	error = drv_xe_ppgtt_map(&session->ppgtt, start, (uint64_t)object->run.paddr, object->bytes, object->pat_index, 1U);
+	if (error != 0)
+		return error;
 
 	object->gpu_address = start;
 	object->mapped = 1U;
-	*next = start + rounded;
+	*next = start + object->bytes;
 
 	/* Numbers the object and links it into the session's memory. */
+	object->session = session;
 	object->slot = session->next_slot;
 	session->next_slot++;
 	object->next = session->objects;
 	session->objects = object;
 
-	*result = object;
-
-	/* Succeeded: the session owns zeroed memory the GPU can address. */
+	/* Succeeded: the GPU can address the object. */
 	return 0;
+}
+
+/*
+ * Frees an object that no session's address space ever had: the GPU was
+ * never given its address, so the memory goes back at once.
+ */
+static void
+xe_object_discard(
+	struct xe_user_object *object)
+{
+	(void)kern_pmem_free(&object->run);
+	kern_free(object);
 }
 
 /*
@@ -286,20 +364,63 @@ xe_resource_create(
 	if (device->recovery.failed != 0U || session->stopping != 0U)
 		return ENODEV;
 
-	mutex_lock(&session->lock);
-
-	error = drv_xe_user_object_create(session, request->bytes, 0U, 0U, &object);
-	if (error == 0)
-		object->handle = request->handle;
-
-	mutex_unlock(&session->lock);
-
+	error = xe_resource_make(session, request->bytes, 0U, request->handle, &object);
 	if (error != 0)
 		return error;
 
 	*result = object;
 
 	/* Succeeded: the framework tracks the resource until its destroy. */
+	return 0;
+}
+
+/*
+ * Makes the object of a resource or a blob in the session's memory.
+ *
+ * The allocation may wait for memory, so it is made without the session's
+ * lock.  The session itself stays, since the framework closes it only after
+ * the request that made this call.  What may have changed is looked at
+ * again under the lock, and the object, which nothing else knows yet, is
+ * then freed.
+ */
+static int
+xe_resource_make(
+	struct xe_session *session,
+	uint64_t bytes,
+	unsigned write_combine,
+	uint64_t handle,
+	struct xe_user_object **result)
+{
+	struct xe_user_object *object;
+	int error;
+
+	*result = NULL;
+
+	/* Allocates the zeroed memory. */
+	error = xe_object_make(session->device, bytes, write_combine, XE_RESOURCE_WAIT_MS, &object);
+	if (error != 0)
+		return error;
+
+	/* Maps it, unless the device failed or the session was stopped since. */
+	mutex_lock(&session->lock);
+
+	error = ENODEV;
+	if (session->device->recovery.failed == 0U && session->stopping == 0U)
+		error = xe_object_map(session, object, 0U);
+	if (error == 0)
+		object->handle = handle;
+
+	mutex_unlock(&session->lock);
+
+	/* An object that was not mapped goes back. */
+	if (error != 0) {
+		xe_object_discard(object);
+		return error;
+	}
+
+	*result = object;
+
+	/* Succeeded: the session owns zeroed memory the GPU can address. */
 	return 0;
 }
 
@@ -471,14 +592,7 @@ xe_blob_create(
 	if (request->blob_id != 0U && vk != NULL)
 		drv_xe_vk_blob_write_combine(vk, session, request->blob_id, &write_combine);
 
-	mutex_lock(&session->lock);
-
-	error = drv_xe_user_object_create(session, request->bytes, 0U, write_combine, &object);
-	if (error == 0)
-		object->handle = request->handle;
-
-	mutex_unlock(&session->lock);
-
+	error = xe_resource_make(session, request->bytes, write_combine, request->handle, &object);
 	if (error != 0)
 		return error;
 

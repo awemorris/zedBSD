@@ -14,7 +14,9 @@
  * taken out of an address space goes back to the page manager only when the
  * engine can no longer use it: after the running and queued requests end,
  * after an engine reset, and never when no reset ended the engine's access.
- * It also checks that nothing waits for work it need not wait for.
+ * It also checks that nothing waits for work it need not wait for, and that
+ * a creation that waits for memory keeps nobody else from the device and
+ * leaves nothing in a session or a device that failed meanwhile.
  *
  * Every case builds a new device and serves it from a thread of its own;
  * the engine ends a request only when the case allows it, so no case
@@ -317,6 +319,38 @@ create_large_call(
 	request.handle = 9U;
 	object = NULL;
 	call->error = call->world->ops.resource_create(call->world->device, call->session, &request, &object);
+}
+
+static void
+create_small_call(
+	void *argument)
+{
+	struct call *call;
+	struct gpu_resource_create request;
+
+	call = argument;
+	memset(&request, 0, sizeof(request));
+	request.bytes = SMALL_BYTES;
+	request.usage = GPU_RESOURCE_USAGE_STORAGE;
+	request.handle = 7U;
+	call->error = call->world->ops.resource_create(call->world->device, call->session, &request, &call->object);
+}
+
+static void
+create_blob_call(
+	void *argument)
+{
+	struct call *call;
+	struct gpu_blob_create request;
+	uint32_t resource;
+
+	call = argument;
+	memset(&request, 0, sizeof(request));
+	request.bytes = SMALL_BYTES;
+	request.flags = GPU_BLOB_MAPPABLE;
+	request.handle = 8U;
+	resource = 0U;
+	call->error = call->world->ops.blob_create(call->world->device, call->session, &request, &call->object, &resource);
 }
 
 static void
@@ -1159,6 +1193,111 @@ check_tables_kept(void)
 	world_end(&world);
 }
 
+/* What happens while a creation waits for memory. */
+enum during_wait {
+	DURING_NOTHING,
+	DURING_QUARANTINE,
+	DURING_FAULT,
+	DURING_REFUSAL,
+	DURING_SIGNAL
+};
+
+/* A creation that waits for memory: the other session works on meanwhile, and what changed is seen after the wait. */
+static void
+check_memory_wait(
+	const char *name,
+	void (*create)(void *),
+	enum during_wait what,
+	int want_error)
+{
+	struct world world;
+	struct i915_session *session;
+	struct i915_session *other;
+	struct i915_gem_object *object;
+	struct lifetime_probe waiting;
+	struct lifetime_probe probe;
+	struct call waiting_call;
+	struct call call;
+	uint64_t physical;
+	unsigned live;
+	unsigned objects;
+
+	world_start(&world, name);
+	session = session_open(&world);
+	other = session_open(&world);
+	object = object_create(&world, other, SMALL_BYTES, 1U);
+	physical = object->run.paddr;
+	live = lifetime_pages_live();
+	objects = world.device->gem.object_count;
+
+	/* The creation waits. */
+	lifetime_memory_short(1);
+	memset(&waiting_call, 0, sizeof(waiting_call));
+	waiting_call.world = &world;
+	waiting_call.session = session;
+	lifetime_probe_start(&waiting, create, &waiting_call);
+	contract_check(lifetime_probe_settle(&waiting) != 0, "the creation waits or returns");
+	contract_check(lifetime_probe_returned(&waiting) == 0, "the creation waits for memory");
+
+	/* Another session gives its object back meanwhile. */
+	destroy_start(&probe, &call, &world, other, object);
+	contract_check(lifetime_probe_settle(&probe) != 0, "the other session's destroy blocks or returns");
+	contract_check(lifetime_probe_returned(&probe) != 0, "the other session does not wait for the creation");
+	contract_check(lifetime_page_returns(physical) == 1U, "the other session's page is given back");
+	contract_check(lifetime_probe_returned(&waiting) == 0, "the creation still waits");
+
+	/* What the case is about, then the end of the wait. */
+	if (what == DURING_QUARANTINE)
+		session->quarantined = 1U;
+	if (what == DURING_FAULT)
+		world.device->failed = 1U;
+	if (what == DURING_REFUSAL)
+		lifetime_memory_answer(ENOMEM);
+	else if (what == DURING_SIGNAL)
+		lifetime_memory_answer(EINTR);
+	else
+		lifetime_memory_short(0);
+	lifetime_probe_join(&waiting);
+	lifetime_probe_join(&probe);
+	contract_check(waiting_call.error == want_error, "the creation reports what happened");
+
+	/* A creation that failed leaves nothing; the other session's object is gone. */
+	if (want_error != 0) {
+		contract_check(waiting_call.object == NULL, "no object is reported");
+		contract_check(session->objects == NULL, "the session has no object");
+		contract_check(world.device->gem.object_count == objects - 1U, "the device has no object of it");
+		contract_check(lifetime_pages_live() == live - 2U, "its memory is given back");
+	} else {
+		contract_check(waiting_call.object == session->objects, "the session has the object");
+		contract_check(world.device->gem.object_count == objects, "the device has the object");
+	}
+
+	/* The case's faults end with it. */
+	session->quarantined = 0U;
+	world.device->failed = 0U;
+	world_end(&world);
+}
+
+/* An allocation under the device mutex does not wait: a batch without memory is refused. */
+static void
+check_memory_no_wait(void)
+{
+	struct world world;
+	struct i915_session *session;
+	struct i915_gem_object *object;
+	int error;
+
+	world_start(&world, "an object made under the device mutex while memory is short");
+	session = session_open(&world);
+	(void)session;
+	lifetime_memory_short(1);
+	error = drv_i915_gem_create(&world.device->gem, SMALL_BYTES, &object);
+	contract_check(error == ENOSPC, "the creation is refused at once");
+	contract_check(object == NULL, "no object is reported");
+	lifetime_memory_short(0);
+	world_end(&world);
+}
+
 /*
  * Runs the lifetime contract checks.
  */
@@ -1189,6 +1328,14 @@ main(void)
 	check_refused();
 	check_stop();
 	check_tables_kept();
+	check_memory_wait("a resource that waits for memory", create_small_call, DURING_NOTHING, 0);
+	check_memory_wait("a blob that waits for memory", create_blob_call, DURING_NOTHING, 0);
+	check_memory_wait("a session quarantined while its resource waits", create_small_call, DURING_QUARANTINE, ENODEV);
+	check_memory_wait("a session quarantined while its blob waits", create_blob_call, DURING_QUARANTINE, ENODEV);
+	check_memory_wait("a device that faults while a resource waits", create_small_call, DURING_FAULT, ENODEV);
+	check_memory_wait("a resource whose wait brings no memory", create_small_call, DURING_REFUSAL, ENOSPC);
+	check_memory_wait("a resource whose wait a signal cuts", create_small_call, DURING_SIGNAL, ENOSPC);
+	check_memory_no_wait();
 
 	status = contract_end();
 	return status;
