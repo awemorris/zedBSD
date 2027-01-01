@@ -51,6 +51,15 @@ $(ROOT_PARTUUID_FILE):
 	$(PYTHON) -c 'import uuid; print(uuid.uuid4())' > $@.tmp
 	mv -f $@.tmp $@
 
+# The bios image's disk signature, chosen once for the build directory.  Its
+# MBR names no partition by a label, so zedbsd.cfg names the root and the swap
+# by the signature and the partition's number (PARTUUID=ssssssss-nn).
+DISK_SIGNATURE_FILE := $(BUILD)/disk-signature
+$(DISK_SIGNATURE_FILE):
+	@mkdir -p $(dir $@)
+	$(PYTHON) -c 'import secrets; print("%08x" % (secrets.randbelow(0xffffffff) + 1))' > $@.tmp
+	mv -f $@.tmp $@
+
 # The kernel in the root's tree, at /boot/vmunix with the mode sysinst gives
 # it, in every variant.  It is put in after the tree is made, as the image's
 # packages are, and the tree is made again from nothing when it changes.
@@ -87,11 +96,14 @@ $(BOOT_CONFIG_STAMP):
 
 ZEDBSD_CONFIG := $(BUILD)/zedbsd.cfg
 $(ZEDBSD_CONFIG): $(ZEDBSD_CONFIG_SRC) $(VARIANT_STAMP) $(BOOT_CONFIG_STAMP) $(PLATFORM_X86_64_DIR)/image.mk \
-		$(if $(filter y,$(KERNEL_ON_ROOT)),$(ROOT_PARTUUID_FILE))
+		$(if $(filter y,$(KERNEL_ON_ROOT)),$(ROOT_PARTUUID_FILE)) \
+		$(if $(filter bios,$(VARIANT)),$(DISK_SIGNATURE_FILE))
 	@mkdir -p $(dir $@)
 	cp $< $@.tmp
 	$(if $(filter y,$(KERNEL_ON_ROOT)),sed -e 's|^kernel=.*|kernel=rootpart:/boot/vmunix|' \
 		-e "s|^rootpart=.*|rootpart=PARTUUID=$$(cat $(ROOT_PARTUUID_FILE))|" $@.tmp > $@.edit && mv -f $@.edit $@.tmp)
+	$(if $(filter bios,$(VARIANT)),sed -e "s|^rootpart=.*|rootpart=PARTUUID=$$(cat $(DISK_SIGNATURE_FILE))-02|" \
+		-e "s|^swap0=.*|swap0=PARTUUID=$$(cat $(DISK_SIGNATURE_FILE))-03|" $@.tmp > $@.edit && mv -f $@.edit $@.tmp)
 	$(if $(filter y,$(CONFIG_GRAPHICAL_LOGIN)),printf '%s\n' login=graphical >> $@.tmp)
 	$(if $(filter y,$(CONFIG_QUIET_BOOT) $(FIRMWARE_LOGO)),printf '%s\n' kmsg=quiet >> $@.tmp)
 	$(if $(FIRMWARE_LOGO),printf '%s\n' logo=firmware >> $@.tmp)
@@ -122,7 +134,7 @@ VARIANT_DEPS := $(BUILD)/uefi/BOOTX64.EFI \
 endif
 
 $(DISK_IMAGE_ARTIFACT): $(COMMON_DEPS) $(VARIANT_DEPS) $(VARIANT_STAMP) $(BOOT_CONFIG_STAMP) mk/tools/make-x86-hdd-image.py
-	$(PYTHON) mk/tools/make-x86-hdd-image.py --force --variant $(if $(filter native,$(VARIANT)),uefi,$(VARIANT)) --kernel $(BUILD)/vmunix --zedbsd-config $(ZEDBSD_CONFIG) $(if $(filter y,$(KERNEL_ON_ROOT)),--root-partuuid $$(cat $(ROOT_PARTUUID_FILE))) --ufs-root $(ROOT_IMAGE) --swap-image $(SWAP_IMAGE) $(if $(filter uefi native hybrid,$(VARIANT)),--bootx64 $(BUILD)/uefi/BOOTX64.EFI) $(if $(filter bios,$(VARIANT)),--stage1 $(BUILD)/bootloader/stage1-native.bin) $(if $(filter hybrid,$(VARIANT)),--stage1 $(BUILD)/bootloader/stage1.bin) $(if $(filter bios hybrid,$(VARIANT)),--stage2 $(BUILD)/bootloader/stage2-chain.bin) $(if $(filter bios hybrid,$(VARIANT)),--partition-pbr $(BUILD)/bootloader/partition-pbr.bin) $(if $(filter bios hybrid,$(VARIANT)),--bootzbsd $(BUILD)/bootloader/BOOTZBSD.EXE) --fat-size-mib $(BOOT_MIB) $@
+	$(PYTHON) mk/tools/make-x86-hdd-image.py --force --variant $(if $(filter native,$(VARIANT)),uefi,$(VARIANT)) --kernel $(BUILD)/vmunix --zedbsd-config $(ZEDBSD_CONFIG) $(if $(filter y,$(KERNEL_ON_ROOT)),--root-partuuid $$(cat $(ROOT_PARTUUID_FILE))) $(if $(filter bios,$(VARIANT)),--disk-signature $$(cat $(DISK_SIGNATURE_FILE))) --ufs-root $(ROOT_IMAGE) --swap-image $(SWAP_IMAGE) $(if $(filter uefi native hybrid,$(VARIANT)),--bootx64 $(BUILD)/uefi/BOOTX64.EFI) $(if $(filter bios,$(VARIANT)),--stage1 $(BUILD)/bootloader/stage1-native.bin) $(if $(filter hybrid,$(VARIANT)),--stage1 $(BUILD)/bootloader/stage1.bin) $(if $(filter bios hybrid,$(VARIANT)),--stage2 $(BUILD)/bootloader/stage2-chain.bin) $(if $(filter bios hybrid,$(VARIANT)),--partition-pbr $(BUILD)/bootloader/partition-pbr.bin) $(if $(filter bios hybrid,$(VARIANT)),--bootzbsd $(BUILD)/bootloader/BOOTZBSD.EXE) --fat-size-mib $(BOOT_MIB) $@
 
 .PHONY: image-platform check-disk-image
 image-platform: rootfs-platform $(DISK_IMAGE_ARTIFACT)
