@@ -930,10 +930,14 @@ unwritten_after_failures(
 	file->i_size = size;
 	vm_object_resize_abort(&resize);
 
+	/* The file ends where the disk says, before the reclaim worker can write the other end. */
+	mutex_lock(&file->i_io_lock);
 	pinned_refuse_once = 1;
 	error = file->i_op->truncate(file, size);
 	pinned_refuse_once = 0;
 	CHECK(error != 0);
+	file->i_size = size + 2 * (off_t)BLOCK;
+	mutex_unlock(&file->i_io_lock);
 
 	/* Reads the file again. */
 	inode_release(file);
