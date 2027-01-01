@@ -952,20 +952,31 @@ it, canceling `mousemove` does not.
   (the first one outward from the node pressed; `draggable="false"` is passed
   over) fires `dragstart` there, gives up the press with `pointercancel` and
   gives the program the data and the operations `effectAllowed` allows, with
-  no data too and without a picture. An image or a link with no attribute on
-  the way starts nothing of the page's, a field, a list box or a slider keeps
-  its press, and a selection under the press is dragged instead. A press
+  no data too and without a picture. A link with no attribute on the way
+  starts nothing of the page's, a field, a list box or a slider keeps its
+  press, and a selection under the press is dragged instead. A press
   given up for a drag is the page's no more, whether or not the program took
   the drag: moves come with no button held, and the release fires nothing and
   clicks nothing. An element in a frame of another agent is not dragged.
-- **Dragging an image**: the Browser App asks for the image under a press that
-  moved (`browser_view_request_image`, `page_image_at` in `page/link.c`) and
-  drags what it is given out of the window; the pointer is the system's drag's
-  from then on. Only an `<img>` the press hits is given. An inline svg, a
-  canvas, a video, what lies over an image, and an image with
-  `draggable="false"` give none, so a press on them selects or stays the page's.
-  A press whose `pointerdown` or `mousedown` the page canceled drags no image
-  either: a map or a slider that pans its pictures keeps the moves.
+- **Dragging an image**: an `<img>` that shows a picture is dragged by the
+  same path as a draggable element (`page_drag_press` in `page/drag.c`), and
+  the innermost such thing outward from the node pressed is the source: an
+  image in a link or in a draggable element is dragged itself, and an image
+  with `draggable="false"` is passed over. `dragstart` is fired at the image,
+  and canceling it leaves an ordinary press whose moves and click reach the
+  page. The data starts with the image's absolute URL as `text/uri-list`, kept
+  in the web data, and with no `text/plain`. The program's `drag_start` is also
+  given the picture (`browser_drag.picture`, the pointer at its middle); the
+  Browser App offers it as `image/png`, encoded after the drag started, and the
+  URL as the text when the data has none. An image with no picture to show, an
+  image in a frame, an inline svg, a canvas, a video and what lies over an
+  image drag nothing. A press inside a selection that has text drags the
+  selection instead; a selection of images alone has none, and the image is
+  dragged. A press whose `pointerdown` or `mousedown` the page canceled drags
+  no image either: a map or a slider that pans its pictures keeps the moves. A
+  program with `drag_text` alone does not drag images;
+  `browser_view_request_image` and `browser_view_image_at` still give the image
+  at a place.
 - **A drop of the dragged selection** over the same tab's page goes into an
   input of a text type, a text area or an editing host (a plain-text one takes
   the plain text), at the point under the pointer and never inside the dragged
