@@ -9594,6 +9594,7 @@ script_settle_rounds(
 	double limit;
 	double next;
 	double timed;
+	double counted;
 	int rounds;
 	int found;
 	int images;
@@ -9605,7 +9606,13 @@ script_settle_rounds(
 	/* Only actual child work slows virtual jumps; ordinary timer-only settling stays fast. */
 	network_waited = 0;
 	timed = page->now;
+	counted = page->now;
 	for (rounds = 0; rounds < SCRIPT_SETTLE_ROUNDS; rounds++) {
+		/* The rounds are counted from the clock's last move: a page with many events at each of its times is no loop. */
+		if (page->now - counted >= 1.0) {
+			counted = page->now;
+			rounds = 0;
+		}
 #if VM_HEAP_NEW
 		/* No script and no C code of the round before runs any more, as in the window's rounds. */
 		vm_pin_round_end(page->heap);
