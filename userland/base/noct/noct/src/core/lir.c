@@ -7461,8 +7461,12 @@ lir_vfor_expr(
 	struct hir_expr *fma_c;
 	struct hir_expr *shifted;
 	struct hir_expr *mask;
+#if defined(NOCT_ARCH_ARM64) ||  \
+    defined(NOCT_ARCH_X86_64) || \
+    defined(NOCT_ARCH_X86)
 	struct hir_expr *opaque;
 	struct hir_expr *other;
+#endif
 
 	/* Strips grouping parentheses and validates the destination slot. */
 	e = lir_vfor_strip_par(e);
