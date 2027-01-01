@@ -2,7 +2,8 @@
 # Checks HTMLDialogElement focus restoration on close() for show() and
 # showModal(), requestClose() with cancelable cancel event, negative/non-target
 # guards (outside focus, hidden/removed prior element, canceled requestClose),
-# preventScroll behavior, and prototype tamper resistance.
+# preventScroll behavior, prototype tamper resistance, a modal dialog that lost
+# the focus, and dialogs in shadow trees.
 # Last line: browser-dialog-focus-request-close-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-dialog-focus-request-close-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -22,6 +23,7 @@ cat > "$work/test.html" <<'HTML'
 <button id="a">a</button>
 <button id="b">b</button>
 <dialog id="dg"><button id="di">x</button></dialog>
+<div id="host"><button id="sl">slotted</button></div><div id="shut"></div>
 <script>
 var failed = 0;
 function check(label, ok, detail) {
@@ -89,6 +91,37 @@ HTMLElement.prototype.focus = origFocus;
 Element.prototype.hasAttribute = origHasAttr;
 check('tamper-safe', dg.open === false && dg.returnValue === 'tamper' && A() === 'a',
 	[dg.open, dg.returnValue, A()].join());
+
+// 8. A modal dialog gives the focus back when nothing in it has it, another dialog does not.
+a.focus(); dg.showModal(); di.blur(); dg.close();
+check('modal-blurred', A() === 'a', A());
+a.focus(); dg.show(); di.blur(); dg.close();
+check('neg-show-blurred', A() === 'BODY', A());
+
+// 9. In a shadow tree: the focus is in the dialog, in its slotted content, or goes back to an element of the tree.
+var tree = host.attachShadow({ mode: 'open' }), sd, so;
+function D() { return A() + '>' + (tree.activeElement ? tree.activeElement.id : ''); }
+tree.innerHTML = '<dialog id="sd"><button id="sb">x</button><slot></slot></dialog><button id="so">o</button>';
+sd = tree.getElementById('sd');
+so = tree.getElementById('so');
+a.focus(); sd.showModal(); sd.close();
+check('shadow-modal', A() === 'a', D());
+a.focus(); sd.show(); sd.close();
+check('shadow-show', A() === 'a', D());
+a.focus(); sd.show(); sl.focus(); sd.close();
+check('shadow-slotted', A() === 'a', D());
+so.focus(); sd.showModal(); sd.close();
+check('shadow-back-in-tree', D() === 'host>so', D());
+so.focus(); dg.showModal(); dg.close();
+check('shadow-back-from-document', D() === 'host>so', D());
+
+// 10. The same in a closed shadow tree.
+var closedTree = shut.attachShadow({ mode: 'closed' });
+closedTree.innerHTML = '<dialog id="cd"><button>x</button></dialog><button id="co">o</button>';
+closedTree.getElementById('co').focus();
+closedTree.getElementById('cd').showModal();
+closedTree.getElementById('cd').close();
+check('closed-tree', A() === 'shut' && closedTree.activeElement.id === 'co', A());
 
 console.log('DONE ' + (failed === 0 ? 'PASS' : 'FAIL'));
 </script>

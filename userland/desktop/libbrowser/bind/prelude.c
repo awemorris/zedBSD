@@ -16119,8 +16119,9 @@ prelude_has_focus(
 }
 
 /*
- * focused(): the element that has the window's focus, null when none does,
- * or undefined when the window's scripts keep the focus themselves.
+ * focused([deep]): the element that has the window's focus, null when none
+ * does, or undefined when the window's scripts keep the focus themselves.  One
+ * in a shadow tree is told as its host, as scripts see it, unless deep is true.
  */
 static int
 prelude_focused(
@@ -16133,11 +16134,10 @@ prelude_focused(
 	struct bind_window *window;
 	struct dom_element *element;
 	struct dom_node *node;
+	int deep;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
-	UNUSED_PARAMETER(args);
-	UNUSED_PARAMETER(count);
 
 	/* A window whose page keeps no focus. */
 	window = bind_window_of(realm);
@@ -16150,7 +16150,14 @@ prelude_focused(
 	element = window->host.focused(window->host.context, window->document);
 	if (element == NULL)
 		return 0;
-	node = dom_retarget(&element->node, &window->document->node);
+
+	/* The element itself, or what the document sees of it. */
+	deep = 0;
+	if (count > 0)
+		deep = vm_to_boolean(args[0]);
+	node = &element->node;
+	if (!deep)
+		node = dom_retarget(node, &window->document->node);
 	status = bind_wrap(window, node, result);
 	if (status != 0)
 		return status;

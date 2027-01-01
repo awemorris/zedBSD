@@ -7,7 +7,6 @@
   if (typeof g.HTMLDialogElement === 'function') (function () {
     var P = g.HTMLDialogElement.prototype, ELEMENT_MATCHES = UNCURRY(g.Element.prototype.matches);
     var ELEMENT_HAS_ATTRIBUTE = UNCURRY(g.Element.prototype.hasAttribute), ELEMENT_REMOVE_ATTRIBUTE = UNCURRY(g.Element.prototype.removeAttribute);
-    var NODE_CONTAINS = UNCURRY(g.Node.prototype.contains);
     var HTML_FOCUS = g.HTMLElement && typeof g.HTMLElement.prototype.focus === 'function' ? UNCURRY(g.HTMLElement.prototype.focus) : null;
     var ACTIVE_DESC = g.Document ? REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.Document.prototype, 'activeElement') : null;
     var ACTIVE_GET = ACTIVE_DESC && ACTIVE_DESC.get ? UNCURRY(ACTIVE_DESC.get) : null;
@@ -91,7 +90,19 @@
       watcher = WEAK_MAP_GET(CLOSE_OF, top);
       if (watcher) closeRequest(watcher, false);
     };
-    function activeEl() { return ACTIVE_GET ? ACTIVE_GET(document) : document.activeElement; }
+    // What has the focus, itself when it is in a shadow tree (null or the body: nothing).
+    function activeEl() {
+      var at = native.focused(true);
+      if (at !== undefined) return at;
+      if (ACTIVE_GET) return ACTIVE_GET(document);
+      return document.activeElement;
+    }
+    // Whether a node is a dialog or in it, in the flat tree (a shadow tree in it, what its slots show).
+    function inDialog(d, node) {
+      for (; node; node = closeFlatParent(node))
+        if (node === d) return true;
+      return false;
+    }
     function saveFocus(d) {
       var prev = activeEl();
       if (prev && prev !== document.body && prev !== document.documentElement && prev !== d) WEAK_MAP_SET(PREV_FOCUS, d, prev);
@@ -160,20 +171,21 @@
     def(P, 'showModal', function showModal() { showModalFrom(this, null); });
     // close(), from a button's command when source is that button.
     function closeFrom(d, returnValue, source) {
-      var prev, cur, inside;
+      var prev, wasModal, returns;
       if (!isOpen(d)) return;
       beforeToggle(d, 'open', 'closed', source);
       if (!isOpen(d)) return;
       toggled(d, 'open', 'closed', source);
       prev = WEAK_MAP_GET(PREV_FOCUS, d);
       WEAK_MAP_DELETE(PREV_FOCUS, d);
-      cur = activeEl();
-      inside = !!(cur && (cur === d || NODE_CONTAINS(d, cur)));
+      // The focus goes back from a modal dialog wherever it is, from any other only when it is in the dialog.
+      wasModal = modal(d);
+      returns = wasModal || inDialog(d, activeEl());
       if (returnValue !== undefined) hidden(d, '__zedReturn', String(returnValue));
       ELEMENT_REMOVE_ATTRIBUTE(d, 'open');
-      if (modal(d)) native.setPopover(d, false);
+      if (wasModal) native.setPopover(d, false);
       unwatch(d);
-      if (prev && inside && canRestoreFocus(prev)) {
+      if (prev && returns && canRestoreFocus(prev)) {
         if (HTML_FOCUS) HTML_FOCUS(prev, { __proto__: null, preventScroll: true });
         else native.focus(prev, 256);
       }
