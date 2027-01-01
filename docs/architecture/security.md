@@ -501,6 +501,12 @@ then cancelled, and the screen is told `timeout`.
 
 ### Failure counts and delays
 
+This part is about the screens. The servers that take a password over the
+network limit how often one can be tried, and lock no account: `sshd` answers
+no sooner than one second after a password came, holds at most `MaxStartups`
+connections that have not signed in, and gives each `LoginGraceTime`. `rdpd`
+does the same with fixed values: one second, 10 connections and 120 seconds.
+
 sessiond counts the failures in a row for each account (by user ID; the
 unknown names share one count) and style in memory. Only the wrong PINs in a
 row are also kept in a file, `/var/db/sessiond/pin-tries` (root's alone, mode
