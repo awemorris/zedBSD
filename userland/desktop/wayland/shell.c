@@ -2505,6 +2505,10 @@ int
 kwl_glass_still(
 	struct kwl_server *server)
 {
+	/* A see-through body shows what is under it through its glass. */
+	if (server->window_opacity < 1.0f)
+		return 0;
+
 	/* Reports the look still, with Home closed. */
 	return glass_still(server, 0);
 }
@@ -2521,11 +2525,18 @@ int
 kwl_glass_hover_still(
 	struct kwl_server *server)
 {
+	/* A see-through body shows what is under it through its glass. */
+	if (server->window_opacity < 1.0f)
+		return 0;
+
 	/* Reports the look still, Home open and settled allowed. */
 	return glass_still(server, 1);
 }
 
-/* Tells whether the look is still; hover allows what the hover record can vouch for (Home settled, the status panel). */
+/*
+ * Tells whether the look is still, see-through bodies aside; hover allows
+ * what the hover record can vouch for (Home settled, the status panel).
+ */
 static int
 glass_still(
 	struct kwl_server *server,
@@ -2566,10 +2577,6 @@ glass_still(
 	/* The on-screen keyboard (keyboard.c). */
 	open = (unsigned)kwl_keyboard_showing();
 	if (open)
-		return 0;
-
-	/* A see-through body shows what is under it through its glass. */
-	if (server->window_opacity < 1.0f)
 		return 0;
 
 	/* A popup or a menu open over the windows. */
@@ -2677,7 +2684,9 @@ kwl_glass_body_damage(
 /*
  * Tells whether the pointer at a point is over a window's body (its
  * client's own area) in a still look, where the compositor draws nothing that
- * follows the pointer but the cursor (ws035-p055).
+ * follows the pointer but the cursor.  See-through bodies do not
+ * matter while the cursor plane shows the cursor: a frame drawn for its move
+ * would show the same picture, and take the refresh of a window's next one.
  */
 int
 kwl_glass_pointer_calm(
@@ -2688,13 +2697,21 @@ kwl_glass_pointer_calm(
 	struct kwl_object *surface;
 	enum shell_hit hit;
 	int still;
+	int plane;
 
 	/* The login and lock screens lie over every window, and light what is under the pointer (greeter.c). */
 	if (server->greeter || server->locked)
 		return 0;
 
+	/* With see-through bodies a cursor in the frames is drawn with the whole output; the cursor plane's move changes no frame. */
+	if (server->window_opacity < 1.0f) {
+		plane = kwl_cursor_plane_takes(server);
+		if (!plane)
+			return 0;
+	}
+
 	/* A still look. */
-	still = kwl_glass_still(server);
+	still = glass_still(server, 0);
 	if (!still)
 		return 0;
 
