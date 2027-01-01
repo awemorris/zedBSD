@@ -89,8 +89,8 @@ riscv64 loaders have no first screen, menu, boot keys or saved settings.
 Before it reads the kernel, the loader shows a white screen with the machine and
 `Boot device: disk0:N  File and args:`. A usual start names nothing more; a start
 that is not usual (one-time settings, a trial, the settings before, a boot key)
-names the kernel and the parameters. Press nothing and the system starts after 5
-seconds, saying `Evaluating: boot` first. **Any key** opens the command line (the
+names the kernel and the parameters. Press nothing and the system starts after
+1.5 seconds, saying `Evaluating: boot` first. **Any key** opens the command line (the
 `ok` prompt), where `menu` shows the boot menu; a key typed before the screen is
 up does nothing. Space with Ctrl, Shift or Alt held does not open it: that is how
 the keys below are pressed. `menu.wait=N` in `zedbsd.cfg` sets 0 to 30 seconds. With

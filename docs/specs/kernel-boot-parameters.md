@@ -492,7 +492,7 @@ typed before the screen is drawn whole is dropped. The modifiers held before the
 wait stay boot keys; those of the key that opens the command line are not. When
 the time runs out, the row under the screen's lines says the start,
 `Evaluating: boot` with the words that differ from the settings, and it starts.
-The wait is `menu.wait=N` seconds in the configuration, 0 to 30 and 5 when the
+The wait is `menu.wait=N` seconds in the configuration, 0 to 30 and 1.5 when the
 line is absent. With 0 the screen is drawn with that row and the start goes on
 at once; with `logo=firmware` nothing is drawn. The loader does not stop to wait
 for a key, and the command line opens only when Control-C was typed while the
@@ -564,7 +564,7 @@ loader and are taken out before the kernel gets the parameters:
 
 | Line | Meaning |
 | --- | --- |
-| `menu.wait=N` | seconds the first screen waits for a key, 0 to 30; 5 when absent |
+| `menu.wait=N` | seconds the first screen waits for a key, 0 to 30; 1.5 when absent |
 | `menu.option=NAME=VALUE` | an option offered in the boot menu; repeatable |
 | `menu.kernel=`, `menu.logo=`, `menu.rootpart=`, `menu.swap0=` to `menu.swap3=` | lines the boot menu sets aside while a system image is booted |
 

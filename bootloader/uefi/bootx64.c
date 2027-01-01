@@ -218,9 +218,9 @@ struct loader_context {
 	/* The boot keys (Ctrl, Shift) read from the firmware while the loader runs. */
 	struct zbl_uefi_boot_keys keys;
 
-	/* The keys as typed, and the seconds menu.wait= of the booted configuration asks for. */
+	/* The keys as typed, and the milliseconds menu.wait= of the booted configuration asks for. */
 	struct zbl_uefi_menu_keys menu_keys;
-	unsigned wait_seconds;
+	unsigned wait_ms;
 
 	/*
 	 * Control-C was typed as the loader started, before it read the
@@ -736,7 +736,7 @@ efi_main(
 	context.screen_used = 0;
 	context.text_kept = 0;
 	context.text_record = 0;
-	context.wait_seconds = ZBL_CONFIG_WAIT_DEFAULT;
+	context.wait_ms = ZBL_CONFIG_WAIT_DEFAULT_MS;
 	context.runtime_pool = 0;
 	context.runtime_pool_pages = 0;
 	context.asked = ZBL_UEFI_START_TIME;
@@ -1417,7 +1417,7 @@ prepare_screen(
 }
 
 /*
- * Shows the first screen, waits menu.wait= seconds and takes the boot keys seen
+ * Shows the first screen, waits as menu.wait= asks and takes the boot keys seen
  * by the end; returns them.  context->asked says whether the time ran out or a
  * key asked for the command line.
  *
@@ -1507,7 +1507,7 @@ first_screen_wait(
 	struct loader_failure failure;
 	enum zbl_uefi_start_end asked;
 	char logo_path[ZBL_LOGO_PATH_MAX + 1U];
-	unsigned seconds;
+	unsigned wait_ms;
 	unsigned typed;
 	int usable;
 	int shown;
@@ -1523,10 +1523,11 @@ first_screen_wait(
 		return ZBL_UEFI_START_TIME;
 	}
 
-	seconds = context->wait_seconds;
-	if (context->notice_seconds > seconds)
-		seconds = context->notice_seconds;
-	if (seconds == 0U) {
+	/* The configuration's wait, or a notice's when that is longer. */
+	wait_ms = context->wait_ms;
+	if (context->notice_seconds * 1000U > wait_ms)
+		wait_ms = context->notice_seconds * 1000U;
+	if (wait_ms == 0U) {
 		/* Control-C typed while the loader ran needs no screen. */
 		if (command_line_typed)
 			return ZBL_UEFI_START_KEY;
@@ -1559,13 +1560,13 @@ first_screen_wait(
 
 		/* The cursor waits after the line of what is started; with nothing to wait for there is none. */
 		cursor = ZBL_TEXT_NO_CURSOR;
-		if (seconds != 0U)
+		if (wait_ms != 0U)
 			cursor = (int)first_rows.count - 1;
 		first_screen_draw(&view, ZBL_START_BANNER, first_rows.count, cursor);
 		zbl_uefi_text_view_close(&view);
 		context->first_shown = 1;
 	}
-	if (seconds == 0U)
+	if (wait_ms == 0U)
 		return ZBL_UEFI_START_TIME;
 
 	/* Drops every key typed before the screen was drawn whole. */
@@ -1573,7 +1574,7 @@ first_screen_wait(
 
 	/* A key in the wait, one typed at its end included, asks for the command line. */
 	zbl_uefi_wait_open(&wait, context->boot, &context->menu_keys);
-	asked = zbl_uefi_start_wait(&wait, seconds);
+	asked = zbl_uefi_start_wait(&wait, wait_ms);
 	typed = read_typed_keys(context);
 	if (typed != 0U)
 		asked = ZBL_UEFI_START_KEY;
@@ -2076,7 +2077,7 @@ usual_start(
 	 */
 	usable = zbl_uefi_screen_usable(gop);
 	if (command_line_typed && usable && context->boot->Stall != 0 &&
-	    context->wait_seconds == 0U && context->notice_seconds == 0U)
+	    context->wait_ms == 0U && context->notice_seconds == 0U)
 		*held &= ~(unsigned)ZBL_BOOT_OVERRIDE_KMSG;
 
 	/* The menu clears the modifiers held, which the start keeps. */
@@ -5272,7 +5273,7 @@ use_chosen_configuration(
 		return status;
 
 	/* The wait the chosen file asks for. */
-	context->wait_seconds = zbl_config_wait(chosen);
+	context->wait_ms = zbl_config_wait(chosen);
 
 	/* Succeeded: the chosen configuration is parsed. */
 	return EFI_SUCCESS;
@@ -5394,7 +5395,7 @@ load_selected_configuration(
 		} else {
 			/* The wait the one-time file asks for, and its text for the boot menu. */
 			if (zbl_config_load(&once_settings, once_buffer, once_size) == ZBL_CONFIG_OK) {
-				context->wait_seconds = zbl_config_wait(&once_settings);
+				context->wait_ms = zbl_config_wait(&once_settings);
 				context->once_used = 1;
 			}
 

@@ -42,7 +42,7 @@ that is not usual names the kernel's path and the parameters (`boot0=` and
 `rootpart=` left out): settings for one start, a trial, the settings before or a
 root's copy, and a boot key that changed something.
 
-It waits `menu.wait=` seconds (0 to 30, 5 without the line; the line is not
+It waits `menu.wait=` seconds (0 to 30, 1.5 without the line; the line is not
 passed to the kernel).  Any key in the wait, a byte of a serial console too,
 opens the command line under an empty row, at the prompt `ok`; the key is not
 typed there.  A modifier held alone is no key, and nor is Space with a modifier

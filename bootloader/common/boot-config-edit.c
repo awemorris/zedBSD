@@ -253,7 +253,7 @@ zbl_config_strip_menu(
 	return at;
 }
 
-/* Reads menu.wait=. */
+/* Reads menu.wait=, whole seconds, as milliseconds. */
 unsigned
 zbl_config_wait(
 	const struct zbl_config *config)
@@ -267,22 +267,22 @@ zbl_config_wait(
 	value = NULL;
 	length = zbl_config_get(config, "menu.wait", 0U, &value);
 	if (length == 0U || length > 2U)
-		return ZBL_CONFIG_WAIT_DEFAULT;
+		return ZBL_CONFIG_WAIT_DEFAULT_MS;
 
 	/* Reads the digits as a decimal number. */
 	seconds = 0U;
 	for (index = 0U; index < length; index++) {
 		if (value[index] < '0' || value[index] > '9')
-			return ZBL_CONFIG_WAIT_DEFAULT;
+			return ZBL_CONFIG_WAIT_DEFAULT_MS;
 		seconds = seconds * 10U + (unsigned)(value[index] - '0');
 	}
 
 	/* A number beyond the bound leaves the default. */
-	if (seconds > ZBL_CONFIG_WAIT_MAX)
-		return ZBL_CONFIG_WAIT_DEFAULT;
+	if (seconds > ZBL_CONFIG_WAIT_MAX_SECONDS)
+		return ZBL_CONFIG_WAIT_DEFAULT_MS;
 
-	/* Reports the seconds asked for. */
-	return seconds;
+	/* Reports the seconds asked for, as milliseconds. */
+	return seconds * 1000U;
 }
 
 /* Reports whether the configuration boots an image. */

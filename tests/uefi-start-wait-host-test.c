@@ -813,7 +813,7 @@ reset(
 	loader.boot = &boot_services;
 	loader.quiet_console = 1;
 	loader.keys.input = &input_ex;
-	loader.wait_seconds = 1;
+	loader.wait_ms = 1000U;
 	zbl_uefi_menu_keys_open(&loader.menu_keys, &loader.keys, &system_table);
 }
 
@@ -894,12 +894,12 @@ screen_is_black(void)
 /* Runs one start wait with the fake menu keys; reports how it ended. */
 static enum zbl_uefi_start_end
 run_wait(
-	unsigned seconds)
+	unsigned milliseconds)
 {
 	struct zbl_uefi_wait wait;
 
 	zbl_uefi_wait_open(&wait, &boot_services, &loader.menu_keys);
-	return zbl_uefi_start_wait(&wait, seconds);
+	return zbl_uefi_start_wait(&wait, milliseconds);
 }
 
 /*
@@ -963,12 +963,16 @@ test_wait(void)
 	unsigned at;
 
 	reset(MODE_FULL);
-	ended = run_wait(1U);
+	ended = run_wait(1000U);
 	check(ended == ZBL_UEFI_START_TIME && stall_calls == 50U && stall_microseconds == 1000000U, "wait 1 s", "50 stalls of 20 ms");
 
 	reset(MODE_FULL);
-	ended = run_wait(5U);
+	ended = run_wait(5000U);
 	check(ended == ZBL_UEFI_START_TIME && stall_calls == 250U && stall_microseconds == 5000000U, "wait 5 s", "250 stalls");
+
+	reset(MODE_FULL);
+	ended = run_wait(1500U);
+	check(ended == ZBL_UEFI_START_TIME && stall_calls == 75U && stall_microseconds == 1500000U, "wait 1.5 s", "75 stalls");
 
 	reset(MODE_FULL);
 	ended = run_wait(0U);
@@ -982,7 +986,7 @@ test_wait(void)
 				add_scan(reads[at], keys[index].scan);
 			else
 				add_character(reads[at], keys[index].character, keys[index].shift);
-			ended = run_wait(1U);
+			ended = run_wait(1000U);
 			check(ended == ZBL_UEFI_START_KEY && stall_calls == reads[at] - 1U, keys[index].name, "ends the wait");
 		}
 	}
@@ -991,12 +995,12 @@ test_wait(void)
 	reset(MODE_FULL);
 	hold_from = 1U;
 	hold_shift = EFI_LEFT_SHIFT_PRESSED;
-	ended = run_wait(1U);
+	ended = run_wait(1000U);
 	check(ended == ZBL_UEFI_START_TIME && stall_calls == 50U, "modifier held", "waits to the end");
 
 	reset(MODE_FULL);
 	add_character(25U, 0U, EFI_LEFT_CONTROL_PRESSED);
-	ended = run_wait(1U);
+	ended = run_wait(1000U);
 	check(ended == ZBL_UEFI_START_TIME && stall_calls == 50U, "modifier event", "waits to the end");
 
 	/* Space with a modifier only carries a boot key: the wait goes on. */
@@ -1006,7 +1010,7 @@ test_wait(void)
 		reset(MODE_FULL);
 		add_character(25U, ' ', taps[index]);
 		add_character(26U, ' ', taps[index]);
-		ended = run_wait(1U);
+		ended = run_wait(1000U);
 		check(ended == ZBL_UEFI_START_TIME && stall_calls == 50U, "Space with a modifier", "waits to the end");
 	}
 
@@ -1016,14 +1020,14 @@ test_wait(void)
 	system_table.ConIn = &input_plain;
 	zbl_uefi_menu_keys_open(&loader.menu_keys, &loader.keys, &system_table);
 	add_character(25U, 'x', 0U);
-	ended = run_wait(1U);
+	ended = run_wait(1000U);
 	check(ended == ZBL_UEFI_START_KEY && stall_calls == 24U, "plain input, one byte", "ends the wait");
 
 	reset(MODE_FULL);
 	loader.keys.input = 0;
 	system_table.ConIn = &input_plain;
 	zbl_uefi_menu_keys_open(&loader.menu_keys, &loader.keys, &system_table);
-	ended = run_wait(1U);
+	ended = run_wait(1000U);
 	check(ended == ZBL_UEFI_START_TIME && stall_calls == 50U, "plain input, no key", "waits to the end");
 	system_table.ConIn = 0;
 }
@@ -1084,7 +1088,7 @@ run_start(
 	check(usable == 1, "framebuffer", "usable");
 	typed = (read_typed_keys(&loader) & TYPED_CONTROL_C) != 0U;
 	held = loader.keys.held;
-	if (typed && loader.wait_seconds == 0U && loader.notice_seconds == 0U)
+	if (typed && loader.wait_ms == 0U && loader.notice_seconds == 0U)
 		held &= ~(unsigned)ZBL_BOOT_OVERRIDE_KMSG;
 	byte_copy(&unchanged, &config, sizeof(config));
 	check(apply_boot_keys(&loader, &config, held) == EFI_SUCCESS, "keys", "apply");
@@ -1470,7 +1474,7 @@ test_first_screen(void)
 
 	/* menu.wait=0 draws the screen and starts at once, whatever was typed. */
 	reset(MODE_FULL);
-	loader.wait_seconds = 0U;
+	loader.wait_ms = 0U;
 	add_return(1U);
 	first_of(BASE_TEXT, &framebuffer);
 	check(loader.asked == ZBL_UEFI_START_TIME && stall_calls == 0U && blt_calls != 0U, "menu.wait=0", "drawn, no wait");
@@ -1479,7 +1483,7 @@ test_first_screen(void)
 
 	/* Control-C typed already with menu.wait=0 opens the command line without the first screen. */
 	reset(MODE_FULL);
-	loader.wait_seconds = 0U;
+	loader.wait_ms = 0U;
 	add_control_c(1U);
 	(void)run_start(BASE_TEXT, &framebuffer);
 	check(loader.asked == ZBL_UEFI_START_KEY && stall_calls == 0U && blt_calls == 0U, "menu.wait=0, Control-C",
@@ -1493,7 +1497,7 @@ test_first_screen(void)
 
 	/* menu.wait=0 with the firmware's picture draws nothing. */
 	reset(MODE_FULL);
-	loader.wait_seconds = 0U;
+	loader.wait_ms = 0U;
 	paint_picture();
 	first_of("kernel=vmunix\nkmsg=quiet\nlogo=firmware\n", &framebuffer);
 	check(loader.asked == ZBL_UEFI_START_TIME && stall_calls == 0U && blt_calls == 0U &&
@@ -1509,9 +1513,9 @@ test_first_screen(void)
 
 	/* A firmware whose keyboard gives nothing but the time still starts after the wait. */
 	reset(MODE_FULL);
-	loader.wait_seconds = 5U;
+	loader.wait_ms = ZBL_CONFIG_WAIT_DEFAULT_MS;
 	first_of(BASE_TEXT, &framebuffer);
-	check(loader.asked == ZBL_UEFI_START_TIME && stall_calls == 250U, "no key at all", "starts after five seconds");
+	check(loader.asked == ZBL_UEFI_START_TIME && stall_calls == 75U, "no key at all", "starts after one and a half seconds");
 
 	/* A screen too small for the pictures. */
 	reset(MODE_SHORT);
@@ -1585,7 +1589,7 @@ test_first_screen(void)
 	check(row_shows(screen, ROW_BOOT + 3U, EVALUATING_LINE, ZBL_TEXT_NO_CURSOR, ZBL_TEXT_NO_MARK), "notice", "then the start");
 
 	reset(MODE_FULL);
-	loader.wait_seconds = 0U;
+	loader.wait_ms = 0U;
 	take_configuration(BASE_TEXT);
 	loader.notices[1] = "a notice";
 	loader.notice_seconds = 10U;
@@ -1640,7 +1644,7 @@ test_loaded(void)
 	fake_usual.text = "kernel=vmunix\nmenu.wait=2\n";
 	fake_usual.present = 1;
 	check(load_volume() == EFI_SUCCESS, "menu.wait", "loads");
-	check(loader.wait_seconds == 2U && loader.notices[0] == 0 && loader.notices[1] == 0 && loader.notice_seconds == 0U,
+	check(loader.wait_ms == 2000U && loader.notices[0] == 0 && loader.notices[1] == 0 && loader.notice_seconds == 0U,
 	      "menu.wait", "from zedbsd.cfg");
 
 	reset(MODE_FULL);
@@ -1649,7 +1653,7 @@ test_loaded(void)
 	fake_once.text = "kernel=vmunix\nmenu.wait=3\n";
 	fake_once.present = 1;
 	check(load_volume() == EFI_SUCCESS, "menu.wait once", "loads");
-	check(loader.wait_seconds == 3U && fake_once.present == 0 && loader.once_used == 1, "menu.wait once", "from zedonce.cfg");
+	check(loader.wait_ms == 3000U && fake_once.present == 0 && loader.once_used == 1, "menu.wait once", "from zedonce.cfg");
 	check(loader.notices[0] == 0 && loader.notices[1] == 0 && stall_calls == 0U, "menu.wait once", "no notice");
 
 	/* A rejected zedonce.cfg: its first line on the first screen for ten seconds, both on the console. */
@@ -1662,7 +1666,7 @@ test_loaded(void)
 	check(stall_calls == 0U && loader.notice_seconds == 10U && loader.once_used == 0, "rejected once", "no hold yet");
 	check(loader.notices[0] != 0 &&
 	      strcmp(loader.notices[0], "zedonce.cfg rejected: invalid-character (line 2)") == 0, "rejected once", "the notice");
-	check(loader.wait_seconds == 5U, "no menu.wait", "five seconds");
+	check(loader.wait_ms == 1500U, "no menu.wait", "one and a half seconds");
 	console_flush(&loader);
 	check(strstr(console_text, "zedonce.cfg: one parameter per line") != 0, "rejected once", "both lines on the console");
 
@@ -1718,14 +1722,14 @@ test_firmware_logo(void)
 	check(memcmp(screen, before_screen, sizeof(screen)) == 0, "firmware logo", "the picture stays");
 
 	/* With no wait the picture is left as it is. */
-	loader.wait_seconds = 0U;
+	loader.wait_ms = 0U;
 	(void)framebuffer_from_gop(&gop, &framebuffer, &mapping);
 	(void)show_first_screen(&framebuffer, &mapping, &gop, 0U, 0);
 	show_chosen(&loader, &volume, &config, &gop, &framebuffer, 1);
 	check(memcmp(screen, before_screen, sizeof(screen)) == 0 && stall_calls == 0U, "firmware logo", "left with menu.wait=0");
 
 	/* The first screen covers it, and the screen under the boot is black. */
-	loader.wait_seconds = 1U;
+	loader.wait_ms = 1000U;
 	(void)show_first_screen(&framebuffer, &mapping, &gop, 0U, 0);
 	show_chosen(&loader, &volume, &config, &gop, &framebuffer, 1);
 	check(screen_is_black() && stall_calls == 50U, "firmware logo", "black after the first screen");
@@ -1934,7 +1938,7 @@ test_record_written(void)
 
 	/* menu.wait=0 starts over the same screen. */
 	reset(MODE_FULL);
-	loader.wait_seconds = 0U;
+	loader.wait_ms = 0U;
 	record_start(LOUD_TEXT, &framebuffer);
 	check(loader.text_kept == 1 && stall_calls == 0U && record_taken(&framebuffer), "record, menu.wait=0", "the HAL takes it");
 	check(record_row_is(ROW_NEXT, 0U, EVALUATING_LINE), "record, menu.wait=0", "what is evaluated");
