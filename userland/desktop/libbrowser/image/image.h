@@ -181,6 +181,8 @@ struct img_bitmap {
 	 * mask, or a video placeholder before its first frame is drawn).  0 for ordinary decoded images and canvases.
 	 */
 	int blank;
+	/* Set for a picture of a damaged file, whose pixels are those before the damage: it is shown, but no ImageBitmap is made of it. */
+	int partial;
 	/* The record of a canvas's drawing, for a canvas that keeps one in place of pixels (NULL for any other; the canvas's own bitmap only, on the page's thread). */
 	struct canvas_log *record;
 	/* What a canvas showed when the record was last taken for a frame, in place of pixels (NULL for any other; the hold keeps it). */

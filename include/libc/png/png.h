@@ -77,6 +77,14 @@ typedef png_image *png_imagep;
 #define PNG_IMAGE_ERROR			2
 #define PNG_IMAGE_FAILED(image)		((((image).warning_or_error) & 0x03) > 1)
 
+/*
+ * The flags set between the two halves of a read.  PNG_IMAGE_FLAG_PARTIAL is
+ * zedBSD's own (libpng has none): an image whose pixels are damaged or cut
+ * short is read up to there, the pixels past it left in the buffer as they
+ * were, with success and PNG_IMAGE_WARNING instead of a failure.
+ */
+#define PNG_IMAGE_FLAG_PARTIAL		0x10000U
+
 /* The parts a format is made of. */
 #define PNG_FORMAT_FLAG_ALPHA		0x01U
 #define PNG_FORMAT_FLAG_COLOR		0x02U
@@ -108,8 +116,9 @@ typedef png_image *png_imagep;
 
 /*
  * Starts reading a PNG from a file or from memory: its size and its own
- * format are filled in.  Returns non-zero on success; on failure the
- * image's message says why and nothing needs freeing.
+ * format are filled in.  A file that is cut short or damaged after its
+ * pixels began fails in png_image_finish_read only.  Returns non-zero on
+ * success; on failure the image's message says why and nothing needs freeing.
  */
 int png_image_begin_read_from_file(png_imagep image, const char *file_name);
 int png_image_begin_read_from_memory(png_imagep image, png_const_voidp memory, size_t size);
