@@ -179,6 +179,7 @@ $directory/webgpu/run-sets.c
 $directory/webgpu/run-staging.c
 $directory/webgpu/run-steps.c
 $directory/webgpu/run-submit.c
+$directory/webgpu/run-target.c
 $directory/webgpu/format.c
 $directory/webgpu/limits.c
 $directory/gpu/session.c
