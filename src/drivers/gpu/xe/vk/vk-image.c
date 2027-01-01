@@ -18,7 +18,6 @@
 #include "../../i915/vk/vk-codec.h"
 #include "vk-gfx.h"
 #include "vk-internal.h"
-#include "vk-math.h"
 #include "vk-object.h"
 #include "vk-reply.h"
 #include "vk-surface.h"
@@ -1192,28 +1191,6 @@ xe_gfx_is_depth(
 
 	/* Succeeded: any other format is a colour one. */
 	return 0;
-}
-
-/*
- * Reports the 32-bit word a clear writes over a depth image's bytes for a
- * depth value (float bits): the float itself for D32_SFLOAT, the 16-bit
- * unorm value in both halves for D16_UNORM (the value times 65536, clamped
- * to 65535: 1.0 and 0.0 are exact).
- */
-uint32_t
-drv_xe_gfx_depth_clear_word(
-	uint32_t format,
-	uint32_t depth)
-{
-	uint32_t unorm;
-
-	/* A D32 image holds the float. */
-	if (format != VK_FORMAT_D16_UNORM)
-		return depth;
-
-	/* A D16 image holds two unorm values to the word. */
-	unorm = (uint32_t)drv_xe_float_to_fixed(depth, 16U, 0, 65535);
-	return unorm | (unorm << 16);
 }
 
 /*
