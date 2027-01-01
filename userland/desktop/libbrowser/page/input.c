@@ -30,6 +30,7 @@
  * the starting point so the next Tab begins from that end.
  */
 
+#include "base/os-time.h"
 #include "bind/internal.h"
 #include "page/page.h"
 
@@ -63,6 +64,13 @@
 #define INPUT_SCROLL_OVERLAP	40.0
 #define INPUT_SCROLL_PAGE_LEAST	0.875
 #define INPUT_SCROLL_END	10000000.0
+
+/*
+ * Turns of the wheel go on with the scroller the first of them moved: until none came for so long (nanoseconds), or the
+ * pointer is so far from where it was (CSS pixels).
+ */
+#define INPUT_WHEEL_GOES_ON_NS	UINT64_C(500000000)
+#define INPUT_WHEEL_SLOP	10.0
 
 /* What an element's tabindex says of it: no tabindex (or one that is not a number), or a number. */
 #define INPUT_TABINDEX_NONE	0
@@ -134,6 +142,8 @@ static const struct input_scroll_key input_scroll_keys[] = {
 };
 
 static double input_pad_rest(double *told, double move);
+static void input_wheel_begin(struct page *page, const struct page_pointer *pointer);
+static int input_wheel_scroll(struct page *page, struct dom_node *target, const struct page_pointer *pointer);
 static struct dom_node *input_key_target(struct page *page);
 static struct dom_node *input_scroll_start(struct page *page);
 static struct dom_element *input_focused(struct page *page);
@@ -530,6 +540,9 @@ page_pad_begin(
 	page->pad_told_y = pointer->delta_y;
 	page->pad_turns = 0;
 	page->pad_still = 0;
+
+	/* Its moves may be turns of the wheel, which go on with none from before it. */
+	page->wheel_latch = NULL;
 	if (!tells)
 		return 0;
 
@@ -605,10 +618,11 @@ input_pad_rest(
 
 /*
  * Turns the wheel at a point of the page: the wheel event goes to the element under it, and unless a listener cancels
- * it the innermost scroller around that element that can move takes the distance (*scrolled says one did; otherwise
- * the view scrolls the page).  The element is looked for once; one the listeners took out of the document is looked
- * for again, on the page as it is now.  With zooms, Control with the wheel (neither Alt nor Meta) that neither a
- * listener nor a PDF viewer took scrolls nothing and sets *zoomed, for the view's page to be made larger or smaller.
+ * it the innermost scroller around that element that can move takes the distance, or the one that took the turns before
+ * it while they go on, at its end too (*scrolled says one did; otherwise the view scrolls the page).  The element is
+ * looked for once; one the listeners took out of the document is looked for again, on the page as it is now.  With
+ * zooms, Control with the wheel (neither Alt nor Meta) that neither a listener nor a PDF viewer took scrolls nothing and
+ * sets *zoomed, for the view's page to be made larger or smaller.
  */
 int
 page_wheel_turn(
@@ -622,6 +636,9 @@ page_wheel_turn(
 	struct dom_node *target;
 	int blank;
 	int error;
+
+	/* Whether the turns before this one go on with it. */
+	input_wheel_begin(page, pointer);
 
 	/* The element under the point, held while the listeners run. */
 	*canceled = 0;
@@ -648,20 +665,104 @@ page_wheel_turn(
 	if (error == 0 && !*canceled && !*scrolled && !*zoomed) {
 		/* The scrollers are those of the page as the listeners left it. */
 		(void)page_layout_current(page);
-
-		/* An area of an image map is in a map that may be outside the img's ancestors: the point's scroller is looked for. */
-		if (target != NULL && target->document != NULL && dom_is_connected(target) && !dom_element_is(target, DOM_NS_HTML, DOM_TAG_AREA)) {
-			*scrolled = page_scroll_chain_by(page, target, pointer->delta_x, pointer->delta_y);
-		} else {
-			*scrolled = page_scroll_wheel(page, pointer->x, pointer->y, pointer->delta_x, pointer->delta_y);
-		}
+		*scrolled = input_wheel_scroll(page, target, pointer);
 	}
 	vm_heap_remove_root(page->heap, (struct vm_cell **)&target);
+
+	/* The turns that go on with this one are those that come soon after its work is done. */
+	page->wheel_latch_ns = wb_os_monotonic_ns();
 	if (error != 0)
 		return error;
 
 	/* Succeeded: the wheel is carried out. */
 	return 0;
+}
+
+/* Lets go of the scroller the turns of the wheel before this one moved, unless this one goes on with them. */
+static void
+input_wheel_begin(
+	struct page *page,
+	const struct page_pointer *pointer)
+{
+	double slop;
+	double moved_x;
+	double moved_y;
+	uint64_t now;
+
+	/* Too long after the last of them. */
+	now = wb_os_monotonic_ns();
+	if (now - page->wheel_latch_ns >= INPUT_WHEEL_GOES_ON_NS)
+		page->wheel_latch = NULL;
+
+	/* Too far from the first. */
+	slop = INPUT_WHEEL_SLOP * page->device_scale;
+	moved_x = fabs((double)(pointer->client_x - page->wheel_latch_x));
+	moved_y = fabs((double)(pointer->client_y - page->wheel_latch_y));
+	if (moved_x > slop || moved_y > slop)
+		page->wheel_latch = NULL;
+
+	/* While nothing has moved, this turn is the first. */
+	if (page->wheel_latch == NULL) {
+		page->wheel_latch_x = pointer->client_x;
+		page->wheel_latch_y = pointer->client_y;
+	}
+}
+
+/*
+ * Scrolls for a turn of the wheel: the scroller the turns before it moved, also one at its end or no longer shown (nothing
+ * moves then), or the innermost one around an element that can move, which the turns after it stay with.  Returns 1 when the
+ * turn is the scroller's, or one keeps the scroll to itself, 0 when the page's own scroll is to move.
+ */
+static int
+input_wheel_scroll(
+	struct page *page,
+	struct dom_node *target,
+	const struct page_pointer *pointer)
+{
+	struct page_scroll_state state;
+	struct dom_node *scroller;
+	struct dom_node *node;
+	int offset_x;
+	int offset_y;
+	int connected;
+	int area;
+	int moved;
+
+	/* The turns before it moved the page itself. */
+	if (page->wheel_latch == &page->document->node)
+		return 0;
+
+	/* They moved a scroller. */
+	if (page->wheel_latch != NULL) {
+		(void)page_scroll_move(page, page->wheel_latch, pointer->delta_x, pointer->delta_y, NULL);
+		return 1;
+	}
+
+	/* The element; one that left the document, or the area of an image map (its map may be outside the img's ancestors), says nothing of the place. */
+	node = target;
+	if (target != NULL) {
+		connected = dom_is_connected(target);
+		area = dom_element_is(target, DOM_NS_HTML, DOM_TAG_AREA);
+		if (target->document == NULL || !connected || area)
+			node = NULL;
+	}
+
+	/* What is under the point now is looked for instead. */
+	if (node == NULL)
+		node = page_hit_node(page, pointer->x, pointer->y, &offset_x, &offset_y);
+	if (node == NULL)
+		return 0;
+
+	/* The innermost that can move, which the turns after this one go on with. */
+	scroller = page_scroll_find(page, node, pointer->delta_x, pointer->delta_y, &state);
+	if (scroller == NULL)
+		return state.kept;
+	moved = page_scroll_move(page, scroller, pointer->delta_x, pointer->delta_y, NULL);
+	if (moved)
+		page->wheel_latch = scroller;
+
+	/* Reports whether it moved. */
+	return moved;
 }
 
 /*

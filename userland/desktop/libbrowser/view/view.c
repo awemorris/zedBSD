@@ -4935,6 +4935,7 @@ browser_view_wheel(
 	uint32_t modifiers)
 {
 	struct page_pointer pointer;
+	layout_unit before;
 	int canceled;
 	int error;
 	int routed;
@@ -5017,8 +5018,11 @@ browser_view_wheel(
 	if (canceled || scrolled)
 		return 0;
 
-	/* The scroll, by the vertical distance (the page does not scroll sideways yet). */
+	/* The scroll, by the vertical distance (the page does not scroll sideways yet); the turns after one that moved it are the page's too. */
+	before = view->scroll_y;
 	view_user_scroll(view, layout_from_px(delta_y));
+	if (view->page != NULL && view->scroll_y != before)
+		view->page->wheel_latch = &view->page->document->node;
 
 	/* Succeeded: the wheel is carried out. */
 	return 0;
