@@ -431,14 +431,23 @@
       for (node = PARENT(node); node && node !== block; node = PARENT(node)) if (NAME(node) === 'button') return node;
       return null;
     }
+    // The drawn elements a word does not go across, though they stand in its line.
+    var WORD_STOPS = { __proto__: null, 'audio': 1, 'iframe': 1, 'img': 1, 'input': 1, 'meter': 1, 'object': 1, 'progress': 1, 'select': 1, 'textarea': 1 };
+    // Whether an element divides the text around it into paragraphs though it may hold none: a drawn block in the flow.
+    function divides(v, node) {
+      var s = styleOf(v, node);
+      return BLOCKS[s.display] === 1 && s.float === 'none' && s.position !== 'absolute' && s.position !== 'fixed' && shown(v, node);
+    }
     // The next text of a paragraph from a leaf in a direction (all is loose(v)): null at the paragraph's edge (no leaf, a
-    // block's edge or a br), false where the text stops without it (before an editable box from outside every editing host,
-    // and for a word, narrow, at a drawn image or field or at a button's edge).
+    // block's edge, a block without text or a br), false where the text stops without it (before an editable box from
+    // outside every editing host, and for a word, narrow, at a drawn image, field or frame or at a button's edge).
     function beyond(v, all, leaf, block, forward, narrow) {
-      var n = forward ? following(all, leaf) : preceding(all, leaf), name;
+      var n = forward ? following(all, leaf) : preceding(all, leaf);
       while (n && !reached(all, n)) {
-        name = narrow && KIND(n) === 1 ? NAME(n) : '';
-        if ((name === 'img' || name === 'input') && styleOf(v, n).display !== 'none' && shown(v, n)) return false;
+        if (KIND(n) === 1) {
+          if (divides(v, n)) return null;
+          if (narrow && WORD_STOPS[NAME(n)] === 1 && styleOf(v, n).display !== 'none' && shown(v, n)) return false;
+        }
         n = forward ? following(all, n) : preceding(all, n);
       }
       if (!n || !isText(n) || blockOf(v, n) !== block) return null;

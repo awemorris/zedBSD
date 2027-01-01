@@ -992,8 +992,10 @@ it, canceling `mousemove` does not.
   ([selection-modify.js](../../userland/desktop/libbrowser/bind/prelude/selection-modify.js)):
   letters and digits (marks apart from them), Japanese by kind of character,
   other marks one at a time, white space as a run. A word also stops at a
-  drawn image or input field and at a button's edge. A paragraph is a block's
-  text, cut at `<br>` and the line breaks of pre-formatted text; the selection
+  drawn image, field (`select` and `textarea` too), `iframe`, `object`,
+  `audio`, `meter` or `progress`, and at a button's edge. A paragraph is a
+  block's text, cut at `<br>`, the line breaks of pre-formatted text and a
+  drawn block in the flow, even one without text (`hr`); the selection
   ends at its last character, without the line break after it. Right of a
   line's end a second press takes the last word. A finger's tap counts one
   press.
