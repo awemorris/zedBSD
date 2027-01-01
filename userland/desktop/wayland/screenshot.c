@@ -11,18 +11,25 @@
  * into a host-visible buffer, and writes an 8-bit RGB PNG on a thread of
  * its own.
  *
- * The picture is kept as ~/Pictures/screenshot-DATE-TIME.png (in /tmp
- * without a HOME) and, for tools that want the latest one, as
- * /tmp/keiland-screenshot.png, which the next screenshot replaces.  A kept
- * file never replaces another: when its name is taken, as by a screenshot of
- * the same second, it gets a number (screenshot-DATE-TIME-2.png).  It is
- * the desktop's own display (the output the system bar is on); a further
- * display with a desktop of its own is not in it.  A desktop the compositor
- * turns for its panel is copied turned, and kept upright, as it is seen on
- * the turned display.  The lock screen and the
- * login screen take the key themselves, so neither can be captured.
+ * Each display with a picture of its own is kept in a file of its own, with a
+ * notification of its own.  The desktop's own display (the output the system
+ * bar is on) is kept as ~/Pictures/screenshot-DATE-TIME.png (in /tmp without a
+ * HOME) and, for tools that want the latest one, as
+ * /tmp/keiland-screenshot.png, which the next screenshot replaces.  A display
+ * that extends the desktop is kept beside it with its name added
+ * (screenshot-DATE-TIME-HDMI-A-1.png), and gets no copy in /tmp.  A display
+ * that mirrors the desktop shows the same picture, so a mirror gives the one
+ * file.  A kept file never replaces another: when its name is taken, as by a
+ * screenshot of the same second, it gets a number
+ * (screenshot-DATE-TIME-2.png).
  *
- * Both files are readable by their owner alone, since a picture of the
+ * A display that cannot be read, goes away, changes its mode or is not drawn
+ * in time is told of by its name, and the other displays keep their files.  A
+ * desktop the compositor turns for its panel is copied turned, and kept
+ * upright, as it is seen on the turned display.  The lock screen and the login
+ * screen take the key themselves, so neither can be captured.
+ *
+ * The files are readable by their owner alone, since a picture of the
  * screen shows whatever was on it: mail, messages, documents.  /tmp is
  * everybody's, so the copy there is written under a name nobody can foresee
  * and renamed into place, which follows no link another user left.
@@ -42,6 +49,7 @@
 
 #include "kwl.h"
 #include "compose.h"
+#include "displays.h"
 #include "lane.h"
 #include "notify.h"
 
@@ -61,6 +69,9 @@
 #define SCREENSHOT_IDLE		0
 #define SCREENSHOT_REQUESTED	1
 #define SCREENSHOT_RECORDED	2
+
+/* How long a display beside the output is waited for after the output's picture came (ms). */
+#define SCREENSHOT_WAIT_MS	2000U
 
 #define SCREENSHOT_STORED_MAX	65535U
 #define SCREENSHOT_LATEST_DIRECTORY	"/tmp"
@@ -124,6 +135,14 @@ struct screenshot_job {
 static struct screenshot_state screenshots[KWL_COMPOSE_DISPLAYS];
 
 /*
+ * When the output's picture of the last screenshot came: the date the files of
+ * all its displays are named by, and the clock the heads' wait is counted from.
+ * Set when that picture is taken, and left as it is until the next one.
+ */
+static time_t screenshot_time;
+static uint64_t screenshot_output_ms;
+
+/*
  * The thread that encodes and writes the pictures, apart from the file I/O
  * thread because one picture may take seconds and would hold back the
  * settings and the programs started there.  Not started (all zero) until
@@ -150,6 +169,10 @@ static int screenshot_buffer(struct kwl_compose *compose, struct screenshot_stat
 static void screenshot_copy(struct kwl_list *command, struct screenshot_state *state, VkImage image);
 static void screenshot_finish_copy(struct kwl_server *server, struct screenshot_state *state);
 static void screenshot_build_path(struct screenshot_job *job);
+static void screenshot_head_name(const struct kwl_head *head, unsigned index, char *out, size_t out_size);
+static int screenshot_head_ready(const struct kwl_compose *compose, unsigned index);
+static void screenshot_expire(struct kwl_server *server);
+static void screenshot_ask_head(struct kwl_server *server, unsigned index);
 
 /* What the thread does with a picture, and what the main thread does after. */
 static const struct kwl_lane_ops screenshot_ops = {
@@ -509,8 +532,12 @@ screenshot_run(
 		return;
 	}
 
+	/* The latest copy is the output's alone; another display's picture has none. */
+	job->latest_error = ENOTSUP;
+
 	/* The latest copy, whose failure is only logged when the kept file is written. */
-	job->latest_error = screenshot_write_latest(job, stream, stream_size);
+	if (job->name[0] == '\0')
+		job->latest_error = screenshot_write_latest(job, stream, stream_size);
 
 	/* The directory of the kept file, made when it is missing. */
 	directory_error = 0;
@@ -608,11 +635,18 @@ static void
 screenshot_log(
 	const struct screenshot_job *job)
 {
+	const char *latest;
+
+	/* Another display than the output has no latest copy. */
+	latest = SCREENSHOT_LATEST_PATH;
+	if (job->name[0] != '\0')
+		latest = "-";
+
 	/* Saved, or the errno values of both files. */
 	if (job->error == 0) {
 		printf("KWL SCREENSHOT saved=%s latest=%s latest_error=%d width=%u height=%u\n",
 		       job->path,
-		       SCREENSHOT_LATEST_PATH,
+		       latest,
 		       job->latest_error,
 		       job->width,
 		       job->height);
@@ -620,7 +654,7 @@ screenshot_log(
 		printf("KWL SCREENSHOT path=%s error=%d latest=%s latest_error=%d width=%u height=%u\n",
 		       job->path,
 		       job->error,
-		       SCREENSHOT_LATEST_PATH,
+		       latest,
 		       job->latest_error,
 		       job->width,
 		       job->height);
@@ -864,14 +898,12 @@ screenshot_build_path(
 	const char *home;
 	const struct tm *broken;
 	struct tm tm_now;
-	time_t now;
 	char stamp[32];
 
 	/* The local date and time, or the seconds when they cannot be had. */
-	now = time(NULL);
-	broken = localtime_r(&now, &tm_now);
+	broken = localtime_r(&screenshot_time, &tm_now);
 	if (broken == NULL) {
-		(void)snprintf(stamp, sizeof(stamp), "%llu", (unsigned long long)now);
+		(void)snprintf(stamp, sizeof(stamp), "%llu", (unsigned long long)screenshot_time);
 	} else {
 		(void)strftime(stamp, sizeof(stamp), "%Y%m%d-%H%M%S", &tm_now);
 	}
@@ -884,8 +916,12 @@ screenshot_build_path(
 		(void)snprintf(job->directory, sizeof(job->directory), SCREENSHOT_LATEST_DIRECTORY);
 	}
 
-	/* The file in it, by its first name; the thread adds a number when that one is taken. */
-	(void)snprintf(job->stem, sizeof(job->stem), "screenshot-%s", stamp);
+	/* The file in it, by its first name (a display beside the output adds its own); the thread adds a number when that one is taken. */
+	if (job->name[0] == '\0') {
+		(void)snprintf(job->stem, sizeof(job->stem), "screenshot-%s", stamp);
+	} else {
+		(void)snprintf(job->stem, sizeof(job->stem), "screenshot-%.31s-%.63s", stamp, job->name);
+	}
 	(void)screenshot_name(job, 1U);
 }
 
@@ -1009,16 +1045,200 @@ screenshot_finish_copy(
 	screenshot_submit(server, job);
 }
 
+/* Makes the name a head's picture is filed and told by, of letters a file name can have. */
+static void
+screenshot_head_name(
+	const struct kwl_head *head,
+	unsigned index,
+	char *out,
+	size_t out_size)
+{
+	size_t length;
+	char letter;
+	int kept;
+
+	/* A display without a name is told apart by its number: the output is the first, head 0 the second. */
+	if (head->name[0] == '\0') {
+		(void)snprintf(out, out_size, "display-%u", index + 2U);
+		return;
+	}
+
+	/* Each byte of its name, or a dash for one that does not belong in a file name. */
+	for (length = 0U; length + 1U < out_size; length++) {
+		letter = head->name[length];
+		if (letter == '\0')
+			break;
+
+		/* Compared by range, so that the locale has no say. */
+		kept = 0;
+		if (letter >= '0' && letter <= '9') {
+			kept = 1;
+		} else if (letter >= 'A' && letter <= 'Z') {
+			kept = 1;
+		} else if (letter >= 'a' && letter <= 'z') {
+			kept = 1;
+		} else if (letter == '-' || letter == '_' || letter == '.') {
+			kept = 1;
+		}
+
+		/* The byte as it is, or a dash. */
+		if (!kept)
+			letter = '-';
+		out[length] = letter;
+	}
+
+	/* The name ends here. */
+	out[length] = '\0';
+}
+
+/* Tells whether a head shows a picture of its own that can be waited for. */
+static int
+screenshot_head_ready(
+	const struct kwl_compose *compose,
+	unsigned index)
+{
+	const struct kwl_head *head;
+
+	/* A mirror shows the output's picture. */
+	if (compose->display_mode != KWL_DISPLAYS_EXTENDED)
+		return 0;
+
+	/* A head closed, or whose display went. */
+	head = &compose->heads[index];
+	if (!head->open)
+		return 0;
+	if (head->lost)
+		return 0;
+
+	/* Succeeded: it shows its own part of the desktop. */
+	return 1;
+}
+
+/* Gives up the heads that are waited for and can no longer give their picture, and tells of each. */
+static void
+screenshot_expire(
+	struct kwl_server *server)
+{
+	struct screenshot_state *state;
+	struct kwl_compose *compose;
+	const struct kwl_head *head;
+	unsigned index;
+	uint64_t now;
+	int ready;
+	int failed;
+
+	/* Without a compositing there are no heads to look at. */
+	compose = server->compose;
+	if (compose == NULL)
+		return;
+
+	/* Each head still waited for. */
+	for (index = 1U; index < KWL_COMPOSE_DISPLAYS; index++) {
+		state = &screenshots[index];
+		if (state->stage != SCREENSHOT_REQUESTED)
+			continue;
+
+		/* Gone, of another size, or not drawn long after the output's picture came. */
+		head = &compose->heads[index - 1U];
+		failed = 0;
+		ready = screenshot_head_ready(compose, index - 1U);
+		if (!ready) {
+			failed = 1;
+		} else if (head->output.width != state->width) {
+			failed = 1;
+		} else if (head->output.height != state->height) {
+			failed = 1;
+		} else if (screenshots[0].stage == SCREENSHOT_IDLE) {
+			now = kwl_milliseconds();
+			if (now - screenshot_output_ms > SCREENSHOT_WAIT_MS)
+				failed = 1;
+		}
+
+		/* Still to come. */
+		if (!failed)
+			continue;
+
+		/* Told by its name; its buffer goes, as no frame holds it while it is only asked for. */
+		printf("KWL SCREENSHOT error=display name=%s\n", state->name);
+		screenshot_tell_failed(server, state->name, kl_tr("The screen could not be read."));
+		screenshot_buffer_free(compose, state);
+		state->stage = SCREENSHOT_IDLE;
+	}
+}
+
+/* Asks for the picture of a head that shows its own part of the desktop, or tells why it cannot be had. */
+static void
+screenshot_ask_head(
+	struct kwl_server *server,
+	unsigned index)
+{
+	struct screenshot_state *state;
+	struct kwl_compose *compose;
+	const struct kwl_head *head;
+	int ready;
+	int error;
+
+	/* A head with no picture of its own is left out without a word. */
+	compose = server->compose;
+	ready = screenshot_head_ready(compose, index);
+	if (!ready)
+		return;
+
+	/* The name its file and notification give it. */
+	head = &compose->heads[index];
+	state = &screenshots[index + 1U];
+	screenshot_head_name(head, index, state->name, sizeof(state->name));
+
+	/* A display whose images cannot be copied from. */
+	if (head->unreadable) {
+		printf("KWL SCREENSHOT error=unreadable name=%s\n", state->name);
+		screenshot_tell_failed(server, state->name, kl_tr("This display cannot be captured."));
+		return;
+	}
+
+	/* Its buffer, at its own size. */
+	error = screenshot_buffer(compose, state, head->output.width, head->output.height);
+	if (error != 0) {
+		printf("KWL SCREENSHOT error=buffer name=%s errno=%d\n", state->name, error);
+		if (error == ENOMEM) {
+			screenshot_tell_failed(server, state->name, kl_tr("There is not enough memory."));
+		} else {
+			screenshot_tell_failed(server, state->name, kl_tr("The screen could not be read."));
+		}
+		return;
+	}
+
+	/* Waited for until a frame draws it. */
+	state->stage = SCREENSHOT_REQUESTED;
+}
+
+/*
+ * Tells whether a screenshot waits for a frame to draw a display's picture.
+ */
 int
 kwl_screenshot_waiting(void)
 {
-	return screenshots[0].stage == SCREENSHOT_REQUESTED;
+	unsigned index;
+
+	/* Any display still to be copied. */
+	for (index = 0U; index < KWL_COMPOSE_DISPLAYS; index++) {
+		if (screenshots[index].stage == SCREENSHOT_REQUESTED)
+			return 1;
+	}
+
+	/* None. */
+	return 0;
 }
 
+/*
+ * Asks for a picture of each display that shows its own part of the desktop,
+ * which the next frames copy.
+ */
 void
 kwl_screenshot_trigger(
 	struct kwl_server *server)
 {
+	unsigned index;
 	int error;
 
 	if (server == NULL)
@@ -1038,9 +1258,14 @@ kwl_screenshot_trigger(
 		return;
 	}
 
+	/* A head that can no longer give its picture does not hold up this one. */
+	screenshot_expire(server);
+
 	/* One asked for already is on its way, and says itself how it went. */
-	if (screenshots[0].stage != SCREENSHOT_IDLE)
-		return;
+	for (index = 0U; index < KWL_COMPOSE_DISPLAYS; index++) {
+		if (screenshots[index].stage != SCREENSHOT_IDLE)
+			return;
+	}
 
 	error = screenshot_buffer(server->compose, &screenshots[0], server->compose->output.width, server->compose->output.height);
 	if (error != 0) {
@@ -1054,10 +1279,20 @@ kwl_screenshot_trigger(
 	}
 
 	screenshots[0].stage = SCREENSHOT_REQUESTED;
+
+	/* The displays beside it, each in a file of its own. */
+	for (index = 0U; index < KWL_HEADS; index++)
+		screenshot_ask_head(server, index);
+
+	/* A frame is drawn for them. */
 	server->dirty = 1;
 	printf("KWL SCREENSHOT requested width=%u height=%u\n", screenshots[0].width, screenshots[0].height);
 }
 
+/*
+ * Records the copy of the output's finished image, when a screenshot waits for
+ * it.
+ */
 void
 kwl_screenshot_record(
 	struct kwl_server *server,
@@ -1075,15 +1310,70 @@ kwl_screenshot_record(
 		screenshots[0].rotation = server->compose->turn.rotation;
 }
 
+/*
+ * Records the copy of a head's finished picture, when a screenshot waits for
+ * it.  heads.c calls it just after it drew the head in this command list.
+ */
+void
+kwl_screenshot_record_head(
+	struct kwl_server *server,
+	struct kwl_list *command,
+	unsigned index)
+{
+	struct screenshot_state *state;
+	const struct kwl_head *head;
+
+	/* Only a head that is waited for. */
+	state = &screenshots[index + 1U];
+	if (state->stage != SCREENSHOT_REQUESTED)
+		return;
+
+	/* A copy of another size would read past the image; screenshot_expire tells it as failed. */
+	head = &server->compose->heads[index];
+	if (head->output.width != state->width)
+		return;
+	if (head->output.height != state->height)
+		return;
+
+	/* Its image, which the compositor never turns. */
+	screenshot_copy(command, state, head->output.images[head->image]);
+	state->rotation = KWL_ROTATE_0;
+}
+
+/*
+ * Takes the pictures the finished frame copied, and gives up the heads that
+ * are waited for in vain.
+ */
 void
 kwl_screenshot_complete(
 	struct kwl_server *server)
 {
-	if (screenshots[0].stage != SCREENSHOT_RECORDED)
-		return;
+	struct screenshot_state *state;
+	unsigned index;
 
-	screenshot_finish_copy(server, &screenshots[0]);
-	screenshots[0].stage = SCREENSHOT_IDLE;
+	/* The date and the clock of the output's picture, which the heads' pictures share. */
+	if (screenshots[0].stage == SCREENSHOT_RECORDED) {
+		screenshot_time = time(NULL);
+		screenshot_output_ms = kwl_milliseconds();
+	}
+
+	/* Each display the frame copied, the output first. */
+	for (index = 0U; index < KWL_COMPOSE_DISPLAYS; index++) {
+		state = &screenshots[index];
+		if (state->stage != SCREENSHOT_RECORDED)
+			continue;
+
+		/* Its picture, to the writer. */
+		screenshot_finish_copy(server, state);
+		state->stage = SCREENSHOT_IDLE;
+
+		/* A head's buffer is let go; the output's is kept for the next one. */
+		if (index != 0U)
+			screenshot_buffer_free(server->compose, state);
+	}
+
+	/* A head that went, changed or never drew. */
+	screenshot_expire(server);
 }
 
 /*
@@ -1107,16 +1397,28 @@ void
 kwl_screenshot_close(
 	struct kwl_server *server)
 {
-	/* The buffer the frame is copied to. */
-	if (server != NULL && server->compose != NULL)
-		screenshot_buffer_free(server->compose, &screenshots[0]);
+	unsigned index;
+	unsigned waiting;
 
-	/* The one asked for will not be taken. */
-	if (server != NULL && screenshots[0].stage != SCREENSHOT_IDLE) {
+	/* The buffers the frames are copied to. */
+	if (server != NULL && server->compose != NULL) {
+		for (index = 0U; index < KWL_COMPOSE_DISPLAYS; index++)
+			screenshot_buffer_free(server->compose, &screenshots[index]);
+	}
+
+	/* Nothing asked for will be taken. */
+	waiting = 0U;
+	for (index = 0U; index < KWL_COMPOSE_DISPLAYS; index++) {
+		if (screenshots[index].stage != SCREENSHOT_IDLE)
+			waiting = 1U;
+		screenshots[index].stage = SCREENSHOT_IDLE;
+	}
+
+	/* Told once, however many displays were waited for. */
+	if (server != NULL && waiting != 0U) {
 		printf("KWL SCREENSHOT error=closed\n");
 		screenshot_tell_failed(server, "", kl_tr("The screen could not be read."));
 	}
-	screenshots[0].stage = SCREENSHOT_IDLE;
 }
 
 /*

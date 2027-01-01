@@ -1030,6 +1030,7 @@ kwl_heads_record(
 			heads_record_mirror(server, command, source, layout, head);
 		} else {
 			heads_record_extended(server, command, head);
+			kwl_screenshot_record_head(server, command, index);
 		}
 	}
 }
@@ -2062,6 +2063,7 @@ heads_needs_frame(
 {
 	const struct kwl_import *wallpaper;
 	unsigned shows;
+	int waiting;
 
 	/* The mirror copies every frame. */
 	if (server->compose->display_mode == KWL_DISPLAYS_MIRROR)
@@ -2069,6 +2071,11 @@ heads_needs_frame(
 
 	/* An extended head asked to be drawn. */
 	if (head->dirty)
+		return 1;
+
+	/* A screenshot waits for the picture of each extended head (screenshot.c). */
+	waiting = kwl_screenshot_waiting();
+	if (waiting)
 		return 1;
 
 	/* A head with windows, or the pointer near, now or in its last picture (ws113-p007). */
