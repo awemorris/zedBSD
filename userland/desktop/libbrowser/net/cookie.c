@@ -1002,6 +1002,7 @@ cookie_store(
 	int matches;
 	int found;
 	int replaced;
+	int differs;
 	int save_error;
 	struct cookie gone;
 	struct cookie set;
@@ -1238,13 +1239,18 @@ cookie_store(
 		}
 
 		/*
-		 * The old cookie gives way, its creation time staying with the
-		 * new one (RFC 6265 section 5.3, step 11.3).  A persistent new
+		 * The old cookie gives way.  Its creation time stays with the
+		 * new one (RFC 6265 section 5.3, step 11.3) when the value is
+		 * the same; another value makes the cookie a new one, which a
+		 * site that leads back to itself by a POST may have set only
+		 * now (COOKIE_LAX_UNSAFE_AGE).  A persistent new
 		 * one takes over its record's key, so the write replaces the
 		 * record; otherwise the record goes with it (a session cookie
 		 * left in its place must not come back after a restart).
 		 */
-		cookie.created = jar->cookies[index].created;
+		differs = strcmp(jar->cookies[index].value, cookie.value);
+		if (differs == 0)
+			cookie.created = jar->cookies[index].created;
 
 		/* What a watch is told of: the cookie that goes (for one removed), or whether anything changed. */
 		if (watched) {
