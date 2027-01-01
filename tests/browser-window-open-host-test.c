@@ -11,20 +11,28 @@
  * window opens and when one opened under a name is used again, frames,
  * cross-origin opener policies, what may be read of a window of another origin,
  * a sandboxed page, a program that cannot make the window, and the address a
- * window left with pushState.
+ * window left with pushState; sign-ins from a button in a frame, with late
+ * answers and pages, and many sign-ins one after another in one tab, after
+ * which nothing of the windows is left in the engine.
  *
- *   browser-window-open-host-test [old]
+ *   browser-window-open-host-test [old|repeat]
  *
  * With "old", only what a page sees when its windows are not handed to it
- * (BROWSER_POPUP_OPENER=0).  The program plays the shell: its open_window
- * callback makes a view for each request, its close_window destroys one.  The
- * pages are tests/browser-window-open-pages/, from the test's own server on two
- * ports of the loopback (two origins).  Each page tells what it sees on the
- * console after "L ".  Run from the repository's root by
+ * (BROWSER_POPUP_OPENER=0); with "repeat", only the sign-ins one after
+ * another.  The program plays the shell: its open_window callback makes a view
+ * for each request, its close_window destroys one.  The pages are
+ * tests/browser-window-open-pages/, from the test's own server on two ports of
+ * the loopback (two origins).  Each page tells what it sees on the console
+ * after "L ".  Run from the repository's root by
  * tests/browser-window-open-host-test.sh.  Prints one line per check that
- * failed and a summary.
+ * failed and a summary, and the memory the repeated sign-ins took.
  */
 
+#include "storage/instance.h"
+#include "view/front.h"
+#include "view/frames.h"
+#include "view/opener.h"
+#include "view/remote.h"
 #include "userland/desktop/portable.h"
 #include "userland/tests/browser-threads/threads-posix.h"
 
@@ -32,6 +40,7 @@
 
 #include <arpa/inet.h>
 #include <errno.h>
+#include <malloc.h>
 #include <netinet/in.h>
 #include <pthread.h>
 #include <signal.h>
@@ -53,8 +62,36 @@
 #define URL		1024U
 
 /* The requests the server counts, by path and query. */
-#define PATHS		128U
+#define PATHS		256U
 #define PATH_BYTES	512U
+
+/* The sign-ins one after another, after how many of them the memory is first weighed, and the windows that may wait. */
+#define REPEATS		200U
+#define REPEATS_EARLY	50U
+#define RESERVATIONS	8U
+
+/* Where a click reaches the button of site.html's frame: the frame's place (40, 30) and the middle of its 200 by 100 button. */
+#define FRAME_BUTTON_X	140.0F
+#define FRAME_BUTTON_Y	80.0F
+
+/*
+ * The allocator's one arena, and the size from which it maps a block by itself: with these what the process holds
+ * follows what the engine holds, not which of many arenas the threads of each window happened to get.
+ */
+#define HEAP_ARENAS		1
+#define HEAP_MAPPED_FROM	(128 * 1024)
+
+/* A sanitizer keeps freed memory to itself, so the memory of the repeated sign-ins is not judged under one. */
+#if defined(__SANITIZE_ADDRESS__)
+#define MEMORY_JUDGED	0
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define MEMORY_JUDGED	0
+#endif
+#endif
+#ifndef MEMORY_JUDGED
+#define MEMORY_JUDGED	1
+#endif
 
 /* One view under test: the lines its page told, and what its callbacks saw. */
 struct probe {
@@ -72,6 +109,61 @@ struct request_seen {
 	char name[64];
 	char referrer[URL];
 };
+
+/* One shape of a sign-in of site.html: its case, where the person clicks, and what the page tells. */
+struct shape {
+	const char *which;
+	float x;
+	float y;
+	const char *told;
+};
+
+/* What the account's page that posts a code tells after the case's line. */
+#define TOLD_POSTED \
+	"message from http://localhost source===w true data={\"type\":\"authorization_response\",\"response\":{\"code\":\"abc\"}} ports=0\n" \
+	"done by message\n" \
+	"close: undefined then closed=true\n" \
+	"later closed=true\n"
+
+/* What the account's page that posts a string and closes itself tells after the case's line. */
+#define TOLD_STRING \
+	"message from http://localhost source===w true data=\"{\\\"params\\\":{\\\"type\\\":\\\"authResult\\\",\\\"authResult\\\":{\\\"code\\\":\\\"abc\\\"}}}\" ports=0\n" \
+	"done by message\n" \
+	"close: undefined then closed=true\n" \
+	"later closed=true\n"
+
+/* What the account's page that asks for a port and answers through it tells after the case's line. */
+#define TOLD_PORT \
+	"message from http://localhost source===w true data={\"type\":\"ready\"} ports=0\n" \
+	"port: {\"credential\":\"abc\",\"nonce\":\"n1\",\"name\":\"account_picker_1\"}\n" \
+	"close: undefined then closed=true\n" \
+	"later closed=true\n"
+
+/* The shapes of sign-ins, one of each; the repeated sign-ins take them in turn. */
+static const struct shape shapes[] = {
+	{ "blank", 200.0F, 200.0F,
+	    "case blank\n"
+	    "blank: closed=false href=about:blank hash= opener=true title=SecurityError\n"
+	    "assign: undefined\n"
+	    "threw before: true\n"
+	    "poll: closed=false href=http://127.0.0.1/back.html?none#code=abc&state=s1 hash=#code=abc&state=s1\n"
+	    "close: undefined then closed=true\n"
+	    "later closed=true\n" },
+	{ "empty", 200.0F, 200.0F, "case empty\n" TOLD_POSTED },
+	{ "replace", 200.0F, 200.0F,
+	    "case replace\n"
+	    "message from http://127.0.0.1 source===w true data={\"url\":\"?tell=post&code=abc opener=true name= length=2\"} ports=0\n"
+	    "done by message\n"
+	    "close: undefined then closed=true\n"
+	    "later closed=true\n" },
+	{ "string", 200.0F, 200.0F, "case string\n" TOLD_STRING },
+	{ "button", 200.0F, 200.0F, "case button\n" TOLD_PORT },
+	{ "form", 200.0F, 200.0F, "case form\n" TOLD_POSTED },
+	{ "closes", 200.0F, 200.0F, "case closes\npoll: closed\n" },
+	{ "nested", FRAME_BUTTON_X, FRAME_BUTTON_Y, "case nested\npress from http://localhost\n" TOLD_PORT },
+};
+
+#define SHAPES		(sizeof(shapes) / sizeof(shapes[0]))
 
 /* What went wrong so far, and of how many checks. */
 static unsigned checks;
@@ -110,6 +202,14 @@ static int open_window(void *context, struct browser_view *view, const struct br
 static void console(void *context, struct browser_view *view, int level, const char *text, size_t length);
 static struct probe *page_shown(const char *path);
 static void click(struct probe *probe);
+static void click_at(struct probe *probe, float x, float y);
+static struct view_frames *frames_of(struct browser_view *view);
+static const struct shape *shape_of(const char *which);
+static void popups_gone(struct probe *opener, const char *what);
+static void popups_forget(void);
+static void idp_query(char *out, size_t size);
+static long resident_pages(void);
+static long tab_weighed(struct probe *probe);
 static void wait_line(struct probe *probe, const char *line);
 static void expect_log(struct probe *probe, const char *expected, const char *what);
 static void expect_requests(unsigned count, const char *what);
@@ -121,8 +221,12 @@ static void *server_accept(void *argument);
 static void *server_answer(void *argument);
 static void server_count(const char *path);
 static unsigned server_seen(const char *path);
+static unsigned server_seen_from(const char *start);
 static int query_value(const char *path, const char *name, char *value, size_t size);
-static void test_sign_in(const char *which, const char *told);
+static void test_sign_in(const char *which, const char *extra, const char *told);
+static void test_late(void);
+static void test_policy_sign_ins(void);
+static void test_repeat(void);
 static void test_opening(int reaches);
 static void test_named(void);
 static void test_reuse(void);
@@ -154,11 +258,16 @@ main(
 	char **argv)
 {
 	struct browser_instance_options options;
+	size_t index;
 	int old;
 	int error;
 
 	/* A reply written to a connection the other side closed is an error of the write, not a signal. */
 	signal(SIGPIPE, SIG_IGN);
+
+	/* The allocator, set before any thread is made, for the weighing of the repeated sign-ins. */
+	(void)mallopt(M_ARENA_MAX, HEAP_ARENAS);
+	(void)mallopt(M_MMAP_THRESHOLD, HEAP_MAPPED_FROM);
 
 	/* The threads the engine runs on, the server and one instance for every view. */
 	error = browser_threads_set(browser_threads_posix());
@@ -187,48 +296,17 @@ main(
 		test_from_frame();
 		goto done;
 	}
-	test_sign_in("blank",
-	    "case blank\n"
-	    "blank: closed=false href=about:blank hash= opener=true title=SecurityError\n"
-	    "assign: undefined\n"
-	    "threw before: true\n"
-	    "poll: closed=false href=http://127.0.0.1/back.html?none#code=abc&state=s1 hash=#code=abc&state=s1\n"
-	    "close: undefined then closed=true\n"
-	    "later closed=true\n");
-	test_sign_in("empty",
-	    "case empty\n"
-	    "message from http://localhost source===w true data={\"type\":\"authorization_response\",\"response\":{\"code\":\"abc\"}} ports=0\n"
-	    "done by message\n"
-	    "close: undefined then closed=true\n"
-	    "later closed=true\n");
-	test_sign_in("replace",
-	    "case replace\n"
-	    "message from http://127.0.0.1 source===w true data={\"url\":\"?tell=post&code=abc opener=true name= length=2\"} ports=0\n"
-	    "done by message\n"
-	    "close: undefined then closed=true\n"
-	    "later closed=true\n");
-	test_sign_in("string",
-	    "case string\n"
-	    "message from http://localhost source===w true data=\"{\\\"params\\\":{\\\"type\\\":\\\"authResult\\\",\\\"authResult\\\":{\\\"code\\\":\\\"abc\\\"}}}\" ports=0\n"
-	    "done by message\n"
-	    "close: undefined then closed=true\n"
-	    "later closed=true\n");
-	test_sign_in("button",
-	    "case button\n"
-	    "message from http://localhost source===w true data={\"type\":\"ready\"} ports=0\n"
-	    "port: {\"credential\":\"abc\",\"nonce\":\"n1\",\"name\":\"account_picker_1\"}\n"
-	    "close: undefined then closed=true\n"
-	    "later closed=true\n");
-	test_sign_in("form",
-	    "case form\n"
-	    "message from http://localhost source===w true data={\"type\":\"authorization_response\",\"response\":{\"code\":\"abc\"}} ports=0\n"
-	    "done by message\n"
-	    "close: undefined then closed=true\n"
-	    "later closed=true\n");
-	check(forms_posted == 1U, "the form's body reaches the window's page", "no POST with its body");
-	test_sign_in("closes",
-	    "case closes\n"
-	    "poll: closed\n");
+	if (argc > 1 && strcmp(argv[1], "repeat") == 0) {
+		test_repeat();
+		goto done;
+	}
+	for (index = 0; index < SHAPES; index++) {
+		test_sign_in(shapes[index].which, "", shapes[index].told);
+		if (strcmp(shapes[index].which, "form") == 0)
+			check(forms_posted == 1U, "the form's body reaches the window's page", "no POST with its body");
+	}
+	test_late();
+	test_policy_sign_ins();
 	test_opening(1);
 	test_named();
 	test_reuse();
@@ -245,6 +323,7 @@ main(
 	test_sandbox("allow-scripts+allow-popups+allow-popups-to-escape-sandbox", 1, 0, "an escaping popup is not sandboxed");
 	test_write();
 	test_window_names();
+	test_repeat();
 
 	/* The instance ends once its views are gone. */
 done:
@@ -529,14 +608,172 @@ static void
 click(
 	struct probe *probe)
 {
+	click_at(probe, 200.0F, 200.0F);
+	pump_all(SETTLE_MS);
+}
+
+/* The person's click at a place of a view. */
+static void
+click_at(
+	struct probe *probe,
+	float x,
+	float y)
+{
 	if (probe->view == NULL) {
 		check(0, "a click is given to a view", "it is gone");
 		return;
 	}
-	(void)browser_view_pointer_move(probe->view, 200.0F, 200.0F, 0U);
-	(void)browser_view_pointer_button(probe->view, 200.0F, 200.0F, 0, 1, 0U);
-	(void)browser_view_pointer_button(probe->view, 200.0F, 200.0F, 0, 0, 0U);
+	(void)browser_view_pointer_move(probe->view, x, y, 0U);
+	(void)browser_view_pointer_button(probe->view, x, y, 0, 1, 0U);
+	(void)browser_view_pointer_button(probe->view, x, y, 0, 0, 0U);
+}
+
+/* The threads of a view's iframes, by which the engine knows the view. */
+static struct view_frames *
+frames_of(
+	struct browser_view *view)
+{
+	return view_front_frames(view_front_of(view));
+}
+
+/* The shape of a case's name. */
+static const struct shape *
+shape_of(
+	const char *which)
+{
+	size_t index;
+
+	for (index = 0; index < SHAPES; index++) {
+		if (strcmp(shapes[index].which, which) == 0)
+			return &shapes[index];
+	}
+	printf("FAIL: no shape %s\n", which);
+	exit(2);
+}
+
+/*
+ * Waits until every window a view's page opened is gone, and then until the
+ * engine holds nothing of them: no bridge between their message ports and the
+ * view's, and no other window in the view's group.
+ */
+static void
+popups_gone(
+	struct probe *opener,
+	const char *what)
+{
+	int64_t end;
+	unsigned index;
+	unsigned left;
+	size_t bridges;
+	int alone;
+
+	/* The windows close by their pages. */
+	end = now_ms() + STEP_MS;
+	do {
+		pump_all(2);
+		left = 0U;
+		for (index = 0; index < probe_count; index++) {
+			if (probes[index] != opener && probes[index]->view != NULL)
+				left++;
+		}
+	} while (left != 0U && now_ms() < end);
+	check(left == 0U, "the window is gone", what);
+	if (opener->view == NULL)
+		return;
+
+	/* The view's side of them goes in a round of its thread. */
+	end = now_ms() + STEP_MS;
+	do {
+		pump_all(2);
+		bridges = view_remotes_bridges_count(frames_of(opener->view));
+		alone = opener_alone(instance->openers, frames_of(opener->view));
+	} while ((bridges != 0U || !alone) && now_ms() < end);
+	check(bridges == 0U, "no bridge of a port is left", what);
+	check(alone, "no window is left in the group", what);
+}
+
+/* Forgets the records of the windows that are gone, and the requests that made them. */
+static void
+popups_forget(void)
+{
+	unsigned index;
+	unsigned kept;
+
+	kept = 0U;
+	for (index = 0; index < probe_count; index++) {
+		if (probes[index]->view == NULL) {
+			free(probes[index]);
+			continue;
+		}
+		probes[kept] = probes[index];
+		kept++;
+	}
+	probe_count = kept;
+	request_count = 0U;
+}
+
+/* The account's origin as a query's value. */
+static void
+idp_query(
+	char *out,
+	size_t size)
+{
+	char there[64];
+
+	origin_of(there, sizeof(there), 1U);
+	escape(out, size, there);
+}
+
+/* The pages of memory the process holds, the allocator's free memory given back first. */
+static long
+resident_pages(void)
+{
+	FILE *stream;
+	long total;
+	long resident;
+	int fields;
+
+	(void)malloc_trim(0);
+	stream = fopen("/proc/self/statm", "r");
+	if (stream == NULL)
+		return 0;
+	total = 0;
+	resident = 0;
+	fields = fscanf(stream, "%ld %ld", &total, &resident);
+	fclose(stream);
+	if (fields != 2)
+		return 0;
+	return resident;
+}
+
+/*
+ * The pages of memory held once the tab shows a page with nothing on it, so
+ * that what is weighed after one sign-in is what is weighed after another,
+ * whichever shape (one with a frame keeps the frame's thread while shown).
+ */
+static long
+tab_weighed(
+	struct probe *probe)
+{
+	char url[URL];
+	char origin[64];
+	unsigned before;
+	int64_t end;
+	int error;
+
+	if (probe->view == NULL)
+		return 0;
+	origin_of(origin, sizeof(origin), 0U);
+	snprintf(url, sizeof(url), "%s/landing.html", origin);
+	before = probe->committed;
+	error = browser_view_load(probe->view, url);
+	check(error == 0, "a page loads", url);
+	end = now_ms() + STEP_MS;
+	while (probe->committed == before && now_ms() < end)
+		pump_all(2);
+	check(probe->committed != before, "a page is shown", url);
 	pump_all(SETTLE_MS);
+	return resident_pages();
 }
 
 /* Waits until a view's page told a line. */
@@ -714,9 +951,9 @@ server_accept(
 }
 
 /*
- * Reads one request and writes its answer: a page of the pages' directory,
- * with the policies its query asks for (coop, sandbox), or for /go a redirect
- * to the query's u.
+ * Reads one request and writes its answer: a page or style sheet of the pages'
+ * directory, with the policies its query asks for (coop, sandbox), or for /go
+ * a redirect to the query's u; after as many milliseconds as its query's wait.
  */
 static void *
 server_answer(
@@ -734,6 +971,8 @@ server_answer(
 	char reply[32768];
 	const char *head_end;
 	const char *length_line;
+	const char *type;
+	const char *suffix;
 	FILE *stream;
 	ssize_t got;
 	size_t length;
@@ -795,7 +1034,12 @@ server_answer(
 		(void)snprintf(policies + used, sizeof(policies) - used, "Content-Security-Policy: sandbox %s\r\n", value);
 	}
 
-	/* A redirect, or a page of the directory. */
+	/* A late answer. */
+	found = query_value(path, "wait", value, sizeof(value));
+	if (found)
+		sleep_ms((int)strtol(value, NULL, 10));
+
+	/* A redirect, or a file of the directory. */
 	snprintf(name, sizeof(name), "%.*s", (int)strcspn(path, "?"), path);
 	if (strcmp(name, "/go") == 0) {
 		found = query_value(path, "u", value, sizeof(value));
@@ -813,9 +1057,11 @@ server_answer(
 		wanted = fread(body, 1, sizeof(body) - 1U, stream);
 		fclose(stream);
 		body[wanted] = '\0';
+		suffix = strrchr(name, '.');
+		type = suffix != NULL && strcmp(suffix, ".css") == 0 ? "text/css" : "text/html";
 		written = snprintf(reply, sizeof(reply),
-		    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n%sContent-Length: %zu\r\nCache-Control: no-store\r\n"
-		    "Connection: close\r\n\r\n%s", policies, strlen(body), body);
+		    "HTTP/1.1 200 OK\r\nContent-Type: %s\r\n%sContent-Length: %zu\r\nCache-Control: no-store\r\n"
+		    "Connection: close\r\n\r\n%s", type, policies, strlen(body), body);
 	}
 	for (sent = 0; written > 0 && sent < (size_t)written; sent += (size_t)got) {
 		got = write(client, reply + sent, (size_t)written - sent);
@@ -869,6 +1115,28 @@ server_seen(
 	return count;
 }
 
+/* How many requests came of the paths that start as start. */
+static unsigned
+server_seen_from(
+	const char *start)
+{
+	unsigned index;
+	unsigned count;
+	size_t length;
+
+	length = strlen(start);
+	count = 0U;
+	pthread_mutex_lock(&server_lock);
+
+	for (index = 0; index < PATHS; index++) {
+		if (strncmp(path_names[index], start, length) == 0)
+			count += path_counts[index];
+	}
+
+	pthread_mutex_unlock(&server_lock);
+	return count;
+}
+
 /* A query's value of a path, percent-decoded: 1 when the path has it. */
 static int
 query_value(
@@ -907,23 +1175,197 @@ query_value(
 	return 0;
 }
 
-/* One sign-in by a popup: a click runs the case, and the page tells what happened. */
+/* One sign-in by a popup: a click runs the case, the page tells what happened, and nothing of the window is left. */
 static void
 test_sign_in(
 	const char *which,
+	const char *extra,
 	const char *told)
+{
+	const struct shape *shape;
+	struct probe *a;
+	char path[URL];
+	char what[URL];
+	char idp[128];
+
+	/* The shape's click; a case of its own (a late answer) is clicked at the page's middle. */
+	shape = NULL;
+	if (strcmp(which, "slow") != 0 && strcmp(which, "hops") != 0)
+		shape = shape_of(which);
+
+	/* The page, and with a frame's button, the frame. */
+	idp_query(idp, sizeof(idp));
+	snprintf(path, sizeof(path), "/site.html?c=%s&idp=%s%s", which, idp, extra);
+	snprintf(what, sizeof(what), "%s%s", which, extra);
+	a = page_shown(path);
+	if (strcmp(which, "nested") == 0) {
+		wait_line(a, "ready");
+		pump_all(SETTLE_MS);
+		a->log[0] = '\0';
+	}
+
+	/* The click, and what came of it. */
+	click_at(a, shape != NULL ? shape->x : 200.0F, shape != NULL ? shape->y : 200.0F);
+	expect_log(a, told, what);
+	expect_requests(1U, what);
+	popups_gone(a, what);
+	views_gone();
+}
+
+/*
+ * Answers and pages that come late: the answer while the opening page's script
+ * runs on, an account's first page whose style sheet takes two seconds, and
+ * three redirects before the account's page.
+ */
+static void
+test_late(void)
+{
+	unsigned before;
+	unsigned sheets;
+	int64_t begun;
+	int64_t took;
+	char detail[64];
+
+	/* The answer through the port, and the message of a window that closes itself, while the page runs on for 500 ms. */
+	test_sign_in("button", "&busy=500", shape_of("button")->told);
+	test_sign_in("string", "&busy=500", shape_of("string")->told);
+
+	/* The account's first page waits for its style sheet, then answers once. */
+	sheets = server_seen("/slow.css?wait=2000");
+	begun = now_ms();
+	test_sign_in("slow", "", "case slow\n" TOLD_STRING);
+	took = now_ms() - begun;
+	snprintf(detail, sizeof(detail), "%lld ms", (long long)took);
+	check(server_seen("/slow.css?wait=2000") == sheets + 1U, "the late style sheet is asked for", detail);
+	check(took >= 2000, "the answer waits for the style sheet", detail);
+
+	/* Three redirects, across the two origins. */
+	before = server_seen_from("/go?u=");
+	test_sign_in("hops", "", "case hops\n" TOLD_POSTED);
+	snprintf(detail, sizeof(detail), "%u redirects", server_seen_from("/go?u=") - before);
+	check(server_seen_from("/go?u=") == before + 3U, "three redirects lead to the account's page", detail);
+}
+
+/*
+ * Sign-ins of a page under a cross-origin opener policy: with
+ * same-origin-allow-popups its windows answer as ever; with same-origin the
+ * window is parted from it, so it is closed to the page and nothing comes.
+ */
+static void
+test_policy_sign_ins(void)
 {
 	struct probe *a;
 	char path[URL];
-	char there[64];
 	char idp[128];
+	unsigned before;
+	int64_t end;
 
-	origin_of(there, sizeof(there), 1U);
-	escape(idp, sizeof(idp), there);
-	snprintf(path, sizeof(path), "/site.html?c=%s&idp=%s", which, idp);
+	test_sign_in("blank", "&coop=same-origin-allow-popups", shape_of("blank")->told);
+	test_sign_in("string", "&coop=same-origin-allow-popups", shape_of("string")->told);
+
+	/* Under same-origin the account's page is reached, and it has no opener to answer. */
+	before = server_seen_from("/idp.html?step=2&end=string");
+	idp_query(idp, sizeof(idp));
+	snprintf(path, sizeof(path), "/site.html?c=string&idp=%s&coop=same-origin&look=1500", idp);
 	a = page_shown(path);
 	click(a);
-	expect_log(a, told, which);
+	end = now_ms() + STEP_MS;
+	while (server_seen_from("/idp.html?step=2&end=string") == before && now_ms() < end)
+		pump_all(5);
+	check(server_seen_from("/idp.html?step=2&end=string") == before + 1U, "the parted window goes on", "no request");
+	wait_line(a, "look closed=");
+	pump_all(SETTLE_MS * 3);
+	expect_log(a, "case string\nlook closed=true\n", "a same-origin page's window is closed to it, and nothing comes");
+	expect_requests(1U, "the parted window");
+	check(probe_count == 2U && probes[1]->view != NULL, "the parted window is still there", "it is gone");
+	views_gone();
+}
+
+/*
+ * REPEATS sign-ins one after another from one tab, the shapes in turn: each is
+ * answered once, nothing of its window is left, the tab may still reserve as
+ * many windows as ever, and the memory held does not grow.
+ */
+static void
+test_repeat(void)
+{
+	const struct shape *shape;
+	struct probe *a;
+	char path[URL * 2U];
+	char url[URL * 2U + 64U];
+	char origin[64];
+	char idp[128];
+	char what[128];
+	char detail[128];
+	uint64_t numbers[RESERVATIONS];
+	unsigned failed;
+	unsigned index;
+	unsigned before;
+	int64_t end;
+	long early;
+	long late;
+	int error;
+
+	/* The tab. */
+	a = page_shown("/landing.html");
+	origin_of(origin, sizeof(origin), 0U);
+	idp_query(idp, sizeof(idp));
+	early = 0;
+	failed = failures;
+	for (index = 0; index < REPEATS && failures == failed && a->view != NULL; index++) {
+		shape = &shapes[index % SHAPES];
+		snprintf(what, sizeof(what), "sign-in %u (%s)", index + 1U, shape->which);
+
+		/* The next page, ready to be clicked. */
+		snprintf(path, sizeof(path), "/site.html?c=%s&idp=%s&ready=1&delay=20&later=50", shape->which, idp);
+		snprintf(url, sizeof(url), "%s%s", origin, path);
+		before = a->committed;
+		a->log[0] = '\0';
+		error = browser_view_load(a->view, url);
+		check(error == 0, "a page loads", what);
+		end = now_ms() + STEP_MS;
+		while (a->committed == before && now_ms() < end)
+			pump_all(2);
+		check(a->committed != before, "a page is shown", what);
+		wait_line(a, "ready");
+		pump_all(20);
+		a->log[0] = '\0';
+
+		/* The click, its one answer, and nothing left of the window. */
+		click_at(a, shape->x, shape->y);
+		end = now_ms() + STEP_MS;
+		while (strlen(a->log) < strlen(shape->told) && now_ms() < end)
+			pump_all(2);
+		pump_all(50);
+		snprintf(detail, sizeof(detail), "sign-in %u told %zu bytes", index + 1U, strlen(a->log));
+		check(strcmp(a->log, shape->told) == 0, "a sign-in is answered once", detail);
+		if (strcmp(a->log, shape->told) != 0)
+			printf("told:\n%s", a->log);
+		expect_requests(1U, what);
+		popups_gone(a, what);
+		popups_forget();
+		if (index + 1U == REPEATS_EARLY)
+			early = tab_weighed(a);
+	}
+	late = tab_weighed(a);
+
+	/* Nothing waits for a window of the tab's: it may reserve as many as ever. */
+	for (index = 0; a->view != NULL && index < RESERVATIONS; index++) {
+		error = opener_reserve(instance->openers, frames_of(a->view), &numbers[index]);
+		check(error == 0, "a window is reserved after the sign-ins", strerror(error));
+		if (error != 0)
+			numbers[index] = 0U;
+	}
+	for (index = 0; a->view != NULL && index < RESERVATIONS; index++)
+		opener_drop(instance->openers, numbers[index]);
+
+	/* The memory, which the first sign-ins bring to its size. */
+	printf("%u sign-ins: %ld pages resident after %u, %ld after all%s\n", REPEATS, early, REPEATS_EARLY, late,
+	    MEMORY_JUDGED ? "" : " (not judged under a sanitizer)");
+	fflush(stdout);
+	snprintf(detail, sizeof(detail), "%ld pages after %u, %ld after %u", early, REPEATS_EARLY, late, REPEATS);
+	if (MEMORY_JUDGED && failures == failed)
+		check(early > 0 && late * 5 <= early * 6, "the memory held grows by no more than a fifth", detail);
 	views_gone();
 }
 

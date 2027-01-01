@@ -1,18 +1,35 @@
 <!doctype html><meta charset=utf-8><title>site</title><p>sign in</p>
 <script>
 // site.html?c=<case>&idp=<origin>: one shape of a sign-in by a popup, written after what published libraries do.  A click
-// runs it; each step is told on the console after "L ".
-var APP = location.origin, IDP = new URLSearchParams(location.search).get('idp'), c = new URLSearchParams(location.search).get('c');
-var w = null, done = false, n = 0;
+// runs it; each step is told on the console after "L ".  More of the query changes the times:
+//   delay=<ms>  how long each of the account's pages stays
+//   later=<ms>  when the closed window is looked at again
+//   busy=<ms>   how long this page's script runs on while the answer comes (button: once it sent its port; string:
+//               from 100 ms after open())
+//   look=<ms>   when the page looks whether its window is there
+//   ready=1     tells "ready" once a click can be given
+var Q = new URLSearchParams(location.search), APP = location.origin, IDP = Q.get('idp'), c = Q.get('c');
+var DELAY = Q.get('delay'), LATER = +Q.get('later') || 500, BUSY = +Q.get('busy') || 0, LOOK = +Q.get('look') || 0;
+var w = null, done = false, n = 0, frame = null;
 function log(s) { console.log('L ' + s); }
 function t(f) { try { return String(f()); } catch (e) { return e.name; } }
-function idp(end, extra) { return IDP + '/idp.html?step=1&end=' + end + '&app=' + encodeURIComponent(APP) + (extra || ''); }
+function idp(end) { return IDP + '/idp.html?step=1&end=' + end + '&app=' + encodeURIComponent(APP) + (DELAY ? '&delay=' + DELAY : ''); }
+function spin() { var until = Date.now() + BUSY; while (Date.now() < until) {} }
+function hop(from, to) { return from + '/go?u=' + encodeURIComponent(to); }
 function state() { return 'closed=' + t(function () { return w.closed; }) + ' href=' + t(function () { return w.location.href; }).replace(/:\d+/, '') + ' hash=' + t(function () { return w.location.hash; }); }
-function finish(s) { if (done) return; done = true; log(s); log('close: ' + t(function () { return w.close(); }) + ' then ' + 'closed=' + w.closed); setTimeout(function () { log('later closed=' + w.closed); }, 500); }
+function finish(s) { if (done) return; done = true; log(s); log('close: ' + t(function () { return w.close(); }) + ' then ' + 'closed=' + w.closed); setTimeout(function () { log('later closed=' + w.closed); }, LATER); }
 addEventListener('message', function (e) {
+  if (frame && e.source === frame.contentWindow) {
+    if (e.data === 'shown') return log('ready');
+    if (e.data !== 'press' || ran) return;
+    ran = true;
+    log('case ' + c);
+    log('press from ' + e.origin.replace(/:\d+$/, ''));
+    return CASES.button();
+  }
   if (e.source !== w) return;
   log('message from ' + e.origin.replace(/:\d+$/, '') + ' source===w ' + (e.source === w) + ' data=' + JSON.stringify(e.data) + ' ports=' + e.ports.length);
-  if (e.data && e.data.type === 'ready') { var ch = new MessageChannel(); ch.port1.onmessage = function (m) { finish('port: ' + JSON.stringify(m.data)); }; e.source.postMessage({ type: 'connect', nonce: 'n1' }, e.origin, [ch.port2]); return; }
+  if (e.data && e.data.type === 'ready') { var ch = new MessageChannel(); ch.port1.onmessage = function (m) { finish('port: ' + JSON.stringify(m.data)); }; e.source.postMessage({ type: 'connect', nonce: 'n1' }, e.origin, [ch.port2]); spin(); return; }
   finish('done by message');
 });
 function poll(ms) { var id = setInterval(function () { var h = ''; if (done) return clearInterval(id); if (w.closed) { clearInterval(id); return log('poll: closed'); } try { h = w.location.href; } catch (e) { n++; } if (h && h !== 'about:blank') { clearInterval(id); log('threw before: ' + (n > 0)); finish('poll: ' + state()); } }, ms); }
@@ -24,14 +41,27 @@ var CASES = {
   // No address at all, location.replace; the page of this origin posts to the opener.
   replace: function () { w = open(undefined, '_blank', 'popup=yes,width=500'); w.location.replace(idp('samepost')); },
   // The address at once; the account's page posts a string and closes itself.
-  string: function () { w = open(idp('string'), 'token_window_1', 'toolbar=no,width=500,height=600'); w.focus(); },
+  string: function () { w = open(idp('string'), 'token_window_1', 'toolbar=no,width=500,height=600'); w.focus(); if (BUSY) setTimeout(spin, 100); },
   // The account's page asks for a port and answers through it.
   button: function () { w = open(idp('port'), 'account_picker_1', 'toolbar=no,width=500,height=600'); w.focus(); },
   // A form of this page sent to the window it opened.
   form: function () { w = open('about:blank', 'pay'); var f = document.createElement('form'); f.method = 'post'; f.action = idp('post'); f.target = 'pay'; var i = document.createElement('input'); i.type = 'hidden'; i.name = 'code'; i.value = '1'; f.appendChild(i); document.body.appendChild(f); f.submit(); },
   // The person closes nothing, the popup closes itself with no answer.
-  closes: function () { w = open(idp('close'), 'x'); poll(50); }
+  closes: function () { w = open(idp('close'), 'x'); poll(50); },
+  // The account's first page is late: its style sheet takes two seconds.
+  slow: function () { w = open(IDP + '/slow.html?end=string&app=' + encodeURIComponent(APP), 'token_window_2', 'toolbar=no,width=500,height=600'); },
+  // Three redirects, from one origin to the other and back, before the account's page.
+  hops: function () { w = open(hop(IDP, hop(APP, hop(IDP, idp('post')))), 'sign:popup', 'width=400,height=600'); }
 };
 var ran = false;
-onclick = function () { if (ran) return; ran = true; log('case ' + c); CASES[c](); };
+onclick = function () { if (ran) return; ran = true; log('case ' + c); CASES[c](); if (LOOK) setTimeout(function () { log('look closed=' + w.closed); }, LOOK); };
+// The account's button in a frame of its origin: a press there tells this page, which opens the window as for button.
+if (c === 'nested') {
+  frame = document.createElement('iframe');
+  frame.src = IDP + '/press.html?app=' + encodeURIComponent(APP);
+  frame.style.cssText = 'position:absolute;left:40px;top:30px;width:200px;height:100px;border:0';
+  document.body.appendChild(frame);
+} else if (Q.get('ready')) {
+  log('ready');
+}
 </script>

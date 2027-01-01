@@ -1,0 +1,5 @@
+<!doctype html><meta charset=utf-8><title>account</title><link rel=stylesheet href="slow.css?wait=2000"><script>
+// The account's first page, whose style sheet comes late: the script goes on after it.
+var q = new URLSearchParams(location.search);
+location.href = 'idp.html?step=2&end=' + q.get('end') + '&app=' + encodeURIComponent(q.get('app'));
+</script>
