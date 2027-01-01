@@ -14,6 +14,9 @@
     var all = new SAFE_SET();
     // The numbers of the animations for the page's styles, which show their effects (in the order they were made).
     var nextNativeId = 1;
+    // What an animation keeps that no script sees, one record to an animation: cross, the timer that tells the styles about it
+    // again when it gets to its start (nativeSync), or 0.
+    var ANIMATION_SLOT = PRIVATE_SLOT('Animation');
     // The brand of a KeyframeEffect (the ones its constructor made) and the check of an Element, which no script of the page can fake.
     var SAFE_WEAK_SET = WeakSet, KE_ADD = UNCURRY(WeakSet.prototype.add), KE_HAS = UNCURRY(WeakSet.prototype.has);
     var NODE_TYPE = UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.Node.prototype, 'nodeType').get), NODE_CONTAINS = UNCURRY(g.Node.prototype.contains);
@@ -1060,7 +1063,7 @@
         hidden(this, '_told', null);
         hidden(this, '_queued', false);
         hidden(this, '_timer', 0);
-        hidden(this, '_cross', 0);
+        ANIMATION_SLOT.put(this, { __proto__: null, cross: 0 });
         hidden(this, '_start', 0);
         hidden(this, '_hold', null);
         hidden(this, '_rate', 1);
@@ -1656,9 +1659,9 @@
     // Tells the page's styles what an animation shows now: its keyframes, timing and time on its target while it is relevant (and not
     // replaced), else nothing.  The animations of a view transition's pseudo-elements show through their own way.
     function nativeSync(anim) {
-      var shown = anim._shownOn, target = targetOf(anim), progress = isProgress(anim), current, t, d, first, over, before, left;
-      if (anim._cross) CLEAR_TIMEOUT(anim._cross);
-      anim._cross = 0;
+      var record = ANIMATION_SLOT.get(anim), shown = anim._shownOn, target = targetOf(anim), progress = isProgress(anim), current, t, d, first, over, before, left;
+      if (record.cross) CLEAR_TIMEOUT(record.cross);
+      record.cross = 0;
       if (typeof native.scriptAnimation !== 'function') return;
       if (shown !== null && shown !== target) native.scriptAnimation(shown, anim._nid);
       anim._shownOn = null;
@@ -1686,7 +1689,7 @@
         anim._hold === null && anim._rate !== 0 && !progress && !before ? 1 : 2, anim._rate);
       if (first > 0 && anim._hold === null && !progress) {
         left = (t.delay - current) / anim._rate;
-        if (left > 0 && left < Infinity) anim._cross = SET_PAGE_TIMEOUT(function () { nativeSync(anim); }, left);
+        if (left > 0 && left < Infinity) record.cross = SET_PAGE_TIMEOUT(function () { nativeSync(anim); }, left);
       }
       if (anim._effect !== null && anim._effect._named) anim._offsetsKey = offsetsKey(anim);
       anim._shownOn = target;
