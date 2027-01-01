@@ -351,7 +351,13 @@ kernel on a thermal emergency) forces a power-off with shortened grace periods.
 Once the shutdown has begun, no other signal or request changes its action;
 only a thermal emergency turns it into a power-off.
 The `kill` built into the shell sends these, so an open root shell can stop the
-system when the disk that holds `poweroff` is gone.
+system when the disk that holds `poweroff` is gone. Init itself starts no
+program to shut down, and at its start it locks the segments of its program, the
+C library and the loader and 64 KiB of its stack in memory (`mlock`, about 1 MiB),
+before the swap is turned on: a page of them that had to be read from a disk that
+is gone would end init, and only process 1 may turn the power off. The services
+do not inherit the locks. Where a lock fails, init says so on the console and
+goes on.
 
 A short press of the power button powers the system off in the same order when
 no desktop is there to answer it: on a machine without the graphical login, on
