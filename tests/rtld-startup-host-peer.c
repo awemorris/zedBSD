@@ -72,6 +72,12 @@ hook(
 	void *handle;
 	int closed;
 
+	/* A destructor lists the objects, as an unwinder does for an exception thrown in it. */
+	if (name[0] == ':') {
+		(void)dl_iterate_phdr(peer_list, NULL);
+		return;
+	}
+
 	/* The global scope as the constructor sees it. */
 	if (name[0] == '\0') {
 		peer_foo(dlopen(NULL, RTLD_NOW));

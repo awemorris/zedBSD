@@ -211,6 +211,13 @@ struct mount {
 	/* Shared metadata failures have no single data-inode owner. */
 	struct io_error_state m_metadata_error;
 	volatile uint64_t m_write_error_cursor;
+	/*
+	 * Nonzero once an inode left memory while its file still owed the
+	 * barrier of i_vm_unsettled.  Nobody can tell any more which file that
+	 * was, so every VM object made on the mount since starts as owing one.
+	 * It is never cleared: an object pays at most one barrier for it.
+	 */
+	volatile unsigned m_vm_unsettled;
 	refcount_t m_refs;
 	struct mutex m_lock;
 	/*
@@ -412,6 +419,10 @@ mount_sync_final(void);
 
 int
 mount_disk_writable_busy(
+	struct disk *disk);
+
+int
+mount_on_device(
 	struct disk *disk);
 
 int

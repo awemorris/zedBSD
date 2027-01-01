@@ -17,6 +17,9 @@
  *   close-healthy     a close writes the cached bytes and answers 0
  *   close-bad         a close answers EIO for a sector the disk does not take
  *   close-passing     a want of memory fails no close, and the line stays
+ *   close-gone        a close on a disk whose medium is gone leaves no line, and
+ *                     the log says what was lost
+ *   close-gone-mounted  the same with a writable volume leaves the lines to it
  *   close-reader      the close of a reader writes and answers nothing
  *   reserve-writes    a reservation first writes what the same file wrote
  *   reserve-bad       a disk with a bad sector is reserved: the healthy lines are
@@ -50,12 +53,15 @@ static const struct filesystem_type raw_type = {
 #define DEVFS_HIGH
 static int copied_in(uintptr_t argument, void *result, size_t size);
 static int mounted_busy(struct disk *disk);
+static int mounted_on(struct disk *disk);
 static void count_log(const char *line);
 #define copyin			copied_in
 #define mount_disk_writable_busy	mounted_busy
+#define mount_on_device		mounted_on
 #include "block-close.inc"
 #undef copyin
 #undef mount_disk_writable_busy
+#undef mount_on_device
 
 /* The sectors the scenarios write: one to a line, in three lines. */
 #define FIRST_SECTOR	8U
@@ -68,6 +74,9 @@ static int volume_mounted;
 
 /* How many lines of the log say that cached blocks were discarded. */
 static unsigned discards_said;
+
+/* How many lines of the log say that a medium that is gone lost cached bytes. */
+static unsigned losses_said;
 
 /* The open file of the raw disk, and its information. */
 static struct file raw_file;
@@ -108,6 +117,19 @@ mounted_busy(
 
 	/* Succeeded: no volume writes it. */
 	return 0;
+}
+
+/* Answers whether a volume of the disk is mounted, as the kernel does where no scenario says so. */
+static __attribute__((unused)) int
+mounted_on(
+	struct disk *disk)
+{
+	CHECK(disk == volume_disk);
+
+	/* The scenario says whether there is one. */
+	if (volume_mounted)
+		return 1;
+	return mount_on_device(disk);
 }
 
 /* Claims a whole disk. */
@@ -154,6 +176,11 @@ count_log(
 	place = kern_strstr(line, "are discarded, as it is reserved");
 	if (place != NULL)
 		discards_said++;
+
+	/* Looks for the words of a lost medium. */
+	place = kern_strstr(line, "the medium is gone; bytes of its cache lost: 1024");
+	if (place != NULL)
+		losses_said++;
 }
 
 /* Opens the raw disk with some flags. */
@@ -248,6 +275,47 @@ close_passing(
 
 	ANSWER(block_close(&raw_file), 0);
 	CHECK(buf_dirty_lines(volume_disk) == 1);
+}
+
+/* A close on a disk whose medium is gone leaves no line, and the log says what was lost. */
+static void
+close_gone(
+	void)
+{
+	struct bufcache_stats stats;
+
+	open_raw(O_RDWR);
+	put_sector(FIRST_SECTOR, 0x35);
+	put_sector(LAST_SECTOR, 0x36);
+	disk_media_revoke(volume_disk);
+
+	/* The writer learns that its bytes are not on the disk. */
+	ANSWER(block_close(&raw_file), ENXIO);
+	CHECK(raw_file.f_data == NULL);
+	CHECK(write_requests == 0);
+
+	/* Nothing waits for the disk any more. */
+	buf_get_stats(&stats);
+	CHECK(stats.dirty_bytes == 0);
+	CHECK(losses_said == 1);
+}
+
+/* A writable volume of a disk whose medium is gone keeps its lines until its unmount. */
+static void
+close_gone_mounted(
+	void)
+{
+	struct bufcache_stats stats;
+
+	open_raw(O_RDWR);
+	put_sector(FIRST_SECTOR, 0x37);
+	volume_mounted = 1;
+	disk_media_revoke(volume_disk);
+
+	ANSWER(block_close(&raw_file), ENXIO);
+	buf_get_stats(&stats);
+	CHECK(stats.dirty_bytes != 0);
+	CHECK(losses_said == 0);
 }
 
 /* The close of a reader writes and answers nothing. */
@@ -346,6 +414,8 @@ static const struct scenario scenarios[] = {
 	{ "close-healthy", close_healthy },
 	{ "close-bad", close_bad },
 	{ "close-passing", close_passing },
+	{ "close-gone", close_gone },
+	{ "close-gone-mounted", close_gone_mounted },
 	{ "close-reader", close_reader },
 	{ "reserve-writes", reserve_writes },
 	{ "reserve-bad", reserve_bad },

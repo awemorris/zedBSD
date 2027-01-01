@@ -81,6 +81,9 @@
 #define UFS_TAILS			64U
 /* The files out of memory a mount remembers a loss of content of. */
 #define UFS_LOST_FILES			32U
+/* How many free blocks that took no zeroes a mount passes over, and how many of them one allocation tries. */
+#define UFS_UNWRITABLE_BLOCKS		16U
+#define UFS_UNWRITABLE_TRIES		4U
 
 #define UFS_NDADDR			12U
 #define UFS_NIADDR			3U
@@ -934,6 +937,17 @@ struct ufs_j3 {
 	uint64_t short_logged;
 
 	/*
+	 * How many times in a row, and when last, a commit failed for a reason
+	 * that passes by itself other than a want of memory: the disk was
+	 * busy, or did not answer in time.  The transaction is then kept and
+	 * committed again as in a shortage, but disk_failure_next()'s last
+	 * try stops the volume.  Zero once a commit went through.  Both under
+	 * the journal lock.
+	 */
+	unsigned busy_failures;
+	uint64_t busy_failed_at;
+
+	/*
 	 * The pace of the flusher's interval (ufs-j3-pace.h): the tick at
 	 * which the last commit ended and the microseconds it took, valid
 	 * once a commit has ended.  Under the journal lock.
@@ -1238,6 +1252,15 @@ struct ufs_mount_state {
 	 */
 	uint32_t alloc_hint_cg;
 	uint32_t alloc_hint_fragment;
+	/*
+	 * The free blocks whose zeroes the disk refused on a volume that writes
+	 * through, named by their first fragment (0 in an entry not used), which
+	 * the allocation of a single block passes over for the life of the
+	 * mount; unwritable_next is the entry a further one takes.  ms->lock
+	 * guards both.
+	 */
+	uint64_t unwritable[UFS_UNWRITABLE_BLOCKS];
+	unsigned unwritable_next;
 	struct ufs_journal journal;
 	struct kern_pmem journal_memory;
 	struct ufs_snapshot snapshot;
@@ -1268,6 +1291,13 @@ struct ufs_inode_info {
 	uint64_t blocks;
 	uint32_t generation;
 	uint8_t shortlink[120];
+	/*
+	 * The seconds of the modification and change times that the inode was
+	 * last written with, or read with from the disk (ufs_touched()); under
+	 * the inode's lock.
+	 */
+	time_t disk_mtime;
+	time_t disk_ctime;
 	/*
 	 * The file's sequential reader, for read-ahead: where its last read
 	 * ended, how far ahead blocks were asked for, and how many reads in a
@@ -1687,6 +1717,10 @@ static int adjust_directory_count(struct mount *mountp, uint32_t ino, int delta)
 static uint64_t quota_now(void);
 static int zero_new_block(struct mount *mountp, struct ufs_mount_state *ms, uint64_t fragment);
 static int zero_block(struct mount *mountp, struct ufs_mount_state *ms, uint64_t fragment);
+static int zeroes_go_through(struct mount *mountp, const struct ufs_mount_state *ms);
+static void zeroes_give_up(struct mount *mountp, struct ufs_mount_state *ms, uint64_t fragment);
+static int block_unwritable(const struct ufs_mount_state *ms, uint64_t fragment);
+static void block_unwritable_add(struct ufs_mount_state *ms, uint64_t fragment);
 static int allocate_block_compat(struct mount *mountp, uid_t uid, gid_t gid, uint64_t *result);
 static void allocation_begin(struct ufs_allocation *context, struct mount *mountp, uid_t uid, gid_t gid);
 static int allocation_allocate(struct ufs_allocation *context, uint64_t *result);
@@ -1850,6 +1884,7 @@ static int ufs_getattr(struct inode *inode, struct stat *status);
 static int valid_disk_time(time_t seconds, long nanoseconds);
 static int ufs_setattr(struct inode *inode, const struct stat *status, unsigned mask);
 static int ufs_inode_sync(struct inode *inode);
+static void ufs_touched(struct inode *inode);
 static int retire_inode_locked(struct inode *inode, struct ufs_release_group *group);
 static int retire_inode_group(struct inode *inode, int *handled);
 static void ufs_reclaim(struct inode *inode);
@@ -1932,6 +1967,7 @@ static void j3_ordered_add_cached(struct ufs_mount_state *ms, uint64_t sector, u
 static int j3_ordered_new_run(struct inode *inode, struct ufs_mount_state *ms, uint64_t logical, uint64_t first, size_t bytes, int cached);
 static void j3_ordered_wait_zeroing(struct ufs_j3 *j3, uint64_t sector, uint64_t count);
 static uint32_t j3_ordered_unwritten_map(const struct ufs_j3 *j3, uint64_t sector, uint64_t sectors);
+static int ufs_ordered_pages_marked(const struct ufs_j3 *j3);
 static uint32_t ufs_unwritten_map(struct ufs_mount_state *ms, uint64_t sector, uint64_t sectors);
 static void ufs_unwritten_find(struct ufs_mount_state *ms, uint64_t sector, uint64_t sectors, uint64_t *skip, uint64_t *length);
 static void j3_ordered_line_busy(struct mount *mountp, struct ufs_j3 *j3);
@@ -1969,6 +2005,7 @@ static void j3_unpin_ranges(struct mount *mountp, const struct ufs_j3_range *ran
 static int j3_home_direct(struct mount *mountp, struct ufs_j3 *j3, const struct ufs_j3_range *range, uint64_t cursor);
 static int j3_close_transaction(struct ufs_mount_state *ms, struct mount *mountp, int *closed);
 static int j3_finish_commit(struct ufs_mount_state *ms, struct mount *mountp);
+static int j3_error_passes(int error);
 static void j3_commit_failed(struct mount *mountp, struct ufs_j3 *j3, const char *reason, int error);
 static void j3_commit_went_through(struct mount *mountp, struct ufs_j3 *j3);
 static void j3_commit_wait(struct ufs_j3 *j3);
@@ -2069,6 +2106,7 @@ static uint32_t digest(const void *buffer, size_t length);
 static size_t hash_sector(uint64_t sector, size_t count);
 static struct ufs_snapshot_entry *map_find(struct ufs_snapshot *snapshot, uint64_t sector, int insert);
 static void map_clear(struct ufs_snapshot *snapshot);
+static int snapshot_give_up(struct ufs_snapshot *snapshot);
 static int write_control(struct ufs_snapshot *snapshot, unsigned active, uint32_t next);
 static int power2(uint32_t value);
 
@@ -2091,6 +2129,7 @@ static const struct inode_ops ufs_inode_ops = {
 	.setattr = ufs_setattr,
 	.truncate = ufs_truncate,
 	.sync = ufs_inode_sync,
+	.touched = ufs_touched,
 	.getxattr = ufs_getxattr,
 	.setxattr = ufs_setxattr_retry,
 	.listxattr = ufs_listxattr,
@@ -3393,8 +3432,10 @@ ufs_snapshot_preserve(
 		 * free.
 		 */
 		entry = map_find(snapshot, target, 1);
-		if (entry == NULL)
-			return ENOSPC;
+		if (entry == NULL) {
+			error = snapshot_give_up(snapshot);
+			return error;
+		}
 
 		/*
 		 * Succeeded: a sector already preserved is not preserved twice.
@@ -3406,8 +3447,10 @@ ufs_snapshot_preserve(
 		 * A snapshot with no records left cannot preserve another
 		 * sector.
 		 */
-		if (snapshot->next_record >= snapshot->max_records)
-			return ENOSPC;
+		if (snapshot->next_record >= snapshot->max_records) {
+			error = snapshot_give_up(snapshot);
+			return error;
+		}
 		record = snapshot->next_record;
 
 		/*
@@ -6546,7 +6589,13 @@ zero_new_block(
 	return 0;
 }
 
-/* Writes zeroes over one block, as content. */
+/*
+ * Writes zeroes over one block, as content.
+ *
+ * Zeroes that could not be written through are given up here: every caller
+ * gives the block back, and zeroes left waiting in the cache would fail the
+ * next barrier, which belongs to another change.
+ */
 static int
 zero_block(
 	struct mount *mountp,
@@ -6558,15 +6607,100 @@ zero_block(
 	/* Writes the mount's block of zeroes over the new block; zeroes are no file's content. */
 	error = write_content_block(mountp, fragment, ms->zero, 0);
 
-	/* Reports why the block could not be zeroed. */
-	if (error != 0)
+	/* Reports why the block could not be zeroed, and leaves none of the zeroes waiting. */
+	if (error != 0) {
+		zeroes_give_up(mountp, ms, fragment);
+
+		/* Failed. */
 		return error;
+	}
 
 	/* Succeeded: the block reads as zeroes. */
 	return 0;
 }
 
-/* Takes one block, charging it to an owner's quota. */
+/*
+ * Tells whether zeroes go to the volume's own blocks on the disk as they are
+ * written.  They wait in the cache on a volume whose writes are delayed, and
+ * go through the journal on one with the tail journal.
+ */
+static int
+zeroes_go_through(
+	struct mount *mountp,
+	const struct ufs_mount_state *ms)
+{
+	/* The cache keeps them for the flusher or a commit. */
+	if ((mountp->m_disk->d_flags & DISK_WRITE_CACHED) != 0)
+		return 0;
+
+	/* The tail journal writes them first, and stops the volume when it cannot. */
+	if (ms->journal_enabled)
+		return 0;
+
+	/* Succeeded: the disk has answered for them. */
+	return 1;
+}
+
+/* Drops the zeroes a block could not take from the cache, as the block goes back. */
+static void
+zeroes_give_up(
+	struct mount *mountp,
+	struct ufs_mount_state *ms,
+	uint64_t fragment)
+{
+	struct buf_left left;
+	uint64_t block;
+	uint32_t blocks;
+
+	/* Leaves them where the disk was not asked yet. */
+	if (!zeroes_go_through(mountp, ms))
+		return;
+
+	/* A line in use keeps them, and a later write of the line tries them again. */
+	kern_memset(&left, 0, sizeof(left));
+	ufs_sector_blocks(mountp->m_disk,
+			  fragment << ms->super.fsbtodb,
+			  ms->super.bsize / UFS_SECTOR_SIZE,
+			  &block,
+			  &blocks);
+	(void)buf_discard_range(mountp->m_disk, block, blocks, &left);
+}
+
+/* Asks whether the disk refused the zeroes of a free block during this mount; ms->lock is held. */
+static int
+block_unwritable(
+	const struct ufs_mount_state *ms,
+	uint64_t fragment)
+{
+	unsigned index;
+
+	/* Looks the block up among those remembered. */
+	for (index = 0; index < UFS_UNWRITABLE_BLOCKS; index++) {
+		if (ms->unwritable[index] == fragment)
+			return 1;
+	}
+
+	/* Reports that nothing is known against the block. */
+	return 0;
+}
+
+/* Remembers a free block that took no zeroes, in place of the oldest one; ms->lock is held. */
+static void
+block_unwritable_add(
+	struct ufs_mount_state *ms,
+	uint64_t fragment)
+{
+	ms->unwritable[ms->unwritable_next] = fragment;
+	ms->unwritable_next = (ms->unwritable_next + 1U) % UFS_UNWRITABLE_BLOCKS;
+}
+
+/*
+ * Takes one block, charging it to an owner's quota.
+ *
+ * On a volume that writes through, a block the disk refuses the zeroes of is
+ * left free and the next one is tried; EIO is reported when as many as
+ * UFS_UNWRITABLE_TRIES in one call took none.
+ */
 static int
 allocate_block_compat(
 	struct mount *mountp,
@@ -6584,6 +6718,8 @@ allocate_block_compat(
 	uint32_t cg;
 	uint32_t attempt;
 	uint64_t old_total;
+	unsigned refused;
+	int unwritable;
 	int error;
 
 	/* Takes the mount state this call runs against. */
@@ -6594,6 +6730,7 @@ allocate_block_compat(
 	if (error != 0)
 		return error;
 	error = ENOSPC;
+	refused = 0;
 
 	mutex_lock(&ms->lock);
 
@@ -6616,7 +6753,8 @@ allocate_block_compat(
 
 		/*
 		 * Walks the group for a run of free fragments a whole block
-		 * wide; a block a commit not yet durable freed is passed over.
+		 * wide; a block a commit not yet durable freed is passed over,
+		 * and so is one that took no zeroes before.
 		 */
 		for (fragment = (ms->super.dblkno + ms->super.frag - 1U) &
 			     ~(ms->super.frag - 1U);
@@ -6633,7 +6771,10 @@ allocate_block_compat(
 			/* A run shorter than a block cannot hold one. */
 			if (n != ms->super.frag)
 				continue;
-			if (j3_block_pending(ms, cgstart(&ms->super, cg) + fragment))
+			absolute = cgstart(&ms->super, cg) + fragment;
+			if (j3_block_pending(ms, absolute))
+				continue;
+			if (block_unwritable(ms, absolute))
 				continue;
 
 			/* Marks every fragment of the run as used. */
@@ -6666,9 +6807,12 @@ allocate_block_compat(
 			error = write_cg(mountp);
 
 			/* Zeroes the block once the group records it as used. */
-			absolute = cgstart(&ms->super, cg) + fragment;
-			if (error == 0)
+			unwritable = 0;
+			if (error == 0) {
 				error = zero_new_block(mountp, ms, absolute);
+				if (error == EIO && zeroes_go_through(mountp, ms))
+					unwritable = 1;
+			}
 
 			/*
 			 * Puts the run back when the group could not be written
@@ -6685,8 +6829,21 @@ allocate_block_compat(
 					  ms->super.swapped);
 				ms->super.cstotal_nbfree = old_total;
 				error = write_cg_rollback(mountp, error);
+
+				/*
+				 * Goes on to the next free block past one that
+				 * took no zeroes, while the volume takes writes.
+				 */
+				if (unwritable && j3_writable(ms)) {
+					block_unwritable_add(ms, absolute);
+					refused++;
+					if (refused < UFS_UNWRITABLE_TRIES) {
+						error = ENOSPC;
+						continue;
+					}
+				}
 			} else {
-				*result = cgstart(&ms->super, cg) + fragment;
+				*result = absolute;
 				ms->rotor_cg = cg;
 
 				/* Orders the zeroes in the cache before the commit that publishes the block. */
@@ -9022,6 +9179,10 @@ encode_inode_locked(
 		  ms->super.swapped);
 	ufs_put32(raw, UFS_DI_CTIMENSEC, (uint32_t)inode->i_ctime.tv_nsec,
 		  ms->super.swapped);
+
+	/* Notes the times written, for ufs_touched(). */
+	ui->disk_mtime = inode->i_mtime.tv_sec;
+	ui->disk_ctime = inode->i_ctime.tv_sec;
 
 	/* How many bytes of extended attributes the inode carries. */
 	ufs_put32(raw, UFS_DI_EXTSIZE, ui->extattr_size, ms->super.swapped);
@@ -14122,6 +14283,10 @@ decode_inode_raw(
 	/* And when the inode itself last changed. */
 	inode->i_ctime.tv_sec = (time_t)ufs_get64(raw, UFS_DI_CTIME, s->swapped);
 	inode->i_ctime.tv_nsec = ufs_get32(raw, UFS_DI_CTIMENSEC, s->swapped);
+
+	/* Notes the times read, for ufs_touched(). */
+	ui->disk_mtime = inode->i_mtime.tv_sec;
+	ui->disk_ctime = inode->i_ctime.tv_sec;
 
 	/* How many bytes of extended attributes the inode carries. */
 	ui->extattr_size = ufs_get32(raw, UFS_DI_EXTSIZE, s->swapped);
@@ -20846,6 +21011,51 @@ ufs_inode_sync(
 	return 0;
 }
 
+/*
+ * Writes an inode whose modification or change time moved on in memory after
+ * its last write, which nothing else would write before the inode leaves
+ * memory or the volume is unmounted: a write over a file's own bytes changes
+ * nothing else of it, and a change of names writes the directory before its
+ * time is set.
+ *
+ * The times on the disk stay behind by less than a second, so that a file
+ * written again and again has its inode written once a second.  A failure is
+ * not the caller's, whose own change is made, and it does not wait while the
+ * commits get no memory: the next change writes the time.
+ */
+static void
+ufs_touched(
+	struct inode *inode)
+{
+	struct ufs_mount_state *ms;
+	struct ufs_inode_info *ui;
+	struct ufs_j3_op op;
+	int relocked;
+	int error;
+
+	ms = state(inode->i_mount);
+	ui = info(inode);
+
+	mutex_lock(&inode->i_lock);
+
+	/* Leaves an inode without an identity, one written in this second, and a volume that takes no write. */
+	if (inode->i_ino == 0 || !ms->writable ||
+	    (ui->disk_mtime == inode->i_mtime.tv_sec && ui->disk_ctime == inode->i_ctime.tv_sec)) {
+		mutex_unlock(&inode->i_lock);
+		return;
+	}
+
+	/* Writes the inode in an operation of its own; the wait for it may have let the lock go. */
+	error = j3_op_begin_relock(ms, inode->i_mount, J3_OP_INODE, J3_BEGIN_NOSHORT, &op, inode, &relocked);
+	if (error == 0) {
+		if (inode->i_ino != 0 && ms->writable)
+			(void)persist_inode(inode);
+		j3_op_end(ms, &op);
+	}
+
+	mutex_unlock(&inode->i_lock);
+}
+
 /* Retires an empty zero-link inode and its allocation accounting together. */
 static int
 retire_inode_locked(
@@ -25195,8 +25405,8 @@ create_finished:
 		if (!ms->writable)
 			return EROFS;
 
-		/* A snapshot that is not active has nothing to delete. */
-		if (!ms->snapshot.active)
+		/* Nothing is left to delete without a snapshot and without the disk of a lost one. */
+		if (!ms->snapshot.active && ms->snapshot_disk == NULL)
 			return ENOENT;
 
 		/*
@@ -25206,7 +25416,8 @@ create_finished:
 		if (error != 0)
 			return error;
 		mutex_lock(&ms->snapshot_lock);
-		error = ufs_snapshot_delete(&ms->snapshot);
+		if (ms->snapshot.active)
+			error = ufs_snapshot_delete(&ms->snapshot);
 		mutex_unlock(&ms->snapshot_lock);
 		if (error != 0)
 			(void)snapshot_disk_publish(ms);
@@ -25255,11 +25466,12 @@ ufs_prepare_unmount(
 	 * A snapshot in service keeps a volume that takes writes mounted until
 	 * it is deleted.  One that takes none cannot delete it, so its device
 	 * goes with the mount, unless it is in use; the snapshot stays on the
-	 * disk, for the next mount.
+	 * disk, for the next mount.  So does the device of a snapshot that was
+	 * lost.
 	 */
 	if (ms != NULL && ms->snapshot_disk != NULL) {
 		writable = j3_writable(ms);
-		if (writable)
+		if (writable && ms->snapshot.active)
 			return EBUSY;
 		error = snapshot_disk_remove(ms);
 		if (error != 0)
@@ -26658,6 +26870,37 @@ map_clear(
 	}
 }
 
+/*
+ * Ends a snapshot whose storage is full, so that the volume's own write goes
+ * on: the volume's data comes before the snapshot of it.
+ *
+ * The control record says that there is no snapshot before the caller
+ * overwrites a sector nothing keeps, so that no mount takes what is left for
+ * one.  A record that cannot be written leaves the snapshot as it was, and
+ * the caller's write fails.
+ */
+static int
+snapshot_give_up(
+	struct ufs_snapshot *snapshot)
+{
+	int error;
+
+	/* Publishes the control record that makes the snapshot inactive. */
+	error = write_control(snapshot, 0, 0);
+	if (error != 0)
+		return error;
+
+	/* Nothing is preserved, and nothing can be read from it, from here on. */
+	snapshot->active = 0;
+	map_clear(snapshot);
+	kern_logf("ufs: the snapshot's storage is full (%u sectors); the snapshot is lost, and the volume goes on\n",
+		  snapshot->next_record);
+	snapshot->next_record = 0;
+
+	/* Succeeded: the caller may write. */
+	return 0;
+}
+
 /* Writes the control sector that describes a snapshot. */
 static int
 write_control(
@@ -27595,6 +27838,13 @@ j3_ordered_new_run(
 	if (added != 0)
 		return ENOMEM;
 
+	/*
+	 * Orders the mark before the block's address, which the caller stores
+	 * next.  A store that follows the store-release above, or the unlock,
+	 * may otherwise be seen first.  ufs_ordered_pages_marked() pairs with it.
+	 */
+	__atomic_thread_fence(__ATOMIC_RELEASE);
+
 	/* Succeeded: the run is ordered before its commit. */
 	return 0;
 }
@@ -27645,6 +27895,28 @@ j3_ordered_unwritten_map(
 }
 
 /*
+ * Reports whether a page run may be in either table, to a reader that has
+ * already loaded the address of the block it asks about.
+ *
+ * A reader of a page of a mapping need not hold the lock the address was
+ * stored under, so the load of the address is ordered before the load of the
+ * mark here; an acquire load of the mark alone orders only what follows it.
+ */
+static int
+ufs_ordered_pages_marked(
+	const struct ufs_j3 *j3)
+{
+	int marked;
+
+	/* An address that is seen comes with the mark that was set before it. */
+	__atomic_thread_fence(__ATOMIC_ACQUIRE);
+	marked = __atomic_load_n(&j3->ordered_pages, __ATOMIC_ACQUIRE);
+
+	/* Reports the mark. */
+	return marked;
+}
+
+/*
  * The pages of a block no write has reached yet, bit n the block's n-th page;
  * none when no page run is waited for.
  */
@@ -27656,6 +27928,7 @@ ufs_unwritten_map(
 {
 	struct ufs_j3 *j3;
 	uint32_t map;
+	int marked;
 
 	/* A block that does not begin on a page is a tail of fragments, which no page run holds. */
 	if (sector % UFS_ORDERED_PAGE_SECTORS != 0)
@@ -27663,7 +27936,8 @@ ufs_unwritten_map(
 
 	/* Asks the tables only while a page run may be in them. */
 	j3 = &ms->j3;
-	if (!__atomic_load_n(&j3->ordered_pages, __ATOMIC_ACQUIRE))
+	marked = ufs_ordered_pages_marked(j3);
+	if (!marked)
 		return 0;
 	mutex_lock(&j3->lock);
 	map = j3_ordered_unwritten_map(j3, sector, sectors);
@@ -27686,6 +27960,7 @@ ufs_unwritten_find(
 	uint64_t *length)
 {
 	struct ufs_j3 *j3;
+	int marked;
 
 	/* Starts with the whole range skipped. */
 	*skip = sectors;
@@ -27693,7 +27968,8 @@ ufs_unwritten_find(
 
 	/* Asks the tables only while a page run may be in them. */
 	j3 = &ms->j3;
-	if (!__atomic_load_n(&j3->ordered_pages, __ATOMIC_ACQUIRE))
+	marked = ufs_ordered_pages_marked(j3);
+	if (!marked)
 		return;
 	mutex_lock(&j3->lock);
 	ufs_ordered_unwritten_stretch(j3->ordered, j3->ordered_count, sector, sectors, skip, length);
@@ -29508,16 +29784,17 @@ j3_finish_commit(
 	}
 
 	/*
-	 * A home that memory was too short to write keeps the transaction
-	 * closed, as a seal that failed does: the next commit seals it again,
-	 * which writes the same descriptor and record once more, and sends its
-	 * homes again before anything new closes.  Its slot, which the
-	 * transaction after the next one reuses, is then not written over
-	 * before those homes are on the device.
+	 * A home that could not be written for a reason that passes, such as
+	 * a want of memory or a busy disk, keeps the transaction closed, as a
+	 * seal that failed does: the next commit seals it again, which writes
+	 * the same descriptor and record once more, and sends its homes again
+	 * before anything new closes.  Its slot, which the transaction after
+	 * the next one reuses, is then not written over before those homes are
+	 * on the device.
 	 */
 	redo = 0;
-	if (error == 0 && home_error == ENOMEM)
-		redo = 1;
+	if (error == 0)
+		redo = j3_error_passes(home_error);
 	homed = clock_ticks();
 	buf_reserve_leave(&use);
 
@@ -29580,7 +29857,7 @@ j3_finish_commit(
 		else if (!any_kept)
 			j3->home_owed = 0;
 
-		/* Ends a shortage of memory the commits were waiting out. */
+		/* Ends a shortage of memory, or a busy disk, the commits were waiting out. */
 		j3_commit_went_through(mountp, j3);
 	}
 
@@ -29622,20 +29899,48 @@ j3_finish_commit(
 }
 
 /*
+ * Tells whether a commit step's failure passes by itself, so that the same
+ * step may be made once more: a want of memory, a busy disk, an interrupted
+ * request, or one the disk did not answer in time, which its driver has ended.
+ * Returns 1 when it does, 0 for success and every other failure.
+ */
+static int
+j3_error_passes(
+	int error)
+{
+	int passes;
+
+	/* A request that ended for want of time says nothing of the bytes either. */
+	if (error == ETIMEDOUT)
+		return 1;
+
+	/* The errors that pass for every caller. */
+	passes = io_error_passes(error);
+
+	/* Reports whether the step is worth another try. */
+	return passes;
+}
+
+/*
  * Decides what a commit step that failed means for the volume's writes;
  * the journal lock is held.
  *
- * A step refused memory -- the buffer cache could not get a line, or the
- * kernel a buffer -- never reached the device with anything replay would
- * take wrongly, and every write it did make is one the next try makes
- * again with the same bytes: a close leaves the transaction running and
- * its slot without a record that seals it, and a seal or a home leaves the
- * transaction closed, to be sealed again and its homes sent again before
- * anything new closes.  The next commit then simply tries again, however
- * long memory stays short, and the volume goes on taking writes; the begins
- * that wait for the commits give up after a while (j3_begin_shortage).
- * Any other failure, a device's error above all, leaves the disk in a state
- * no later write may build on, and stops the volume's writes at once.
+ * A step that failed for a reason that passes (j3_error_passes()) left the
+ * device with nothing replay would take wrongly, and every write it did
+ * make is one the next try makes again with the same bytes: a close leaves
+ * the transaction running and its slot without a record that seals it, and
+ * a seal or a home leaves the transaction closed, to be sealed again and
+ * its homes sent again before anything new closes.  The next commit then
+ * simply tries again, and the volume goes on taking writes.  A flush that
+ * may have lost what the disk had taken is not such a step: bio_flush()
+ * answers EROFS from then on, and the next try ends here.
+ *
+ * Memory is waited for as long as it stays short; the begins that wait for
+ * the commits give up after a while (j3_begin_shortage).  A busy disk, or
+ * one that does not answer in time, is given the tries disk_failure_next()
+ * counts, and begins wait them out as they do a slow disk.  The last of
+ * them, and any other failure, a device's error above all, stops the
+ * volume's writes at once: no later write may build on what the disk holds.
  */
 static void
 j3_commit_failed(
@@ -29647,9 +29952,13 @@ j3_commit_failed(
 	uint64_t now;
 	uint64_t waited;
 	const char *volume;
+	unsigned before;
+	int passes;
+	int last;
 
-	/* Anything but a want of memory stops the volume's writes. */
-	if (error != ENOMEM) {
+	/* A failure that does not pass stops the volume's writes. */
+	passes = j3_error_passes(error);
+	if (!passes) {
 		stop_writing(mountp, reason, error);
 		return;
 	}
@@ -29659,8 +29968,24 @@ j3_commit_failed(
 	if (mountp->m_disk != NULL)
 		volume = mountp->m_disk->d_name;
 
-	/* Notes when memory first ran short, once, for the begins' bounds, and says why commits lag. */
+	/* Counts a try of a busy disk, whose last one stops the volume's writes, and says the first. */
 	now = clock_ticks();
+	if (error != ENOMEM) {
+		before = j3->busy_failures;
+		last = disk_failure_next(&j3->busy_failures, &j3->busy_failed_at, now);
+		if (last) {
+			stop_writing(mountp, reason, error);
+		} else if (before == 0) {
+			kern_logf("ufs: %s: %s for now (error %d); the commit is tried again\n",
+				  volume,
+				  reason,
+				  error);
+		}
+
+		return;
+	}
+
+	/* Notes when memory first ran short, once, for the begins' bounds, and says why commits lag. */
 	if (j3->short_since == 0) {
 		j3->short_since = now + 1U;
 		j3->short_logged = now;
@@ -29681,7 +30006,7 @@ j3_commit_failed(
 	}
 }
 
-/* Ends a shortage of memory the commits were waiting out, now that one went through; the journal lock is held. */
+/* Ends what the commits were waiting out, now that one went through; the journal lock is held. */
 static void
 j3_commit_went_through(
 	struct mount *mountp,
@@ -29690,14 +30015,20 @@ j3_commit_went_through(
 	const char *volume;
 	uint64_t waited;
 
-	/* Nothing was being waited out. */
-	if (j3->short_since == 0)
-		return;
-
 	/* Names the disk the volume lives on. */
 	volume = "(no disk)";
 	if (mountp->m_disk != NULL)
 		volume = mountp->m_disk->d_name;
+
+	/* Starts the count of a busy disk's tries over. */
+	if (j3->busy_failures != 0) {
+		j3->busy_failures = 0;
+		kern_logf("ufs: %s: a j3 commit went through again after the disk could not take one\n", volume);
+	}
+
+	/* No want of memory was being waited out. */
+	if (j3->short_since == 0)
+		return;
 
 	/* Says that the commits caught up, and ends the wait the begins' bounds are counted from. */
 	waited = kern_ticks_to_us(clock_ticks() + 1U - j3->short_since) / 1000000U;
@@ -30164,6 +30495,7 @@ j3_op_begin_flags(
 	uint64_t observed;
 	int short_before;
 	int queued;
+	int passes;
 	int error;
 
 #ifdef KERN_TEST_CHECKPOINTS
@@ -30356,7 +30688,7 @@ j3_op_begin_flags(
 		 */
 		j3->head_budget = waiter.budget;
 
-		/* After a want of memory the next try waits its turn, woken or not. */
+		/* After a commit whose failure passes the next try waits its turn, woken or not. */
 		if (retry_at != 0 && clock_ticks() < retry_at) {
 			error = j3_begin_sleep(j3, &waiter.wake, retry_at, flags, op, start, &slept);
 			if (error != 0)
@@ -30371,11 +30703,15 @@ j3_op_begin_flags(
 		mutex_lock(&j3->lock);
 
 		/*
-		 * A commit that could not get memory waited for it; the begin may
-		 * give up, else the next try waits longer than this one did.
+		 * A commit that could not get memory waited for it, and the begin
+		 * may give up.  One the disk was too busy for is waited out as a
+		 * slow one is, until the commits go through or their last try
+		 * stops the volume.  The next try waits longer than this one did.
 		 */
-		if (error == ENOMEM) {
-			slept += clock_ticks() - before;
+		passes = j3_error_passes(error);
+		if (passes) {
+			if (error == ENOMEM)
+				slept += clock_ticks() - before;
 			error = j3_begin_shortage(j3, flags, op, start, slept);
 			if (error != 0)
 				break;
@@ -32953,6 +33289,7 @@ j3_open(
 	j3->closing = 0;
 	j3->home_owed = 0;
 	j3->short_since = 0;
+	j3->busy_failures = 0;
 
 	/* Works out the budgets, with nothing in flight. */
 	j3_gate_setup(ms);
@@ -34000,8 +34337,9 @@ j3_discard(
  * Writes every committed home and records every commit as applied, with the
  * journal still in service, for an unmount; *sequence is the running
  * transaction's, which holds nothing yet.  EBUSY when something is pending.
- * A header that could not be written or made durable, but for want of
- * memory, stops the volume: the one on disk may be behind the commits.
+ * A header that could not be written or made durable is a failed commit
+ * step (j3_commit_failed): one that passes leaves the mount as it was, and
+ * any other stops the volume, as the one on disk may be behind the commits.
  */
 static int
 j3_record_applied(
@@ -34036,8 +34374,13 @@ j3_record_applied(
 	if (error == 0)
 		error = j3_durable(mountp);
 	if (error != 0) {
-		if (error != ENOMEM)
-			stop_writing(mountp, "the journal could not be recorded as applied", error);
+		/* Memory is the next unmount's to wait for: no commit is waiting. */
+		if (error != ENOMEM) {
+			mutex_lock(&j3->lock);
+			j3_commit_failed(mountp, j3, "the journal could not be recorded as applied", error);
+			mutex_unlock(&j3->lock);
+		}
+
 		return error;
 	}
 

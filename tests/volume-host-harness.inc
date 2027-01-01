@@ -290,6 +290,16 @@ static char path_buffer[KERN_PATH_BUFFER_BYTES];
  */
 static uint8_t bad_sectors[TEST_BAD_SECTORS];
 static int bad_errno = EIO;
+
+/*
+ * How often the clock was read under the spinlock held now, which the buffer
+ * cache does once for each dirty line it moves, and the most so far; and what
+ * to run once after a hold of at least hold_hook_ticks.
+ */
+static __attribute__((unused)) unsigned hold_ticks;
+static __attribute__((unused)) unsigned hold_ticks_most;
+static __attribute__((unused)) unsigned hold_hook_ticks;
+static __attribute__((unused)) void (*hold_hook)(void);
 static int bad_reads;
 static uint64_t fail_cost;
 
@@ -1498,12 +1508,15 @@ fs_getcwd(
 	return 0;
 }
 
+/* The time of day a scenario has reached, in seconds. */
+static __attribute__((unused)) time_t harness_seconds = 1700000000;
+
 void
 clock_realtime(
 	time_t *seconds,
 	long *nanoseconds)
 {
-	*seconds = 1700000000;
+	*seconds = harness_seconds;
 	*nanoseconds = 0;
 }
 
@@ -1616,7 +1629,7 @@ uint64_t clock_ticks(void) { return harness_milliseconds(); }
 uint64_t sched_ticks(void) { return harness_milliseconds(); }
 #else
 uint64_t clock_ticks(void) { return ++ticks; }
-uint64_t sched_ticks(void) { return ++ticks; }
+uint64_t sched_ticks(void) { hold_ticks++; return ++ticks; }
 #endif
 uint64_t kern_ms_to_ticks(uint64_t milliseconds) { return milliseconds; }
 uint64_t kern_ticks_to_ms(uint64_t count) { return count; }
@@ -1716,8 +1729,27 @@ uint64_t waitq_sequence(const struct wait_queue *queue) { return __atomic_load_n
 void waitq_wake_all(struct wait_queue *queue) { (void)__atomic_add_fetch(&queue->sequence, 1U, __ATOMIC_SEQ_CST); }
 #else
 void spin_init(struct spinlock *lock, enum lock_rank rank, const char *name) { (void)lock; (void)rank; (void)name; }
-unsigned long spin_lock_irqsave(struct spinlock *lock) { (void)lock; return 0; }
-void spin_unlock_irqrestore(struct spinlock *lock, unsigned long enabled) { (void)lock; (void)enabled; }
+unsigned long spin_lock_irqsave(struct spinlock *lock) { (void)lock; hold_ticks = 0; return 0; }
+void
+spin_unlock_irqrestore(
+	struct spinlock *lock,
+	unsigned long enabled)
+{
+	(void)lock;
+	(void)enabled;
+
+	/* Keeps the longest hold, and lets a scenario act once after one that long. */
+	if (hold_ticks > hold_ticks_most)
+		hold_ticks_most = hold_ticks;
+	if (hold_hook != NULL && hold_ticks >= hold_hook_ticks) {
+		void (*hook)(void);
+
+		hook = hold_hook;
+		hold_hook = NULL;
+		hook();
+	}
+	hold_ticks = 0;
+}
 int mutex_init(struct mutex *mutex, enum lock_rank rank, const char *name) { (void)rank; if (kern_strcmp(name, "ufs batched journal") == 0) journal_lock_made = mutex; return 0; }
 int mutex_owned(struct mutex *mutex) { return mutex->owner != NULL && mutex->owner == thread_current(); }
 void mutex_set_fair(struct mutex *mutex) { (void)mutex; }

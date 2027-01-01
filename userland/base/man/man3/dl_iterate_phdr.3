@@ -18,7 +18,10 @@ calls
 .I callback
 once for each object that is currently loaded in the process, from the oldest
 to the newest.
-Objects that are being unloaded are skipped.
+An object is reported until its destructors have ended, so that an exception
+thrown in one of them finds its handler.
+Another thread opens and unloads no object while the walk goes on, and waits if
+it tries to: a callback must not wait for such a thread, and must return.
 The callback receives a pointer to a
 .BR "struct dl_phdr_info" ,
 the size of that structure, and

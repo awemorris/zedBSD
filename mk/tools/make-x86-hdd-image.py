@@ -150,6 +150,14 @@ def create(args: argparse.Namespace) -> None:
     if args.root_partuuid is not None and variant == "bios":
         raise SystemExit("--root-partuuid needs a GPT (uefi or hybrid)")
 
+    # An MBR's partitions are named by the disk's signature, which a GPT does
+    # not use; 0 is no signature.
+    if args.disk_signature is not None:
+        if variant != "bios":
+            raise SystemExit("--disk-signature needs an MBR (bios)")
+        if not 0 < args.disk_signature <= 0xFFFFFFFF:
+            raise SystemExit("invalid --disk-signature")
+
     if args.output.exists() and not args.force:
         raise SystemExit(f"output exists (use --force): {args.output}")
 
@@ -184,6 +192,8 @@ def create(args: argparse.Namespace) -> None:
                        zlib.crc32(args.kernel.read_bytes())) & 0xFFFFFFFF
                 if sig == 0:
                     sig = 1
+                if args.disk_signature is not None:
+                    sig = args.disk_signature
                 struct.pack_into("<I", stage1, 0x1B8, sig)
 
                 # Partition 1: FAT32 BOOT (active)
@@ -386,6 +396,9 @@ def main() -> None:
     parser.add_argument("--ufs-root", type=Path, required=True)
     parser.add_argument("--root-partuuid", type=uuid.UUID,
                         help="the root partition's unique GUID (default: a new one)")
+    parser.add_argument("--disk-signature", type=lambda text: int(text, 16),
+                        help="the MBR's disk signature in hexadecimal "
+                             "(default: one made from the contents)")
     parser.add_argument("--swap-image", "--swapfile", dest="swap_image",
                         type=Path, required=True)
     parser.add_argument("--bootx64", type=Path,

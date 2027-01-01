@@ -74,8 +74,9 @@ The volume then stops taking writes, and every later write fails with
 until it is mounted again.
 A volume mounted with
 .B writethru
-can stop taking writes in the same way when the block that a new file takes has
-a bad sector.
+goes on: a free block that cannot be written is passed over until the volume is
+mounted again, and a change that meets four of them fails with
+.BR EIO .
 When data of a file that is already on the volume cannot be written there, only
 that file loses it.
 A volume with the tail journal is different: the data of a file goes through its
@@ -171,12 +172,16 @@ From then on the volume cannot be unmounted
 until the snapshot is deleted.
 A volume that takes no writes cannot delete it and is unmounted with its
 snapshot, unless the snapshot's disk is open; the next mount has it again.
+A snapshot whose storage is full is lost: the volume goes on being written, a
+line in the kernel log says so, and every read of the snapshot's disk fails.
+The disk stays until the snapshot is deleted or the volume is unmounted.
 .TP
 .B KERN_SNAPSHOT_DELETE
 Remove the snapshot and its disk.
+It removes the disk of a lost snapshot too.
 It fails with
 .B ENOENT
-when there is no snapshot.
+when there is neither.
 .TP
 .B KERN_SNAPSHOT_STATUS
 Return whether a snapshot is active

@@ -39,8 +39,8 @@ MUTATIONS = [
     ("D4", "\t\terror = disk_sync_device(disk);\n",
      "\t\terror = disk_sync_device(disk);\n\t\terror = 0;\n",
      "a flush that failed is not told"),
-    ("D5", "\tif ((loop->flags & LOOP_READ_WRITE) != 0) {\n",
-     "\tif (loop->flags != 0) {\n",
+    ("D5", "\tif (media == 0 && (loop->flags & LOOP_READ_WRITE) != 0) {\n",
+     "\tif (media == 0 && loop->flags != 0) {\n",
      "the file of a read-only disk is flushed"),
     ("D6", "\tloop->detaching = false;\n",
      "",
@@ -69,6 +69,9 @@ MUTATIONS = [
     ("D14", "\t\terror = disk_sync_device(disk);\n",
      "\t\terror = disk_sync(disk);\n",
      "a disk that lost writes can never be detached"),
+    ("D15", "\tmedia = disk_media_status(disk);\n",
+     "\tmedia = 0;\n",
+     "a disk whose file is on a medium that is gone stays for ever"),
 ]
 
 bad = 0

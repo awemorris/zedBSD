@@ -835,6 +835,7 @@ vm_object_get_shared_internal(
 	uint64_t sequence;
 	struct vm_object *existing;
 	unsigned bucket;
+	unsigned mount_unsettled;
 
 	/* Rejects a missing file or result, or a file without an inode. */
 	if (file == NULL || result == NULL)
@@ -1000,8 +1001,11 @@ retry_lookup:
 	object->registry_generation = ++object_registry_generation;
 	vm_object_cache_mark_used_locked(object);
 
-	/* Takes over the barrier that the file's last object still owed. */
-	if (inode->i_vm_unsettled != 0) {
+	/* Takes over the barrier that the file's last object still owed, or may have owed before its inode left memory. */
+	mount_unsettled = 0;
+	if (inode->i_mount != NULL)
+		mount_unsettled = __atomic_load_n(&inode->i_mount->m_vm_unsettled, __ATOMIC_ACQUIRE);
+	if (inode->i_vm_unsettled != 0 || mount_unsettled != 0) {
 		object->unsettled = 1;
 		inode->i_vm_unsettled = 0;
 	}

@@ -365,6 +365,23 @@ static void scenario_conflicts(void)
 	backing_mutation_end(&held);
 	ANSWER(backing_claim_finalize(claim, &extent, 1), 0);
 
+	/*
+	 * A write of the file system already in flight, beside a raw one nested
+	 * in it, keeps no file claim away, and the publication refuses it only
+	 * on the file's own extents.
+	 */
+	backing_claim_release(claim);
+	ANSWER(backing_mutation_begin_disk_filesystem(&part_a, 200, 4, &held), 0);
+	ANSWER(backing_mutation_begin_disk(&part_a, 200, 4, NULL, &other), 0);
+	ANSWER(backing_claim_prepare_inode(&files_a[0], BACKING_CLAIM_SWAP, &claim), 0);
+	ANSWER(backing_claim_finalize(claim, &extent, 1), EBUSY);
+	backing_mutation_end(&other);
+	ANSWER(backing_claim_finalize(claim, &extent, 1), EBUSY);
+	backing_mutation_end(&held);
+	ANSWER(backing_mutation_begin_disk_filesystem(&part_a, 208, 4, &held), 0);
+	ANSWER(backing_claim_finalize(claim, &extent, 1), 0);
+	backing_mutation_end(&held);
+
 	/* Finalization passes over the reservation of another file. */
 	backing_claim_release(claim);
 	ANSWER(backing_claim_prepare_inode(&files_a[0], BACKING_CLAIM_SWAP, &claim), 0);
@@ -689,10 +706,11 @@ static void scenario_stale(void)
 	backing_mutation_end(&guard);
 	ANSWER(file_claim_answer(&files_a[0]), 0);
 
-	/* A filesystem write inside it. */
+	/* A filesystem write inside it, which a claim on a raw range of it still meets. */
 	memset(&guard, 0xa5, sizeof(guard));
 	ANSWER(backing_mutation_begin_disk_filesystem(&part_a, 10, 1, &guard), 0);
-	ANSWER(file_claim_answer(&files_a[0]), EBUSY);
+	ANSWER(file_claim_answer(&files_a[0]), 0);
+	ANSWER(claim_answer(&part_a, 10, 1), EBUSY);
 	backing_mutation_end(&guard);
 	ANSWER(file_claim_answer(&files_a[0]), 0);
 

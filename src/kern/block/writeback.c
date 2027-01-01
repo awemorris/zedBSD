@@ -2066,16 +2066,31 @@ worker_sync_mount(
 	void *scratch)
 {
 	int error;
+	int pages_error;
+	int stopped;
 
 	/* Keeps dirty generations and their writer on a failed VM persistence attempt. */
-	error = vm_object_writeback_mount(mount, scratch, WRITEBACK_TICKET_BYTES);
-	if (error != 0)
-		return error;
+	pages_error = vm_object_writeback_mount(mount, scratch, WRITEBACK_TICKET_BYTES);
 
-	/* Flushes backend metadata without certifying unrelated concurrent VM writes. */
+	/* A pass that was cut short, and a volume that stopped, go no further. */
+	if (pages_error == EAGAIN)
+		return pages_error;
+	stopped = 0;
+	if (pages_error != 0 && mount_stopped != NULL)
+		stopped = mount_stopped(mount);
+	if (stopped)
+		return pages_error;
 
-	/* Reports the failure. */
+	/*
+	 * Flushes backend metadata without certifying unrelated concurrent VM
+	 * writes.  One file whose pages cannot be written does not keep the
+	 * metadata of the others from the disk.
+	 */
 	error = mount_sync_backend(mount);
+
+	/* Reports the first failure. */
+	if (pages_error != 0)
+		return pages_error;
 	if (error != 0)
 		return error;
 

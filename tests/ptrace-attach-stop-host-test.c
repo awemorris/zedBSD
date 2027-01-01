@@ -34,6 +34,8 @@
  * counts it first and ends the stop in a later step, and a stop begun or
  * joined between the two stays, until the next SIGCONT.
  *
+ * It checks that a signal refused for want of a queue entry changes nothing.
+ *
  * It checks that two stops that meet each keep their own record for the
  * tracer and their own answer: another thread's stop begins just before a
  * lock on the way of a stop signal, or a thread that was held in a stop goes
@@ -89,6 +91,9 @@ void abort(void);
 	} while (0)
 
 #define STOP_BIT ((sigset_t)1 << ((unsigned)SIGSTOP - 1U))
+
+/* The bit of a signal in a set of pending signals. */
+#define PENDING_BIT(signo)	((sigset_t)1U << ((signo) - 1))
 
 static const char *case_name = "";
 static unsigned case_at;
@@ -913,6 +918,59 @@ test_continue_counted(void)
 	CHECK(target.continue_sequence == 2);
 }
 
+/* Sends a signal as sigqueue does, and reports the answer. */
+static int
+queue_signal(int signo)
+{
+	struct signal_info info;
+
+	kern_memset(&info, 0, sizeof(info));
+	info.code = SI_QUEUE;
+	info.pid = shell.pid;
+	return signal_send_process_info(&target, signo, &info);
+}
+
+/*
+ * A signal refused because the queue is full changes nothing: a SIGCONT is not
+ * counted and takes no stop signal away, and a stop signal takes no SIGCONT
+ * away.  One that is ignored needs no entry and is not refused.
+ */
+static void
+test_refused_when_full(void)
+{
+	unsigned index;
+
+	case_name = "refused when full";
+	world_init();
+	target.signal_actions[SIGCONT].handler = (uintptr_t)0x1000U;
+	target.signal_actions[SIGUSR1].handler = (uintptr_t)0x1000U;
+	for (index = 0; index < SIGNAL_QUEUE_MAX; index++)
+		CHECK(queue_signal(SIGUSR1) == 0);
+
+	/* A SIGCONT, with a stop signal pending. */
+	CHECK(signal_send_process(&target, SIGTSTP) == 0);
+	CHECK(queue_signal(SIGCONT) == EAGAIN);
+	CHECK(target.continue_sequence == 0);
+	CHECK((target.signal_pending & PENDING_BIT(SIGTSTP)) != 0);
+	CHECK((target.signal_pending & PENDING_BIT(SIGCONT)) == 0);
+	CHECK(target.signal_queue_count == SIGNAL_QUEUE_MAX);
+
+	/* A stop signal, with a SIGCONT pending, which kill() sends without an entry. */
+	CHECK(signal_send_process(&target, SIGCONT) == 0);
+	CHECK(target.continue_sequence == 1);
+	CHECK((target.signal_pending & PENDING_BIT(SIGTSTP)) == 0);
+	CHECK(queue_signal(SIGTSTP) == EAGAIN);
+	CHECK((target.signal_pending & PENDING_BIT(SIGCONT)) != 0);
+	CHECK((target.signal_pending & PENDING_BIT(SIGTSTP)) == 0);
+
+	/* A SIGCONT with the default action takes no entry, and counts. */
+	target.signal_actions[SIGCONT].handler = (uintptr_t)SIG_DFL;
+	CHECK(queue_signal(SIGCONT) == 0);
+	CHECK(target.continue_sequence == 2);
+	CHECK(target.signal_queue_count == SIGNAL_QUEUE_MAX);
+	CHECK(held == 0);
+}
+
 /*
  * A stop signal is sent and taken after a SIGCONT was counted and before its
  * sender ends what is stopped: the stop is newer, and stays.
@@ -1735,6 +1793,7 @@ main(void)
 	test_orphaned_traced();
 	test_orphaned_joins_stop();
 	test_continue_counted();
+	test_refused_when_full();
 	test_late_continue();
 	test_traced_in_call_pass_and_mark();
 	test_stops_meet();

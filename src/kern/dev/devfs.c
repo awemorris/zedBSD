@@ -142,6 +142,7 @@ static DEVFS_HIGH int devfs_dir_close(struct file *file);
 static DEVFS_HIGH int devfs_readdir(struct file *file, struct dirent *entry, int *eof);
 static DEVFS_HIGH int block_open(struct file *file);
 static DEVFS_HIGH int block_close(struct file *file);
+static DEVFS_HIGH void block_discard_gone(struct disk *disk);
 static DEVFS_HIGH ssize_t block_pread(struct file *file, void *buffer, size_t length, off_t offset);
 static DEVFS_HIGH ssize_t block_read(struct file *file, void *buffer, size_t length);
 static DEVFS_HIGH ssize_t block_pwrite(struct file *file, const void *buffer, size_t length, off_t offset);
@@ -1754,12 +1755,43 @@ block_open(
 	return 0;
 }
 
+/* Gives up what the cache holds for a disk whose medium is gone, and says how much; a mounted volume's is left to its unmount. */
+static DEVFS_HIGH void
+block_discard_gone(
+	struct disk *disk)
+{
+	struct buf_left left;
+	uint64_t bytes;
+	int mounted;
+	int error;
+
+	/* A volume on the device still reads its own lines, and its journal holds some. */
+	mounted = mount_on_device(disk);
+	if (mounted)
+		return;
+
+	/* Forgets the lines; nothing is read back for them. */
+	kern_memset(&left, 0, sizeof(left));
+	error = buf_discard_dirty(disk, &left);
+	if (error != 0)
+		return;
+
+	/* Says what was lost; bytes written to the device itself are no file's content. */
+	bytes = left.content + left.metadata;
+	if (bytes != 0) {
+		kern_logf("disk: %s: the medium is gone; bytes of its cache lost: %llu\n",
+			  disk->d_name,
+			  (unsigned long long)bytes);
+	}
+}
+
 /* Closes the disk behind a block device file, and reports what a writer left that the disk does not take. */
 static DEVFS_HIGH int
 block_close(
 	struct file *file)
 {
 	int error;
+	int media;
 	int passes;
 
 	/* Forgets the description's read-ahead stream. */
@@ -1768,12 +1800,19 @@ block_close(
 	/*
 	 * Writes back what a writer of the raw device left in the cache, as
 	 * its last act on the device.  What failed stays in the cache, for the
-	 * flusher to retry.
+	 * flusher to retry, unless the medium is gone.
 	 */
 	error = 0;
 	if (file->f_data != NULL && file->f_block_claim == NULL &&
 	    (file_status_flags_get(file) & O_ACCMODE) != O_RDONLY)
 		error = buf_sync(file->f_data);
+
+	/* Nobody can write what is left for a medium that is gone. */
+	if (error != 0) {
+		media = disk_media_status(file->f_data);
+		if (media != 0)
+			block_discard_gone(file->f_data);
+	}
 
 	/* A failure that passes by itself is the flusher's alone. */
 	if (error != 0) {

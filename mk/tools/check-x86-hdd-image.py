@@ -46,6 +46,18 @@ def root_partuuid_of(config_path: Path) -> uuid.UUID | None:
     return None
 
 
+def check_mbr_selectors(config_path: Path, mbr: bytes) -> None:
+    """Fail unless zedbsd.cfg names the root and the swap as an MBR can: by a
+    /dev/ name, or by the disk signature and the partition's number."""
+    signature = struct.unpack_from("<I", mbr, 0x1B8)[0]
+    for line in config_path.read_text(encoding="ascii").splitlines():
+        for key, number in (("rootpart=", 2), ("swap0=", 3)):
+            if not line.startswith(key) or line[len(key):].startswith("/dev/"):
+                continue
+            if line[len(key):] != f"PARTUUID={signature:08x}-{number:02x}":
+                fail(f"zedbsd.cfg {line} names no partition of the MBR")
+
+
 def extract_fat_file(image_path: Path, offset_bytes: int, name: str) -> bytes:
     with tempfile.TemporaryDirectory() as work:
         out = Path(work) / "extracted"
@@ -147,6 +159,9 @@ def check(args: argparse.Namespace) -> None:
             if p3[2] != 0x82 or p3[5] != swap_blocks:
                 fail("BIOS MBR partition 3 is not swap")
             swap_start = p3[4]
+
+            # What zedbsd.cfg names them by
+            check_mbr_selectors(args.zedbsd_config, mbr)
 
             # Partition 4 must be empty
             if any(mbr[0x1EE:0x1FE]):

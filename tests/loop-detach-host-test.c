@@ -26,6 +26,10 @@
  *              it a second time, and data of an opener that closes then is
  *              in the file
  *   readonly   a read-only attachment writes and flushes nothing
+ *   gone       a disk whose file lies on a medium that is gone is busy while it
+ *              is open, and then goes with what the cache held for it, which
+ *              the log tells; the file gets no request
+ *   gone-readonly  the same for a read-only attachment, which loses nothing
  *   mode       a file that was not opened for reading is not attached, nor
  *              is one that was not opened for writing to a writable disk
  *
@@ -130,6 +134,17 @@ static unsigned unflushed;
 /* What a scenario wants to happen during the next flush of the file, or NULL. */
 static void (*during_flush)(void);
 
+/* The disk the backing file lies on in some scenarios, the volume on it, and its driver, which gets nothing. */
+static int medium_submit(struct disk *disk, struct bio *bio);
+static struct disk *medium;
+static struct mount volume;
+static const struct disk_ops medium_ops = {
+	.submit = medium_submit
+};
+
+/* How many lines of the log say that a medium that is gone lost the two lines the scenario left. */
+static unsigned losses_said;
+
 /* The disk under test, one sector of data to write, and one to read into. */
 static struct disk *loop_disk;
 static uint8_t pattern[TEST_SECTOR];
@@ -145,8 +160,11 @@ static void scenario_flush(void);
 static void scenario_open(void);
 static void scenario_meanwhile(void);
 static void scenario_readonly(void);
+static void scenario_gone(void);
+static void scenario_gone_readonly(void);
 static void scenario_mode(void);
 static void scenario_unwritten(void);
+static void lay_on_medium(void);
 static void opened(int mode);
 static void attach(unsigned flags);
 static void leave_dirty(uint64_t sector, uint8_t value);
@@ -165,6 +183,8 @@ static const struct scenario scenarios[] = {
 	{ "open", scenario_open },
 	{ "meanwhile", scenario_meanwhile },
 	{ "readonly", scenario_readonly },
+	{ "gone", scenario_gone },
+	{ "gone-readonly", scenario_gone_readonly },
 	{ "mode", scenario_mode },
 	{ "unwritten", scenario_unwritten }
 };
@@ -321,6 +341,48 @@ scenario_readonly(void)
 	check_gone();
 }
 
+/* A disk whose file lies on a medium that is gone can be taken away, though nothing can be written. */
+static void
+scenario_gone(void)
+{
+	lay_on_medium();
+	attach(LOOP_READ_WRITE);
+	leave_dirty(NEAR_SECTOR, 0x55);
+	leave_dirty(FAR_SECTOR, 0x56);
+	ANSWER(disk_open(loop_disk), 0);
+	disk_media_gone(medium);
+
+	/* An opener keeps it, with what the cache holds. */
+	ANSWER(loop_detach(loop_disk), EBUSY);
+	CHECK(file_references == 1);
+	CHECK(is_listed());
+	CHECK(losses_said == 0);
+
+	/* The last close makes it idle, and the log tells of the loss. */
+	disk_close(loop_disk);
+	ANSWER(loop_detach(loop_disk), 0);
+	CHECK(writes == 0);
+	CHECK(flushes == 0);
+	CHECK(losses_said == 1);
+	check_gone();
+
+	/* The disk of the file is let go as well. */
+	ANSWER(disk_media_retire(medium), 0);
+}
+
+/* A read-only attachment of such a file goes too, and loses nothing. */
+static void
+scenario_gone_readonly(void)
+{
+	lay_on_medium();
+	attach(LOOP_READ_ONLY);
+	ANSWER(disk_read(loop_disk, NEAR_SECTOR, 1, readback), 0);
+	disk_media_gone(medium);
+	ANSWER(loop_detach(loop_disk), 0);
+	CHECK(losses_said == 0);
+	check_gone();
+}
+
 /* The driver reads the file for either attachment, and writes it for a writable one. */
 static void
 scenario_mode(void)
@@ -366,6 +428,34 @@ scenario_unwritten(void)
 	attach(LOOP_READ_WRITE);
 	ANSWER(loop_detach(loop_disk), 0);
 	check_gone();
+}
+
+/* Puts the backing file on a volume of a disk of its own. */
+static void
+lay_on_medium(void)
+{
+	medium = disk_alloc();
+	CHECK(medium != NULL);
+	kern_strcpy(medium->d_name, "sda");
+	medium->d_block_size = TEST_SECTOR;
+	medium->d_block_count = TEST_SECTORS;
+	medium->d_max_transfer_blocks = 8U;
+	medium->d_ops = &medium_ops;
+	ANSWER(disk_create(medium), 0);
+	volume.m_disk = medium;
+	backing_inode.i_mount = &volume;
+}
+
+/* Takes a request of that disk, which no scenario makes. */
+static int
+medium_submit(
+	struct disk *disk,
+	struct bio *bio)
+{
+	(void)disk;
+	(void)bio;
+	CHECK(!"a request for the disk of the file");
+	return EIO;
 }
 
 /* Sets the mode the backing file was opened with. */
@@ -669,10 +759,18 @@ kern_logf(
 	...)
 {
 	__builtin_va_list arguments;
+	char line[256];
+	const char *place;
 
 	__builtin_va_start(arguments, format);
-	(void)vprintf(format, arguments);
+	(void)vsnprintf(line, sizeof(line), format, arguments);
 	__builtin_va_end(arguments);
+	(void)fputs(line, stdout);
+
+	/* Counts the lines that tell of the loss. */
+	place = kern_strstr(line, "loop0: the medium is gone; blocks of its cache lost: 2\n");
+	if (place != NULL)
+		losses_said++;
 }
 
 /* The small services of the kernel, which do nothing here. */
@@ -689,6 +787,7 @@ void backing_claim_release(struct backing_claim *claim) { CHECK(claim == NULL); 
 int backing_claim_find_extent_owner(struct disk *disk, uint64_t block, uint64_t count, const struct backing_claim *self, const struct backing_claim **owner) { (void)disk; (void)block; (void)count; (void)self; *owner = NULL; return 0; }
 int backing_mutation_begin_disk(struct disk *disk, uint64_t block, uint64_t count, const struct backing_claim *claim, struct backing_mutation_guard *guard) { (void)disk; (void)block; (void)count; (void)claim; (void)guard; return 0; }
 int backing_mutation_begin_disk_filesystem(struct disk *disk, uint64_t block, uint64_t count, struct backing_mutation_guard *guard) { (void)disk; (void)block; (void)count; (void)guard; return 0; }
+int backing_mutation_begin_retired_disk(struct disk *disk, struct backing_mutation_guard *guard) { (void)disk; (void)guard; return 0; }
 void backing_mutation_end(struct backing_mutation_guard *guard) { (void)guard; }
 int cache_memory_reserve(enum cache_memory_kind kind, size_t bytes, int optional) { (void)kind; (void)bytes; (void)optional; return 0; }
 void cache_memory_commit(enum cache_memory_kind kind, size_t bytes) { (void)kind; (void)bytes; }

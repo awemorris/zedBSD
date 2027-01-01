@@ -126,7 +126,12 @@ static struct mount *root_mount;
 static const struct filesystem_type *filesystems[FILESYSTEM_MAX]
 	__attribute__((section(".vfs_bss")));
 static unsigned filesystem_count;
-static struct spinlock namespace_lock;
+
+/* Ready before the first device thread, which may ask for the root before mount_reset() ran. */
+static struct spinlock namespace_lock = {
+	{ 0 }, LOCK_RANK_NAMESPACE, "mount namespace", 0, 0
+};
+
 static struct mutex namespace_transaction;
 
 static int mount_io_quiesce(struct mount *mountp, struct mount_io_boundary *boundary);
@@ -416,6 +421,9 @@ filesystem_identify(
 
 /*
  * Empties the mount namespace and the caches over it.
+ *
+ * Device threads may be looking for the root meanwhile, so the namespace lock
+ * is not initialized here.
  */
 void
 mount_reset(
@@ -423,7 +431,6 @@ mount_reset(
 {
 	namecache_reset();
 	inode_cache_reset();
-	spin_init(&namespace_lock, LOCK_RANK_NAMESPACE, "mount namespace");
 	(void)mutex_init(&namespace_transaction, LOCK_RANK_VFS_TRANSACTION,
 	    "VFS namespace transaction");
 	kern_memset(mounts, 0, sizeof(mounts));
@@ -502,6 +509,45 @@ mount_disk_writable_busy(
 	if (busy)
 		return EBUSY;
 	return 0;
+}
+
+/*
+ * Asks whether a volume is mounted from the same device as a disk, be it the
+ * device or a partition, and whether the medium is still there or not.
+ */
+int
+mount_on_device(
+	struct disk *disk)
+{
+	struct disk *device;
+	struct disk *other;
+	unsigned index;
+	unsigned long irq;
+	int found;
+
+	/* Finds the whole device. */
+	device = disk;
+	while (device->d_parent != NULL)
+		device = device->d_parent;
+
+	/* Looks for a mount of it. */
+	found = 0;
+	irq = spin_lock_irqsave(&namespace_lock);
+
+	for (index = 0; index < MOUNT_MAX && !found; index++) {
+		if (!mount_used[index])
+			continue;
+		other = mounts[index].m_disk;
+		while (other != NULL && other->d_parent != NULL)
+			other = other->d_parent;
+		if (other == device)
+			found = 1;
+	}
+
+	spin_unlock_irqrestore(&namespace_lock, irq);
+
+	/* Reports whether there is one. */
+	return found;
 }
 
 /*
@@ -1125,6 +1171,8 @@ mount_sync_buffer(
 	size_t capacity)
 {
 	int error;
+	int file_system_error;
+	int stopped;
 	int observed;
 	int passes;
 	struct io_error_snapshot snapshot;
@@ -1157,8 +1205,21 @@ mount_sync_buffer(
 	if (vm_object_sync_mount_buffer != NULL)
 		error = vm_object_sync_mount_buffer(mountp, scratch, capacity);
 	pages_done = clock_ticks();
-	if (error == 0 && mountp->m_type->sync != NULL)
-		error = mountp->m_type->sync(mountp);
+
+	/*
+	 * A file whose pages could not be written fails the sync, and does not
+	 * keep the names and attributes of every other file from the disk.  A
+	 * volume that stopped takes nothing more.
+	 */
+	stopped = 0;
+	if (error != 0)
+		stopped = mount_stopped(mountp);
+	if (!stopped && mountp->m_type->sync != NULL) {
+		file_system_error = mountp->m_type->sync(mountp);
+		if (error == 0)
+			error = file_system_error;
+	}
+
 	finished = clock_ticks();
 
 	/* A volume that stopped is told of, where no background writer looks at it. */

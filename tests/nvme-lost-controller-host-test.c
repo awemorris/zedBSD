@@ -55,6 +55,9 @@
  *   slow-start        the ready bit comes back later than the attach would wait
  *   patient-waiter    another thread's recovery outlasts a command's timeout
  *   after-shutdown    a recovery that runs after a shutdown claimed the controller
+ *   shutdown-sound    a shutdown of a sound controller
+ *   shutdown-fell     a shutdown of one whose ready bit cleared by itself
+ *   shutdown-busy     the same, and its accesses never end
  *   late-gate         a request let in after a recovery longer than a command,
  *                     with a flush ahead of it
  *   answer-repeated   writes and flushes the controller answers with an error
@@ -326,6 +329,9 @@ static void scenario_slow_stop(void);
 static void scenario_slow_start(void);
 static void scenario_patient_waiter(void);
 static void scenario_after_shutdown(void);
+static void scenario_shutdown_sound(void);
+static void scenario_shutdown_fell(void);
+static void scenario_shutdown_busy(void);
 static void scenario_late_gate(void);
 static void scenario_suspend_covers(void);
 static void scenario_flush_answered(void);
@@ -397,6 +403,9 @@ static const struct scenario scenarios[] = {
 	{ "slow-start", scenario_slow_start },
 	{ "patient-waiter", scenario_patient_waiter },
 	{ "after-shutdown", scenario_after_shutdown },
+	{ "shutdown-sound", scenario_shutdown_sound },
+	{ "shutdown-fell", scenario_shutdown_fell },
+	{ "shutdown-busy", scenario_shutdown_busy },
 	{ "late-gate", scenario_late_gate },
 	{ "suspend-covers", scenario_suspend_covers },
 	{ "flush-answered", scenario_flush_answered },
@@ -1141,6 +1150,63 @@ scenario_after_shutdown(void)
 
 	/* A disable that the ready bit answered needs no look at the device status. */
 	CHECK(status_reads == 0);
+}
+
+/* A sound controller is shut down without a look at the device status. */
+static void
+scenario_shutdown_sound(void)
+{
+	uint64_t count;
+
+	setup();
+	publish();
+	own_controller();
+	controller_state.lifecycle.bar_mapped = 1;
+	controller_state.bar_mapped = 1;
+	count = controller_state.io_dma_quiesce_count;
+	nvme_shutdown(controller_state.pci);
+	CHECK(controller_state.quarantined == 0);
+	CHECK(controller_state.io_dma_quiesce_count == count + 1U);
+	CHECK(status_reads == 0);
+}
+
+/* The pages of the commands go back only once the accesses have ended. */
+static void
+scenario_shutdown_fell(void)
+{
+	uint64_t count;
+
+	setup();
+	publish();
+	own_controller();
+	controller_state.lifecycle.bar_mapped = 1;
+	controller_state.bar_mapped = 1;
+	count = controller_state.io_dma_quiesce_count;
+	fall(2000U);
+	nvme_shutdown(controller_state.pci);
+	CHECK(controller_state.io_dma_quiesce_count == count + 1U);
+	CHECK(ticks - first_off >= pending_ticks);
+}
+
+/* Accesses that do not end keep the pages, and hold the shutdown for a bounded time. */
+static void
+scenario_shutdown_busy(void)
+{
+	uint64_t count;
+	uint64_t started;
+
+	setup();
+	publish();
+	own_controller();
+	controller_state.lifecycle.bar_mapped = 1;
+	controller_state.bar_mapped = 1;
+	count = controller_state.io_dma_quiesce_count;
+	fall(TEST_PENDING_FOREVER);
+	started = ticks;
+	nvme_shutdown(controller_state.pci);
+	CHECK(controller_state.io_dma_quiesce_count == count);
+	CHECK(controller_state.quarantined == 1);
+	CHECK(ticks - started < NVME_DMA_SETTLE_LIMIT_MS + 1000U);
 }
 
 /*

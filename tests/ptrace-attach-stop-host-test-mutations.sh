@@ -202,6 +202,11 @@ mutate pm25 process '		if (process->trace_signal >= 0 && thread->trace_answer < 
 mutate pm26 process '	if (process->trace_stopped && process->trace_thread == thread->tid) {' '	if (0) {'
 # pm27: a record is not marked as waiting for its answer.
 mutate pm27 process '	thread->trace_answer = -1;' '	thread->trace_answer = 0;'
+# sm1: a full queue refuses a signal that is dropped and needs no entry.
+mutate sm1 signal '	if (!dropped && queued_notification &&' '	if (queued_notification &&'
+# sm2: a full queue refuses a signal only after a SIGCONT was counted.
+mutate sm2 signal '	/* Refuses a signal that finds the queue full, before it has any effect. */' '	if (signo == SIGCONT)
+		process->continue_sequence++;'
 
 echo "survived: $survived of $n"
 [ "$survived" -eq 0 ]

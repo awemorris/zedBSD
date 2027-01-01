@@ -893,9 +893,9 @@ signal_send_process(
  *
  * SIGCONT and the stop signals discard each other.  An ignored signal is
  * dropped at once.  Queued notifications and real-time signals go on the
- * queue; anything else keeps one information record.  A thread that can
- * take the signal is interrupted, and SIGCONT and SIGKILL continue a
- * stopped process.
+ * queue, and are refused with EAGAIN, changing nothing, when it is full;
+ * anything else keeps one information record.  A thread that can take the
+ * signal is interrupted, and SIGCONT and SIGKILL continue a stopped process.
  */
 int
 signal_send_process_info(
@@ -917,9 +917,31 @@ signal_send_process_info(
 	if (process == NULL || process == &process0 || !signal_valid(signo))
 		return EINVAL;
 
-	/* Applies the mutual discard of SIGCONT and the stop signals. */
+	/* Queued and real-time notifications each take a queue entry. */
+	queued_notification = 0;
+	if (info != NULL &&
+	    (info->code == SI_QUEUE ||
+	     info->code == SI_TIMER ||
+	     info->code == SI_MESGQ ||
+	     info->code == SI_ASYNCIO ||
+	     signo >= SIGRTMIN))
+		queued_notification = 1;
+
 	irq = spin_lock_irqsave(&process->lock);
 
+	/* An ignored signal, or one init is spared, will be dropped and takes no entry. */
+	dropped = signal_ignored_disposition_locked(process, signo);
+	if (!dropped)
+		dropped = signal_init_spared(process, signo, info, 1);
+
+	/* Refuses a signal that finds the queue full, before it has any effect. */
+	if (!dropped && queued_notification &&
+	    process->signal_queue_count == SIGNAL_QUEUE_MAX) {
+		spin_unlock_irqrestore(&process->lock, irq);
+		return EAGAIN;
+	}
+
+	/* Applies the mutual discard of SIGCONT and the stop signals. */
 	if (signo == SIGCONT) {
 		signal_discard_locked(process, SIGNAL_BIT(SIGSTOP) |
 		    SIGNAL_BIT(SIGTSTP) | SIGNAL_BIT(SIGTTIN) |
@@ -935,10 +957,7 @@ signal_send_process_info(
 		    &completion_count);
 	}
 
-	/* An ignored signal, or one init is spared, is dropped, but SIGCONT still continues. */
-	dropped = signal_ignored_disposition_locked(process, signo);
-	if (!dropped)
-		dropped = signal_init_spared(process, signo, info, 1);
+	/* A dropped signal ends here, but SIGCONT still continues. */
 	if (dropped) {
 		spin_unlock_irqrestore(&process->lock, irq);
 		signal_timer_completions_run(process, completions, completion_count);
@@ -948,23 +967,8 @@ signal_send_process_info(
 		return 0;
 	}
 
-	/* Queued and real-time notifications each take a queue entry. */
-	queued_notification = 0;
-	if (info != NULL &&
-	    (info->code == SI_QUEUE ||
-	     info->code == SI_TIMER ||
-	     info->code == SI_MESGQ ||
-	     info->code == SI_ASYNCIO ||
-	     signo >= SIGRTMIN))
-		queued_notification = 1;
+	/* A queued notification takes the entry that was seen to be free. */
 	if (queued_notification) {
-		if (process->signal_queue_count == SIGNAL_QUEUE_MAX) {
-			spin_unlock_irqrestore(&process->lock, irq);
-			signal_timer_completions_run(process, completions,
-			    completion_count);
-			return EAGAIN;
-		}
-
 		queued = &process->signal_queue[process->signal_queue_count++];
 		queued->signo = signo;
 		queued->info = *info;
