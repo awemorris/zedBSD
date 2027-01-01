@@ -512,6 +512,45 @@ mount_disk_writable_busy(
 }
 
 /*
+ * Asks whether a volume is mounted from the same device as a disk, be it the
+ * device or a partition, and whether the medium is still there or not.
+ */
+int
+mount_on_device(
+	struct disk *disk)
+{
+	struct disk *device;
+	struct disk *other;
+	unsigned index;
+	unsigned long irq;
+	int found;
+
+	/* Finds the whole device. */
+	device = disk;
+	while (device->d_parent != NULL)
+		device = device->d_parent;
+
+	/* Looks for a mount of it. */
+	found = 0;
+	irq = spin_lock_irqsave(&namespace_lock);
+
+	for (index = 0; index < MOUNT_MAX && !found; index++) {
+		if (!mount_used[index])
+			continue;
+		other = mounts[index].m_disk;
+		while (other != NULL && other->d_parent != NULL)
+			other = other->d_parent;
+		if (other == device)
+			found = 1;
+	}
+
+	spin_unlock_irqrestore(&namespace_lock, irq);
+
+	/* Reports whether there is one. */
+	return found;
+}
+
+/*
  * Takes a reference to a mount.
  */
 void
