@@ -534,6 +534,21 @@ struct svg_run {
 	int matrices;
 	/* Where the search records the characters of the text it looks for (page_svg_geometry), or NULL. */
 	struct bind_svg_chars *chars;
+	/* Where a hit test keeps the place among the picture's texts nearest its point (page_svg_text_near), or NULL. */
+	struct svg_text_near *near;
+};
+
+/* Where a UTF-16 unit of a text comes from: a text node and the place in its data. */
+struct svg_text_source {
+	const struct dom_node *node;
+	size_t offset;
+};
+
+/* The place among a picture's texts nearest a point: the boundary beside the nearest character, and the square of how far its cell is. */
+struct svg_text_near {
+	struct svg_text_source place;
+	float distance;
+	int found;
 };
 
 struct svg_canvas;
@@ -944,6 +959,7 @@ static int svg_text_list_find(const struct svg_text *text, int which, float *val
 static int svg_text_step(struct svg_text *text, const struct svg_style *style);
 static int svg_text_chunk_begin(struct svg_text *text, int anchor, float x);
 static int svg_text_record(struct svg_text *text, size_t units, float advance, float ascent, float descent);
+static void svg_text_near_glyph(const struct svg_text *text, const struct text_shaped *shaped, float advance, float ascent, float descent);
 static void svg_text_turn(const struct svg_text *text, struct svg_matrix *around);
 static int svg_text_glyph_place(struct svg_text *text, const struct dom_element *element, const struct svg_style *style, struct svg_shape *shape, const struct text_font *font, const struct text_metrics *vertical, float size, uint32_t code_point, const struct text_glyph *glyph, float advance, const struct svg_matrix *around);
 static int svg_draws_nothing(const struct dom_element *svg);
@@ -1107,6 +1123,49 @@ page_svg_hit(
 	if (svg_render(svg, NULL, width, height, 0, 0, 0, device_scale, paint, paint != NULL ? paint->text : NULL, &hit) != 0)
 		return NULL;
 	return hit.hit;
+}
+
+/*
+ * Finds the place among the texts of an inline svg's picture nearest a point
+ * (as page_svg_hit takes it): the boundary before or after the character whose
+ * cell the point is in or nearest to, by the half the point is on.  A text
+ * that is not shown, and one drawn for a <use> or a clip path, has none; one
+ * that opts out of the pointer has.  Returns 0 when the picture shows no text.
+ */
+int
+page_svg_text_near(
+	const struct dom_element *svg,
+	const struct page_svg_paint *paint,
+	int width,
+	int height,
+	float x,
+	float y,
+	struct dom_node **node,
+	size_t *offset)
+{
+	struct svg_run hit;
+	struct svg_text_near near;
+	float device_scale;
+	int error;
+
+	/* The walk of page_svg_hit, its texts measured against the point on the way. */
+	memset(&near, 0, sizeof(near));
+	memset(&hit, 0, sizeof(hit));
+	hit.hit_mode = 1;
+	hit.hit_x = x;
+	hit.hit_y = y;
+	hit.near = &near;
+	device_scale = 1.0f;
+	if (paint->page != NULL && paint->page->device_scale > 0.0)
+		device_scale = (float)paint->page->device_scale;
+	error = svg_render(svg, NULL, width, height, 0, 0, 0, device_scale, paint, paint->text, &hit);
+	if (error != 0 || !near.found)
+		return 0;
+	*node = (struct dom_node *)near.place.node;
+	*offset = near.place.offset;
+
+	/* Succeeded: a text is near. */
+	return 1;
 }
 
 /*
@@ -3050,6 +3109,13 @@ struct svg_text {
 	/* Where a box records its characters, or NULL; spill is set when a space held on leaving the element asked for is its. */
 	struct bind_svg_chars *chars;
 	int spill;
+	/*
+	 * For a search of the place nearest a point (svg_run's near): the text node being laid out, where each of its units
+	 * as they are drawn comes from (NULL: the node is not looked at), and where the space held comes from.
+	 */
+	const struct dom_node *node;
+	struct svg_text_source *sources;
+	struct svg_text_source held;
 };
 
 /*
@@ -3671,8 +3737,8 @@ svg_text_glyph(
 	}
 
 	/* A box that records its characters keeps this one where the pen is. */
+	scale = size / font->size;
 	if (text->chars != NULL) {
-		scale = size / font->size;
 		error = svg_text_record(text, shaped->units, advance, (float)vertical->ascent * scale, (float)vertical->descent * scale);
 		if (error != 0)
 			return error;
@@ -3688,6 +3754,10 @@ svg_text_glyph(
 			text->matrix = &turned;
 		}
 	}
+
+	/* A search for the place nearest a point looks at the character's cell. */
+	if (text->sources != NULL && shaped->units > 0U)
+		svg_text_near_glyph(text, shaped, advance, (float)vertical->ascent * scale, (float)vertical->descent * scale);
 	pen = text->x;
 	text->x += (float)glyph.place_units / 64.0f * size / font->size;
 	error = svg_text_glyph_place(text, element, style, shape, font, vertical, size, shaped->code_point, &glyph, advance, turn);
@@ -3757,6 +3827,69 @@ svg_text_record(
 
 	/* Succeeded: the character is recorded. */
 	return 0;
+}
+
+/*
+ * Keeps the boundary beside a character when its cell, at the pen, is nearer
+ * the point of the search than those before it: the one before it, or the one
+ * after it when the point is on the later half of the cell.
+ */
+static void
+svg_text_near_glyph(
+	const struct svg_text *text,
+	const struct text_shaped *shaped,
+	float advance,
+	float ascent,
+	float descent)
+{
+	struct svg_text_near *near;
+	struct svg_matrix inverse;
+	const struct svg_run *run;
+	const struct svg_matrix *matrix;
+	float left;
+	float top;
+	float bottom;
+	float x;
+	float y;
+	float cell_x;
+	float cell_y;
+	float across;
+	float down;
+	float distance;
+	int invertible;
+
+	/* The point as the character is laid out, its turn and the text's matrix taken back. */
+	run = text->run;
+	near = run->near;
+	matrix = text->matrix;
+	invertible = svg_matrix_invert(matrix, &inverse);
+	if (!invertible)
+		return;
+	x = inverse.a * run->hit_x + inverse.c * run->hit_y + inverse.e;
+	y = inverse.b * run->hit_x + inverse.d * run->hit_y + inverse.f;
+
+	/* The place of the cell nearest it. */
+	left = text->x + text->shift;
+	top = text->y + text->drop - ascent;
+	bottom = text->y + text->drop + descent;
+	cell_x = fminf(fmaxf(x, left), left + advance);
+	cell_y = fminf(fmaxf(y, top), bottom);
+
+	/* How far that is in the picture, where the texts of other matrices are measured too. */
+	across = matrix->a * (x - cell_x) + matrix->c * (y - cell_y);
+	down = matrix->b * (x - cell_x) + matrix->d * (y - cell_y);
+	distance = across * across + down * down;
+	if (near->found && !(distance < near->distance))
+		return;
+
+	/* The boundary before the character, or after the last unit it is drawn for. */
+	near->found = 1;
+	near->distance = distance;
+	near->place = text->sources[shaped->offset];
+	if (x >= left + advance / 2.0f) {
+		near->place = text->sources[shaped->offset + shaped->units - 1U];
+		near->place.offset++;
+	}
 }
 
 /* Gives the turn of the next character: about its origin on the baseline, before the baseline is moved. */
@@ -4039,7 +4172,8 @@ svg_text_font(
  * unit more than the node has), its white space collapsed as the text's:
  * newlines and tabs are spaces, and a run of spaces is one, written only
  * before a character that follows it, unless preserve keeps each space.
- * Returns the number of units written.
+ * A search (text->sources not NULL) also gets where each unit comes from, the
+ * first space of a run for the run.  Returns the number of units written.
  */
 static size_t
 svg_text_collapse(
@@ -4052,6 +4186,8 @@ svg_text_collapse(
 	size_t index;
 	size_t count;
 	size_t used;
+	size_t from;
+	size_t place;
 
 	/* Goes over the node's characters, a surrogate pair as one. */
 	count = 0;
@@ -4060,16 +4196,30 @@ svg_text_collapse(
 		if (code_point == 0x0aU || code_point == 0x0dU || code_point == 0x09U)
 			code_point = 0x20U;
 		if (!preserve && code_point == 0x20U) {
+			if (!text->space) {
+				text->held.node = text->node;
+				text->held.offset = index;
+			}
 			text->space = text->started;
 			continue;
 		}
 
 		/* A space held from the characters before goes first. */
-		if (text->space)
+		if (text->space) {
+			if (text->sources != NULL)
+				text->sources[count] = text->held;
 			units[count++] = 0x20U;
+		}
 		text->space = 0;
 		text->started = 1;
+		from = count;
 		count += wb_utf16_encode(code_point, units + count);
+
+		/* Where the character's units come from. */
+		for (place = from; text->sources != NULL && place < count; place++) {
+			text->sources[place].node = text->node;
+			text->sources[place].offset = index + (place - from);
+		}
 	}
 
 	/* Succeeded: the units are written. */
@@ -4127,6 +4277,15 @@ svg_text_chars(
 	units = malloc((data->length + 1U) * sizeof(*units));
 	if (units == NULL)
 		return ENOMEM;
+
+	/* A search also takes where each of them comes from; a hidden text, and one drawn for a use or a clip path, is not looked at. */
+	if (text->run->near != NULL && !text->measure && !style->invisible && text->run->use_count == 0 && text->run->clip_count == 0) {
+		text->sources = malloc((data->length + 1U) * sizeof(*text->sources));
+		if (text->sources == NULL) {
+			free(units);
+			return ENOMEM;
+		}
+	}
 	preserve = text->preserve;
 	if (style->css != NULL && css_white_space_preserves(style->css->white_space))
 		preserve = 1;
@@ -4163,6 +4322,8 @@ svg_text_chars(
 	}
 	free(shape.points);
 	free(units);
+	free(text->sources);
+	text->sources = NULL;
 	return error;
 }
 
@@ -4203,6 +4364,7 @@ svg_text_children(
 			break;
 		}
 		if (child->type == DOM_TEXT || child->type == DOM_CDATA_SECTION) {
+			text->node = child;
 			error = svg_text_chars(text, element, style, &((const struct dom_character_data *)child)->data);
 			if (error != 0)
 				break;
