@@ -577,7 +577,7 @@ text_breaks_after(
  * closing bracket takes the character before it along to the next line).
  * Chinese and Japanese are written without spaces, so a line also ends after
  * any of their characters: the last one that fits, when no space comes after
- * it.  A character and the Devanagari or Bengali signs after it stay on one
+ * it.  A character and the Indic signs (truetype_indic_signs) after it stay on one
  * line.  Returns the byte length of the
  * first line (the whole string when it fits).
  */
@@ -735,8 +735,8 @@ kl_utf8_next(
 
 /*
  * Reads the characters at *index of a UTF-8 string that are drawn together and
- * moves *index past them: one character, or a Devanagari or Bengali syllable
- * whose vowel sign is drawn before its consonant.  Writes the code points to
+ * moves *index past them: one character, or a syllable of a script of India or
+ * Sri Lanka whose vowel sign is drawn before its consonant.  Writes the code points to
  * draw, in the order drawn, to points (TRUETYPE_INDIC_GLYPHS long) and
  * returns their count.
  */
@@ -755,15 +755,15 @@ text_next(
 	unsigned ordered;
 	unsigned covered;
 
-	/* One character; only one of the two scripts may start a syllable drawn in another order. */
+	/* One character; only a consonant of these scripts may start a syllable drawn in another order. */
 	start = *index;
 	characters[0] = kl_utf8_next(string, length, index);
 	points[0] = characters[0];
 	if (characters[0] >= 0x0e48U && characters[0] <= 0x0eccU)
 		points[0] = text_tone(string, length, start, *index, characters[0]);
-	if (characters[0] < 0x0915U)
+	if (characters[0] < TRUETYPE_INDIC_FIRST)
 		return 1U;
-	if (characters[0] > 0x09f1U)
+	if (characters[0] > TRUETYPE_INDIC_LAST)
 		return 1U;
 
 	/* The ones after it, and where each ends. */

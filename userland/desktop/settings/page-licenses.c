@@ -1728,7 +1728,7 @@ licenses_wrap_step(
 /*
  * Finds the line that begins at from: its length and where the next one
  * begins.  A line ends at a newline, or where the next character (with its
- * Devanagari or Bengali signs) would cross the width -- after a space when
+ * Indic signs) would cross the width -- after a space when
  * one is near enough.
  */
 static void

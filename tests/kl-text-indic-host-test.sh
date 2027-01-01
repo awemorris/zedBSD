@@ -15,6 +15,8 @@ cp $f/mahora/Mahora-Regular.ttf "$out/fonts/keiland.ttf" &&
 cp $f/droid-sans-fallback/DroidSansFallbackFull.ttf "$out/fonts/keiland-fallback.ttf" &&
 cp $f/noto-sans-devanagari/NotoSansDevanagari-Regular.ttf "$out/fonts/keiland-devanagari.ttf" &&
 cp $f/noto-sans-bengali/NotoSansBengali-Regular.ttf "$out/fonts/keiland-bengali.ttf" &&
+cp $f/noto-sans-tamil/NotoSansTamil-Regular.ttf "$out/fonts/keiland-tamil.ttf" &&
+cp $f/noto-sans-sinhala/NotoSansSinhala-Regular.ttf "$out/fonts/keiland-sinhala.ttf" &&
 cp $f/noto-sans-thai/NotoSansThai-Regular.ttf "$out/fonts/keiland-thai.ttf" &&
 cp $f/noto-sans-lao/NotoSansLao-Regular.ttf "$out/fonts/keiland-lao.ttf" ||
 	{ echo "FAIL (fonts)"; exit 1; }

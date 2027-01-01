@@ -54,6 +54,7 @@ measure(
 	float minimum_x, minimum_y, maximum_x, maximum_y;
 	float across;
 	float upright;
+	float back;
 	unsigned point;
 	int left, top, right, bottom, error;
 
@@ -69,6 +70,14 @@ measure(
 	/* Reports the failure. */
 	if (error != 0)
 		return error;
+
+	/* A mark whose font leaves its place to the layout tables goes back over the character before it. */
+	back = truetype_mark_back(face, glyph);
+	if (back > 0.0f) {
+		back *= truetype_scale(face);
+		for (point = 0; point < outline->point_count; point++)
+			outline->points[point].x -= back;
+	}
 
 	/*
 	 * A bold glyph's outline is widened to the right and upward, and its

@@ -6,7 +6,7 @@
  */
 
 /*
- * Host test: libkeiland's text of a Bengali or Devanagari syllable whose vowel
+ * Host test: libkeiland's text of an Indic syllable whose vowel
  * sign is drawn before its consonant, a Thai or Lao tone mark over a vowel
  * mark, and UTF-8 cut off at the end of a buffer
  * that has no NUL after it (ASan catches a read past the end).
@@ -31,6 +31,12 @@ struct kl_color_image;
 #define BENGALI_O	"\xe0\xa7\x8b"
 #define BENGALI_KO	BENGALI_KA BENGALI_O
 #define DEVANAGARI_KI	"\xe0\xa4\x95\xe0\xa4\xbf"
+#define TAMIL_KA	"\xe0\xae\x95"
+#define TAMIL_O		"\xe0\xaf\x8a"
+#define TAMIL_PARTS	"\xe0\xaf\x86" TAMIL_KA "\xe0\xae\xbe"
+#define SINHALA_KA	"\xe0\xb6\x9a"
+#define SINHALA_OO	"\xe0\xb7\x9d"
+#define SINHALA_PARTS	"\xe0\xb7\x99" SINHALA_KA "\xe0\xb7\x8f\xe0\xb7\x8a"
 #define REPLACEMENT	"\xef\xbf\xbd"
 
 /* The size the text is set at. */
@@ -138,6 +144,28 @@ check_order(
 	drawn = kl_text_draw(text, &canvas, 2, 48, mixed, strlen(mixed), SIZE, 0, 0xff000000U);
 	CHECK(drawn == width_of(text, mixed));
 	kl_canvas_release(&canvas);
+}
+
+/* The other scripts: a sign on both sides is as wide as its parts, and a cut and a line keep it with its consonant. */
+static void
+check_scripts(
+	struct kl_text *text)
+{
+	static const char tamil[] = TAMIL_KA TAMIL_O TAMIL_KA TAMIL_O;
+	static const char sinhala[] = SINHALA_KA SINHALA_OO SINHALA_KA SINHALA_OO;
+	int room;
+
+	/* The characters are drawn from their fonts, and the syllables as their parts in the order drawn. */
+	CHECK(width_of(text, TAMIL_KA) != width_of(text, "\xe1\x9e\x80"));
+	CHECK(width_of(text, SINHALA_KA) != width_of(text, "\xe1\x9e\x80"));
+	CHECK(width_of(text, TAMIL_KA TAMIL_O) == width_of(text, TAMIL_PARTS));
+	CHECK(width_of(text, SINHALA_KA SINHALA_OO) == width_of(text, SINHALA_PARTS));
+
+	/* Room for one syllable and the consonant of the next: the next goes whole to the next line. */
+	room = width_of(text, TAMIL_KA TAMIL_O TAMIL_KA);
+	CHECK(kl_text_break(text, tamil, SIZE, 0, room) == 6U);
+	room = width_of(text, SINHALA_KA SINHALA_OO SINHALA_KA);
+	CHECK(kl_text_break(text, sinhala, SIZE, 0, room) == 6U);
 }
 
 /* The first row of the canvas with ink once a string is drawn on an empty one, or -1. */
@@ -352,6 +380,7 @@ main(void)
 	}
 
 	check_order(&text);
+	check_scripts(&text);
 	check_tone(&text);
 	check_fit(&text);
 	check_break(&text);

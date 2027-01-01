@@ -124,6 +124,13 @@ $(eval $(call KEILAND_LINUX_DATA,share/fonts/keiland-lepcha.ttf,userland/desktop
 $(eval $(call KEILAND_LINUX_DATA,share/fonts/keiland-pahlavi.ttf,userland/desktop/fonts/noto-sans-inscriptional-pahlavi/NotoSansInscriptionalPahlavi-Regular.ttf))
 $(eval $(call KEILAND_LINUX_DATA,share/fonts/keiland-balinese.ttf,userland/desktop/fonts/noto-sans-balinese/NotoSansBalinese-Regular.ttf))
 $(eval $(call KEILAND_LINUX_DATA,share/fonts/keiland-egyptian.ttf,userland/desktop/fonts/noto-sans-egyptian-hieroglyphs/NotoSansEgyptianHieroglyphs-Regular.ttf))
+$(eval $(call KEILAND_LINUX_DATA,share/fonts/keiland-tamil.ttf,userland/desktop/fonts/noto-sans-tamil/NotoSansTamil-Regular.ttf))
+$(eval $(call KEILAND_LINUX_DATA,share/fonts/keiland-telugu.ttf,userland/desktop/fonts/noto-sans-telugu/NotoSansTelugu-Regular.ttf))
+$(eval $(call KEILAND_LINUX_DATA,share/fonts/keiland-gujarati.ttf,userland/desktop/fonts/noto-sans-gujarati/NotoSansGujarati-Regular.ttf))
+$(eval $(call KEILAND_LINUX_DATA,share/fonts/keiland-gurmukhi.ttf,userland/desktop/fonts/noto-sans-gurmukhi/NotoSansGurmukhi-Regular.ttf))
+$(eval $(call KEILAND_LINUX_DATA,share/fonts/keiland-malayalam.ttf,userland/desktop/fonts/noto-sans-malayalam/NotoSansMalayalam-Regular.ttf))
+$(eval $(call KEILAND_LINUX_DATA,share/fonts/keiland-sinhala.ttf,userland/desktop/fonts/noto-sans-sinhala/NotoSansSinhala-Regular.ttf))
+$(eval $(call KEILAND_LINUX_DATA,share/fonts/keiland-oriya.ttf,userland/desktop/fonts/noto-sans-oriya/NotoSansOriya-Regular.ttf))
 
 # The licenses of those fonts, which go with them.
 $(eval $(call KEILAND_LINUX_DATA,share/licenses/keiland-fonts/Mahora-LICENSE.txt,userland/desktop/fonts/mahora/LICENSE.txt))
@@ -160,6 +167,13 @@ $(eval $(call KEILAND_LINUX_DATA,share/licenses/keiland-fonts/NotoSansLepcha-OFL
 $(eval $(call KEILAND_LINUX_DATA,share/licenses/keiland-fonts/NotoSansInscriptionalPahlavi-OFL.txt,userland/desktop/fonts/noto-sans-inscriptional-pahlavi/LICENSE.txt))
 $(eval $(call KEILAND_LINUX_DATA,share/licenses/keiland-fonts/NotoSansBalinese-OFL.txt,userland/desktop/fonts/noto-sans-balinese/LICENSE.txt))
 $(eval $(call KEILAND_LINUX_DATA,share/licenses/keiland-fonts/NotoSansEgyptianHieroglyphs-OFL.txt,userland/desktop/fonts/noto-sans-egyptian-hieroglyphs/LICENSE.txt))
+$(eval $(call KEILAND_LINUX_DATA,share/licenses/keiland-fonts/NotoSansTamil-OFL.txt,userland/desktop/fonts/noto-sans-tamil/LICENSE.txt))
+$(eval $(call KEILAND_LINUX_DATA,share/licenses/keiland-fonts/NotoSansTelugu-OFL.txt,userland/desktop/fonts/noto-sans-telugu/LICENSE.txt))
+$(eval $(call KEILAND_LINUX_DATA,share/licenses/keiland-fonts/NotoSansGujarati-OFL.txt,userland/desktop/fonts/noto-sans-gujarati/LICENSE.txt))
+$(eval $(call KEILAND_LINUX_DATA,share/licenses/keiland-fonts/NotoSansGurmukhi-OFL.txt,userland/desktop/fonts/noto-sans-gurmukhi/LICENSE.txt))
+$(eval $(call KEILAND_LINUX_DATA,share/licenses/keiland-fonts/NotoSansMalayalam-OFL.txt,userland/desktop/fonts/noto-sans-malayalam/LICENSE.txt))
+$(eval $(call KEILAND_LINUX_DATA,share/licenses/keiland-fonts/NotoSansSinhala-OFL.txt,userland/desktop/fonts/noto-sans-sinhala/LICENSE.txt))
+$(eval $(call KEILAND_LINUX_DATA,share/licenses/keiland-fonts/NotoSansOriya-OFL.txt,userland/desktop/fonts/noto-sans-oriya/LICENSE.txt))
 $(eval $(call KEILAND_LINUX_DATA,share/licenses/noto-color-emoji/OFL-1.1.txt,userland/desktop/fonts/noto-color-emoji/LICENSE.txt))
 
 # The license of libbrotli's parts from RFC 7932.
@@ -289,7 +303,9 @@ MIKUSCAPE_LINUX_FONTS := $(addprefix $(MIKUSCAPE_LINUX_BUILD)/share/fonts/,keila
 	keiland-armenian.ttf keiland-georgian.ttf keiland-ethiopic.ttf keiland-lao.ttf keiland-thaana.ttf \
 	keiland-cham.ttf keiland-batak.ttf keiland-tai-viet.ttf keiland-tai-le.ttf keiland-vai.ttf \
 	keiland-linear-a.ttf keiland-tagbanwa.ttf keiland-lepcha.ttf keiland-pahlavi.ttf keiland-balinese.ttf \
-	keiland-egyptian.ttf)
+	keiland-egyptian.ttf \
+	keiland-tamil.ttf keiland-telugu.ttf keiland-gujarati.ttf keiland-gurmukhi.ttf keiland-malayalam.ttf \
+	keiland-sinhala.ttf keiland-oriya.ttf)
 MIKUSCAPE_LINUX_FONT_LICENSES := $(addprefix $(MIKUSCAPE_LINUX_BUILD)/share/licenses/keiland-fonts/, \
 	Mahora-LICENSE.txt JetBrainsMono-OFL.txt DroidSansFallback-LICENSE.txt VL-Gothic-LICENSE.txt \
 	NotoSansArabic-OFL.txt NotoSansHebrew-OFL.txt NotoSansThai-OFL.txt GothicA1-OFL.txt NotoSansSymbols2-OFL.txt \
@@ -300,7 +316,9 @@ MIKUSCAPE_LINUX_FONT_LICENSES := $(addprefix $(MIKUSCAPE_LINUX_BUILD)/share/lice
 	NotoSansLao-OFL.txt NotoSansThaana-OFL.txt \
 	NotoSansCham-OFL.txt NotoSansBatak-OFL.txt NotoSansTaiViet-OFL.txt NotoSansTaiLe-OFL.txt \
 	NotoSansVai-OFL.txt NotoSansLinearA-OFL.txt NotoSansTagbanwa-OFL.txt NotoSansLepcha-OFL.txt \
-	NotoSansInscriptionalPahlavi-OFL.txt NotoSansBalinese-OFL.txt NotoSansEgyptianHieroglyphs-OFL.txt) \
+	NotoSansInscriptionalPahlavi-OFL.txt NotoSansBalinese-OFL.txt NotoSansEgyptianHieroglyphs-OFL.txt \
+	NotoSansTamil-OFL.txt NotoSansTelugu-OFL.txt NotoSansGujarati-OFL.txt NotoSansGurmukhi-OFL.txt \
+	NotoSansMalayalam-OFL.txt NotoSansSinhala-OFL.txt NotoSansOriya-OFL.txt) \
 	$(MIKUSCAPE_LINUX_BUILD)/share/licenses/noto-color-emoji/OFL-1.1.txt
 MIKUSCAPE_LINUX_CODE_LICENSES := $(addprefix $(MIKUSCAPE_LINUX_BUILD)/share/licenses/, \
 	libbrotli/RFC7932-BSD-2-Clause \

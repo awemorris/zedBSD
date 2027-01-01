@@ -1343,29 +1343,39 @@ consonant too, and the hieroglyphs are not put together in groups.
 
 ## Text of Indic and Arabic scripts
 
-Devanagari and Bengali text is drawn with the desktop's Noto Sans Devanagari
-and Noto Sans Bengali (`keiland-devanagari.ttf`, `keiland-bengali.ttf`, looked
-in after every other font, by libtruetype's script table). The desktop does not
+Devanagari, Bengali, Gurmukhi, Gujarati, Oriya, Tamil, Telugu, Malayalam and
+Sinhala text is drawn with the desktop's Noto Sans of each
+(`keiland-devanagari.ttf`, `keiland-bengali.ttf`, `keiland-gurmukhi.ttf`,
+`keiland-gujarati.ttf`, `keiland-oriya.ttf`, `keiland-tamil.ttf`,
+`keiland-telugu.ttf`, `keiland-malayalam.ttf`, `keiland-sinhala.ttf`, looked in
+after every other font, by libtruetype's script table). The desktop does not
 shape: only the order of the vowel signs written after their consonant and drawn
 before it is changed, by one table in libtruetype (`indic.c`,
-`truetype_indic_order`). The two Bengali signs drawn on both sides of their
-consonant (U+09CB, U+09CC) are drawn as their two parts. The sign goes right
-before the consonant before it (and its nukta), so a conjunct keeps its virama
-(hasanta, halant) visible and drawn as separate letters. There is no reph, no
-half form, no ya-phala or ra-phala and no dotted circle. A mark stands where its
-glyph's own outline puts it (GPOS is not read), so the Bengali font stays a 2.x
-release, whose marks are drawn that way. Under `<bdo dir=rtl>` a syllable's
-glyphs are turned with the other characters, so a sign drawn before its
-consonant shows after it.
+`truetype_indic_order`). A sign drawn on both sides of its consonant (U+09CB,
+U+0BCA, U+0D4A and the like) is drawn as its two parts, or three for U+0DDD;
+`truetype_indic_extra` tells how many glyphs more that is, for a caller's
+arrays. The sign goes right before the consonant before it (and its nukta), so a
+conjunct keeps its virama (hasanta, halant) visible and drawn as separate
+letters. There is no reph, no half form, no ya-phala or ra-phala and no dotted
+circle. A Telugu vowel sign over a consonant that has a headstroke lies over it,
+and a Telugu or Kannada conjunct's letters run into each other. Kannada and the
+scripts of other countries are drawn in the order written. A mark stands where
+its glyph's own outline puts it (GPOS is not read), so the Bengali and Sinhala
+fonts stay 2.x releases, whose marks are drawn that way. Every release of the
+Oriya font leaves its marks right of their origins; libtruetype moves those back
+over their consonant by a fixed distance for each (`design.c`,
+`truetype_marks_find`), which is right for a consonant of the common width and a
+little off for a wide one. Under `<bdo dir=rtl>` a syllable's glyphs are turned
+with the other characters, so a sign drawn before its consonant shows after it.
 
 It applies to the browser's page text, its canvas and SVG text (libbrowser
 `text/shape.c`), where a caret, a selection and a line break still move by
 grapheme cluster, and to the text of libkeiland (`ui/text.c`): widths, drawing
 and cutting. Where libkeiland and Settings cut or wrap a string themselves
 (`kl_text_fit`, `kl_text_break`, the text area and the licenses page) no cut and
-no line break comes between a character and the Devanagari or Bengali signs
-after it (`truetype_indic_signs`). The terminal, the text editor and the
-compositor's titlebar draw the characters in the order written.
+no line break comes between a character and the signs of these scripts after it
+(`truetype_indic_signs`). The terminal, the text editor and the compositor's
+titlebar draw the characters in the order written.
 
 Arabic text is drawn with Noto Sans Arabic (`keiland-arabic.ttf`), and in the
 browser each letter of U+0621 to U+06D3 takes the glyph of its isolated, final,
