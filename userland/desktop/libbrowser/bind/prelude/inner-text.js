@@ -140,6 +140,17 @@
       if (s === undefined) { s = GET_COMPUTED_STYLE(element); MAP_SET(cache, element, s); }
       return s;
     };
+    // Whether the box of an element is out of its block's flow: it is positioned against a box around it or the window, or
+    // it floats (an item of a flex or a grid box does not, whatever its float says).
+    var isAside = function (element, cache) {
+      var style = styleOf(element, cache), parent, d;
+      if (style.position === 'absolute' || style.position === 'fixed') return true;
+      if (style.float === 'none') return false;
+      parent = NODE_PARENT(element);
+      if (!parent || NODE_KIND(parent) !== 1) return true;
+      d = styleOf(parent, cache).display;
+      return d !== 'flex' && d !== 'inline-flex' && d !== 'grid' && d !== 'inline-grid';
+    };
     // What these elements hold is for a browser without them (or is a control's value): none of it has a box.
     var replaced = { __proto__: null, 'progress': 1, 'meter': 1, 'textarea': 1, 'canvas': 1, 'video': 1, 'iframe': 1 };
     // Atomic replaced elements that occupy inline layout inside a cell/block even without text children.
@@ -296,6 +307,9 @@
           items[items.length] = { __proto__: null, text: '\n', collapsible: false };
         }
       }
+      // What is out of the flow and shows nothing leaves nothing.
+      if (f.aside && !f.hasContent) items.length = f.aside.index;
+      else if (f.aside) items[items.length] = { __proto__: null, aside: -1, from: f.aside };
       if (closeCount) {
         if (limits) {
           var startedIn = SET_HAS(limits.startAncestors, node);
@@ -384,11 +398,11 @@
         sum = firstSummary(node);
         start = limits && MAP_GET(limits.path, node);
         next = (sum && (!start || start === sum)) ? sum : null;
-        frame = { __proto__: null, node: node, nextChild: next, onlyChild: true, slotted: null, d: d, name: name, closeCount: closeCount, isRoot: isRoot, hasContent: false, hasNonBr: false, rowActive: false, rowFrame: rf, closedChildBoundary: 0, endedWithBr: false, openBoundaryIdx: -1 };
+        frame = { __proto__: null, node: node, nextChild: next, onlyChild: true, slotted: null, d: d, name: name, closeCount: closeCount, isRoot: isRoot, hasContent: false, hasNonBr: false, rowActive: false, rowFrame: rf, closedChildBoundary: 0, endedWithBr: false, openBoundaryIdx: -1, aside: null };
       } else {
         slotted = sr ? slottedSet(sr) : null;
         c = (limits && MAP_GET(limits.path, node)) || FIRST_CHILD(node);
-        frame = { __proto__: null, node: node, nextChild: c, onlyChild: false, slotted: slotted, d: d, name: name, closeCount: closeCount, isRoot: isRoot, hasContent: false, hasNonBr: false, rowActive: false, rowFrame: rf, closedChildBoundary: 0, endedWithBr: false, openBoundaryIdx: -1 };
+        frame = { __proto__: null, node: node, nextChild: c, onlyChild: false, slotted: slotted, d: d, name: name, closeCount: closeCount, isRoot: isRoot, hasContent: false, hasNonBr: false, rowActive: false, rowFrame: rf, closedChildBoundary: 0, endedWithBr: false, openBoundaryIdx: -1, aside: null };
       }
       if (d === 'table-row') {
         frame.rowFrame = frame;
@@ -432,7 +446,7 @@
               exitedBlockDone = true;
               limits.hasAnyContent = true;
             }
-          } else if (exName === 'p' || blockLevel[exD] === 1) {
+          } else if ((exName === 'p' || blockLevel[exD] === 1) && !isAside(ex, cache)) {
             var lastChild = LAST_CHILD(ex);
             var endsWithBlock = exD !== 'table' && lastChild && NODE_KIND(lastChild) === 1 && blockLevel[styleOf(lastChild, cache).display] === 1;
             if (!exitedBlockDone && !endsWithBlock && limits.first !== null && limits.nextIsBlock && (limits.startHadRendered || (exD === 'table' && limits.exitedRowActive !== null))) {
@@ -519,7 +533,14 @@
         }
         openCount = (name === 'p' && !limits) ? 2 : (blockLevel[d] === 1 ? 1 : 0);
         closeCount = name === 'p' ? 2 : (blockLevel[d] === 1 ? 1 : 0);
-        var openIdx = -1;
+        var openIdx = -1, aside = null;
+        // In a selection, a box out of the flow breaks no line: its text goes on right after what is before it.
+        if (limits && closeCount && isAside(node, cache)) {
+          openCount = 0;
+          closeCount = 0;
+          aside = { __proto__: null, aside: 1, index: items.length, spaced: false, follows: hasRenderedSiblingAfter(node, cache, false) };
+          items[items.length] = aside;
+        }
         if (openCount) {
           if (limits) {
             if (!SET_HAS(limits.startAncestors, node) && !(items.length > 0 && items[items.length - 1] && items[items.length - 1].boundary)) {
@@ -552,6 +573,7 @@
         }
         var childF = childFrame(node, d, name, closeCount, false, limits, f.rowFrame);
         childF.openBoundaryIdx = openIdx;
+        childF.aside = aside;
         if (atomicContent[name] === 1 && ELEMENT_NAMESPACE(node) === HTML_NS && style.visibility === 'visible') {
           if (limits) {
             if (name !== 'hr' && !(childrenHidden(node) && (SET_HAS(limits.startAncestors, node) || SET_HAS(limits.endAncestors, node)))) {
@@ -843,7 +865,7 @@
           }
         }
         var nfD = nf && NODE_KIND(nf) === 1 ? styleOf(nf, cache).display : '';
-        limits.nextIsBlock = !!(nf && NODE_KIND(nf) === 1 && (ELEMENT_LOCAL_NAME(nf) === 'p' || blockLevel[nfD] === 1 || rowGroup[nfD] === 1 || nfD === 'table-row' || nfD === 'table-cell'));
+        limits.nextIsBlock = !!(nf && NODE_KIND(nf) === 1 && !isAside(nf, cache) && (ELEMENT_LOCAL_NAME(nf) === 'p' || blockLevel[nfD] === 1 || rowGroup[nfD] === 1 || nfD === 'table-row' || nfD === 'table-cell'));
       }
       if (limits && NODE_KIND(limits.endNode) === 1 && limits.endOffset === childCount(limits.endNode) &&
           LAST_CHILD(limits.endNode) && NODE_KIND(LAST_CHILD(limits.endNode)) === 1 &&
@@ -872,6 +894,22 @@
         }
         if (item.visualOnly) {
           sawVisualInline = true;
+          continue;
+        }
+        // The white space around what is out of the flow is that of its own line and of the line it is taken from, which
+        // goes on after it: a space before it stays when the line has more, and then one after it goes.
+        if (item.aside === 1) {
+          if (trailing && !item.follows) out = STRING_SLICE(out, 0, -1);
+          item.spaced = trailing && item.follows;
+          trailing = false;
+          afterCellTab = true;
+          crossedBlock = true;
+          continue;
+        }
+        if (item.aside === -1) {
+          if (trailing) out = STRING_SLICE(out, 0, -1);
+          trailing = false;
+          afterCellTab = item.from.spaced;
           continue;
         }
         if (item.crossedBlock) {
