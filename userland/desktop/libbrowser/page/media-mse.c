@@ -426,7 +426,7 @@ mse_remove(
 	/* An engine that plays stops where it stood, and is closed before the store goes. */
 	if (mse->engine_open) {
 		if (media->engine != NULL) {
-			media_engine_status(media->engine, &media->status);
+			media_status_read(media);
 			if (!media->seeking && media->status.state == MEDIA_PLAYING && !media->paused)
 				media->current_time = media->status.position;
 		}

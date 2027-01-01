@@ -1898,6 +1898,25 @@ media_idle_settle(
 }
 #endif
 
+/*
+ * Reads an engine's state into the element's record, with the position no
+ * further than the element's duration: a MediaSource's engine knows no
+ * length, and its clock runs on while it decodes pictures that came late.
+ */
+void
+media_status_read(
+	struct page_media *media)
+{
+	/* The engine's state. */
+	media_engine_status(media->engine, &media->status);
+
+	/* Within the duration, when it is known (one without an end bounds nothing). */
+	if (isnan(media->duration))
+		return;
+	if (media->status.position > media->duration)
+		media->status.position = media->duration;
+}
+
 /* Follows one media in a round (page_media_process). */
 static void
 media_round(
@@ -1945,7 +1964,7 @@ media_round(
 
 	/* The engine's state, the picture, and the element that follows. */
 	before = media->status.state;
-	media_engine_status(media->engine, &media->status);
+	media_status_read(media);
 	if (media->mse != NULL)
 		media_mse_note(media, &media->status);
 	drawn = 0;
@@ -3135,6 +3154,24 @@ media_engine_stop(
 	}
 	media_range_destroy(media->range);
 	media->range = NULL;
+}
+
+/*
+ * Takes the picture of a resource given up away, at the load of another:
+ * the video shows its poster or nothing, and has no size of its own, until
+ * a picture of the next one is there.
+ */
+void
+media_picture_clear(
+	struct page_media *media)
+{
+	/* Nothing to take away. */
+	if (media->bitmap.pixels == NULL && media->bitmap.layer == 0U)
+		return;
+
+	/* The bitmap (a frame that still draws its pixels holds them), and the box laid out without it. */
+	img_bitmap_release(&media->bitmap);
+	media_sized_layout(media);
 }
 
 /*

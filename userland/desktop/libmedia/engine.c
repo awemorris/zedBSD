@@ -28,8 +28,9 @@
  * takes as the ring of pictures makes room, and the pictures decoded wait
  * in the ring or, when it is full, in the one picture the thread holds
  * back.  A picture decoded after its time has passed is dropped unseen
- * and counted, but for one every ENGINE_LATE_SHOW_MS: a decoder that never
- * keeps up with the sound still shows the picture move.  Pictures that keep
+ * and counted, but for one every ENGINE_LATE_SHOW_MS and the last one of
+ * the track: a decoder that never keeps up with the sound still shows the
+ * picture move, and ends on the last picture.  Pictures that keep
  * coming late make the decoder's deblocking filter cheaper (leaving
  * reference pictures exact), as Video Player's reader does.  While the
  * pictures come out of the decoder late, an H.264 packet whose picture no
@@ -200,7 +201,10 @@ struct engine_queued {
  * still looks for the picture the time sought is in (seek_keeping), and
  * the latest picture that ended by that time (kept, at kept_time), which
  * goes into the ring first once a picture after the time comes or the
- * video track ends, the video read
+ * video track ends (with kept_late, kept is instead the latest picture that
+ * came too late to be shown: it goes into the ring only when the video
+ * track ends with no picture after it, so that the last picture of a stream
+ * is always seen), the video read
  * ahead (a ring of queued packets with their bytes, the picture held back
  * for want of room, the end of the video track queued), the sound
  * converted and its place (the first sound's time after a flush, whether
@@ -296,6 +300,7 @@ struct media_engine {
 	int seek_keeping;
 	struct media_frame *kept;
 	double kept_time;
+	int kept_late;
 	struct engine_queued queue[ENGINE_PACKETS];
 	unsigned queue_first;
 	unsigned queue_count;
@@ -496,6 +501,10 @@ static int engine_picture(struct media_engine *engine, struct media_frame *pictu
 static int engine_place(struct media_engine *engine);
 static int engine_picture_put(struct media_engine *engine, struct media_frame *picture, double time, int sought);
 static int engine_kept_put(struct media_engine *engine);
+static int engine_hold(struct media_engine *engine, struct media_frame *picture, double time);
+static void engine_late_keep(struct media_engine *engine, struct media_frame *picture, double time);
+static void engine_late_drop(struct media_engine *engine);
+static int engine_end_near(const struct media_engine *engine);
 static int engine_late_due(struct media_engine *engine, unsigned quiet_ms);
 static void engine_unseen_tell(struct media_engine *engine);
 static unsigned engine_nal_length(const struct media_track *track);
@@ -3214,6 +3223,7 @@ engine_picture(
 			media_frame_free(&engine->kept);
 			engine->kept = picture;
 			engine->kept_time = time;
+			engine->kept_late = 0;
 			return 0;
 		}
 		if (time <= engine->skip_before) {
@@ -3241,7 +3251,11 @@ engine_picture(
 	return engine_picture_put(engine, picture, time, 0);
 }
 
-/* The picture kept after a seek goes into the ring (it is the one the time sought is in).  Returns 0, ENGINE_FULL or 1 as engine_picture does. */
+/*
+ * The picture kept goes into the ring: the one a seek kept (it is the one
+ * the time sought is in), or at the end of the track the latest one that
+ * came late.  Returns 0, ENGINE_FULL or 1 as engine_picture does.
+ */
 static int
 engine_kept_put(
 	struct media_engine *engine)
@@ -3255,6 +3269,14 @@ engine_kept_put(
 	/* It is taken out first, so that it is put in once. */
 	picture = engine->kept;
 	engine->kept = NULL;
+
+	/* One that came late was counted and judged when it came. */
+	if (engine->kept_late) {
+		engine->kept_late = 0;
+		return engine_hold(engine, picture, engine->kept_time);
+	}
+
+	/* One a seek kept. */
 	return engine_picture_put(engine, picture, engine->kept_time, 1);
 }
 
@@ -3327,16 +3349,31 @@ engine_picture_put(
 	if (!engine->unseen_told && time >= clock - ENGINE_LATE_MAX)
 		quiet_ms = 0U;
 
-	/* A picture whose time passed by more than its length is dropped now, unless no other was to be seen for a while. */
+	/* A picture whose time passed by more than its length is not shown, unless no other was to be seen for a while or it is the last. */
 	if (playing && time < clock - length && !engine_late_due(engine, quiet_ms)) {
-		media_os_mutex_lock(&engine->lock);
-		engine->dropped++;
-		media_os_mutex_unlock(&engine->lock);
-		media_frame_free(&picture);
+		engine_late_keep(engine, picture, time);
 		return 0;
 	}
 
-	/* The thread holds it, with its size, until it is in the ring. */
+	/* One to show: a late one before it is not the last. */
+	engine_late_drop(engine);
+	status = engine_hold(engine, picture, time);
+	return status;
+}
+
+/*
+ * Takes a picture to show: the thread holds it, with its size, until it is
+ * in the ring.  Returns what engine_place returns.
+ */
+static int
+engine_hold(
+	struct media_engine *engine,
+	struct media_frame *picture,
+	double time)
+{
+	int status;
+
+	/* The thread's until the ring has it. */
 	engine->held = picture;
 	engine->held_time = time;
 	media_frame_size(picture, &engine->held_width, &engine->held_height);
@@ -3344,6 +3381,62 @@ engine_picture_put(
 	/* Into the ring, when it has room. */
 	status = engine_place(engine);
 	return status;
+}
+
+/*
+ * Sets a picture that came too late aside, in place of the one before it:
+ * the end of the track shows it when no picture comes after it.
+ */
+static void
+engine_late_keep(
+	struct media_engine *engine,
+	struct media_frame *picture,
+	double time)
+{
+	/* The one before it is not the last. */
+	engine_late_drop(engine);
+
+	/* Kept until another comes or the track ends. */
+	engine->kept = picture;
+	engine->kept_time = time;
+	engine->kept_late = 1;
+}
+
+/* Drops the picture that came late and was set aside, if any, and counts it. */
+static void
+engine_late_drop(
+	struct media_engine *engine)
+{
+	/* None, or one a seek kept. */
+	if (engine->kept == NULL || !engine->kept_late)
+		return;
+
+	/* Unseen. */
+	media_frame_free(&engine->kept);
+	engine->kept_late = 0;
+	media_os_mutex_lock(&engine->lock);
+	engine->dropped++;
+	media_os_mutex_unlock(&engine->lock);
+}
+
+/*
+ * Tells whether the end of the track is the next thing in the queue, alone
+ * or behind one packet: the last pictures are then to be seen however late
+ * they come.  Returns 1 or 0.
+ */
+static int
+engine_end_near(
+	const struct media_engine *engine)
+{
+	unsigned last;
+
+	/* Nothing, or more than one packet, before the end. */
+	if (engine->queue_count == 0U || engine->queue_count > 2U)
+		return 0;
+
+	/* The last one queued. */
+	last = (engine->queue_first + engine->queue_count - 1U) % ENGINE_PACKETS;
+	return engine->queue[last].end;
 }
 
 /*
@@ -3378,8 +3471,8 @@ engine_late_due(
 /*
  * Tells the video decoder the time before which its pictures are not
  * looked at: those engine_picture_put would drop as late (none while a
- * seek looks for its picture, the engine does not play, or a late picture
- * is soon due to be shown).  The pictures it left uncopied since the last time
+ * seek looks for its picture, the engine does not play, a late picture is
+ * soon due to be shown, or the track is about to end).  The pictures it left uncopied since the last time
  * are counted as decoded and dropped.
  */
 static void
@@ -3391,12 +3484,14 @@ engine_unseen_tell(
 	int64_t before_us;
 	unsigned passed;
 	int due;
+	int ending;
 	int status;
 
 	/* The pictures that would be dropped as late, but for those that come out about when one is due. */
 	before_us = INT64_MIN;
 	due = engine_late_due(engine, ENGINE_LATE_COPY_MS);
-	if (!due && !engine->seek_keeping) {
+	ending = engine_end_near(engine);
+	if (!due && !ending && !engine->seek_keeping) {
 		length = (double)engine_frame_us(engine) / 1000000.0;
 		media_os_mutex_lock(&engine->lock);
 		if (engine->state == MEDIA_PLAYING && !engine->seek_wanted) {
@@ -3539,7 +3634,7 @@ engine_video_pump_run(
 		/* The packet sent last is done with once the output it gave is taken. */
 		head = &engine->queue[engine->queue_first];
 		if (engine->queue_count > 0U && head->sent) {
-			/* The end of the track: the picture a seek kept goes into the ring (the time sought is in the last picture, or at the end). */
+			/* The end of the track: the picture kept goes into the ring (the time sought is in the last picture or at the end, or the last picture came late). */
 			if (head->end) {
 				status = engine_kept_put(engine);
 				if (status == ENGINE_FULL)
@@ -3677,12 +3772,18 @@ engine_late_skip(
 	double length;
 	double clock;
 	int disposable;
+	int ending;
 	int late;
 
 	/* Only pictures that can be told apart, while they come late, and none while a seek looks for its picture. */
 	if (!engine->came_late ||
 	    engine->nal_length == 0U ||
 	    engine->seek_keeping)
+		return 0;
+
+	/* Not the last one of the track, whose picture may be the last seen. */
+	ending = engine_end_near(engine);
+	if (ending)
 		return 0;
 
 	/* Not one far ahead of the clock: with every picture passed over none would tell that the decoder caught up. */
@@ -3993,6 +4094,7 @@ engine_video_reset(
 
 	/* The picture held back, the frame kept aside for another decoder, and the end of the track, which is read again. */
 	media_frame_free(&engine->held);
+	engine_late_drop(engine);
 	media_frame_free(&engine->kept);
 	engine->seek_keeping = 0;
 	engine_stash_free(engine);

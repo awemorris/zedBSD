@@ -153,6 +153,7 @@ media_element_load(
 		if (media->mse != NULL)
 			media_mse_detach(media);
 		media_engine_stop(media);
+		media_picture_clear(media);
 		media_fetch_clear(media);
 		media_element_queue(media, "emptied");
 
