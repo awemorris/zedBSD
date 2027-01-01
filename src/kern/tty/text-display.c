@@ -21,6 +21,7 @@
 #include "kern/klog.h"
 #include <kern/lock.h>
 #include <kern/waitq.h>
+#include "tty-column.h"
 
 /* The published backend is immutable and outlives every atomic reader. */
 static const struct kern_text_ops *text_ops;
@@ -30,6 +31,15 @@ static const struct kern_text_ops *text_ops;
  * Equality is a redraw hint between observations, not a globally unique lifetime token.
  */
 static uint32_t text_generation;
+
+/*
+ * The UTF-8 character of the terminal output that kern_text_draw() is drawing
+ * on a backend with a line of its own, whose font is ASCII only.  Only the
+ * bytes of one writer at a time come through: the terminal draws under its
+ * output lock or its show mutex.  All zero means no character is pending.
+ * The column counts for the differences between two bytes only.
+ */
+static struct tty_column text_character;
 
 /*
  * 1 once a character of the HAL was skipped on the screen because its CPU
@@ -191,14 +201,21 @@ kern_text_line_write(
 }
 
 /*
- * Draws one character of terminal output, leaving the serial line to
+ * Draws one byte of terminal output, leaving the serial line to
  * kern_text_line_write().
+ *
+ * A backend with a line of its own draws an ASCII font only, so a character
+ * of more than one byte shows as a '?' for each column it takes, which keeps
+ * the cursor where the line editing of the terminal counts it.  A backend
+ * without one takes every byte, since it may decode them itself.
  */
 void
 kern_text_draw(
 	int character)
 {
 	const struct kern_text_ops *table;
+	unsigned before;
+	uint8_t byte;
 
 	/* Discards output until a display is published. */
 	table = ops();
@@ -206,10 +223,24 @@ kern_text_draw(
 		return;
 
 	/* A backend without a line of its own draws with the ordinary character path. */
-	if (table->draw != NULL) {
+	byte = (uint8_t)character;
+	if (table->draw == NULL) {
+		table->putc(character);
+	} else if (byte < 0x80U) {
+		/* A character that this byte cuts short shows as one replacement. */
+		if (text_character.remaining != 0U)
+			table->draw('?');
+
+		tty_column_advance(&text_character, byte);
 		table->draw(character);
 	} else {
-		table->putc(character);
+		/* The columns the byte adds, which are none until a character is whole. */
+		before = text_character.column;
+		tty_column_advance(&text_character, byte);
+		while (before != text_character.column) {
+			table->draw('?');
+			before++;
+		}
 	}
 
 	/* Publishes the drawn character to snapshot consumers. */
