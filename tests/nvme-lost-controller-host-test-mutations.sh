@@ -118,9 +118,20 @@ mutate no-capability-proof 's/(NVME_PCI_EXPRESS_CAPABILITY, &capability\);\n\tif
 # A reset that stopped the controller is settled too.
 mutate settle-after-disable 's/controller->stop_unproven != 0\) && master_error == 0\)/controller->stop_unproven != 0 || 1) && master_error == 0)/' after-shutdown
 # A recovery does not wait after a disable that showed nothing.
-mutate fell-blind 's/if \(controller->stop_unproven != 0\) \{/if (controller->stop_unproven != 0 \&\& 0) {/' fell
+mutate fell-blind 's/if \(controller->stop_unproven != 0\)( \{\n\t\terror = nvme_dma_settle)/if (controller->stop_unproven != 0 \&\& 0)$1/' fell
 # Neither does a recovery that failed.
 mutate fell-blind-after-failure 's/\|\| controller->stop_unproven != 0\) && master_error == 0\)/|| (controller->stop_unproven != 0 \&\& 0)) \&\& master_error == 0)/' disable-worked
+# A teardown does not wait after a disable that showed nothing.
+mutate cleanup-blind 's/error = nvme_bus_stop\(context\);/error = nvme_bus_master_disable(context);/' \
+    cleanup-fell cleanup-busy cleanup-not-ready
+# A teardown waits although the ready bit answered.
+mutate cleanup-always 's/if \(controller->stop_unproven == 0\)/if (controller->stop_unproven == 0 \&\& 0)/' cleanup-sound
+# A wait that ran out counts as the end of the accesses.
+mutate bus-stop-blind 's/(Waits for the old ones to end\. \*\/\n\terror = nvme_dma_settle\(controller\);\n\tif \(error != 0)\)/$1 \&\& 0)/' \
+    cleanup-busy suspend-busy
+# The start after a suspend does not wait.
+mutate resume-blind 's/if \(controller->stop_unproven != 0\)( \{\n\t\terror = nvme_bus_stop)/if (controller->stop_unproven != 0 \&\& 0)$1/' \
+    suspend-fell suspend-busy
 # A bridge that another function needs is closed.
 mutate bridge-count-blind 's/if \(count != 1U\)/if (count != 1U && 0)/' bridge-shared
 # The bridge is closed although the controller showed enough.
