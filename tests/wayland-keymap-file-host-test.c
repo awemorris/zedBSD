@@ -7,8 +7,7 @@
 
 /*
  * Host test of the file the compositor hands its keymap in (the real
- * keymap.c): names other programs can foresee, taken before by links to a
- * file of the user's, do not lead the keymap into that file; the
+ * keymap.c): it is always a new file, whatever is in /tmp already, and the
  * descriptor is read only, has the whole text, and has no name left.
  *
  *   sh tests/wayland-keymap-file-host-test.sh
@@ -22,7 +21,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-/* What the user's file holds, and the room for a name. */
+/* What the file that is there holds, and the room for a name. */
 #define TEST_KEPT		"kept"
 #define TEST_PATH_ROOM		256U
 
@@ -44,7 +43,7 @@ check(
 	}
 }
 
-/* Runs the cases; the argument is the user's file, which the test makes. */
+/* Runs the cases; the argument is a file's path, which the test makes. */
 int
 main(
 	int argc,
@@ -60,7 +59,7 @@ main(
 	int error;
 	int flags;
 
-	/* The user's file. */
+	/* A file that is there already. */
 	if (argc != 2)
 		return 2;
 	descriptor = open(argv[1], O_RDWR | O_CREAT | O_TRUNC, 0600);
@@ -70,7 +69,7 @@ main(
 	if (got != (ssize_t)strlen(TEST_KEPT))
 		return 2;
 
-	/* A link to it under each name made of the process and the layout. */
+	/* Other names for it in /tmp. */
 	for (layout = 0; layout < (int)KWL_KEYMAP_LAYOUT_COUNT; layout++) {
 		snprintf(names[layout], sizeof(names[layout]), "/tmp/keiland-keymap-%ld-%d", (long)getpid(), layout);
 		error = symlink(argv[1], names[layout]);
@@ -87,10 +86,10 @@ main(
 	for (layout = 0; layout < (int)KWL_KEYMAP_LAYOUT_COUNT; layout++)
 		(void)unlink(names[layout]);
 
-	/* The user's file is as it was. */
+	/* The file is as it was. */
 	memset(held, 0, sizeof(held));
 	got = pread(descriptor, held, sizeof(held) - 1U, 0);
-	check(got == (ssize_t)strlen(TEST_KEPT) && strcmp(held, TEST_KEPT) == 0, "the linked file is untouched");
+	check(got == (ssize_t)strlen(TEST_KEPT) && strcmp(held, TEST_KEPT) == 0, "the file that was there is untouched");
 	(void)close(descriptor);
 
 	/* What a client is given. */
