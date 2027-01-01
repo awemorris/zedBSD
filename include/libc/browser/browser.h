@@ -2132,10 +2132,10 @@ void browser_view_turn_groups(struct browser_view *view, float degrees);
  * words, width by height without padding, and the absolute URL of its
  * source (empty when its element has none).  browser_view_image_at
  * copies the image a press at a place of the view would drag: an <img>
- * the pointer hits there, unless it is not draggable (0, ENOENT when
- * none is there, or ENOMEM), and browser_view_image_release frees what
- * it gave.  The view's options and BROWSER_API_VERSION are unchanged (a
- * call added).
+ * the pointer hits there, unless it is not draggable or the page canceled
+ * the press under way (0, ENOENT when none is there, or ENOMEM), and
+ * browser_view_image_release frees what it gave.  The view's options and
+ * BROWSER_API_VERSION are unchanged (a call added).
  */
 struct browser_image {
 	uint32_t *pixels;
