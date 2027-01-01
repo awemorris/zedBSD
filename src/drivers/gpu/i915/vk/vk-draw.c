@@ -258,11 +258,13 @@ drv_i915_gfx_submit_end(
  * window when they are not in one of the current generation.
  *
  * `owner`, `window` and `generation` are where the caller keeps the place
- * (owner NULL for kernels that belong to the session record itself).  A new
- * window is filled with threads that only end themselves before the kernels
- * are copied in; when every window is taken, what the batch holds runs and a
- * new generation starts from the first window.  Returns 0 with the window in
- * `space`, or the error of that run.
+ * (owner NULL for kernels that belong to the session record itself); a
+ * window is known by its offset in the kernel object.  A new window is
+ * filled with threads that only end themselves before the kernels are copied
+ * in; when the object has no room for it, what the batch holds runs and a
+ * new generation starts from the object's start.  Returns 0 with the window
+ * in `space`, E2BIG for kernels larger than one set may be, or the error of
+ * that run.
  */
 int
 drv_i915_gfx_window(
@@ -281,6 +283,7 @@ drv_i915_gfx_window(
 {
 	struct i915_gfx_kernel_layout layout;
 	uint8_t *address;
+	uint32_t room;
 	int placed;
 	int fits;
 	int error;
@@ -305,10 +308,12 @@ drv_i915_gfx_window(
 	/* Places the kernels in the next window when they are not in place. */
 	if (!placed) {
 		/*
-		 * Every window is taken: the recorded operations still name
-		 * windows, so they run before the windows are used again.
+		 * The object has no room left for the window: the recorded
+		 * operations still name the ones in it, so they run before
+		 * the object is filled again from its start.
 		 */
-		if (work->window_next == I915_GFX_KERNEL_WINDOWS) {
+		room = i915_gfx_window_bytes(&layout);
+		if (room > I915_GFX_KERNEL_BYTES - work->window_next) {
 			error = drv_i915_gfx_flush(session, work);
 			if (error != 0)
 				return error;
@@ -318,8 +323,8 @@ drv_i915_gfx_window(
 		}
 
 		/* Fills the window with threads that end at once, then copies the kernels in. */
-		address = (uint8_t *)work->kernels->address + (uint64_t)work->window_next * I915_GFX_INSTRUCTION_BYTES;
-		drv_i915_gfx_instruction_heap_clear_gen(address, work->cursor.graphics_ver);
+		address = (uint8_t *)work->kernels->address + work->window_next;
+		drv_i915_gfx_instruction_fill(address, room, work->cursor.graphics_ver);
 		if (vs_code != NULL)
 			kern_memcpy(address + layout.vs_offset, vs_code, vs_bytes);
 		if (gs_code != NULL)
@@ -332,12 +337,12 @@ drv_i915_gfx_window(
 		*generation = work->window_generation;
 		if (owner != NULL)
 			*owner = work;
-		work->window_next++;
+		work->window_next += room;
 	}
 
 	/* Hands the window to the operation. */
-	space->window = (uint8_t *)work->kernels->address + (uint64_t)*window * I915_GFX_INSTRUCTION_BYTES;
-	space->window_va = work->kernels->va + (uint64_t)*window * I915_GFX_INSTRUCTION_BYTES;
+	space->window = (uint8_t *)work->kernels->address + *window;
+	space->window_va = work->kernels->va + *window;
 	space->kernels = layout;
 
 	/* Succeeded: the kernels are in the window. */

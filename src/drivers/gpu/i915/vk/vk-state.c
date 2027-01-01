@@ -1038,10 +1038,8 @@ drv_i915_gfx_sampler_border_write(
 }
 
 /*
- * Fills one instruction window with threads that only end themselves.
- *
- * A kernel copied in afterwards replaces the fill at its own offset; a
- * thread that starts anywhere else retires at once.
+ * Fills the largest instruction window with threads that only end
+ * themselves, in the Gen12 encoding (see drv_i915_gfx_instruction_fill).
  */
 void
 drv_i915_gfx_instruction_heap_clear(
@@ -1052,16 +1050,34 @@ drv_i915_gfx_instruction_heap_clear(
 }
 
 /*
- * Fills one instruction window with threads that only end themselves, in
- * the encoding of the graphics version (9 for Gen9, any other the Gen12 one).
+ * Fills the largest instruction window with threads that only end
+ * themselves, in the encoding of the graphics version.
  */
 void
 drv_i915_gfx_instruction_heap_clear_gen(
 	uint8_t *window,
 	unsigned graphics_ver)
 {
+	/* Fills as much as one set of kernels may take. */
+	drv_i915_gfx_instruction_fill(window, I915_GFX_INSTRUCTION_BYTES, graphics_ver);
+}
+
+/*
+ * Fills `bytes` bytes of an instruction window (a multiple of the
+ * instruction size) with threads that only end themselves, in the encoding
+ * of the graphics version (9 for Gen9, any other the Gen12 one).
+ *
+ * A kernel copied in afterwards replaces the fill at its own offset; a
+ * thread that starts anywhere else retires at once.
+ */
+void
+drv_i915_gfx_instruction_fill(
+	uint8_t *window,
+	uint32_t bytes,
+	unsigned graphics_ver)
+{
 	const uint32_t *fill;
-	unsigned at;
+	uint32_t at;
 
 	/*
 	 * Takes the version's end-of-thread instructions; Gen11 encodes them
@@ -1071,8 +1087,8 @@ drv_i915_gfx_instruction_heap_clear_gen(
 	if (graphics_ver < 12U)
 		fill = i915_gfx_eot_only_gen9;
 
-	/* Repeats them over the whole window. */
-	for (at = 0U; at + sizeof(i915_gfx_eot_only) <= I915_GFX_INSTRUCTION_BYTES; at += sizeof(i915_gfx_eot_only))
+	/* Repeats them over the whole range. */
+	for (at = 0U; at + sizeof(i915_gfx_eot_only) <= bytes; at += sizeof(i915_gfx_eot_only))
 		kern_memcpy(window + at, fill, sizeof(i915_gfx_eot_only));
 }
 
