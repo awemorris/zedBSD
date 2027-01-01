@@ -1331,6 +1331,16 @@ titlebar draw the two over each other.
 Thaana runs from the right; in the browser its vowel marks stand at their
 consonant's left edge as the Arabic ones do (libbrowser `paint/list.c`).
 
+Cham, Batak, Tai Viet, Tai Le, Vai, Linear A, Tagbanwa, Lepcha, Inscriptional
+Pahlavi, Balinese and the Egyptian hieroglyphs have a Noto Sans each too
+(`keiland-cham.ttf`, `keiland-batak.ttf`, `keiland-tai-viet.ttf`,
+`keiland-tai-le.ttf`, `keiland-vai.ttf`, `keiland-linear-a.ttf`,
+`keiland-tagbanwa.ttf`, `keiland-lepcha.ttf`, `keiland-pahlavi.ttf`,
+`keiland-balinese.ttf`, `keiland-egyptian.ttf`), for the single characters
+pages take from them as ornaments. Text written in these scripts is not shaped:
+its characters stand one after the other, a vowel sign drawn before its
+consonant too, and the hieroglyphs are not put together in groups.
+
 ## Text of Indic and Arabic scripts
 
 Devanagari and Bengali text is drawn with the desktop's Noto Sans Devanagari

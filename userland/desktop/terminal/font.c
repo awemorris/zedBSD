@@ -1375,7 +1375,7 @@ font_script_index(
 	const char *name;
 	size_t length;
 	size_t size;
-	unsigned bit;
+	uint64_t bit;
 	unsigned index;
 	int place;
 	int error;
@@ -1386,7 +1386,7 @@ font_script_index(
 
 	/* The script's file is read once; one that cannot be read is not tried again. */
 	place = (int)script - 1;
-	bit = 1U << place;
+	bit = (uint64_t)1 << place;
 	if ((font->scripts_tried & bit) == 0U) {
 		font->scripts_tried |= bit;
 		name = truetype_script_font(script);

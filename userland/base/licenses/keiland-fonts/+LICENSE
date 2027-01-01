@@ -134,3 +134,69 @@ version=3.001
 license=OFL-1.1
 www=https://github.com/notofonts/thaana
 files=NotoSansThaana-OFL.txt
+
+name=Noto Sans Cham
+version=2.005
+license=OFL-1.1
+www=https://github.com/notofonts/cham
+files=NotoSansCham-OFL.txt
+
+name=Noto Sans Batak
+version=2.005
+license=OFL-1.1
+www=https://github.com/notofonts/batak
+files=NotoSansBatak-OFL.txt
+
+name=Noto Sans Tai Viet
+version=2.004
+license=OFL-1.1
+www=https://github.com/notofonts/tai-viet
+files=NotoSansTaiViet-OFL.txt
+
+name=Noto Sans Tai Le
+version=2.002
+license=OFL-1.1
+www=https://github.com/notofonts/tai-le
+files=NotoSansTaiLe-OFL.txt
+
+name=Noto Sans Vai
+version=2.001
+license=OFL-1.1
+www=https://github.com/notofonts/vai
+files=NotoSansVai-OFL.txt
+
+name=Noto Sans Linear A
+version=2.002
+license=OFL-1.1
+www=https://github.com/notofonts/linear-a
+files=NotoSansLinearA-OFL.txt
+
+name=Noto Sans Tagbanwa
+version=2.001
+license=OFL-1.1
+www=https://github.com/notofonts/tagbanwa
+files=NotoSansTagbanwa-OFL.txt
+
+name=Noto Sans Lepcha
+version=2.006
+license=OFL-1.1
+www=https://github.com/notofonts/lepcha
+files=NotoSansLepcha-OFL.txt
+
+name=Noto Sans Inscriptional Pahlavi
+version=2.004
+license=OFL-1.1
+www=https://github.com/notofonts/inscriptional-pahlavi
+files=NotoSansInscriptionalPahlavi-OFL.txt
+
+name=Noto Sans Balinese
+version=2.006
+license=OFL-1.1
+www=https://github.com/notofonts/balinese
+files=NotoSansBalinese-OFL.txt
+
+name=Noto Sans Egyptian Hieroglyphs
+version=2.002
+license=OFL-1.1
+www=https://github.com/notofonts/egyptian-hieroglyphs
+files=NotoSansEgyptianHieroglyphs-OFL.txt

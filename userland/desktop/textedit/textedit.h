@@ -240,7 +240,7 @@ struct te_text {
 	int face_count;
 	int emoji_tried;
 	/* The scripts' fonts tried (bit enum truetype_script - 1). */
-	unsigned scripts_tried;
+	uint64_t scripts_tried;
 	struct te_glyph *cache;
 	unsigned cache_size;
 	unsigned cache_used;

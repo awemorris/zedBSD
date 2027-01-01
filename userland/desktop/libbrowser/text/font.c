@@ -112,7 +112,7 @@
  * system opens has a place among them, so that no system reads such a file
  * again.
  */
-#define FONT_FILES		32U
+#define FONT_FILES		48U
 _Static_assert((unsigned)TEXT_PATHS <= FONT_FILES, "every default path has a place among the kept files");
 
 /*
@@ -425,7 +425,7 @@ text_system_open_with(
 		/* The Japanese fallback, the colour emoji font and the fonts of the other scripts are the bundled ones, opened the same way. */
 		system->fallback_ja_wanted = 1;
 		system->emoji_wanted = 1;
-		system->scripts_wanted = (1U << TRUETYPE_SCRIPTS) - 1U;
+		system->scripts_wanted = ((uint64_t)1 << TRUETYPE_SCRIPTS) - 1U;
 	}
 
 	/* Succeeded: the fonts are open. */
@@ -6723,12 +6723,12 @@ font_script_open(
 	enum truetype_script script)
 {
 	const char *path;
-	unsigned bit;
+	uint64_t bit;
 	int face;
 	int error;
 
 	/* Opened or tried already, or none to open. */
-	bit = 1U << ((int)script - 1);
+	bit = (uint64_t)1 << ((int)script - 1);
 	if ((system->scripts_wanted & bit) == 0)
 		return;
 	system->scripts_wanted &= ~bit;
