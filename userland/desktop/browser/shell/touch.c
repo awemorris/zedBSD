@@ -1581,17 +1581,25 @@ touch_pad_move(
 	return caught;
 }
 
-/* What was moved for the time being is the page's: it hears of it, and what went sideways goes to the view. */
+/* What was moved for the time being is the page's: it hears of it, and what went sideways goes to the view; a page that does not scroll leaves the view all of it. */
 static void
 touch_guess_across(
 	struct shell_touch *touch)
 {
-	if (touch->guessed && touch->question.pad) {
+	/* Only a touch pad's. */
+	if (!touch->guessed || !touch->question.pad)
+		return;
+
+	/* The page moved by it, or nothing did. */
+	if (touch->largest > 0.0) {
 		touch->across += touch->guess_pad_x;
 		touch->pad_tell += touch->guess_pad_y;
-		touch->guess_pad_x = 0.0;
-		touch->guess_pad_y = 0.0;
+	} else {
+		touch->pad_turn_x += touch->guess_pad_x;
+		touch->pad_turn_y += touch->guess_pad_y;
 	}
+	touch->guess_pad_x = 0.0;
+	touch->guess_pad_y = 0.0;
 }
 
 /*
@@ -1634,6 +1642,31 @@ shell_touch_pad_told(
 		*gesture = touch->scroll_gesture;
 
 	/* Succeeded: a distance to tell. */
+	return 1;
+}
+
+/*
+ * Takes what a touch pad's fingers moved over a page that does not scroll, for
+ * a gesture the view did not answer in time (right and down positive), for
+ * the view to turn the wheel by.  Returns 1, or 0 when there is none.
+ */
+int
+shell_touch_pad_turned(
+	struct shell_touch *touch,
+	double *dx,
+	double *dy)
+{
+	/* None waits. */
+	if (touch->pad_turn_x == 0.0 && touch->pad_turn_y == 0.0)
+		return 0;
+
+	/* The distances. */
+	*dx = touch->pad_turn_x;
+	*dy = touch->pad_turn_y;
+	touch->pad_turn_x = 0.0;
+	touch->pad_turn_y = 0.0;
+
+	/* Succeeded: a turn for the view. */
 	return 1;
 }
 
@@ -2099,6 +2132,7 @@ touch_target_ready(
 	uint64_t now)
 {
 	uint64_t waited;
+	int still;
 
 	if (touch->target != SHELL_TOUCH_TARGET_ASKING)
 		return 1;
@@ -2107,7 +2141,12 @@ touch_target_ready(
 	waited = 0U;
 	if (now > touch->ask_us)
 		waited = now - touch->ask_us;
-	if (waited > SHELL_TOUCH_ANSWER_WAIT_US) {
+
+	/* A page that does not scroll has nothing to move meanwhile: a touch pad's question stays open while the fingers are down. */
+	still = 0;
+	if (touch->question.pad && touch->largest <= 0.0)
+		still = 1;
+	if (waited > SHELL_TOUCH_ANSWER_WAIT_US && !still) {
 		printf("ZBROWSER TOUCH target=page gesture=%u late\n", (unsigned)touch->scroll_gesture);
 		fflush(stdout);
 		touch->target = SHELL_TOUCH_TARGET_PAGE;
@@ -2151,6 +2190,10 @@ touch_guess_expire(
 		over = !kl_scroller_axis_holding(touch->scroller) && !touch->pad_waiting;
 	else
 		over = !touch->pressed;
+
+	/* A page that does not scroll waits for the answer as long as a touch pad's fingers are down. */
+	if (!over && touch->question.pad && touch->largest <= 0.0)
+		return;
 
 	/* Or the answer is too late. */
 	if (!over && !(now > touch->ask_us && now - touch->ask_us > SHELL_TOUCH_ANSWER_WAIT_US))

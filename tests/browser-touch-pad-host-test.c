@@ -11,8 +11,11 @@
  * and motion unchanged): every pixel the fingers, and the glide after them,
  * moved the page's own scroll is told once, with the gesture when the view
  * answered it; what an inner scroller moved by, and what a finger on the screen
- * moved the page by, is not.  The expected numbers are the sum of the fingers'
- * moves and the scroll the touch placed.
+ * moved the page by, is not.  On a page that does not scroll nothing is lost
+ * either: the view's answer has every move however late it comes while the
+ * fingers are down, and without an answer they are turns of the wheel.  The
+ * expected numbers are the sum of the fingers' moves and the scroll the touch
+ * placed.
  */
 
 #include "shell/touch.h"
@@ -50,6 +53,7 @@ struct run {
 	double told;
 	double told_late;
 	double inner;
+	double turned;
 };
 
 static void run_open(struct run *run, double largest, int answer_after, int answer_kind);
@@ -61,6 +65,8 @@ static void test_page(void);
 static void test_page_late(void);
 static void test_inner(void);
 static void test_finger(void);
+static void test_still_inner(void);
+static void test_still_late(void);
 
 uint64_t
 kl_clock_us(void)
@@ -76,6 +82,8 @@ main(void)
 	test_page_late();
 	test_inner();
 	test_finger();
+	test_still_inner();
+	test_still_late();
 
 	/* The verdict. */
 	if (failures != 0) {
@@ -155,6 +163,43 @@ test_finger(void)
 		failures++;
 	}
 	expect("finger: told", run.told + run.told_late, 0.0);
+	shell_touch_close(&run.touch);
+}
+
+/* A page that does not scroll, and an answer after the time a page that scrolls waits: the inner scroller has every move and the glide. */
+static void
+test_still_inner(void)
+{
+	struct run run;
+	double sum;
+
+	run_open(&run, 0.0, 300000, SHELL_TOUCH_ANSWER_INNER);
+	sum = run_pad(&run, 30);
+	expect("still: moved by the fingers", run.inner, sum);
+	run_glide(&run);
+	if (run.inner < sum + 50.0) {
+		printf("still: the glide went only to %.1f\n", run.inner);
+		failures++;
+	}
+	expect("still: turned", run.turned, 0.0);
+	expect("still: told", run.told + run.told_late, 0.0);
+	expect("still: the page", run.scroll, 0.0);
+	shell_touch_close(&run.touch);
+}
+
+/* The same without an answer before the lift: the moves are turns of the wheel, each once. */
+static void
+test_still_late(void)
+{
+	struct run run;
+	double sum;
+
+	run_open(&run, 0.0, NEVER, SHELL_TOUCH_ANSWER_PAGE);
+	sum = run_pad(&run, 30);
+	run_glide(&run);
+	expect("still, late: turned", run.turned, sum);
+	expect("still, late: told", run.told + run.told_late, 0.0);
+	expect("still, late: the page", run.scroll, 0.0);
 	shell_touch_close(&run.touch);
 }
 
@@ -264,6 +309,10 @@ run_round(
 		run->told += dy;
 	if (there && gesture == 0U)
 		run->told_late += dy;
+
+	there = shell_touch_pad_turned(&run->touch, &dx, &dy);
+	if (there)
+		run->turned += dy;
 
 	/* The gesture's end, and the next question. */
 	(void)shell_touch_ended(&run->touch);

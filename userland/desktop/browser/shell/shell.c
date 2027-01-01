@@ -7357,7 +7357,7 @@ shell_touch_round(
 	/* A card that shows takes over the fingers the page has. */
 	shell_prompt_take_fingers(&state->prompt, &state->touch);
 
-	/* The fingers' events (a touch pad's scrolling over a page that does not scroll is the wheel's, which the page's own scripts use). */
+	/* The fingers' events (a touch pad's scrolling with a key held over a page that does not scroll is the wheel's, which the page's own scripts use). */
 	modifiers = shell_key_modifiers(state->window.modifiers);
 	row_action = SHELL_TABS_ACTION_NONE;
 	bar_item = -1;
@@ -7392,8 +7392,8 @@ shell_touch_round(
 		if (taken)
 			continue;
 
-		/* A touch pad's scrolling over a page that does not scroll is the wheel's (its rest still goes to the scroller, to stop a glide). */
-		if (input->type == SHELL_TOUCH_PAD && largest_y <= 0.0 && (input->x != 0.0f || input->y != 0.0f)) {
+		/* A touch pad's scrolling with a key held over a page that does not scroll is the wheel's (its rest still goes to the scroller, to stop a glide). */
+		if (input->type == SHELL_TOUCH_PAD && largest_y <= 0.0 && modifiers != 0U && (input->x != 0.0f || input->y != 0.0f)) {
 			error = browser_view_wheel(state->tab->view, (float)state->window.pointer_x, (float)(state->window.pointer_y - (int)state->top),
 			    input->x, input->y, modifiers);
 			if (error != 0) {
@@ -7447,6 +7447,13 @@ shell_touch_round(
 	} else if (told) {
 		(void)browser_view_wheel_notify(state->tab->view, (float)state->window.pointer_x,
 		    (float)(state->window.pointer_y - (int)state->top), 0.0f, (float)dy, modifiers);
+	}
+
+	/* What they moved over a page that does not scroll before the view answered is the wheel's. */
+	told = shell_touch_pad_turned(&state->touch, &dx, &dy);
+	if (told) {
+		(void)browser_view_wheel(state->tab->view, (float)state->window.pointer_x,
+		    (float)(state->window.pointer_y - (int)state->top), (float)dx, (float)dy, modifiers);
 	}
 
 	/* What the touch pad's fingers moved sideways over the page goes as a wheel's turn sideways does. */
