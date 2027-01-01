@@ -496,6 +496,8 @@ struct browser_view {
 	struct script_left left;
 	struct net_request *pending;
 	char *pending_path;
+	/* The location of a load stopped while no page was shown yet, which a reload asks for again (NULL: none). */
+	char *stopped_path;
 	/* When (wb_stats_now_us) the load in flight was asked for: the new page's time 0. */
 	int64_t pending_began_us;
 	/* What the loader noted of the arrived document's fetch, for its navigation entry. */
@@ -1514,6 +1516,7 @@ browser_view_destroy(
 	view_post_release(&view->pending_post);
 	free(view->pending_referrer);
 	free(view->pending_rules);
+	free(view->stopped_path);
 
 	/* The words the search in the page looked for. */
 	wb_units_release(&view->find.words);
@@ -1703,7 +1706,8 @@ view_follow(
 }
 
 /*
- * Tells whether the history has an entry that far from the one shown (0 is the page shown, which can be reloaded).
+ * Tells whether the history has an entry that far from the one shown (0 is the page shown, or the first load when it was
+ * stopped before it showed a page, which can be reloaded).
  */
 int
 browser_view_can_go(
@@ -1713,6 +1717,7 @@ browser_view_can_go(
 	const struct view_snapshot *shown;
 	struct view_reach reach;
 	size_t history_count;
+	int stopped;
 	int windowed;
 
 	/* The history: the state a view of its own threads published (its own fields are its script thread's), or the view's. */
@@ -1721,9 +1726,11 @@ browser_view_can_go(
 		shown = view_front_snapshot(view);
 		reach = shown->reach;
 		history_count = shown->history_count;
+		stopped = shown->stopped;
 	} else {
 		view_history_reach(view, &reach);
 		history_count = view->history_count;
+		stopped = view->stopped_path != NULL;
 	}
 
 	/* One press of Back or Forward goes where the history's marks lead, if anywhere. */
@@ -1750,11 +1757,11 @@ browser_view_can_go(
 		return 1;
 	}
 
-	/* A reload requires a committed page. */
-	if (history_count == 0)
+	/* A reload requires a committed page, or a first load that was stopped. */
+	if (history_count == 0 && !stopped)
 		return 0;
 
-	/* Succeeded: the current step can be reloaded. */
+	/* Succeeded: the page, or the load, can be asked for again. */
 	return 1;
 }
 
@@ -1796,6 +1803,16 @@ browser_view_go(
 	possible = browser_view_can_go(view, steps);
 	if (!possible)
 		return 0;
+
+	/* A reload with no page shown yet asks for the load that was stopped again. */
+	if (steps == 0 && view->history_count == 0) {
+		error = browser_view_load(view, view->stopped_path);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the location is loading. */
+		return 0;
+	}
 
 	/* A reload loads the step shown again. */
 	if (steps == 0) {
@@ -8856,6 +8873,7 @@ view_fill_snapshot(
 	/* The history, the load, the scroll and the document. */
 	snapshot->history_index = view->history_index;
 	snapshot->history_count = view->history_count;
+	snapshot->stopped = view->stopped_path != NULL;
 	snapshot->visits = view->visits;
 	view_history_reach(view, &snapshot->reach);
 	snapshot->resubmits = 0;
@@ -10415,8 +10433,10 @@ view_start_request(
 	/* The document after the blank page a view begins with takes its place. */
 	view_blank_step(view, &step, &history_index);
 
-	/* One load at a time. */
+	/* One load at a time, which takes the place of one that was stopped. */
 	view_stop_load(view, 0);
+	free(view->stopped_path);
+	view->stopped_path = NULL;
 
 	/* The new page's time starts here, before any redirect. */
 	view->pending_began_us = wb_stats_now_us();
@@ -13284,6 +13304,13 @@ view_stop_load(
 	view_parse_discard(view);
 	if (report)
 		view_tell_load(view, BROWSER_LOAD_STOPPED, view->pending_path, 0, "");
+
+	/* A load the person stopped before any page was shown leaves its location to the reload. */
+	if (report && view->page == NULL) {
+		free(view->stopped_path);
+		view->stopped_path = view->pending_path;
+		view->pending_path = NULL;
+	}
 
 	/* The location and the referrer kept for it go too. */
 	free(view->pending_path);

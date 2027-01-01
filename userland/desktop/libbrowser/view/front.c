@@ -4733,6 +4733,8 @@ front_snapshot_same(
 	/* The numbers. */
 	if (left->history_index != right->history_index || left->history_count != right->history_count)
 		return 0;
+	if (left->stopped != right->stopped)
+		return 0;
 	if (left->visits != right->visits)
 		return 0;
 	order = memcmp(&left->reach, &right->reach, sizeof(left->reach));

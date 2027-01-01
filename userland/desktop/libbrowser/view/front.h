@@ -178,6 +178,8 @@ struct view_snapshot {
 	char *title;
 	size_t history_index;
 	size_t history_count;
+	/* Whether the first load was stopped before it showed a page, so that a reload asks for it again. */
+	int stopped;
 	uint64_t visits;
 	/* How far the history reaches from the entry shown. */
 	struct view_reach reach;
