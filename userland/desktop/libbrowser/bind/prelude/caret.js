@@ -70,14 +70,14 @@
     }
     // The boundary point [node, offset] nearest a point of the viewport, or null outside it; a point on no line is the start of the element there.
     function pointAt(doc, x, y, options) {
-      var p, el, allowed = ALLOWED_ROOTS(options, "Failed to execute 'caretPositionFromPoint' on 'Document': ", 'CaretPositionFromPointOptions');
+      var p, el, shape, allowed = ALLOWED_ROOTS(options, "Failed to execute 'caretPositionFromPoint' on 'Document': ", 'CaretPositionFromPointOptions');
       if (!doc.defaultView || !doc.documentElement) return null;
       if (x < 0 || y < 0 || x >= doc.documentElement.clientWidth || y >= doc.documentElement.clientHeight) return null;
       p = native.positionAt ? native.positionAt(doc, x, y) : null;
-      if (p && p[0].nodeType === 3) return RETARGET_POINT(p[0], p[1], allowed, false);
       el = doc.elementFromPoint(x, y);
-      // On a shape of a drawing, or a canvas, the point is the start of that element and not a place beside the drawing.
-      if (p && !(el && (el.ownerSVGElement || el.localName === 'canvas'))) return RETARGET_POINT(p[0], p[1], allowed, false);
+      // On a shape of a drawing, or a canvas, the point is the start of that element and not a place beside the drawing, nor in a text near it.
+      shape = !!el && (el.localName === 'canvas' || (!!el.ownerSVGElement && !el.getNumberOfChars));
+      if (p && !shape) return RETARGET_POINT(p[0], p[1], allowed, false);
       return el ? RETARGET_POINT(el, 0, allowed, false) : null;
     }
     def(g.Document.prototype, 'caretPositionFromPoint', function caretPositionFromPoint(x, y, options = undefined) {

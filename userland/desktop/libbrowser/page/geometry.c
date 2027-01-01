@@ -2015,7 +2015,7 @@ page_position_at(
 
 	/* The boundary point nearest it. */
 	place = 0;
-	found = layout_position_at(tree, root, layout_place_from_px((float)x), layout_place_from_px((float)y), node, &place);
+	found = page_tree_position_at(tree, root, layout_place_from_px((float)x), layout_place_from_px((float)y), node, &place);
 	geometry_child_return(page, &lease);
 	if (!found)
 		return 0;
