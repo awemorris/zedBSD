@@ -527,7 +527,10 @@ static int fat_engine_forget_range(struct fat_mount_state *filesystem, uint32_t 
 static int fat_engine_write_run(struct fat_mount_state *filesystem, uint32_t lba, uint32_t count, const uint8_t *input);
 static int fat_engine_zero_run(struct fat_mount_state *filesystem, uint32_t lba, uint32_t count, uint64_t owner);
 static int fat_raw_zero_clusters(struct fat_mount_state *filesystem, uint32_t first, uint32_t count, uint64_t owner);
-static int fat_raw_write_next_cluster(struct fat_file_state *file, uint32_t cluster, uint32_t remaining, struct fat_chain_cursor *cursor, uint32_t *next_cluster);
+static int fat_raw_ends_at(struct fat_mount_state *filesystem, uint32_t cluster, int *ended);
+static uint32_t fat_raw_run_filled(const uint8_t *input, uint32_t length, uint32_t capacity);
+static int fat_raw_fill_clusters(struct fat_mount_state *filesystem, uint32_t first, uint32_t count, const uint8_t *input, uint32_t input_sectors, uint64_t owner);
+static int fat_raw_write_next_cluster(struct fat_file_state *file, uint32_t cluster, const uint8_t *input, uint32_t remaining, struct fat_chain_cursor *cursor, uint32_t *next_cluster, uint32_t *filled);
 static int fat_raw_write_sectors(struct fat_file_state *file, uint32_t *cluster, uint32_t sector_index, const uint8_t *input, int zero, uint32_t length, struct fat_chain_cursor *cursor, uint32_t *written);
 static void fat_engine_invalidate(struct fat_mount_state *filesystem);
 static int fat_engine_read_sector_result(struct fat_mount_state *filesystem,
@@ -770,8 +773,7 @@ static int fat_raw_get_cluster_copy(struct fat_mount_state *filesystem,
 	uint32_t cluster, unsigned copy, uint32_t *value);
 static int fat_raw_extend_cluster(struct fat_mount_state *filesystem,
 	uint32_t tail, uint32_t *added);
-static int fat_raw_allocate_run(struct fat_mount_state *filesystem,
-	uint32_t tail, uint32_t wanted, uint32_t *first);
+static int fat_raw_allocate_run(struct fat_mount_state *filesystem, uint32_t tail, const uint8_t *input, uint32_t length, uint32_t *first, uint32_t *filled);
 static int fat_writeback_range(struct file *file, off_t offset, size_t length);
 static int fat_file_validate_at(struct fat_file_state *file, uint64_t offset,
 	struct fat_chain_cursor *cursor, uint32_t *last);
@@ -5372,6 +5374,31 @@ fat_raw_zero_clusters(
 	uint32_t count,
 	uint64_t owner)
 {
+	int result;
+
+	/* A run that takes none of its sectors from a caller is all zeroes. */
+	result = fat_raw_fill_clusters(filesystem, first, count, NULL, 0U, owner);
+	if (result != 0)
+		return result;
+
+	/* Succeeded: the run holds zeroes. */
+	return 0;
+}
+
+/*
+ * Gives a run of clusters that follow each other on the volume all of its
+ * bytes: the caller's sectors from its start, and zeroes from there on.  None
+ * of what the clusters held before is left in them.
+ */
+static int
+fat_raw_fill_clusters(
+	struct fat_mount_state *filesystem,
+	uint32_t first,
+	uint32_t count,
+	const uint8_t *input,
+	uint32_t input_sectors,
+	uint64_t owner)
+{
 	uint32_t first_lba;
 	uint32_t last_lba;
 	uint32_t last;
@@ -5402,12 +5429,25 @@ fat_raw_zero_clusters(
 	if (last_lba < first_lba || last_lba - first_lba + 1U != sectors)
 		return EIO;
 
-	/* Writes the zeroes over the whole run. */
-	result = fat_engine_zero_run(filesystem, first_lba, sectors, owner);
-	if (result != 0)
-		return result;
+	/* The caller's sectors never pass the end of the run. */
+	if (input_sectors > sectors)
+		input_sectors = sectors;
 
-	/* Succeeded: the run holds zeroes. */
+	/* Writes them from the run's start. */
+	if (input_sectors != 0U) {
+		result = fat_engine_write_run(filesystem, first_lba, input_sectors, input);
+		if (result != 0)
+			return result;
+	}
+
+	/* Writes zeroes over the rest of the run. */
+	if (input_sectors != sectors) {
+		result = fat_engine_zero_run(filesystem, first_lba + input_sectors, sectors - input_sectors, owner);
+		if (result != 0)
+			return result;
+	}
+
+	/* Succeeded: every byte of the run is written. */
 	return 0;
 }
 
@@ -5473,13 +5513,21 @@ fat_raw_extend_cluster(
 
 /*
  * Prepare an initialized private chain before linking it into an existing file.
+ *
+ * The chain takes length bytes from its start, or as many of them as it has
+ * clusters for: the input's whole sectors, or zeroes when there is no input.
+ * They are written once, before the chain is linked, so that what a power cut
+ * leaves linked holds them.  Reports how many of the bytes are in the chain;
+ * the sectors after them hold zeroes.
  */
 static int
 fat_raw_allocate_run(
 	struct fat_mount_state *filesystem,
 	uint32_t tail,
-	uint32_t wanted,
-	uint32_t *first)
+	const uint8_t *input,
+	uint32_t length,
+	uint32_t *first,
+	uint32_t *filled)
 {
 	struct fat_entry_change changes[FAT_BATCH_ENTRIES];
 	uint32_t clusters[FAT_BATCH_ENTRIES];
@@ -5487,7 +5535,11 @@ fat_raw_allocate_run(
 	uint32_t offset;
 	uint32_t sector;
 	uint32_t cluster_bytes;
+	uint32_t wanted;
 	uint32_t limit;
+	uint32_t skipped;
+	uint32_t input_sectors;
+	const uint8_t *run_input;
 	unsigned count;
 	unsigned n;
 	unsigned run_end;
@@ -5504,7 +5556,10 @@ fat_raw_allocate_run(
 	 * link.
 	 */
 	*first = 0;
+	*filled = 0;
 	cluster_bytes = (uint32_t)filesystem->sectors_per_cluster * 512U;
+	wanted = (uint32_t)(((uint64_t)length + cluster_bytes - 1U) /
+			    cluster_bytes);
 
 	/* One batch covers no more than sixty-four kilobytes. */
 	limit = 65536U / cluster_bytes;
@@ -5565,9 +5620,9 @@ fat_raw_allocate_run(
 	}
 
 	/*
-	 * The clusters handed out are zeroed before anything reads them, those
-	 * that follow each other on the volume in one run (BUG-269: a request
-	 * per sector kept a USB stick busy for minutes).
+	 * The clusters handed out are written whole before anything reads them,
+	 * those that follow each other on the volume in one run, as a request
+	 * per sector keeps a USB stick busy for minutes.
 	 */
 	for (n = 0; n < count; n = run_end) {
 		/* The clusters that follow this one by number make one run. */
@@ -5575,9 +5630,22 @@ fat_raw_allocate_run(
 		while (run_end < count && clusters[run_end] == clusters[run_end - 1U] + 1U)
 			run_end++;
 
-		/* Clears the run. */
-		error = fat_raw_zero_clusters(filesystem, clusters[n],
-					      run_end - n, IO_CONTENT_UNKNOWN);
+		/* The input's whole sectors from where this run starts in it. */
+		run_input = NULL;
+		input_sectors = 0;
+		skipped = n * cluster_bytes;
+		if (input != NULL && length > skipped) {
+			run_input = input + skipped;
+			input_sectors = (length - skipped) / 512U;
+		}
+
+		/* Writes them over the run, and zeroes over what they leave of it. */
+		error = fat_raw_fill_clusters(filesystem,
+					      clusters[n],
+					      run_end - n,
+					      run_input,
+					      input_sectors,
+					      IO_CONTENT_UNKNOWN);
 		if (error != 0)
 			return error;
 	}
@@ -5632,11 +5700,14 @@ fat_raw_allocate_run(
 				fat_raw_end_of_chain(filesystem));
 		}
 
-		/* Reports the first cluster of what was allocated. */
-		if (error == 0)
-			*first = clusters[0];
 		/* Failed. */
-		return error;
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the chain is the first cluster alone. */
+		*first = clusters[0];
+		*filled = fat_raw_run_filled(input, length, cluster_bytes);
+		return 0;
 	}
 
 	/* Nothing is linked until the new chain is durable. */
@@ -5671,9 +5742,33 @@ fat_raw_allocate_run(
 
 	/* Return only the published initialized chain head. */
 	*first = clusters[0];
+	*filled = fat_raw_run_filled(input, length, count * cluster_bytes);
 
 	/* Succeeded. */
 	return 0;
+}
+
+/*
+ * Counts the bytes of a write that a new chain of a capacity took: a sector
+ * the input only fills in part is left to the write, as the chain has zeroes
+ * there.
+ */
+static uint32_t
+fat_raw_run_filled(
+	const uint8_t *input,
+	uint32_t length,
+	uint32_t capacity)
+{
+	/* The chain is full. */
+	if (length >= capacity)
+		return capacity;
+
+	/* The zeroes of a write without input reach its end. */
+	if (input == NULL)
+		return length;
+
+	/* The input's whole sectors. */
+	return length - length % 512U;
 }
 
 /* Reads one 32-byte record of a directory by its index. */
@@ -6484,33 +6579,43 @@ fat_raw_write_bytes(
 	uint32_t cluster_bytes = (uint32_t)fat->sectors_per_cluster * 512U;
 	uint32_t position = offset;
 	uint32_t cluster;
-	uint32_t wanted;
 	uint32_t written;
+	uint32_t filled;
 	int result;
 
 	/* A write of no bytes changes nothing. */
 	if (length == 0U)
 		return 0;
 
-	/* Populate an empty file with one bounded initialized chain. */
+	/*
+	 * Finds where the write begins.  A file with no chain is given one that
+	 * holds its start.  A write that starts right after the cluster the
+	 * cursor knows goes on in the next one: a chain that ends there then
+	 * grows by the whole write, not by one cluster first.  Any other write
+	 * begins in a cluster the chain has.
+	 */
+	filled = 0;
 	if (file->first_cluster == 0 && position == 0) {
-		wanted = (uint32_t)(((uint64_t)length + cluster_bytes - 1U) /
-				    cluster_bytes);
-
-		/* A file with no chain is given one long enough to hold it. */
-		result = fat_raw_allocate_run(fat, 0, wanted, &cluster);
-		if (result != 0)
-			return result;
-
-		file->first_cluster = cluster;
-		file->directory_dirty = 1;
+		result = fat_raw_write_next_cluster(file, 0, input, length, cursor, &cluster, &filled);
+	} else if (cursor->cluster != 0U &&
+		   position % cluster_bytes == 0U &&
+		   position / cluster_bytes == cursor->index + 1U) {
+		result = fat_raw_write_next_cluster(file, cursor->cluster, input, length, cursor, &cluster, &filled);
+	} else {
+		result = fat_raw_cluster_at(file, position / cluster_bytes, 1, &cluster, cursor);
 	}
 
-	/* Finds the cluster the write begins in. */
-	result = fat_raw_cluster_at(file, position / cluster_bytes, 1, &cluster,
-		cursor);
+	/* Reports why there is no such cluster. */
 	if (result != 0)
 		return result;
+
+	/* What the chain took as it grew is written already. */
+	if (!zero)
+		input += filled;
+
+	/* The write goes on after it. */
+	position += filled;
+	length -= filled;
 
 	/* Writes the run: whole sectors in runs, a part of a sector on its own. */
 	while (length) {
@@ -6596,12 +6701,18 @@ fat_raw_write_bytes(
 		 */
 		if (length != 0U && position % cluster_bytes == 0U) {
 			/* Steps on to the next cluster, growing the chain at its end. */
-			result = fat_raw_write_next_cluster(file, cluster,
-							    length, cursor,
-							    &next);
+			result = fat_raw_write_next_cluster(file, cluster, input, length, cursor, &next, &filled);
 			if (result != 0)
 				return result;
 			cluster = next;
+
+			/* What the chain took as it grew is written already. */
+			if (!zero)
+				input += filled;
+
+			/* The write goes on after it. */
+			position += filled;
+			length -= filled;
 		}
 	}
 
@@ -6611,69 +6722,114 @@ fat_raw_write_bytes(
 
 /*
  * Steps a write on from a cluster it filled to the one the chain goes on
- * with, growing the chain by what is still to be written when it ends
- * there.  The cursor follows.
+ * with, growing the chain by what is still to be written when it ends there;
+ * cluster zero starts the chain of a file that has none.
+ *
+ * A chain that grows takes the bytes themselves (see fat_raw_allocate_run),
+ * and filled reports how many of the remaining ones that were.  The cluster
+ * reported, which the cursor follows, is the one the write goes on in after
+ * them, or the last one when nothing remains.  Without input the bytes are
+ * zeroes.
  */
 static int
 fat_raw_write_next_cluster(
 	struct fat_file_state *file,
 	uint32_t cluster,
+	const uint8_t *input,
 	uint32_t remaining,
 	struct fat_chain_cursor *cursor,
-	uint32_t *next_cluster)
+	uint32_t *next_cluster,
+	uint32_t *filled)
 {
 	struct fat_mount_state *fat;
+	const uint8_t *run_input;
 	uint32_t cluster_bytes;
-	uint32_t wanted;
+	uint32_t run_filled;
 	uint32_t next;
 	int result;
 	int last;
 	int valid;
 
-	/* The volume and the size of its clusters. */
+	/* The volume and the size of its clusters, and nothing written yet. */
 	fat = file->mount;
 	cluster_bytes = (uint32_t)fat->sectors_per_cluster * 512U;
+	*filled = 0;
+	run_filled = 0;
 
-	/* More clusters than the volume has means a loop. */
-	if (cursor->index >= fat->cluster_count)
-		return EIO;
+	/* Steps on until a cluster with room for what remains, or the write's last one. */
+	for (;;) {
+		/* More clusters than the volume has means a loop. */
+		if (cluster != 0 && cursor->index >= fat->cluster_count)
+			return EIO;
 
-	/* The cluster the chain goes on with. */
-	result = fat_raw_next_cluster(fat, cluster, &next);
-	if (result != 0)
-		return result;
+		/* The cluster the chain goes on with; no chain is one that ended. */
+		next = 0;
+		last = 1;
+		if (cluster != 0) {
+			result = fat_raw_next_cluster(fat, cluster, &next);
+			if (result != 0)
+				return result;
 
-	/* A write past the end of the chain has to grow it. */
-	last = fat_raw_is_end(fat, next);
-	if (last) {
-		wanted = (uint32_t)(((uint64_t)remaining + cluster_bytes - 1U) /
-				    cluster_bytes);
-		result = fat_raw_allocate_run(fat, cluster, wanted, &next);
-		if (result != 0)
-			return result;
+			/* Asks whether the chain ends there. */
+			last = fat_raw_is_end(fat, next);
+		}
+
+		/* A write past the end of the chain grows it by the bytes that remain. */
+		if (last) {
+			run_input = NULL;
+			if (input != NULL)
+				run_input = input + *filled;
+
+			/* Takes as many of them as one run of clusters holds. */
+			result = fat_raw_allocate_run(fat, cluster, run_input, remaining - *filled, &next, &run_filled);
+			if (result != 0)
+				return result;
+
+			/* Counts what the run took. */
+			*filled += run_filled;
+		}
+
+		/* A chain that leaves the volume means corruption. */
+		valid = fat_raw_valid_cluster(fat, next);
+		if (!valid)
+			return EIO;
+
+		/* The cursor follows, and a first cluster becomes the file's. */
+		if (cluster == 0) {
+			file->first_cluster = next;
+			file->directory_dirty = 1;
+			cursor->index = 0;
+		} else {
+			cursor->index++;
+		}
+
+		/* This cluster is the one to go on from. */
+		cursor->cluster = next;
+		cluster = next;
+
+		/* The write goes on in a cluster that the growth did not fill. */
+		if (run_filled < cluster_bytes)
+			break;
+
+		/* Or it ends in the last one the growth filled. */
+		run_filled -= cluster_bytes;
+		if (run_filled == 0 && *filled == remaining)
+			break;
 	}
 
-	/* A chain that leaves the volume means corruption. */
-	valid = fat_raw_valid_cluster(fat, next);
-	if (!valid)
-		return EIO;
-
-	/* The cursor follows the write into the next cluster. */
-	cursor->index++;
-	cursor->cluster = next;
-	*next_cluster = next;
-
-	/* Succeeded: the write goes on in the next cluster. */
+	/* Succeeded: the write goes on in the cluster the cursor stands at. */
+	*next_cluster = cluster;
 	return 0;
 }
 
 /*
  * Writes whole sectors of a file from a sector's start in one run, across
  * the clusters of its chain that follow each other on the volume, up to
- * FAT_RUN_SECTORS (BUG-269: a request per sector kept a USB stick busy for
- * minutes).  The chain grows as the old per-sector walk grew it.  The
- * cluster is left where the write goes on: the next one when the run filled
- * its last cluster and bytes remain.  Reports how many bytes were written.
+ * FAT_RUN_SECTORS, as a request per sector keeps a USB stick busy for
+ * minutes.  A chain that ends under the run grows by the rest of the write
+ * and takes it.  The cluster is left where the write goes on: the next one
+ * when the run filled its last cluster and bytes remain.  Reports how many
+ * bytes were written.
  */
 static int
 fat_raw_write_sectors(
@@ -6696,12 +6852,15 @@ fat_raw_write_sectors(
 	uint32_t next_lba;
 	uint32_t next;
 	uint32_t remaining;
+	uint32_t filled;
+	const uint8_t *next_input;
 	int result;
 
 	/* The volume, the cluster the run starts in, and nothing written yet. */
 	fat = file->mount;
 	current = *cluster;
 	*written = 0U;
+	filled = 0U;
 
 	/* The run takes the whole sectors asked for, up to its bound. */
 	wanted = length / 512U;
@@ -6741,12 +6900,20 @@ fat_raw_write_sectors(
 			break;
 
 		/* The write goes on in the next cluster, growing the chain at its end. */
-		result = fat_raw_write_next_cluster(file, current, remaining,
-						    cursor, &next);
+		next_input = NULL;
+		if (!zero)
+			next_input = input + sectors * 512U;
+
+		/* The cursor follows, and filled is what the chain took as it grew. */
+		result = fat_raw_write_next_cluster(file, current, next_input, remaining, cursor, &next, &filled);
 		if (result != 0)
 			return result;
 		current = next;
 		sector_index = 0U;
+
+		/* A chain that grew took what follows the run, which ends here. */
+		if (filled != 0U)
+			break;
 
 		/* A run at its bound ends here. */
 		if (sectors == wanted)
@@ -6771,7 +6938,7 @@ fat_raw_write_sectors(
 
 	/* Succeeded: the run is on the volume and the write goes on from the cluster left. */
 	*cluster = current;
-	*written = sectors * 512U;
+	*written = sectors * 512U + filled;
 	return 0;
 }
 
@@ -6873,8 +7040,10 @@ fat_raw_write(
 	uint64_t old_size;
 	uint64_t generation;
 	uint32_t old_first, old_last = 0;
+	uint32_t last;
 	struct fat_chain_cursor cursor = {0U, 0U};
 	uint8_t old_directory_dirty;
+	int ended;
 	int result;
 
 	/* A volume mounted read-only is never written to. */
@@ -6966,9 +7135,45 @@ fat_raw_write(
 		file->directory_dirty = 1;
 	}
 
-	fat_file_save_cursor(file, &cursor, end, generation, old_last);
+	/*
+	 * A chain this write made longer has been checked whole: the part it had
+	 * above, and each run as it was linked.  Its proof goes on with the new
+	 * last cluster, so that the next write does not walk the whole chain
+	 * again.  A cursor that does not stand at that cluster proves nothing.
+	 */
+	last = old_last;
+	if (generation != file->mount->chain_generation) {
+		result = fat_raw_ends_at(file->mount, cursor.cluster, &ended);
+		if (result == 0 && ended) {
+			generation = file->mount->chain_generation;
+			last = cursor.cluster;
+		}
+	}
+
+	/* Keeps where the write ended, for the one that goes on from there. */
+	fat_file_save_cursor(file, &cursor, end, generation, last);
 
 	/* Succeeded. */
+	return 0;
+}
+
+/* Asks whether a chain ends at one of its clusters. */
+static int
+fat_raw_ends_at(
+	struct fat_mount_state *filesystem,
+	uint32_t cluster,
+	int *ended)
+{
+	uint32_t next;
+	int error;
+
+	/* Reads the entry that follows the cluster. */
+	error = fat_raw_next_cluster(filesystem, cluster, &next);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the entry says whether anything follows. */
+	*ended = fat_raw_is_end(filesystem, next);
 	return 0;
 }
 
