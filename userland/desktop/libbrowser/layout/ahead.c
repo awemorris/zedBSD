@@ -836,6 +836,7 @@ ahead_walk(
 			goto done;
 		}
 		ahead->concurrent = 1;
+		dom_lookup_ids_hold(&ahead->document->node);
 		atoms_before = css_atom_locks();
 	}
 
@@ -913,6 +914,7 @@ done:
 	/* The engine is the pass's alone again (after the lanes were closed: what they compared is the engine's shared part as they found it). */
 	if (ahead->concurrent) {
 		css_engine_concurrent_end(ahead->css);
+		dom_lookup_ids_release(&ahead->document->node);
 		ahead->concurrent = 0;
 		ahead->counts.atom_locks += css_atom_locks() - atoms_before;
 	}

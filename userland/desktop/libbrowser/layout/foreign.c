@@ -22,8 +22,8 @@
  * also come above the text of the page that follows the svg and overlaps it.  The svg cuts them at its content box
  * (the box's overflow is hidden once it has them).  The transforms of the foreignObject and of the groups around it,
  * from their styles (of which the transform attribute is a part), place the box as they place the picture's shapes.
- * A foreignObject's own overflow is not looked at: the box is cut to its rectangle.  A foreignObject inside a nested
- * <svg> is not shown, nor is one whose display is contents.  Only the children of a <g>, an <a> and, of a <switch>,
+ * A foreignObject cuts what is in it at its rectangle unless its overflow is visible; a covered one always does, as its
+ * mask is as large as the rectangle.  A foreignObject inside a nested <svg> is not shown, nor is one whose display is contents.  Only the children of a <g>, an <a> and, of a <switch>,
  * the first one whose conditional processing attributes hold are looked at (the elements a picture does not draw, as
  * <defs> and <symbol>, are not).  A transform that scales the svg itself scales them with it, about its
  * transform-origin.
@@ -509,8 +509,8 @@ layout_svg_cover_reach(
 
 /*
  * Gives the style of a foreignObject's box what its svg's picture makes of it: an absolute block with no margin,
- * padding or border, cut to its rectangle, scaled and moved by its one function of transform about its top left;
- * the sizes and the place are written by the layout of the svg (layout_svg_foreign_fit).
+ * padding or border, cut to its rectangle (or not, when its overflow is visible), scaled and moved by its one
+ * function of transform about its top left; the sizes and the place are written by the layout of the svg (layout_svg_foreign_fit).
  */
 void
 layout_svg_foreign_style(
@@ -526,12 +526,14 @@ layout_svg_foreign_style(
 	fo->geometry[3] = style->height;
 	fo->zoom = style->zoom_eff > 0.0f ? style->zoom_eff : 1.0f;
 
-	/* An absolute block, whose content is cut at its edges (an svg's rule for the element). */
+	/* An absolute block, whose content is cut at its edges unless its overflow is visible and no cover masks it. */
 	style->display = CSS_DISPLAY_BLOCK;
 	style->position = CSS_POSITION_ABSOLUTE;
 	style->float_side = CSS_FLOAT_NONE;
-	style->overflow_x = CSS_OVERFLOW_HIDDEN;
-	style->overflow_y = CSS_OVERFLOW_HIDDEN;
+	if (fo->cover || style->overflow_x != CSS_OVERFLOW_VISIBLE || style->overflow_y != CSS_OVERFLOW_VISIBLE) {
+		style->overflow_x = CSS_OVERFLOW_HIDDEN;
+		style->overflow_y = CSS_OVERFLOW_HIDDEN;
+	}
 	style->box_sizing = CSS_BOX_SIZING_CONTENT;
 	style->width.value = 0.0f;
 	style->width.unit = CSS_UNIT_PX;

@@ -693,7 +693,7 @@ port_end(
 	status = vm_to_number(realm, js_argument(args, count, index), &number);
 	if (status != 0)
 		return status;
-	if (number < 1.0 || number > 9007199254740991.0)
+	if (!(number >= 1.0 && number <= 9007199254740991.0))
 		return vm_throw_type_error(realm, "Not a message port.");
 	*id = (uint64_t)number;
 	return 0;

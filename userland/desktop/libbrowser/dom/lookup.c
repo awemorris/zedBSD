@@ -27,7 +27,11 @@
  * and the first of them in tree order that has the id last asked, while it
  * is known.  A lookup that does not know it walks the tree and keeps what it
  * finds.  So an id one element has, and one no element has, are found without
- * a walk whatever the page changes in between.
+ * a walk whatever the page changes in between.  Only the thread that has the
+ * document writes the table.  While the lanes of a pass on several threads
+ * search the tree, that thread's own among them, the table is held
+ * (dom_lookup_ids_hold): a search then only reads it, and where it does not
+ * tell, the caller walks.
  *
  * A third list holds the HTML img, form, embed, iframe and object elements
  * a document answers to by a name (dom_named_key), in tree order, with a
@@ -1049,13 +1053,33 @@ dom_lookup_ids_changed(
 }
 
 /*
+ * Keeps the table of ids of a node's document as it is: until as many calls
+ * of dom_lookup_ids_release, a search only reads it.  Called by the thread
+ * that has the document, before the others that search its tree begin.
+ */
+void
+dom_lookup_ids_hold(
+	const struct dom_node *node)
+{
+	node->document->ids_held++;
+}
+
+/* Ends one dom_lookup_ids_hold, after the other threads are done. */
+void
+dom_lookup_ids_release(
+	const struct dom_node *node)
+{
+	node->document->ids_held--;
+}
+
+/*
  * Finds the first element below root, in tree order (shadow trees not
  * entered), whose id is the units of value from start to end.  Reports 1 with
  * *first (NULL: none has it) and *several (0: no other element of the
  * document has it, else one may), or 0 when the table of ids does not tell:
  * root is in another tree than the document's, or several have the id and the
- * first of all is not below root, or memory ran out.  The caller then walks
- * root's subtree.
+ * first of all is not below root, or the table is held and what it has does
+ * not answer, or memory ran out.  The caller then walks root's subtree.
  */
 int
 dom_lookup_id_below(
@@ -1079,10 +1103,10 @@ dom_lookup_id_below(
 	if (start >= end)
 		return 1;
 
-	/* The table is made for the document; an element's own query only reads one that is there. */
+	/* The table is made for the document; an element's own query, and one while the table is held, only read one that is there. */
 	document = root->document;
 	if (!document->ids_valid) {
-		if (root != &document->node)
+		if (root != &document->node || document->ids_held != 0U)
 			return 0;
 
 		/* Without memory for it the caller walks. */
@@ -1117,9 +1141,9 @@ dom_lookup_id_below(
 			return 1;
 	}
 
-	/* Which one is the first is not known: a walk of the document tells.  Below an element, its own walk is the shorter. */
+	/* Which one is the first is not known: a walk of the document tells.  Below an element, its own walk is the shorter; what is held is not written. */
 	if (!same) {
-		if (root != &document->node)
+		if (root != &document->node || document->ids_held != 0U)
 			return 0;
 
 		/* None has it: the others have another id of the hash. */
