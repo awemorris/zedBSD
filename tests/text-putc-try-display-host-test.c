@@ -41,6 +41,8 @@ static int text_fatal_draw;
 static unsigned fatal_calls;
 static unsigned reveal_fatal_calls;
 static unsigned quiet_calls;
+static unsigned hold_calls;
+static int hold_asked = -1;
 static unsigned putc_calls;
 static unsigned try_calls;
 static unsigned text_putc_calls;
@@ -89,6 +91,14 @@ kern_log_set_quiet(int quiet)
 {
 	(void)quiet;
 	quiet_calls++;
+}
+
+static int
+kern_log_hold_console(int hold)
+{
+	hold_asked = hold;
+	hold_calls++;
+	return 1;
 }
 
 static void
@@ -170,6 +180,7 @@ main(void)
 	assert(text_fatal_draw == 0);
 	kern_text_reveal_fatal();
 	assert(reveal_fatal_calls == 1 && quiet_calls == 1 && text_fatal_draw == 0);
+	assert(hold_calls == 1 && hold_asked == 0);
 	kern_text_kernel_putc_try('h');
 	assert(fatal_calls == 0 && try_calls == 2 && text_generation == 2);
 

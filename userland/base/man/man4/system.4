@@ -197,6 +197,43 @@ Otherwise it succeeds and the result field says what happened.
 .B KERN_SYSTEM_SHOW_CONSOLE
 Give the screen back to the text console; see
 .BR console (4).
+The kernel's messages that
+.B KERN_SYSTEM_CONSOLE_LOG
+turned off stay off the console.
+.TP
+.B KERN_SYSTEM_CONSOLE_LOG
+Keep the kernel's messages off the console, or write them there again.
+The argument points to a
+.I uint32_t
+that is
+.B KERN_SYSTEM_CONSOLE_LOG_OFF
+or
+.BR KERN_SYSTEM_CONSOLE_LOG_ON .
+While they are off every message is still in the log that
+.BR dmesg (8)
+reads, and a class that the boot parameter
+.B kmsg.debug=
+names is still written to the console.
+A boot with
+.B kmsg=console
+or
+.B kmsg.debug=all
+succeeds and changes nothing.
+A panic and a halt, power-off or restart that cannot be carried out are always
+shown.
+On return a message that was being drawn has been drawn whole, unless the
+console was kept busy for long.
+.BR init (8)
+asks for off as it starts.
+Fails with
+.B EPERM
+for a caller that is not root,
+.B EFAULT
+for an argument that cannot be read,
+.B EINVAL
+for another value, and
+.B ENOTTY
+on a kernel without the request.
 .TP
 .B "KERN_SYSTEM_FIRMWARE_VARIABLE_GET, KERN_SYSTEM_FIRMWARE_VARIABLE_SET, KERN_SYSTEM_FIRMWARE_VARIABLE_NEXT"
 Read, write or delete, and walk the variables of the firmware's store, such as

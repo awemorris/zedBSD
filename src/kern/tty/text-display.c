@@ -329,15 +329,31 @@ kern_text_fatal_draw_begin(
 }
 
 /*
- * Shows a console kept off the screen, and makes the log loud again.
+ * Shows a console kept off the screen and lets the whole log be written on
+ * it again.
  */
 void
 kern_text_reveal(
 	void)
 {
+	/* Ends a hold of the log, so that what comes next is on the screen. */
+	(void)kern_log_hold_console(0);
+
+	/* Shows the screen. */
+	kern_text_reveal_screen();
+}
+
+/*
+ * Shows a console kept off the screen, and makes the log loud again.  A hold
+ * of the log (kern_log_hold_console()) stays.
+ */
+void
+kern_text_reveal_screen(
+	void)
+{
 	const struct kern_text_ops *table;
 
-	/* Kernel messages go to the console again. */
+	/* A quiet log is drawn again. */
 	kern_log_set_quiet(0);
 
 	/* The backend draws what it kept. */
@@ -360,7 +376,8 @@ kern_text_reveal_fatal(
 {
 	const struct kern_text_ops *table;
 
-	/* Kernel messages go to the console again. */
+	/* Every kernel message goes to the console again; letting go of the hold waits for nothing. */
+	(void)kern_log_hold_console(0);
 	kern_log_set_quiet(0);
 
 	/* The backend takes the screen back and draws what it kept. */

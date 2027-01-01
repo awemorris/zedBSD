@@ -293,13 +293,17 @@ void kern_text_suspend(void);
 void kern_text_resume(void);
 
 /*
- * The quiet console: reveal shows it and makes the log loud;
- * kern_text_kernel_putc draws one character of the kernel's own (the
- * routine the log draws with, see kern/klog.h), whatever the log is doing.
+ * The quiet console: kern_text_reveal_screen shows it and makes the log loud,
+ * leaving a hold of the log (kern_log_hold_console()) as it is;
+ * kern_text_reveal ends the hold too, and kern_text_reveal_fatal does both
+ * for a fatal stop, waiting for nothing.  kern_text_kernel_putc draws one
+ * character of the kernel's own (the routine the log draws with, see
+ * kern/klog.h), whatever the log is doing.
  */
 #ifndef KERN_HEADER_DRIVER_ONLY
 /* Kernel-internal; drivers do not see these. */
 void kern_text_reveal(void);
+void kern_text_reveal_screen(void);
 void kern_text_reveal_fatal(void);
 
 /*

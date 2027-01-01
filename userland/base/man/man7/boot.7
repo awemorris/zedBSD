@@ -71,7 +71,9 @@ unless the settings have a
 .BR panic.action= ,
 and adds
 .BR kmsg=console :
-the kernel's messages are shown on the screen,
+the kernel's messages are shown on the screen and stay there after
+.BR init (8)
+has started,
 .BR init (8)
 starts the services in the order of their dependencies alone, and the report
 of a panic stays on the screen.

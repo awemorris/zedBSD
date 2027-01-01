@@ -39,6 +39,11 @@
  *             waits past the owner's wait and resets in its place.
  *   others    A CPU that sees panic_stop_request in a timer or notification
  *             handler parks through kern_panic_check_stop().
+ *
+ * A stop of the owner shows the console first.  When the screen may have
+ * missed lines (a quiet boot, a held log, a character skipped), the ring's
+ * last lines are drawn again, and the record that is among them is not
+ * printed a second time.
  */
 
 #include "hal/hal.h"
@@ -125,6 +130,7 @@ static volatile uintptr_t panic_test_fault_address = KERN_PANIC_TEST_FAULT_ADDRE
 static void panic_puts(const char *string);
 static void panic_putc(int character);
 static void panic_put_number(unsigned number);
+static int panic_replay_missed(int was_quiet);
 static int panic_enter(int hal_stop);
 static int panic_can_reboot(void);
 static int panic_counter_runs(void);
@@ -227,6 +233,34 @@ panic_put_number(
 }
 
 /*
+ * Draws the ring's last lines again when the screen may have missed some
+ * before the stop showed the console: a quiet log, a character of the HAL's
+ * skipped, or lines kept off the console.  Nothing is drawn before a console
+ * is published.
+ *
+ * was_quiet: whether the log was quiet, read before the console was shown.
+ * Reports 1 when lines were drawn again.
+ */
+static int
+panic_replay_missed(
+	int was_quiet)
+{
+	size_t drawn;
+
+	/* A screen that missed the HAL's text (a quiet boot, a character skipped while this CPU drew, or lines kept off it) gets the ring's last lines again. */
+	drawn = 0U;
+	if ((was_quiet || kern_text_try_dropped() || kern_log_debug_hidden()) && kern_log_console_current() != NULL)
+		drawn = kern_log_replay_fatal(panic_putc, PANIC_REPLAY_LINES, PANIC_REPLAY_BYTES);
+
+	/* Nothing was drawn again. */
+	if (drawn == 0U)
+		return 0;
+
+	/* Succeeded: the screen has the ring's last lines. */
+	return 1;
+}
+
+/*
  * Reports a fatal kernel error and halts the machine.
  */
 __attribute__((noreturn)) void
@@ -321,9 +355,8 @@ kernel_fatal_handler(
 	/* From here the HAL's characters are drawn without waiting for a lock a stopped CPU may hold. */
 	kern_text_fatal_draw_begin();
 
-	/* A screen that missed the HAL's text (a quiet boot, a character skipped while this CPU drew, or diagnostics kept off it) gets the ring's last lines again. */
-	if ((was_quiet || kern_text_try_dropped() || kern_log_debug_hidden()) && kern_log_console_current() != NULL)
-		(void)kern_log_replay_fatal(panic_putc, PANIC_REPLAY_LINES, PANIC_REPLAY_BYTES);
+	/* A screen that missed the HAL's text gets the ring's last lines again. */
+	(void)panic_replay_missed(was_quiet);
 
 	/* A CPU still to start, or one that opens its interrupts later, parks on the request. */
 	atomic_raw_store_release(&panic_stop_request, 1U);
@@ -361,6 +394,8 @@ kern_fatal(
 	int owner;
 	int reboot;
 	int handed;
+	int was_quiet;
+	int replayed;
 
 	/* Nothing on this CPU interrupts the stop from here on. */
 	(void)hal_irq_disable();
@@ -385,6 +420,9 @@ kern_fatal(
 	if (!owner)
 		panic_park_self();
 
+	/* Reads whether the boot was quiet before the console is shown, which ends it. */
+	was_quiet = kern_log_quiet();
+
 	/* The console is shown for the stop, over a quiet boot or a graphics mode. */
 	kern_text_reveal_fatal();
 
@@ -399,8 +437,11 @@ kern_fatal(
 	reboot = panic_can_reboot();
 	handed = reboot && kern_log_console_current() == NULL;
 
-	/* A reset prints the record first, as the HAL would, and the caller after it. */
-	if (reboot && !handed)
+	/* A screen that missed lines gets the ring's last ones again, the record among them. */
+	replayed = panic_replay_missed(was_quiet);
+
+	/* A reset prints the record first, as the HAL would, and the caller after it, unless it was just drawn. */
+	if (reboot && !handed && !replayed)
 		panic_puts(record);
 
 	/* Names the caller, which the HAL's own trace no longer starts with. */
@@ -765,6 +806,8 @@ kern_panic_fault(
 {
 	char record[160];
 	int owner;
+	int was_quiet;
+	int replayed;
 
 	/* Nothing on this CPU interrupts the stop from here on. */
 	(void)hal_irq_disable();
@@ -785,11 +828,17 @@ kern_panic_fault(
 	if (!owner)
 		panic_park_self();
 
+	/* Reads whether the boot was quiet before the console is shown, which ends it. */
+	was_quiet = kern_log_quiet();
+
 	/* The console is shown for the stop, over a quiet boot or a graphics mode. */
 	kern_text_reveal_fatal();
 
 	/* From here the HAL's characters are drawn without waiting for a lock a stopped CPU may hold. */
 	kern_text_fatal_draw_begin();
+
+	/* A screen that missed lines gets the ring's last ones again, the fault's among them. */
+	replayed = panic_replay_missed(was_quiet);
 
 	/* Resets after the wait when the policy and the platform allow it. */
 	if (panic_can_reboot()) {
@@ -802,7 +851,10 @@ kern_panic_fault(
 			panic_stage = KERN_PANIC_STAGE_HANDED;
 			return;
 		}
-		panic_puts(record);
+
+		/* The record is printed unless it was just drawn again. */
+		if (!replayed)
+			panic_puts(record);
 		panic_finish();
 	}
 

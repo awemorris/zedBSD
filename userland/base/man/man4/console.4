@@ -211,7 +211,9 @@ while the system runs; the change lasts until the system restarts.
 .SH BOOT PARAMETERS
 .TP
 .B kmsg=console
-Show the kernel's log messages on the console.
+Show the kernel's log messages on the console, also after
+.BR init (8)
+has started.
 .TP
 .B kmsg=quiet
 Keep the kernel's log messages off the console during the boot.
@@ -229,6 +231,22 @@ It does so too when a halt, power-off or restart still writes the disks after
 is writing and that the power must not be turned off.
 A screen that a graphical display took shows them once the display has been
 given back to the console.
+.PP
+Without an explicit
+.BR kmsg=console ,
+.BR init (8)
+asks the kernel as it starts to keep its messages off the console
+.RB ( KERN_SYSTEM_CONSOLE_LOG ,
+see
+.BR system (4)),
+so that they do not write over the login prompt.
+They stay in the log that
+.BR dmesg (8)
+reads.
+A class named by
+.B kmsg.debug=
+stays on the console, and the messages come back for a panic, for a halt,
+power-off or restart that cannot go on, and for a thermal emergency.
 .SH BUGS
 .B /dev/console
 cannot be directed at another terminal than terminal 0.

@@ -117,8 +117,9 @@ privileged operation; each handler checks the caller.
 | 17 | `EVENT_SUBSCRIBE` | Chooses the event classes of this open |
 | 18 | `GET_POWER` | `system_power_info`: lid, AC, first battery, `KERN_SYSTEM_POWER_FLAG_CAN_SLEEP` |
 | 19 | `SLEEP` | `system_sleep_request`; root only. See [power management](../architecture/power-management.md). |
-| 21 | `SHOW_CONSOLE` | Returns the screen to the text console, kernel messages included; root only |
+| 21 | `SHOW_CONSOLE` | Returns the screen to the text console; kernel messages turned off with `CONSOLE_LOG` stay off; root only |
 | 22, 23, 24 | `FIRMWARE_VARIABLE_GET`, `_SET`, `_NEXT` | Firmware variables (UEFI); root only; `EOPNOTSUPP` without a variable store |
+| 31 | `CONSOLE_LOG` | `uint32_t`, `KERN_SYSTEM_CONSOLE_LOG_OFF` or `_ON`: keeps the kernel's messages off the console or writes them there again (see [kernel boot parameters](kernel-boot-parameters.md)); they stay in the log. `init` asks for off as it starts. Root only (`EPERM`); `EINVAL` for another value |
 
 Notes:
 

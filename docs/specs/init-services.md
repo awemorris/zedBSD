@@ -12,8 +12,11 @@ ZSV1 control protocol.
 
 ## Boot sequence
 
-1. PID 1 creates `/run`, `/var` and `/var/log` and removes the previous boot's
-   `/run/desktop-shown` mark.
+1. PID 1 first asks the kernel to keep its messages off the console
+   (`KERN_SYSTEM_CONSOLE_LOG`, [control devices](control-devices.md)); they
+   stay in the log that `dmesg` reads, and a kernel without the request is left
+   as it is. It then creates `/run`, `/var` and `/var/log` and removes the
+   previous boot's `/run/desktop-shown` mark.
 2. It loads one complete `rc.conf` snapshot (the release's
    `/etc/defaults/rc.conf` under `/etc/rc.conf`, see below) and applies its
    `hostname`.

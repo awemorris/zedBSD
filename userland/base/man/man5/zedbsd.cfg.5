@@ -194,9 +194,18 @@ is left out with one line in the kernel log and the boot continues.
 The first program the kernel runs.
 .TP
 .BI kmsg= "quiet|console"
-A word the kernel checks and keeps for
-.BR init (8),
-which uses it to order the services.
+Where the kernel's messages go.
+.B quiet
+keeps them off the console during the boot.
+When
+.BR init (8)
+starts it asks the kernel to keep its messages off the console whatever is
+given, except with an explicit
+.BR console ,
+which keeps them on it (see
+.BR console (4)).
+.BR init (8)
+also uses the word to order the services.
 .TP
 .BI login= "graphical|console"
 A word the kernel checks and keeps for the graphical login and for
@@ -232,6 +241,11 @@ console:
 or
 .BR off .
 All records are in the message buffer whatever is given.
+A class named here stays on the console after
+.BR init (8)
+has started, and
+.B all
+keeps every message there.
 The ordinary events of a running machine, such as a network link going up or
 down, a device plugged in or removed and a sleep and its wake, are diagnostic
 records, so they do not scroll the login prompt off a text console; failures
