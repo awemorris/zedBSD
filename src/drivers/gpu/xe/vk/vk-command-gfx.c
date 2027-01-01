@@ -803,11 +803,14 @@ xe_execute_buffer_image_copy(
 	uint64_t needed;
 	uint64_t row_bytes;
 	uint64_t slice_bytes;
+	uint64_t slice_va;
 	uint32_t buffer_format;
 	uint32_t texel_bytes;
 	uint32_t first_slice;
 	uint32_t slice_count;
 	uint32_t slice;
+	uint32_t row;
+	uint32_t run_rows;
 	uint32_t plane;
 	int error;
 
@@ -911,10 +914,21 @@ xe_execute_buffer_image_copy(
 	if (needed > buffer->size - region->bufferOffset)
 		return EINVAL;
 
+	/*
+	 * The rows copied at once: all of them, or one where the surface's
+	 * pitch cannot hold the row length (a surface of one row, which is
+	 * never stepped by its pitch, is as long as its texels).
+	 */
+	run_rows = region->imageExtent.height;
+	if (row_bytes > XE_GFX_SURFACE_PITCH_MAX) {
+		run_rows = 1U;
+		row_pixels = region->imageExtent.width;
+	}
+
 	/* Describes the buffer region as a linear surface of the image's format. */
 	buffer_surface.va = drv_xe_gfx_memory_va(buffer->memory, buffer->offset + region->bufferOffset);
 	buffer_surface.width = region->imageExtent.width;
-	buffer_surface.height = region->imageExtent.height;
+	buffer_surface.height = run_rows;
 	buffer_surface.pitch = (uint32_t)(row_pixels * texel_bytes);
 	buffer_surface.format = buffer_format;
 	buffer_surface.tiled = XE_GFX_SURFACE_LINEAR;
@@ -924,19 +938,20 @@ xe_execute_buffer_image_copy(
 	if (buffer_surface.va == 0U)
 		return EINVAL;
 
-	/* The whole buffer surface is the region. */
+	/* The whole buffer surface is the rows copied at once. */
 	buffer_rect.x = 0;
 	buffer_rect.y = 0;
 	buffer_rect.w = region->imageExtent.width;
-	buffer_rect.h = region->imageExtent.height;
+	buffer_rect.h = run_rows;
 
-	/* The image rectangle is the region at its offset. */
+	/* The image rectangle is as many rows of the region at its offset. */
 	image_rect.x = region->imageOffset.x;
 	image_rect.y = region->imageOffset.y;
 	image_rect.w = region->imageExtent.width;
-	image_rect.h = region->imageExtent.height;
+	image_rect.h = run_rows;
 
 	/* Copies each slice in the direction the operation names, the buffer a slice further each time. */
+	slice_va = buffer_surface.va;
 	for (slice = 0U; slice < slice_count; slice++) {
 		/* Describes the slice, and moves the buffer to its rows. */
 		if (slice != 0U) {
@@ -944,19 +959,23 @@ xe_execute_buffer_image_copy(
 			if (error != 0)
 				return EINVAL;
 			image_surface.format = drv_xe_gfx_copy_format(image_surface.format);
-			buffer_surface.va += slice_bytes;
+			slice_va += slice_bytes;
 		}
 
-		/* Copies the slice. */
-		if (op->kind == XE_GFX_OP_COPY_BUFFER_TO_IMAGE) {
-			error = drv_xe_gfx_rect(session, &image_surface, &image_rect, &buffer_surface, &buffer_rect, NULL, 0);
-		} else {
-			error = drv_xe_gfx_rect(session, &buffer_surface, &buffer_rect, &image_surface, &image_rect, NULL, 0);
-		}
+		/* Copies the slice, the buffer and the image the rows copied further each time. */
+		for (row = 0U; row < region->imageExtent.height; row += run_rows) {
+			buffer_surface.va = slice_va + row * row_bytes;
+			image_rect.y = region->imageOffset.y + (int32_t)row;
+			if (op->kind == XE_GFX_OP_COPY_BUFFER_TO_IMAGE) {
+				error = drv_xe_gfx_rect(session, &image_surface, &image_rect, &buffer_surface, &buffer_rect, NULL, 0);
+			} else {
+				error = drv_xe_gfx_rect(session, &buffer_surface, &buffer_rect, &image_surface, &image_rect, NULL, 0);
+			}
 
-		/* Reports why the copy failed. */
-		if (error != 0)
-			return error;
+			/* Reports why the copy failed. */
+			if (error != 0)
+				return error;
+		}
 	}
 
 	/* Succeeded: the region is copied. */
