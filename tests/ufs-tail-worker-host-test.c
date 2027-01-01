@@ -114,6 +114,7 @@ static void create_empty(const char *name);
 static void unlink_name(const char *name);
 static ssize_t write_locked(struct inode *file, const void *data, size_t length, off_t offset);
 static void fill_volume(void);
+static void write_after_unlink(void);
 
 /* The scenarios by name. */
 static const struct scenario scenarios[] = {
@@ -553,8 +554,8 @@ scenario_c15_commit(
 }
 
 /*
- * Scenario C17 (a): on a full volume, a write gets the room the worker makes
- * by freeing past another file's end.
+ * Scenario C17 (a): on a full volume, a write gets the room the worker makes,
+ * by freeing an unlinked file and by freeing past another file's end.
  */
 static void
 scenario_c17_other(
@@ -564,13 +565,17 @@ scenario_c17_other(
 	struct inode *file;
 	uint64_t waits;
 
+	write_after_unlink();
+
+	/* The worker is kept from the file's end from the first mount that holds it. */
 	prepare_big();
+	step_budget = 0;
 	mount_volume();
 	create_empty("w");
 	unmount_volume();
-	step_budget = 0;
 	mount_volume();
 	fill_volume();
+	CHECK(tails_held() == 1U);
 	file = find_file("w");
 	kern_memset(data, 0x55, sizeof(data));
 	waits = room_wait_count();
@@ -646,13 +651,15 @@ scenario_c17_busy(
 	uint64_t began;
 	ssize_t written;
 
+	/* The worker is kept from the file's end from the first mount that holds it. */
 	prepare_big();
+	step_budget = 0;
 	mount_volume();
 	create_empty("w");
 	unmount_volume();
-	step_budget = 0;
 	mount_volume();
 	fill_volume();
+	CHECK(tails_held() == 1U);
 	file = find_file("w");
 	waits = room_wait_count();
 	began = harness_milliseconds();
@@ -1251,4 +1258,42 @@ fill_volume(
 	CHECK(written == -ENOSPC || (written >= 0 && written < (ssize_t)BLOCK));
 	inode_release(file);
 	CHECK(mount_sync_all() == 0);
+}
+
+/*
+ * Writes on a full volume while the worker is at an unlinked file it has
+ * taken off its queue but has freed nothing of: the write gets its room.
+ */
+static void
+write_after_unlink(
+	void)
+{
+	static uint8_t data[BLOCK];
+	struct inode *file;
+	unsigned long releaser;
+	ssize_t written;
+
+	/* A full volume, with an empty file to write into. */
+	mount_volume();
+	create_empty("w");
+	fill_volume();
+	file = find_file("w");
+
+	/* The worker stops where it reads what the unlinked file holds. */
+	(void)buf_reclaim((size_t)1U << 30, 0);
+	arm_stall();
+	unlink_name("filler");
+	wait_stalled();
+
+	/* The write waits for the worker, which goes on a little later. */
+	start_release(&releaser);
+	written = write_locked(file, data, BLOCK, 0);
+	CHECK(pthread_join(releaser, NULL) == 0);
+	CHECK(written == (ssize_t)BLOCK);
+
+	/* Leaves the volume empty again. */
+	inode_release(file);
+	unlink_name("w");
+	unmount_volume();
+	fsck_image();
 }
