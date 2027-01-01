@@ -996,7 +996,11 @@ layout_replaced_ratio(
 	return 0;
 }
 
-/* Tells whether a box shows a picture that has a ratio but no size of its own (an inline <svg> with a viewBox or an aspect-ratio only, or a picture of one with a viewBox only), which fills the width it is given when its sizes are auto. */
+/*
+ * Tells whether a box shows a picture that has a ratio but no size of its own (an inline <svg> with a viewBox or an aspect-ratio only, or a picture of one with a viewBox only), which fills the width it is given when its sizes are auto.
+ *
+ * A frame or a video without a picture is 1 as well when its style has an aspect-ratio and it has no size containment.
+ */
 int
 layout_replaced_fills(
 	const struct layout_box *box)
@@ -1005,6 +1009,8 @@ layout_replaced_fills(
 	unsigned contained;
 	int along;
 	int svg;
+	int frame;
+	int video;
 	const struct img_bitmap *picture;
 
 	/* Only a replaced box that is no control. */
@@ -1019,10 +1025,17 @@ layout_replaced_fills(
 	/* A frame or a video without a picture has only a default size, which the ratio of its style takes the place of. */
 	picture = layout_replaced_picture(box);
 	contained = replaced_contained(box, &along);
-	if (picture == NULL && contained == 0U && box->style->aspect_ratio > 0.0f && dom_element_is(box->node, DOM_NS_HTML, DOM_TAG_IFRAME))
-		return 1;
-	if (picture == NULL && contained == 0U && box->style->aspect_ratio > 0.0f && replaced_is_video(box))
-		return 1;
+	if (picture == NULL && contained == 0U && box->style->aspect_ratio > 0.0f) {
+		/* Looks whether the box is a frame's. */
+		frame = dom_element_is(box->node, DOM_NS_HTML, DOM_TAG_IFRAME);
+		if (frame)
+			return 1;
+
+		/* Looks whether the box is a video's. */
+		video = replaced_is_video(box);
+		if (video)
+			return 1;
+	}
 
 	/* The ratio of a picture's viewBox. */
 	return picture != NULL && picture->view_ratio > 0.0f;
