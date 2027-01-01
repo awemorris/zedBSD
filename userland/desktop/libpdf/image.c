@@ -25,6 +25,9 @@
 /* The most colour components a sample may have. */
 #define PDF_IMAGE_COMPONENTS_MAX 4
 
+/* The most pixels an image is enlarged to for a mask finer than itself (a 400 dpi A4 page's). */
+#define PDF_IMAGE_MASKED_MAX ((size_t)16 * 1024 * 1024)
+
 /*
  * The colour space of an image's samples.
  *
@@ -49,7 +52,7 @@ struct pdf_jpeg_error {
 	jmp_buf back;
 };
 
-static int decode_image(struct pdf_document *document, const struct pdf_object *stream, const double fill[3], int with_soft_mask, unsigned char **pixels, size_t *width, size_t *height, int *interpolate, unsigned *flags);
+static int decode_image(struct pdf_document *document, const struct pdf_object *stream, const double fill[3], int with_mask, unsigned char **pixels, size_t *width, size_t *height, int *interpolate, unsigned *flags);
 static int read_size(struct pdf_document *document, const struct pdf_object *stream, size_t *width, size_t *height);
 static int read_space(struct pdf_document *document, struct pdf_object *space, int depth, struct pdf_image_space *result, unsigned char **palette_owned);
 static int read_palette(struct pdf_document *document, struct pdf_object *lookup, struct pdf_image_space *result, unsigned char **palette_owned);
@@ -61,7 +64,8 @@ static void jpeg_message(j_common_ptr cinfo);
 static void store_color(const struct pdf_image_space *space, const double *values, unsigned char *pixel);
 static unsigned read_sample(const unsigned char *data, size_t size, size_t bit_offset, int bits);
 static int read_decode(struct pdf_document *document, const struct pdf_object *stream, const struct pdf_image_space *space, int bits, double *minimum, double *maximum);
-static int apply_soft_mask(struct pdf_document *document, const struct pdf_object *stream, size_t width, size_t height, unsigned char *pixels);
+static int apply_mask(struct pdf_document *document, const struct pdf_object *stream, size_t *width, size_t *height, unsigned char **pixels, unsigned *flags);
+static void grow_pixels(size_t *width, size_t *height, size_t mask_width, size_t mask_height, unsigned char **pixels);
 static int read_boolean(struct pdf_document *document, const struct pdf_object *stream, const char *key, int *value);
 static unsigned char to_byte(double value);
 
@@ -69,8 +73,10 @@ static unsigned char to_byte(double value);
  * Decodes an image XObject into RGBA pixels (malloc'd, the caller frees).
  *
  * fill is the fill colour a stencil mask paints in.  flags gets
- * PDF_DISPLAY_SKIPPED when a part of the image (a colour-key mask, a soft
- * mask that cannot be read) is left out while the image itself is drawn.
+ * PDF_DISPLAY_SKIPPED when a part of the image (a colour-key mask, a mask
+ * that cannot be read) is left out while the image itself is drawn.  width
+ * and height are the pixels' size, which a mask finer than the image
+ * enlarges.
  */
 int
 pdf_image_decode(
@@ -95,15 +101,15 @@ pdf_image_decode(
 }
 
 /*
- * Decodes an image, with its soft mask when asked to (a soft mask's own
- * soft mask is never read, so a mask that names itself ends).
+ * Decodes an image, with its mask when asked to (a mask's own mask is
+ * never read, so a mask that names itself ends).
  */
 static int
 decode_image(
 	struct pdf_document *document,
 	const struct pdf_object *stream,
 	const double fill[3],
-	int with_soft_mask,
+	int with_mask,
 	unsigned char **pixels,
 	size_t *width,
 	size_t *height,
@@ -113,7 +119,6 @@ decode_image(
 	const unsigned char *data;
 	unsigned char *owned;
 	unsigned char *created;
-	struct pdf_object *mask;
 	size_t size;
 	int stencil;
 	int dct;
@@ -165,17 +170,12 @@ decode_image(
 		return error;
 	}
 
-	/* Applies the soft mask, whose failure leaves the image opaque. */
-	if (with_soft_mask) {
-		error = apply_soft_mask(document, stream, *width, *height, created);
+	/* Applies the mask, whose failure leaves the image opaque. */
+	if (with_mask) {
+		error = apply_mask(document, stream, width, height, &created, flags);
 		if (error != 0)
 			*flags |= PDF_DISPLAY_SKIPPED;
 	}
-
-	/* A colour-key or stencil /Mask is not drawn yet. */
-	mask = pdf_object_get(stream, "Mask");
-	if (mask != NULL)
-		*flags |= PDF_DISPLAY_SKIPPED;
 
 	/* Succeeded: the image's pixels. */
 	*pixels = created;
@@ -853,16 +853,19 @@ read_decode(
 }
 
 /*
- * Replaces the pixels' alpha with an image's soft mask, a gray image whose
- * samples are sampled to the image's size.
+ * Replaces the pixels' alpha with an image's mask: its soft mask (/SMask), a
+ * gray image, or without one the stencil /Mask names, whose painted samples
+ * show the image.  A mask finer than the image enlarges the pixels first, so
+ * that its shape is kept.
  */
 static int
-apply_soft_mask(
+apply_mask(
 	struct pdf_document *document,
 	const struct pdf_object *stream,
-	size_t width,
-	size_t height,
-	unsigned char *pixels)
+	size_t *width,
+	size_t *height,
+	unsigned char **pixels,
+	unsigned *flags)
 {
 	struct pdf_object *mask;
 	unsigned char *mask_pixels;
@@ -872,19 +875,33 @@ apply_soft_mask(
 	size_t y;
 	size_t mask_x;
 	size_t mask_y;
+	size_t channel;
 	int mask_interpolate;
 	unsigned mask_flags;
 	double black[3];
 	int error;
 
-	/* No soft mask leaves the alpha as it is. */
+	/* The soft mask, whose gray lands in the red channel. */
+	channel = 0;
 	error = pdf_reader_resolve_key(document, stream, "SMask", &mask);
 	if (error != 0)
 		return error;
+
+	/* Without one, the stencil mask, whose painted samples are in the alpha channel. */
+	if (mask->type != PDF_OBJECT_STREAM) {
+		channel = 3;
+		error = pdf_reader_resolve_key(document, stream, "Mask", &mask);
+		if (error != 0)
+			return error;
+	}
+
+	/* A range of colours to leave out is not drawn yet; no mask leaves the alpha as it is. */
+	if (mask->type == PDF_OBJECT_ARRAY)
+		*flags |= PDF_DISPLAY_SKIPPED;
 	if (mask->type != PDF_OBJECT_STREAM)
 		return 0;
 
-	/* Decodes the mask as an image of its own (its gray lands in the red channel). */
+	/* Decodes the mask as an image of its own. */
 	black[0] = 0.0;
 	black[1] = 0.0;
 	black[2] = 0.0;
@@ -893,12 +910,15 @@ apply_soft_mask(
 	if (error != 0)
 		return error;
 
+	/* Enlarges the image to a finer mask. */
+	grow_pixels(width, height, mask_width, mask_height, pixels);
+
 	/* Takes each pixel's alpha from the nearest mask sample. */
-	for (y = 0; y < height; y++) {
-		mask_y = y * mask_height / height;
-		for (x = 0; x < width; x++) {
-			mask_x = x * mask_width / width;
-			pixels[(y * width + x) * 4 + 3] = mask_pixels[(mask_y * mask_width + mask_x) * 4];
+	for (y = 0; y < *height; y++) {
+		mask_y = y * mask_height / *height;
+		for (x = 0; x < *width; x++) {
+			mask_x = x * mask_width / *width;
+			(*pixels)[(y * *width + x) * 4 + 3] = mask_pixels[(mask_y * mask_width + mask_x) * 4 + channel];
 		}
 	}
 
@@ -907,6 +927,57 @@ apply_soft_mask(
 
 	/* Succeeded: the alpha is the mask's. */
 	return 0;
+}
+
+/*
+ * Enlarges an image's pixels to the size of a finer mask, each new pixel the
+ * nearest old one.  A mask too large for PDF_IMAGE_MASKED_MAX is halved
+ * until it fits; an image that is no coarser than that, or that there is no
+ * memory to enlarge, stays as it is.
+ */
+static void
+grow_pixels(
+	size_t *width,
+	size_t *height,
+	size_t mask_width,
+	size_t mask_height,
+	unsigned char **pixels)
+{
+	unsigned char *grown;
+	size_t from;
+	size_t x;
+	size_t y;
+
+	/* Halves a mask past the limit; its sides are within PDF_IMAGE_SIDE_MAX. */
+	while (mask_width * mask_height > PDF_IMAGE_MASKED_MAX) {
+		mask_width = (mask_width + 1) / 2;
+		mask_height = (mask_height + 1) / 2;
+	}
+
+	/* Only a mask finer both ways enlarges the image. */
+	if (mask_width < *width || mask_height < *height)
+		return;
+	if (mask_width == *width && mask_height == *height)
+		return;
+
+	/* Allocates the larger pixels. */
+	grown = malloc(mask_width * mask_height * 4);
+	if (grown == NULL)
+		return;
+
+	/* Copies the nearest pixel to each. */
+	for (y = 0; y < mask_height; y++) {
+		for (x = 0; x < mask_width; x++) {
+			from = y * *height / mask_height * *width + x * *width / mask_width;
+			memcpy(grown + (y * mask_width + x) * 4, *pixels + from * 4, 4);
+		}
+	}
+
+	/* The larger pixels are the image's. */
+	free(*pixels);
+	*pixels = grown;
+	*width = mask_width;
+	*height = mask_height;
 }
 
 /* Reads a boolean key of a stream, false when absent. */

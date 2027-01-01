@@ -395,6 +395,44 @@ struct pdf_crypt *pdf_reader_crypt(const struct pdf_document *document);
 int pdf_shading_image(struct pdf_document *document, struct pdf_object *object, const double matrix[6], const double bounds[4], unsigned char **pixels, size_t *width, size_t *height, double placement[6]);
 void pdf_reader_set_font_cache(struct pdf_document *document, struct pdf_font_cache *cache, void (*release)(struct pdf_font_cache *cache));
 
+/* A function of one input (shading.c): its outputs, at most four, at a value. */
+int pdf_function_evaluate(struct pdf_document *document, struct pdf_object *function, double input, double *output, int outputs);
+
+/* The most components a colour space may have, and a Separation or DeviceN colour so the most inks. */
+#define PDF_SPACE_COMPONENTS_MAX 32
+
+/* The kinds of colour space the content's colours are read in (space.c). */
+enum pdf_space_kind {
+	PDF_SPACE_NONE = 0,
+	PDF_SPACE_GRAY,
+	PDF_SPACE_RGB,
+	PDF_SPACE_CMYK,
+	PDF_SPACE_LAB,
+	PDF_SPACE_TINT
+};
+
+/*
+ * A colour space.
+ *
+ * components is how many values a colour has (0 for PDF_SPACE_NONE, a space
+ * that cannot be read).  A Separation or DeviceN space (PDF_SPACE_TINT) maps
+ * its inks through the function tint into the space alternate, one of the
+ * kinds before it.  tint lives in the document's arena.  lab_range is the
+ * least and the greatest a and b of a Lab space, or of a Lab alternate.
+ */
+struct pdf_color_space {
+	enum pdf_space_kind kind;
+	int components;
+	enum pdf_space_kind alternate;
+	struct pdf_object *tint;
+	double lab_range[4];
+};
+
+int pdf_space_read(struct pdf_document *document, struct pdf_object *object, struct pdf_color_space *space);
+void pdf_space_device(int components, struct pdf_color_space *space);
+void pdf_space_initial(const struct pdf_color_space *space, double *values);
+int pdf_space_rgb(struct pdf_document *document, const struct pdf_color_space *space, const double *values, double rgb[3]);
+
 /*
  * One object of a page's content the editor can change: an image (an
  * image XObject's Do, or an inline image) or a graphic (a form
