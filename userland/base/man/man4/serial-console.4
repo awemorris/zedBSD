@@ -28,6 +28,10 @@ Bytes from the line are delivered to the virtual terminal that is shown at that
 moment, as keyboard input is, and go through the line discipline of
 .BR tty (4):
 echo, line editing and signals are the terminal's.
+When another virtual terminal is shown, the screen is drawn again from that
+terminal's history, and the line gets only the output that was written while the
+terminal was not shown and that it does not have yet.
+Where the line is the whole console, it gets the history again.
 The kernel's own log messages are written to the line in the same way.
 The control characters and escape sequences that
 .BR console (4)

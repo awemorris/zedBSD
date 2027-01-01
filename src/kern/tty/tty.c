@@ -521,6 +521,18 @@ static unsigned console_attribute_marked[TTY_VT_COUNT];
 
 static char vt_history[TTY_VT_COUNT][TTY_VT_HISTORY];
 static size_t vt_history_used[TTY_VT_COUNT];
+
+/*
+ * How many bytes at the end of each virtual console's history the console's
+ * serial line does not have yet.
+ *
+ * Output of a console that is not shown waits here for the console to be
+ * shown.  When the history is drawn again, only these bytes go out on the
+ * line, so the terminal at its other end reads each byte once.  The count
+ * may pass the history's length when old bytes were dropped.
+ * console_output_lock protects it.
+ */
+static size_t vt_history_unsent[TTY_VT_COUNT];
 static struct spinlock pty_registry_lock;
 static struct pty_pair pty_pairs[PTY_MAX];
 
@@ -541,7 +553,7 @@ static void tty_console_text(unsigned vt, const char *bytes, unsigned length);
 static void tty_console_attributed_byte(char byte, uint8_t attribute);
 static int tty_render_is_text(unsigned char byte);
 static void tty_render_control(unsigned vt, unsigned char byte);
-static void tty_render(unsigned vt, const char *bytes, size_t length);
+static void tty_render(unsigned vt, const char *bytes, size_t length, int to_line);
 static void tty_echo(struct tty *tty, const char *bytes, size_t length, int echo);
 static void tty_show_pending(void);
 static unsigned tty_input_index(const struct tty *tty, unsigned offset);
@@ -733,6 +745,7 @@ tty_console_init(
 	/* Starts every console empty with the first one active. */
 	kern_memset(console_ttys, 0, sizeof(console_ttys));
 	kern_memset(vt_history_used, 0, sizeof(vt_history_used));
+	kern_memset(vt_history_unsent, 0, sizeof(vt_history_unsent));
 	active_vt = 0;
 	console_unshown = 0;
 	spin_init(&console_output_lock, LOCK_RANK_TTY, "console output");
@@ -799,6 +812,7 @@ tty_vt_activate(
 	unsigned vt)
 {
 	unsigned long irq;
+	int line_only;
 
 	/* Rejects an unknown console. */
 	if (vt >= TTY_VT_COUNT)
@@ -822,6 +836,15 @@ tty_vt_activate(
 	tty_csi_attribute_reset(&console_attribute[vt]);
 	console_attribute_marked[vt] = 0;
 	console_unshown = vt_history_used[vt];
+
+	/*
+	 * A serial line that is the whole console has no screen to draw the
+	 * history on, so the terminal at its other end is given all of it
+	 * again.  Writing no bytes only asks which kind the console is.
+	 */
+	line_only = kern_text_line_write(vt_history[vt], 0);
+	if (line_only)
+		vt_history_unsent[vt] = vt_history_used[vt];
 
 	spin_unlock_irqrestore(&console_output_lock, irq);
 
@@ -4523,14 +4546,15 @@ tty_render_control(
 
 /*
  * Renders bytes of terminal output on the console: the serial line takes
- * them as they are, and a console with a screen also reads the escape
- * sequences, across calls, and draws.
+ * them as they are, unless it has them already (to_line zero), and a console
+ * with a screen also reads the escape sequences, across calls, and draws.
  */
 static void
 tty_render(
 	unsigned vt,
 	const char *bytes,
-	size_t length)
+	size_t length,
+	int to_line)
 {
 	struct tty_csi_parser *parser;
 	enum tty_csi_result meaning;
@@ -4549,9 +4573,11 @@ tty_render(
 	 * included, for the terminal at the other end to read.  A console that
 	 * is the line alone is then done; its escape reader is never fed.
 	 */
-	line_only = kern_text_line_write(bytes, length);
-	if (line_only)
-		return;
+	if (to_line) {
+		line_only = kern_text_line_write(bytes, length);
+		if (line_only)
+			return;
+	}
 
 	/* Reads text runs and escape sequences in order. */
 	parser = &console_escape[vt];
@@ -4647,13 +4673,15 @@ tty_echo(
 
 	kern_memcpy(vt_history[vt] + vt_history_used[vt], bytes, length);
 	vt_history_used[vt] += length;
+	vt_history_unsent[vt] += length;
 
 	/* Draws an echo that no thread would draw, and leaves the rest to the thread. */
 	if (vt == active_vt) {
 		if (echo && console_unshown == 0) {
 			/* Drawing rubs the cursor out, and no write follows an echo to show it again. */
-			tty_render(vt, bytes, length);
+			tty_render(vt, bytes, length, 1);
 			kern_text_update_cursor();
+			vt_history_unsent[vt] = 0;
 		} else {
 			console_unshown += length;
 		}
@@ -4682,6 +4710,7 @@ tty_show_pending(
 	const char *history_end;
 	unsigned long irq;
 	size_t length;
+	size_t sent;
 
 	/* Goes on until a look under the lock finds nothing undrawn. */
 	length = 0;
@@ -4695,8 +4724,17 @@ tty_show_pending(
 		if (console_unshown > vt_history_used[active_vt])
 			console_unshown = vt_history_used[active_vt];
 
-		/* Copies what the piece has room for. */
+		/* The line has every byte that is drawn. */
+		if (vt_history_unsent[active_vt] > console_unshown)
+			vt_history_unsent[active_vt] = console_unshown;
+
+		/* The undrawn bytes that the line has already come first, in pieces of their own. */
+		sent = console_unshown - vt_history_unsent[active_vt];
 		length = console_unshown;
+		if (sent != 0)
+			length = sent;
+
+		/* Copies what the piece has room for. */
 		if (length > sizeof(piece))
 			length = sizeof(piece);
 
@@ -4706,7 +4744,7 @@ tty_show_pending(
 		spin_unlock_irqrestore(&console_output_lock, irq);
 
 		/* Draws the piece with interrupts on. */
-		tty_render(active_vt, piece, length);
+		tty_render(active_vt, piece, length, sent == 0);
 	} while (length != 0);
 }
 
