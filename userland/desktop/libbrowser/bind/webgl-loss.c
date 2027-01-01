@@ -326,7 +326,7 @@ webgl_loss_tell(
 	heap = window->realm->heap;
 	mark = vm_pin_enter(heap);
 	body = vm_value_cell(&webgl->cell);
-	vm_pin_local(heap, &body);
+	vm_pin_argument(heap, &body);
 
 	/* The event, with a restoreContext of its listeners held until it ends. */
 	record = webgl->record;
@@ -377,7 +377,7 @@ webgl_restore_tell(
 	heap = window->realm->heap;
 	mark = vm_pin_enter(heap);
 	body = vm_value_cell(&webgl->cell);
-	vm_pin_local(heap, &body);
+	vm_pin_argument(heap, &body);
 
 	/* A new context in the record; why one cannot be made is told as a creation error. */
 	error = webgl_record_restore(record, line, sizeof(line));

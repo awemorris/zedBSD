@@ -592,6 +592,7 @@ base64_option_url(
 {
 	const struct vm_text *text;
 	vm_value alphabet;
+	size_t mark;
 	int is_string;
 	int plain;
 	int named_url;
@@ -599,11 +600,15 @@ base64_option_url(
 
 	/* The standard alphabet unless the option says otherwise. */
 	*url = 0;
+
+	/* Keeps in a slot what the option's getter gives. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &alphabet);
 	error = base64_option(realm, options, "alphabet", &alphabet);
 	if (error != 0)
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
 	if (alphabet == VM_VALUE_UNDEFINED)
-		return 0;
+		return vm_pin_return(realm->heap, mark, 0);
 
 	/* One of the two names, without converting anything else. */
 	is_string = vm_value_is_string(alphabet);
@@ -611,14 +616,15 @@ base64_option_url(
 		text = vm_text_of(alphabet);
 		plain = vm_text_equal_ascii(text, "base64");
 		if (plain)
-			return 0;
+			return vm_pin_return(realm->heap, mark, 0);
 		named_url = vm_text_equal_ascii(text, "base64url");
 		if (named_url) {
 			*url = 1;
-			return 0;
+			return vm_pin_return(realm->heap, mark, 0);
 		}
 	}
-	return vm_throw_type_error(realm, "invalid option alphabet");
+	error = vm_throw_type_error(realm, "invalid option alphabet");
+	return vm_pin_return(realm->heap, mark, error);
 }
 
 /* Reads the lastChunkHandling option: 'loose' unless it names another of the three. */
@@ -630,6 +636,7 @@ base64_option_last(
 {
 	const struct vm_text *text;
 	vm_value given;
+	size_t mark;
 	int is_string;
 	int loose;
 	int strict;
@@ -638,11 +645,15 @@ base64_option_last(
 
 	/* loose unless the option says otherwise. */
 	*handling = BASE64_LOOSE;
+
+	/* Keeps in a slot what the option's getter gives. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &given);
 	error = base64_option(realm, options, "lastChunkHandling", &given);
 	if (error != 0)
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
 	if (given == VM_VALUE_UNDEFINED)
-		return 0;
+		return vm_pin_return(realm->heap, mark, 0);
 
 	/* One of the three names, without converting anything else. */
 	is_string = vm_value_is_string(given);
@@ -650,19 +661,20 @@ base64_option_last(
 		text = vm_text_of(given);
 		loose = vm_text_equal_ascii(text, "loose");
 		if (loose)
-			return 0;
+			return vm_pin_return(realm->heap, mark, 0);
 		strict = vm_text_equal_ascii(text, "strict");
 		if (strict) {
 			*handling = BASE64_STRICT;
-			return 0;
+			return vm_pin_return(realm->heap, mark, 0);
 		}
 		stop = vm_text_equal_ascii(text, "stop-before-partial");
 		if (stop) {
 			*handling = BASE64_STOP_BEFORE_PARTIAL;
-			return 0;
+			return vm_pin_return(realm->heap, mark, 0);
 		}
 	}
-	return vm_throw_type_error(realm, "invalid option lastChunkHandling");
+	error = vm_throw_type_error(realm, "invalid option lastChunkHandling");
+	return vm_pin_return(realm->heap, mark, error);
 }
 
 /* Reads a property of the options (undefined when there are none), which may run a script's getter. */
