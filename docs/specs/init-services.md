@@ -421,4 +421,6 @@ that its driver cannot give back to the console shows none of these.
 - `init: dependency cycle: NAME`: no dependency-ready order exists.
 - `init: NAME: SETTING is not an option of this service`: a setting in
   `rc.conf` that the service's definition does not declare.
+- `init: waiting for NAME to be ready`: the service has not written its FD 3
+  record three seconds after its start; said once, and init goes on waiting.
 - `init: NAME readiness timeout`: the FD 3 deadline expired.

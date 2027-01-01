@@ -70,6 +70,9 @@
 #define DEFERRED_MAX 8
 #define ONESHOT_POLL_MS 100
 
+/* How long init waits for a service's readiness before it says so: a boot at its usual speed shows nothing. */
+#define READY_NOTICE_MS 3000U
+
 /*
  * How long a stopping process is given: a service after SIGTERM and after
  * SIGKILL, and the processes no service owns after each of the two.  A
@@ -2010,11 +2013,15 @@ wait_for_notification(
 	ssize_t count;
 	char record[513];
 	size_t used;
+	uint64_t started;
 	uint64_t deadline;
+	uint64_t now;
+	int noticed;
 
 	used = 0;
-	deadline = monotonic_milliseconds() +
-			    (uint64_t)service->notify_timeout * 1000U;
+	noticed = 0;
+	started = monotonic_milliseconds();
+	deadline = started + (uint64_t)service->notify_timeout * 1000U;
 
 	/* Continue until the operation reaches a terminal state. */
 	for (;;) {
@@ -2096,14 +2103,22 @@ wait_for_notification(
 			return -1;
 		}
 
-		/* Handles a failed monotonic milliseconds operation. */
-		if (monotonic_milliseconds() >= deadline) {
+		/* A service that is not ready in its time has failed. */
+		now = monotonic_milliseconds();
+		if (now >= deadline) {
 			errno = ETIMEDOUT;
 			fprintf(stderr, "init: %s readiness timeout\n",
 				service->name);
 
 			/* Reports operation failure. */
 			return -1;
+		}
+
+		/* A wait one would take for a hang is said once. */
+		if (!noticed && now - started >= READY_NOTICE_MS) {
+			fprintf(stderr, "init: waiting for %s to be ready\n",
+				service->name);
+			noticed = 1;
 		}
 
 		/* Answers the requests that came, then waits a little. */
