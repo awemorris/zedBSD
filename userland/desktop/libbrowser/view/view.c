@@ -1015,8 +1015,6 @@ static void view_parse_discard(struct browser_view *view);
 static void view_parse_timers(struct browser_view *view);
 static int view_parse_timeout(const struct browser_view *view);
 static int view_scripts_preparing(const struct browser_view *view);
-static void view_shown_timers(struct browser_view *view);
-static int view_shown_timeout(const struct browser_view *view);
 static void view_opener_origin(const char *location, struct page_opener *opener);
 static void view_opener_note(struct browser_view *view, const char *headers, size_t length, const char *url, int redirects, int hops, int origin_changes);
 static int view_opener_url(const char *location, struct wb_buffer *out);
@@ -1034,7 +1032,7 @@ static int view_update_page(struct browser_view *view);
 static int view_update_content(struct browser_view *view);
 static int view_verify_followed(struct browser_view *view);
 static int view_renew_scene(struct browser_view *view);
-static int view_settle_network(struct browser_view *view, uint64_t deadline);
+static int view_settle_network(struct browser_view *view, uint64_t deadline, int arrival);
 static void view_over_settle(struct browser_view *view);
 static int view_over_timeout(const struct browser_view *view);
 static void view_take_scroll(struct browser_view *view);
@@ -6424,6 +6422,7 @@ browser_view_settle(
 	unsigned rounds;
 	int found;
 	int settled;
+	int late;
 	int error;
 	int windowed;
 
@@ -6447,20 +6446,30 @@ browser_view_settle(
 
 	/* Drains each task batch before laying out and releasing its font-ready reactions. */
 	settled = 0;
+	late = 0;
 	for (rounds = 0; rounds < VIEW_SETTLE_ROUNDS; rounds++) {
 		/* The C code of the pass before that pinned slots has returned. */
 		if (view->page != NULL)
 			vm_pin_round_end(view->page->heap);
 
 		/* The current page may change while queued native responses are delivered. */
-		error = view_settle_network(view, deadline);
+		error = view_settle_network(view, deadline, 1);
+		if (error == ETIMEDOUT) {
+			late = 1;
+			error = 0;
+		}
 		if (error != 0)
 			return error;
 		if (view->page == NULL)
 			return ENOENT;
 
-		/* Every pass uses the original absolute virtual deadline, never another budget. */
+		/* Every pass uses the original absolute virtual deadline, never another budget, and the same bound of the waiting. */
+		view->page->settle_deadline_ns = deadline * 1000000U;
 		error = page_settle(view->page, budget);
+		if (error == ETIMEDOUT) {
+			late = 1;
+			error = 0;
+		}
 		if (error != 0)
 			return error;
 
@@ -6483,7 +6492,11 @@ browser_view_settle(
 			return error;
 
 		/* Newly arrived resources are reflected before the initial font promise is observed. */
-		error = view_settle_network(view, deadline);
+		error = view_settle_network(view, deadline, 0);
+		if (error == ETIMEDOUT) {
+			late = 1;
+			error = 0;
+		}
 		if (error != 0)
 			return error;
 		error = view_update(view);
@@ -6493,6 +6506,10 @@ browser_view_settle(
 		/* Resource delivery can also replace or remove the page. */
 		if (view->page == NULL)
 			return ENOENT;
+
+		/* Past the bound the page stays as this pass laid it out. */
+		if (late)
+			break;
 
 		/* A script that came meanwhile and is being prepared runs in the next pass. */
 		if (page_scripts_preparing(view->page))
@@ -6526,8 +6543,8 @@ browser_view_settle(
 		}
 	}
 
-	/* Eligible work surviving the pass bound is explicitly incomplete. */
-	if (!settled)
+	/* Eligible work surviving the pass bound, or work under way past the bound of the waiting, is explicitly incomplete. */
+	if (!settled || late)
 		return ETIMEDOUT;
 
 	/* Succeeded: no released font-ready work remains within the original deadline. */
@@ -13468,63 +13485,6 @@ view_scripts_preparing(
 }
 
 /*
- * Runs the timers due of the page shown while its requests are waited for
- * (view_settle_network), on the clock the window's round keeps for it, until
- * its first settle puts it on its own clock: a script's request on its way
- * does not hold back the timers that are due meanwhile, as in the window.
- */
-static void
-view_shown_timers(
-	struct browser_view *view)
-{
-	struct page *page;
-	int error;
-
-	/* No page is shown, or its settle runs its timers. */
-	page = view->page;
-	if (page == NULL || page->settle_based)
-		return;
-
-	/* The timers due by now, in the page's own time. */
-	error = page_set_time(page, view_since(view->page_epoch));
-
-	/* A script whose task was asked to end is no error of the page (the console said so). */
-	if (error != 0 && error != VM_TERMINATED && view->callbacks.script_error != NULL)
-		view->callbacks.script_error(view->callbacks.context, view, error);
-}
-
-/* Reports in how many milliseconds the next timer of the page shown, or a script of it that was prepared, is due for view_shown_timers (-1: none). */
-static int
-view_shown_timeout(
-	const struct browser_view *view)
-{
-	const struct page *page;
-	double due;
-	double wait;
-
-	/* No page is shown, or its settle runs its timers. */
-	page = view->page;
-	if (page == NULL || page->settle_based)
-		return -1;
-
-	/* A script that was prepared on a parse thread runs with the timers. */
-	if (page_scripts_prepared_ready(page))
-		return 0;
-
-	/* It has no timer. */
-	if (!page_next_timer(page, &due))
-		return -1;
-
-	/* Its time to go, on its own clock. */
-	wait = due - view_since(view->page_epoch);
-	if (wait < 0.0)
-		wait = 0.0;
-	if (wait > VIEW_WAIT_MAX)
-		wait = VIEW_WAIT_MAX;
-	return view_wait_ceil(wait);
-}
-
-/*
  * Lets the resources fetched ahead for the load go, cancelling the requests
  * still running, but the preloads a page keeps a place for: those go to the
  * view's preloads, and their page or their end lets them go (the page may
@@ -14003,15 +13963,20 @@ view_verify_followed(
 }
 
 /*
- * Runs the loader until it has no request left (the headless modes): waits
- * for its news (its network thread times its requests out), then runs the
- * callbacks of the requests that ended, which may start others.
+ * Runs the loader (the headless modes): waits for its news (its network
+ * thread times its requests out), then runs the callbacks of the requests
+ * that ended, which may start others.  With arrival set it ends once no
+ * document is on its way any more: what the page shown asks for is waited for
+ * by page_settle, which runs the page's timers and events meanwhile.  Without
+ * it, it ends once the loader has no request left.
  */
 static int
 view_settle_network(
 	struct browser_view *view,
-	uint64_t deadline)
+	uint64_t deadline,
+	int arrival)
 {
+	uint32_t serial;
 	uint64_t now;
 	size_t pending;
 	int wait;
@@ -14023,11 +13988,15 @@ view_settle_network(
 
 	/* Each round, while a request runs. */
 	for (;;) {
-		pending = page_net_pending(view->loader);
-		if (pending == 0 && view->page != NULL && page_fonts_decoding(view->page))
-			pending = 1;
-		if (pending == 0 && view_scripts_preparing(view))
-			pending = 1;
+		if (arrival) {
+			pending = (size_t)view_page_loading(view, &serial);
+		} else {
+			pending = page_net_pending(view->loader);
+			if (pending == 0 && view->page != NULL && page_fonts_decoding(view->page))
+				pending = 1;
+			if (pending == 0 && view_scripts_preparing(view))
+				pending = 1;
+		}
 		if (pending == 0)
 			break;
 
@@ -14036,12 +14005,9 @@ view_settle_network(
 		if (now >= deadline)
 			return ETIMEDOUT;
 
-		/* The news, waited for until the bound or the next timer of the parsed document or of the page shown at most, then the callbacks, a parsed document whose sheets came, and the timers due. */
+		/* The news, waited for until the bound or the next timer of the parsed document at most, then the callbacks, a parsed document whose sheets came, and the timers due. */
 		wait = (int)(deadline - now);
 		timer = view_parse_timeout(view);
-		if (timer >= 0 && timer < wait)
-			wait = timer;
-		timer = view_shown_timeout(view);
 		if (timer >= 0 && timer < wait)
 			wait = timer;
 		page_net_wait(view->loader, wait);
@@ -14050,7 +14016,6 @@ view_settle_network(
 			page_fonts_take(view->page);
 		view_finish_check(view);
 		view_parse_timers(view);
-		view_shown_timers(view);
 		view_parse_navigation(view);
 	}
 

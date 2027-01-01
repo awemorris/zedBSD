@@ -348,6 +348,7 @@ static void main_pause(struct main_page *page);
 static int main_gpu_first(struct main_page *page);
 static int main_open(const struct main_options *options, const void *stack_base, unsigned flags, struct main_page *page);
 static int main_settle(struct main_page *page, unsigned flags);
+static int main_settle_view(struct main_page *page, double budget, unsigned flags);
 static int main_settle_once(struct main_page *page, unsigned flags);
 static int main_fullscreen(void *context, struct browser_view *view, int on);
 static int main_fullscreen_answer(struct main_page *page);
@@ -657,7 +658,7 @@ main_rescale(
 		error = browser_view_resize_scaled(page->view, (unsigned)(width + 0.5), (unsigned)(height + 0.5), options->rescale);
 	if (error == 0) {
 		page->scale = options->rescale;
-		error = browser_view_settle(page->view, options->settle_budget * 2.0, 0U);
+		error = main_settle_view(page, options->settle_budget * 2.0, 0U);
 	}
 	main_drawer_stop(page);
 	if (error != 0) {
@@ -1488,6 +1489,34 @@ main_settle(
 }
 
 /*
+ * Settles the view for the budget.  A page that did not come to rest in
+ * time (a request that never ends) is told to standard error, and the mode
+ * goes on with the page as it is.  Reports 0 or the settle's error.
+ */
+static int
+main_settle_view(
+	struct main_page *page,
+	double budget,
+	unsigned flags)
+{
+	int error;
+
+	/* The settle. */
+	error = browser_view_settle(page->view, budget, flags);
+
+	/* The page as it is now is what the mode shows. */
+	if (error == ETIMEDOUT) {
+		fprintf(stderr, "browser: the page did not come to rest; it goes on as it is\n");
+		return 0;
+	}
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the page is at rest. */
+	return 0;
+}
+
+/*
  * Settles the page shown once, answering the full screen it asked for
  * meanwhile and settling it again after each answer (a bounded number of
  * times, as it may ask again from its events).  Reports 0 or the settle's or
@@ -1502,7 +1531,7 @@ main_settle_once(
 	int error;
 
 	/* The settle. */
-	error = browser_view_settle(page->view, page->options->settle_budget, flags);
+	error = main_settle_view(page, page->options->settle_budget, flags);
 	if (error != 0)
 		return error;
 
@@ -1511,7 +1540,7 @@ main_settle_once(
 		error = main_fullscreen_answer(page);
 		if (error != 0)
 			return error;
-		error = browser_view_settle(page->view, page->options->settle_budget, flags);
+		error = main_settle_view(page, page->options->settle_budget, flags);
 		if (error != 0)
 			return error;
 	}

@@ -1695,6 +1695,8 @@ struct page {
 	int frames_running;
 	/* The frames the parse and the document's end started load after the timers next run, not in the parse's task nor in that of DOMContentLoaded. */
 	int frames_held;
+	/* When a settle stops waiting for work under way, on the monotonic clock (0: its own bound alone counts). */
+	uint64_t settle_deadline_ns;
 	/* The window's load event waits for the frames the document embeds (those of other agents too: how many have not loaded). */
 	int load_pending;
 	/* window.stop() after the parse took the window's load away: it never fires (a script-written document brings its own). */

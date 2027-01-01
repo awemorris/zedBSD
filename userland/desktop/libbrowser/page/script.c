@@ -354,6 +354,7 @@ static int script_settle_pause(double wait, double *elapsed);
 static int script_settle_rounds(struct page *page, double budget);
 static int script_motions_running(const struct page *page);
 static int script_requests_waiting(const struct page *page);
+static int script_resources_waiting(const struct page *page);
 static struct vm_cover page_load_cover(struct vm_cover given, struct vm_cover task);
 static int page_fire_load_covered(struct vm_cover cover, struct page *page);
 static int page_fire_load_events(struct vm_cover cover, struct page *page);
@@ -9611,14 +9612,17 @@ script_settle_rounds(
 	double counted;
 	int rounds;
 	int found;
+	int frames;
 	int images;
 	int requests;
 	int opening;
+	int late;
 	int motions_running;
 	int error;
 
 	/* Only actual child work slows virtual jumps; ordinary timer-only settling stays fast. */
 	network_waited = 0;
+	late = 0;
 	timed = page->now;
 	counted = page->now;
 	for (rounds = 0; rounds < SCRIPT_SETTLE_ROUNDS; rounds++) {
@@ -9683,20 +9687,21 @@ script_settle_rounds(
 			found = page_next_timer(page, &due);
 		}
 
-		/* An image, a style sheet or a web font on its way is waited for within the bound, but does not keep the page unsettled past it. */
-		images = page_images_waiting(page) || page->load_pending || page_sheets_pending(page) || page_fonts_fetching(page) || page_fonts_decoding(page);
-		if (page->loader == NULL || page->now >= budget || network_waited >= SCRIPT_SETTLE_NETWORK_MS)
+		/* An image, a style sheet, a web font or anything else on its way is waited for within the bound, but does not keep the page unsettled past it. */
+		images = script_resources_waiting(page);
+		if (late || page->loader == NULL || page->now >= budget || network_waited >= SCRIPT_SETTLE_NETWORK_MS)
 			images = 0;
 
-		/* A script's request on its way is waited for past the clock's bound, as the window's clock does. */
-		requests = page->loader != NULL && script_requests_waiting(page);
+		/* A script's request and a frame's document on their way are waited for past the clock's bound, as the window's clock does. */
+		requests = !late && page->loader != NULL && script_requests_waiting(page);
+		frames = !late && page->frame_loads.count != 0;
 
 		/*
 		 * A media's engine opening its file on its own thread, an audio context computing, a WebGL picture running
 		 * on the device, a promise of WebGPU and a WebAssembly module compiling are waited for within the bound too: the
 		 * clock's leaps would pass by what takes real time.
 		 */
-		opening = (page_media_opening(page) || bind_web_audio_busy(page) || bind_webgl_busy(page) || bind_webgpu_busy(page) || bind_wasm_busy(page)) && page->now < budget && network_waited < SCRIPT_SETTLE_NETWORK_MS;
+		opening = !late && (page_media_opening(page) || bind_web_audio_busy(page) || bind_webgl_busy(page) || bind_webgpu_busy(page) || bind_wasm_busy(page)) && page->now < budget && network_waited < SCRIPT_SETTLE_NETWORK_MS;
 
 		/* The frames the document's end started load after the timers due now, in a round of their own with no wait. */
 		if (page->frames_held && page->frame_loads.count != 0) {
@@ -9707,15 +9712,15 @@ script_settle_rounds(
 		}
 
 		/* Pending real responses need descriptor progress before the virtual clock can leap ahead. */
-		if (page->frame_loads.count != 0 || images || requests || opening) {
-			/* Unfinished real work cannot be reported as settled at an exhausted bound. */
+		if (frames || images || requests || opening) {
+			/* Past the bound nothing is waited for any more: the timers run on to the budget, and the page is told not to have settled. */
 			limit = SCRIPT_SETTLE_NETWORK_MS;
 			if (requests && budget > 0)
 				limit += budget;
-			if (network_waited >= limit)
-				return ETIMEDOUT;
-			if (page->frame_loads.count != 0 && page->now >= budget)
-				return ETIMEDOUT;
+			if (network_waited >= limit || (page->settle_deadline_ns != 0U && wb_os_monotonic_ns() >= page->settle_deadline_ns)) {
+				late = 1;
+				continue;
+			}
 
 			/* A short wait yields to due timers, including source replacement or cancellation. */
 			wait = budget - page->now;
@@ -9746,8 +9751,11 @@ script_settle_rounds(
 		}
 
 		/* With no pending child response, preserve the original timer-to-timer fast path. */
-		if (!found || due > budget)
+		if (!found || due > budget) {
+			if (late)
+				return ETIMEDOUT;
 			return 0;
+		}
 		error = page_set_time(page, due);
 		if (error != 0)
 			return error;
@@ -9763,6 +9771,44 @@ script_settle_rounds(
 		return ETIMEDOUT;
 
 	/* Succeeded: no eligible timer or actual pending child work remains. */
+	return 0;
+}
+
+/*
+ * Tells whether something the page's documents embed is on its way or being
+ * decoded, or holds the window's load: an image, a style sheet, a font, or
+ * any other request of the calling thread's client.
+ */
+static int
+script_resources_waiting(
+	const struct page *page)
+{
+	size_t pending;
+
+	/* What holds the window's load. */
+	if (page->load_pending)
+		return 1;
+
+	/* An image, a style sheet or a font. */
+	if (page_images_waiting(page))
+		return 1;
+	if (page_images_decoding(page))
+		return 1;
+	if (page_sheets_pending(page))
+		return 1;
+	if (page_fonts_fetching(page))
+		return 1;
+	if (page_fonts_decoding(page))
+		return 1;
+
+	/* Any other request (without a loader there is none). */
+	if (page->loader == NULL)
+		return 0;
+	pending = net_loader_client_pending(page_client(page));
+	if (pending != 0)
+		return 1;
+
+	/* None. */
 	return 0;
 }
 
