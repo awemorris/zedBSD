@@ -1094,7 +1094,10 @@ struct ufs_orphan_state {
 	int recovering;
 	/* And steps a crash already did are passed over (the batched journal is present). */
 	int lenient;
-	/* An orphan, or an orphan's blocks, were left to fsck: the volume is not marked clean. */
+	/*
+	 * An orphan, or an orphan's blocks, were left to fsck, or a reclaim
+	 * since the mount left one: the volume is not marked clean.
+	 */
 	int left;
 	/* The device failed a read, a write or a flush of the current orphan's recovery. */
 	int device_error;
@@ -1753,6 +1756,8 @@ static int truncate_commit_size(struct inode *inode, off_t size, uint8_t *block,
 static int truncate_step(struct inode *inode, off_t size, uint8_t *staging, struct ufs_j3_op *op, int soft_fail, int probe, uint64_t *freed, int *done);
 static int ufs_truncate_driver(struct inode *inode, off_t size, struct ufs_truncate_run *run);
 static void truncate_note_failure(struct inode *inode, int same_size, int settled, int error);
+static int j3_tail_give(struct inode *inode);
+static int j3_tail_persist(struct ufs_mount_state *ms);
 static void past_end_set(struct inode *inode, int blocks, int bytes);
 static int past_end_settle(struct inode *inode);
 static int past_end_found(struct mount *mountp, const uint64_t *direct, const uint64_t *indirect, uint64_t keep, uint8_t *block, int *present);
@@ -13635,7 +13640,9 @@ ufs_truncate_driver(
  * Notes a truncate that failed on a named file: the next mount looks for the
  * blocks it may have left past the end.  Before the new size was recorded
  * that can only happen to a cut to the same size, whose blocks past the end
- * were there before; after it, it is also reported.
+ * were there before; after it, it is also reported.  A file whose size was
+ * not recorded goes to the reclaim worker first, as its caller may end it
+ * where the disk does not.
  */
 static void
 truncate_note_failure(
@@ -13647,6 +13654,7 @@ truncate_note_failure(
 	struct ufs_mount_state *ms;
 	struct ufs_j3 *j3;
 	nlink_t links;
+	int given;
 
 	ms = state(inode->i_mount);
 	j3 = &ms->j3;
@@ -13661,6 +13669,13 @@ truncate_note_failure(
 	mutex_unlock(&inode->i_lock);
 	if (links == 0)
 		return;
+
+	/* The worker writes the size the file is left with, and frees what lies past it. */
+	if (!settled) {
+		given = j3_tail_give(inode);
+		if (given)
+			return;
+	}
 
 	/* A shrink that changed nothing left nothing behind. */
 	if (!settled && !same_size)
@@ -21250,6 +21265,7 @@ ufs_reclaim(
 	struct ufs_inode_info *ui;
 	struct ufs_j3_reclaim *entry;
 	int queued;
+	int error;
 
 	/* Takes the mount state this inode belongs to, and the entry its last unlink took. */
 	ms = state(inode->i_mount);
@@ -21279,11 +21295,22 @@ ufs_reclaim(
 		ms->j3.clean_written = 0;
 	}
 
+	/* The callback has no errno channel; explicit owners call the checked helper. */
+	error = reclaim_unlinked_inode(inode);
+	if (error == 0)
+		return;
+
 	/*
-	 * The callback has no errno channel; explicit owners call the checked
-	 * helper.
+	 * The inode and its blocks stay allocated without a name.  The next
+	 * mount frees them: with the tail journal it always looks for such
+	 * inodes, and without one only on a volume not marked clean.
 	 */
-	(void)reclaim_unlinked_inode(inode);
+	if (!ms->journal_enabled)
+		ms->orphan.left = 1;
+	kern_logf("ufs: %s: inode %llu could not be reclaimed (error %d); it is left for the next mount\n",
+		  inode->i_mount->m_disk->d_name,
+		  (unsigned long long)inode->i_ino,
+		  error);
 }
 
 /*
@@ -24472,6 +24499,115 @@ j3_tail_collect(
 	}
 	waitq_wake_all(&j3->reclaim_wake);
 	mutex_unlock(&j3->lock);
+}
+
+/*
+ * Gives a named file to the reclaim worker, which truncates it to the size it
+ * has once its I/O lock is free: that writes the size and frees the blocks
+ * past it.  Returns 1 when the worker holds the file, and 0 when it cannot
+ * take it.  The caller holds the inode's I/O lock, and no lock of the volume.
+ */
+static int
+j3_tail_give(
+	struct inode *inode)
+{
+	struct ufs_mount_state *ms;
+	struct ufs_j3 *j3;
+	unsigned n;
+	int writable;
+	int held;
+	int taken;
+
+	/* A stopped volume takes no size. */
+	ms = state(inode->i_mount);
+	writable = j3_writable(ms);
+	if (!writable)
+		return 0;
+
+	/* The worker's reference does not keep the volume busy. */
+	j3 = &ms->j3;
+	inode_namespace_ref(inode);
+
+	/* Puts the file in the worker's table. */
+	mutex_lock(&j3->lock);
+
+	/* A file it holds already stays, unless the worker may be letting it go just now. */
+	held = 0;
+	for (n = 0; n < j3->tail_count; n++) {
+		if (j3->tails[n] == inode && j3->tail_running == 0)
+			held = 1;
+	}
+
+	/* Takes the file while there is a worker and room in its table. */
+	taken = 0;
+	if (!held && j3->worker != NULL && !j3->reclaim_stop && j3->tail_count < UFS_TAILS) {
+		j3->tails[j3->tail_count] = inode;
+		j3->tail_count++;
+		taken = 1;
+		waitq_wake_all(&j3->reclaim_wake);
+	}
+
+	mutex_unlock(&j3->lock);
+
+	/* The table keeps the reference of a file it took. */
+	if (!taken)
+		inode_namespace_release(inode);
+
+	/* Reports whether the worker holds the file. */
+	if (held || taken)
+		return 1;
+
+	return 0;
+}
+
+/*
+ * Writes the inode of every file the worker holds, for an unmount that does
+ * not wait for it: the size of one may not be on the disk yet.  Nobody uses
+ * the volume and the worker takes no step, so the table stays as it is.  A
+ * file whose inode cannot be written is left as it is, but for a want of
+ * memory, which is returned.
+ */
+static int
+j3_tail_persist(
+	struct ufs_mount_state *ms)
+{
+	struct ufs_j3 *j3;
+	struct inode *inode;
+	unsigned n;
+	int error;
+
+	/* Writes the files one by one, with no lock held. */
+	j3 = &ms->j3;
+	for (n = 0; n < UFS_TAILS; n++) {
+		/* Takes the next file of the table, if there is one. */
+		inode = NULL;
+		mutex_lock(&j3->lock);
+
+		if (n < j3->tail_count)
+			inode = j3->tails[n];
+
+		mutex_unlock(&j3->lock);
+
+		/* Ends after the last one. */
+		if (inode == NULL)
+			break;
+
+		/* The next mount cannot tell a size that was not written. */
+		error = ufs_inode_sync(inode);
+		if (error == ENOMEM)
+			return error;
+
+		/* Any other failure leaves the file to what the disk says of it. */
+		if (error != 0) {
+			kern_logf("ufs: %s: inode %llu: its size could not be written (error %d)\n",
+				  inode->i_mount->m_disk->d_name,
+				  (unsigned long long)inode->i_ino,
+				  error);
+		}
+	}
+
+	/* Succeeded: the sizes are in the running transaction. */
+	return 0;
 }
 
 /*
@@ -33953,6 +34089,10 @@ j3_close(
 
 		/* The worker reclaims what is queued first. */
 		error = j3_reclaim_wait_empty(ms);
+
+		/* The files it still holds get their sizes written. */
+		if (error == 0)
+			error = j3_tail_persist(ms);
 
 		/* Commits until nothing is pending; a failure leaves the mount running. */
 		pending = 0;
