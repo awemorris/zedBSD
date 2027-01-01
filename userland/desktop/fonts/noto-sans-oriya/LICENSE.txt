@@ -16,6 +16,11 @@ file here, record its version, size and SHA-256 above, check that its license is
 still the OFL-1.1, and make userland/desktop/libtruetype/script-table.inc again
 with userland/desktop/libtruetype/tools/gen-script-table.py.
 
+The marks (U+0B01, U+0B3C, U+0B3F, U+0B41 to U+0B44, U+0B4D, U+0B56, U+0B62 and
+U+0B63) have their ink right of their origins, as their OpenType mark positioning
+(GPOS) wants it.  libtruetype, which does not read that table, moves them back
+over their consonant (design.c); check its distances with a newer release.
+
 The font is under the SIL Open Font License, Version 1.1, whose text (the
 release's OFL.txt) follows.
 

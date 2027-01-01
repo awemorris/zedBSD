@@ -12,11 +12,44 @@
  * A caller that lays text out at fractional sizes (the Web browser) scales
  * these itself instead of taking the whole-pixel measures of
  * truetype_metrics and truetype_glyph_metrics.
+ *
+ * And the place of the marks a font leaves to its layout tables.  A mark has
+ * no advance, and most fonts draw it left of its origin, over the character
+ * before it.  The Oriya ones are published with the marks right of their
+ * origins, to be put in place by GPOS, which this library does not read: drawn
+ * as they are, they stand over the next character.  Such marks are moved back
+ * by the distance that is right for most consonants, found in a face when it
+ * is opened.
  */
 
 #include "internal.h"
 
 #include <errno.h>
+
+/* A mark, and how far it goes back in thousandths of an em. */
+struct design_mark {
+	uint32_t code_point;
+	int back;
+};
+
+/*
+ * The Oriya marks.  Each distance is the middle one of those the GPOS table of
+ * Noto Sans Oriya gives the mark over the consonants, from the consonant's
+ * end.
+ */
+static const struct design_mark design_marks[TRUETYPE_MARKS_BACK] = {
+	{ 0x0b01U, 528 },
+	{ 0x0b3cU, 683 },
+	{ 0x0b3fU, 684 },
+	{ 0x0b41U, 682 },
+	{ 0x0b42U, 673 },
+	{ 0x0b43U, 648 },
+	{ 0x0b44U, 625 },
+	{ 0x0b4dU, 315 },
+	{ 0x0b56U, 656 },
+	{ 0x0b62U, 622 },
+	{ 0x0b63U, 656 }
+};
 
 /*
  * Reports the face's design measures: units per em, ascent, descent (a
@@ -90,4 +123,63 @@ truetype_glyph_design_advance(
 	/* Succeeded: the advance. */
 	*advance = (int)scaled;
 	return 0;
+}
+
+/*
+ * Finds the marks of a face just opened that are drawn moved back: the ones of
+ * the table above that the face has without an advance and right of their
+ * origins.  A face that draws them in place keeps them there.
+ */
+void
+truetype_marks_find(
+	struct truetype_face *face)
+{
+	struct truetype_mark_back *mark;
+	unsigned glyph;
+	unsigned index;
+	int advance;
+	int bearing;
+	int error;
+
+	/* Each mark the face has. */
+	face->mark_back_count = 0;
+	for (index = 0; index < TRUETYPE_MARKS_BACK; index++) {
+		glyph = truetype_glyph_index(face, design_marks[index].code_point);
+		if (glyph == 0U)
+			continue;
+
+		/* One that moves the pen is no mark to put over a character. */
+		error = truetype_glyph_design_advance(face, glyph, &advance);
+		if (error != 0 || advance != 0)
+			continue;
+
+		/* One left of its origin is in its place. */
+		error = truetype_side_bearing(face, glyph, &bearing);
+		if (error != 0 || bearing < 0)
+			continue;
+
+		/* Noted with its distance in the face's units. */
+		mark = &face->marks_back[face->mark_back_count];
+		mark->glyph = glyph;
+		mark->back = (float)design_marks[index].back * (float)face->units_per_em / 1000.0f;
+		face->mark_back_count++;
+	}
+}
+
+/* Tells how far back a glyph of a face is drawn, in design units: 0 for all but the marks found in it. */
+float
+truetype_mark_back(
+	const struct truetype_face *face,
+	unsigned glyph)
+{
+	unsigned index;
+
+	/* The marks are few, and most faces have none. */
+	for (index = 0; index < face->mark_back_count; index++) {
+		if (face->marks_back[index].glyph == glyph)
+			return face->marks_back[index].back;
+	}
+
+	/* Drawn where its outline is. */
+	return 0.0f;
 }

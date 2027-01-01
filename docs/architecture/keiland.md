@@ -1361,9 +1361,12 @@ circle. A Telugu vowel sign over a consonant that has a headstroke lies over it,
 and a Telugu or Kannada conjunct's letters run into each other. Kannada and the
 scripts of other countries are drawn in the order written. A mark stands where
 its glyph's own outline puts it (GPOS is not read), so the Bengali and Sinhala
-fonts stay 2.x releases, whose marks are drawn that way. Under `<bdo dir=rtl>` a
-syllable's glyphs are turned with the other characters, so a sign drawn before
-its consonant shows after it.
+fonts stay 2.x releases, whose marks are drawn that way. Every release of the
+Oriya font leaves its marks right of their origins; libtruetype moves those back
+over their consonant by a fixed distance for each (`design.c`,
+`truetype_marks_find`), which is right for a consonant of the common width and a
+little off for a wide one. Under `<bdo dir=rtl>` a syllable's glyphs are turned
+with the other characters, so a sign drawn before its consonant shows after it.
 
 It applies to the browser's page text, its canvas and SVG text (libbrowser
 `text/shape.c`), where a caret, a selection and a line break still move by

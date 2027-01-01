@@ -142,6 +142,19 @@ struct truetype_cff {
  */
 struct truetype_variation;
 
+/*
+ * A mark drawn moved back over the character before it, for a font that
+ * leaves that to its layout tables (design.c): its glyph, and how far back it
+ * goes, in design units.
+ */
+struct truetype_mark_back {
+	unsigned glyph;
+	float back;
+};
+
+/* The most marks of a face that are moved back. */
+#define TRUETYPE_MARKS_BACK	11U
+
 struct truetype_face {
 	const uint8_t *data;
 	size_t size;
@@ -188,6 +201,10 @@ struct truetype_face {
 	uint32_t cmap_subtable_size;
 	unsigned cmap_format;
 
+	/* The marks drawn moved back (truetype_marks_find); none in most faces. */
+	struct truetype_mark_back marks_back[TRUETYPE_MARKS_BACK];
+	unsigned mark_back_count;
+
 	unsigned pixels;
 
 	/* Whether the outlines are made bold (truetype_set_bold): widened as vectors before they are drawn. */
@@ -216,6 +233,18 @@ int16_t truetype_s16(const uint8_t *bytes);
 uint32_t truetype_u32(const uint8_t *bytes);
 
 int truetype_cmap_select(struct truetype_face *face);
+
+/*
+ * The marks of a face that are drawn moved back over the character before
+ * them (design.c): finds them when a face is opened, and tells how far back a
+ * glyph goes, in design units (0 for any other glyph).
+ */
+void truetype_marks_find(struct truetype_face *face);
+float truetype_mark_back(const struct truetype_face *face, unsigned glyph);
+
+/* Reads a glyph's left side bearing out of hmtx (contour.c). */
+int truetype_side_bearing(const struct truetype_face *face, unsigned glyph,
+			  int *bearing);
 
 /*
  * Finds a table of the face's directory, checked to lie inside the file

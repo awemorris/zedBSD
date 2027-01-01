@@ -342,6 +342,10 @@ open_face(
 	/* The size a caller did not choose still has to draw something. */
 	face->pixels = 16U;
 
+	/* The marks drawn back over the character before them; a document's own font is drawn as the document placed it. */
+	if (map_required)
+		truetype_marks_find(face);
+
 	/* Succeeded: the face reads every table it needs. */
 	*result = face;
 	return 0;
