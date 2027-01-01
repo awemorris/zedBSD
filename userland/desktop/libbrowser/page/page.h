@@ -3953,6 +3953,9 @@ void page_media_track_press(struct page *page, struct dom_element *element, cons
 void page_media_track_drag(struct page *page, const struct page_pointer *pointer);
 void page_media_track_release(struct page *page);
 int page_media_track_held(const struct page *page, const struct dom_element *element);
+/* A finger on that track: whether a point is on it, and what a finger that has it does (PAGE_TOUCH_DOWN, _MOVE or _UP). */
+int page_media_track_hit(struct page *page, const struct dom_element *element, int x, int y);
+int page_media_track_finger(struct page *page, const struct dom_element *element, int what, const struct page_pointer *pointer);
 /* The board of video layers the page's videos post to (NULL for none) and whether a layer may show them, and the list the page painted, whose videos tell which may (media.c). */
 void page_set_video(struct page *page, struct view_video *video, int layers);
 void page_set_video_layers(struct page *page, int layers);
