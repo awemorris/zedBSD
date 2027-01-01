@@ -2121,8 +2121,8 @@ vm_object_sync_range_buffer(
 
 	/*
 	 * Revoke every resident page in the range, or the stores into it,
-	 * before deciding whether it is dirty.  BUSY excludes pin copies and new fault publication
-	 * while the mappings are revoked; draining the non-pin holds closes
+	 * before deciding whether it is dirty.  BUSY excludes pin copies and
+	 * new fault publication while the mappings are revoked; draining the non-pin holds closes
 	 * the pre-existing fault/publish window.  After the revoke, WRITEBACK
 	 * alone keeps a store from the page until the pass lets it go.
 	 *

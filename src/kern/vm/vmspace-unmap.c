@@ -307,7 +307,11 @@ object_page_revoke(
 
 		/* Revokes the hardware mapping with no lock held. */
 		if (was_mapped) {
-			/* A mapping a store faults on has nothing to report, and a stored page nothing new. */
+			/*
+			 * A mapping a store faults on has nothing to report, and a
+			 * stored page nothing new; a mapping that stays loses its
+			 * right to store all the same.
+			 */
 			flags = 0;
 			if (stores && stored && !keep) {
 				flags = HAL_SPACE_PAGE_DIRTY;
