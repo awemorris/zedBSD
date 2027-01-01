@@ -764,6 +764,7 @@ xe_engine_first_job(
 	volatile uint32_t *word;
 	uint32_t commands[4];
 	unsigned index;
+	int busy;
 	int error;
 
 	/* Finds the GT's first copy engine. */
@@ -803,7 +804,16 @@ xe_engine_first_job(
 	commands[2] = 0U;
 	commands[3] = XE_ENGINE_FIRST_JOB_VALUE;
 	error = xe_engine_run(engine, context, commands, 4U);
-	(void)drv_xe_context_destroy(context);
+	busy = drv_xe_context_destroy(context);
+
+	/* A context the GuC still holds may yet write the word: its object is never given back. */
+	if (error != 0 && busy != 0) {
+		kern_logf("xe: %s GT: first job on %s failed and may still run, its page is kept: %d\n",
+		    gt->name,
+		    engine->info->name,
+		    error);
+		return error;
+	}
 
 	/* The word must be in memory once the job is done. */
 	word = target.buffer.address;
