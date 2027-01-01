@@ -123,7 +123,7 @@ static void test_lost_checkpoint(void);
 static void test_lost_upgrade(void);
 static void test_lost_commit(void);
 static void test_lost_write(void);
-static void test_lost_index(void);
+static void test_lost_index(int committed);
 static void test_lost_build(void);
 static void test_room(void);
 static void test_disk_full(void);
@@ -155,7 +155,8 @@ main(void)
 	printf("lost during a commit: done\n");
 	test_lost_write();
 	printf("lost in a write: done\n");
-	test_lost_index();
+	test_lost_index(0);
+	test_lost_index(1);
 	printf("lost in an index build: done\n");
 	test_lost_build();
 	printf("lost in writing a version: done\n");
@@ -1056,10 +1057,11 @@ test_lost_write(void)
 /*
  * An index built over a value committed earlier, not yet checkpointed, that
  * is damaged loses the database: the change of version ends and the
- * connection is told CLOSED.
+ * connection is told CLOSED; also when the change's commit was asked already.
  */
 static void
-test_lost_index(void)
+test_lost_index(
+	int committed)
 {
 	struct engine_window window;
 	struct engine_rig rig;
@@ -1076,7 +1078,18 @@ test_lost_index(void)
 	CHECK(engine_window_open(&rig, &window, KEY, 0) == 0);
 	send_open(&window, 1, 1, 2, "x", 2);
 	CHECK(expect_upgrade(&window, 1, 1, 2));
-	send_index_new(&window, 20, 1, 2, 1, "whole");
+	if (committed == 0) {
+		send_index_new(&window, 20, 1, 2, 1, "whole");
+	} else {
+		/* Both are read in one batch, before the index is built. */
+		engine_rig_gate(&rig, 1);
+		CHECK(engine_window_send(&window, WB_IDB_REQUEST_ESTIMATE, BARRIER + 2U) == 0);
+		CHECK(engine_rig_wait_held(&rig));
+		send_index_new(&window, 20, 1, 2, 1, "whole");
+		send_plain(&window, WB_IDB_REQUEST_COMMIT, 1, 2);
+		engine_rig_gate(&rig, 0);
+		CHECK(expect(&window, WB_IDB_ANSWER_RESULT, BARRIER + 2U, WB_IDB_FAILURE_NONE));
+	}
 	CHECK(expect(&window, WB_IDB_ANSWER_RESULT, 20, WB_IDB_FAILURE_UNKNOWN));
 	CHECK(expect(&window, WB_IDB_ANSWER_ENDED, 1, WB_IDB_FAILURE_UNKNOWN));
 
