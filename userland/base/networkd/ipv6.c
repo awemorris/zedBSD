@@ -149,7 +149,8 @@ enum ipv6_dhcp_mode {
 };
 
 /*
- * An interface's DHCPv6: its mode, what its last Reply gave the resolver,
+ * An interface's DHCPv6: its name and index (the index still finds it once
+ * the device has gone), its mode, what its last Reply gave the resolver,
  * when it runs again (monotonic microseconds; 0: not again), and the wait
  * after the last failure; and the dhcpc that runs (its process, when it
  * started, when it was told to stop, and whether to run again when it
@@ -158,6 +159,7 @@ enum ipv6_dhcp_mode {
 struct ipv6_dhcp {
 	int used;
 	char name[IF_NAMESIZE];
+	unsigned ifindex;
 	enum ipv6_dhcp_mode mode;
 	struct resolvconf_part dns;
 	uint64_t due;
@@ -213,8 +215,9 @@ static void ipv6_dns_wanted(struct resolvconf_part *wanted);
 static void ipv6_resolver_sync(int changed);
 static int ipv6_resolver_write(const char *text);
 static void ipv6_resolver_look(struct ipv6_file_identity *identity);
-static void ipv6_dhcp_advertised(const char *name, const struct netconf_interface *item, const struct slaac_ra *ra);
+static void ipv6_dhcp_advertised(unsigned ifindex, const char *name, const struct netconf_interface *item, const struct slaac_ra *ra);
 static struct ipv6_dhcp *ipv6_dhcp_find(const char *name, int make);
+static void ipv6_dhcp_forget_index(unsigned ifindex);
 static void ipv6_dhcp_forget(struct ipv6_dhcp *entry);
 static void ipv6_dhcp_run(struct ipv6_dhcp *entry);
 static void ipv6_dhcp_wait(struct ipv6_dhcp *entry, uint64_t now);
@@ -762,7 +765,6 @@ ipv6_carrier_down(
 	const char *name)
 {
 	struct in6_ifaddrs addresses;
-	struct ipv6_dhcp *entry;
 	unsigned index;
 	unsigned removed;
 	int routers;
@@ -819,12 +821,8 @@ ipv6_carrier_down(
 	if (status)
 		ipv6_resolver_sync(1);
 
-	/* Its DHCPv6 starts again with the next advertisement. */
-	if (name != NULL) {
-		entry = ipv6_dhcp_find(name, 0);
-		if (entry != NULL)
-			ipv6_dhcp_forget(entry);
-	}
+	/* Its DHCPv6 starts again with the next advertisement, found by index: a device that went has no name. */
+	ipv6_dhcp_forget_index(ifindex);
 
 	/* Said in the log when anything went. */
 	if (name != NULL && (removed != 0U || routers)) {
@@ -986,7 +984,7 @@ ipv6_advertisement(
 	ipv6_router(record->rtm_ifindex, &record->rtm_source, ra.router_lifetime);
 	if (dns_dynamic)
 		ipv6_dns_advertised(record->rtm_ifindex, name, &ra);
-	ipv6_dhcp_advertised(name, &item, &ra);
+	ipv6_dhcp_advertised(record->rtm_ifindex, name, &item, &ra);
 
 	/*
 	 * Each advertisement is not logged: routers send them every few
@@ -1924,6 +1922,7 @@ ipv6_resolver_look(
  */
 static void
 ipv6_dhcp_advertised(
+	unsigned ifindex,
 	const char *name,
 	const struct netconf_interface *item,
 	const struct slaac_ra *ra)
@@ -1957,6 +1956,12 @@ ipv6_dhcp_advertised(
 	if (mode == IPV6_DHCP_NONE) {
 		ipv6_dhcp_forget(entry);
 		return;
+	}
+
+	/* Another device took the name: it is run anew, whatever the last one's mode was. */
+	if (entry->ifindex != ifindex) {
+		entry->ifindex = ifindex;
+		entry->mode = IPV6_DHCP_NONE;
 	}
 
 	/* Run in this mode already: its schedule runs it again. */
@@ -2006,6 +2011,25 @@ ipv6_dhcp_find(
 
 	/* The table is full. */
 	return NULL;
+}
+
+/* Forgets the DHCPv6 of the interface an index named, whether or not the interface is still there. */
+static void
+ipv6_dhcp_forget_index(
+	unsigned ifindex)
+{
+	struct ipv6_dhcp *entry;
+	unsigned index;
+
+	/* Looks for the entry an advertisement of the interface made. */
+	for (index = 0; index < IPV6_DHCP_INTERFACES; index++) {
+		entry = &ipv6_dhcps[index];
+		if (!entry->used || entry->ifindex != ifindex)
+			continue;
+
+		/* Its schedule ends, and what it gave the resolver goes. */
+		ipv6_dhcp_forget(entry);
+	}
 }
 
 /*
