@@ -8089,6 +8089,7 @@ box_within_own(
 	const struct css_style *kept;
 	unsigned within;
 	int animates;
+	int far;
 
 	/* A style of the box's own with an animation or a transition (a ::before's and an ::after's boxes have no node). */
 	within = 0U;
@@ -8097,6 +8098,11 @@ box_within_own(
 		if (animates || box->style->transition_duration != NULL)
 			within |= LAYOUT_WITHIN_MOTION;
 	}
+
+	/* What it paints by itself, apart from what is in it. */
+	far = layout_box_paints_far(box);
+	if (far)
+		within |= LAYOUT_WITHIN_FAR;
 	if (box->node == NULL)
 		return within;
 
@@ -8124,6 +8130,63 @@ box_within_own(
 	if (kept == NULL || kept->display == CSS_DISPLAY_CONTENTS)
 		within |= LAYOUT_WITHIN_CONTENTS;
 	return within;
+}
+
+/*
+ * Tells whether what a box paints by itself may reach far out of its box and its lines (a shadow, an outline, a border
+ * image, a decoration moved away from its text, glyphs larger than LAYOUT_NEAR_FONT, columns, or content that its
+ * containment leaves out of what it covers), or shows a picture, a control or a document, which the page looks for in its list.
+ */
+int
+layout_box_paints_far(
+	const struct layout_box *box)
+{
+	const struct css_style *style;
+	unsigned contained;
+	int pictured;
+
+	/* A box the columns of a multicol container cut, and the container: what they cover is not where it is painted. */
+	if (box->fragmented || box->continuation || box->multicol_used != 0)
+		return 1;
+
+	/* A replaced box, a control, and the images of a view transition. */
+	if (box->kind == LAYOUT_REPLACED ||
+	    box->replaced ||
+	    box->control != DOM_CONTROL_NONE ||
+	    box->vt_old != NULL ||
+	    box->vt_new != NULL)
+		return 1;
+
+	/* A box of no style paints nothing. */
+	style = box->style;
+	if (style == NULL)
+		return 0;
+
+	/* What is drawn past the box's edges. */
+	if (style->shadow_count != 0 ||
+	    style->text_shadow_count != 0 ||
+	    style->outline_width > 0.0f ||
+	    style->border_image != NULL)
+		return 1;
+
+	/* What its text draws past its lines. */
+	if (style->text_underline_offset.unit != CSS_UNIT_AUTO ||
+	    style->font_size > LAYOUT_NEAR_FONT ||
+	    style->text_stroke_width > LAYOUT_NEAR_FONT)
+		return 1;
+
+	/* Overflow that containment keeps out of what the boxes around it cover. */
+	contained = layout_containment(box);
+	if (contained != 0U)
+		return 1;
+
+	/* Background pictures. */
+	pictured = layout_box_has_background(box);
+	if (pictured)
+		return 1;
+
+	/* Nothing of it is far, or a picture. */
+	return 0;
 }
 
 /* Allocates a box in the tree's arena, noting whether the layout writes its style (LAYOUT_WRITABLE_NO or _YES). */

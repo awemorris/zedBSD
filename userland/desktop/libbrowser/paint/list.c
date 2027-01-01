@@ -517,7 +517,16 @@ struct list_walk {
 	const struct layout_box *inline_block;
 	/* Where the last run of lines of such a box started (where the next one is looked for first). */
 	struct layout_run_hint run;
+	/*
+	 * While the content of a scroller is painted in its box's turn (shown_set): the part of the page that may show it, its
+	 * clip and those around it in the turn with room for what reaches out of a box (left, top, right, bottom).
+	 */
+	int shown_set;
+	layout_unit shown[4];
 };
+
+/* How far outside a scroller's clip what it holds is still painted (layout pixels): farther than a box near its place paints out of it. */
+#define LIST_SHOWN_ROOM	256
 
 /* The most items after a text shadow group that a fragment's shadow is moved in front of to join it (past it, a new group starts). */
 #define LIST_BLUR_JOIN_MAX	64
@@ -692,6 +701,8 @@ static void list_box_own(struct list_walk *walk, const struct layout_box *box, c
 static void list_layer_turn(struct list_walk *walk, const struct layout_stack_entry *turn);
 static void list_replaced_turn(struct list_walk *walk, const struct layout_box *box);
 static void list_inline_turn(struct list_walk *walk, const struct layout_box *box);
+static void list_shown_enter(struct list_walk *walk, const struct layout_box *box);
+static int list_shown_past(const struct list_walk *walk, const struct layout_box *box);
 static void list_flow(struct list_walk *walk, const struct layout_box *box, const struct layout_box *layer, int depth, int phase);
 static const struct layout_box **list_children_ordered(const struct layout_box *box);
 static const struct layout_box *list_child(const struct layout_box *from, const struct layout_box **ordered, size_t index);
@@ -4623,6 +4634,8 @@ list_box_own(
 	int before;
 	int clips;
 	int blank;
+	int shown_set;
+	layout_unit shown[4];
 	size_t clip_at;
 
 	/* A hidden box paints nothing of its own, but its children may be visible. */
@@ -4763,8 +4776,12 @@ list_box_own(
 	/* A box that clips its overflow, or whose painting is contained, clips its content to its padding box. */
 	clips = layout_clip_axes(box) != 0U;
 	clip_at = walk->list->items.count;
-	if (clips)
+	shown_set = walk->shown_set;
+	memcpy(shown, walk->shown, sizeof(shown));
+	if (clips) {
 		list_clip(walk, box);
+		list_shown_enter(walk, box);
+	}
 
 	/* Paints an outside marker carried by a block that has no lines of its own (such as a list item wrapping a nested list or replaced block). */
 	if (box->marker_length != 0 &&
@@ -4788,11 +4805,105 @@ list_box_own(
 		list_flow(walk, box, layer, depth, LIST_FLOW_INLINE);
 	}
 
+	/* Past the content, what shows the box itself counts again. */
+	walk->shown_set = shown_set;
+	memcpy(walk->shown, shown, sizeof(shown));
+
 	/* The clip ends with the content; a phase that painted nothing inside it drops it. */
 	if (clips && walk->error == 0 && walk->list->items.count == clip_at + 1U)
 		wb_vector_pop(&walk->list->items);
 	else if (clips)
 		list_unclip(walk);
+}
+
+/*
+ * Enters the content of a box that clips it: when the box is a scroller, what stands farther out of its clip than
+ * LIST_SHOWN_ROOM is left out of the list from here on.  The scroller and what its turn paints of its content move, turn
+ * and scale together, and the list is painted again when the scroller scrolls.
+ */
+static void
+list_shown_enter(
+	struct list_walk *walk,
+	const struct layout_box *box)
+{
+	struct paint_item item;
+	layout_unit room;
+	layout_unit edge[4];
+	int index;
+
+	/* Only in the painting of the page. */
+	if (!walk->pinning)
+		return;
+
+	/* Only for a box that scrolls on both axes (as one that scrolls on one does). */
+	if (box->style->overflow_x == CSS_OVERFLOW_VISIBLE || box->style->overflow_x == CSS_OVERFLOW_CLIP)
+		return;
+	if (box->style->overflow_y == CSS_OVERFLOW_VISIBLE || box->style->overflow_y == CSS_OVERFLOW_CLIP)
+		return;
+
+	/* The clip, with the room around it. */
+	list_clip_item(box, &item);
+	room = LIST_SHOWN_ROOM * LAYOUT_UNIT;
+	edge[0] = list_pen_sub(item.x, room);
+	edge[1] = list_pen_sub(item.y, room);
+	edge[2] = list_pen_add(list_pen_add(item.x, item.width), room);
+	edge[3] = list_pen_add(list_pen_add(item.y, item.height), room);
+
+	/* Cut by what shows the scroller itself: the farther of the left and top edges, the nearer of the right and bottom ones. */
+	for (index = 0; index < 4; index++) {
+		if (!walk->shown_set ||
+		    (index < 2 && edge[index] > walk->shown[index]) ||
+		    (index >= 2 && edge[index] < walk->shown[index]))
+			walk->shown[index] = edge[index];
+	}
+
+	/* The content is painted for that part from here on. */
+	walk->shown_set = 1;
+}
+
+/*
+ * Tells whether a box and all inside it stand where the scroller around them shows nothing: what it covers was measured
+ * for its last layout (layout_box.cover, kept when nothing inside is placed or moved apart from it), and nothing in it
+ * paints far out of its box.
+ */
+static int
+list_shown_past(
+	const struct list_walk *walk,
+	const struct layout_box *box)
+{
+	layout_unit width;
+	layout_unit height;
+	layout_unit low;
+	layout_unit high;
+
+	/* Only in a scroller. */
+	if (!walk->shown_set)
+		return 0;
+
+	/* Only with what is inside known, and near. */
+	if (!box->cover_known || (box->within & (LAYOUT_WITHIN_FAR | LAYOUT_WITHIN_FRAME | LAYOUT_WITHIN_UNKNOWN)) != 0U)
+		return 0;
+
+	/* Only when it was measured at the size it has. */
+	width = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
+	height = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
+	if (box->cover_width != width || box->cover_height != height)
+		return 0;
+
+	/* Wholly past the left or the right side. */
+	low = list_pen_add(box->x, box->cover[0]);
+	high = list_pen_add(box->x, box->cover[2]);
+	if (high < walk->shown[0] || low > walk->shown[2])
+		return 1;
+
+	/* Wholly past the top or the bottom. */
+	low = list_pen_add(box->y, box->cover[1]);
+	high = list_pen_add(box->y, box->cover[3]);
+	if (high < walk->shown[1] || low > walk->shown[3])
+		return 1;
+
+	/* Some of it may show. */
+	return 0;
 }
 
 /*
@@ -4814,6 +4925,7 @@ list_flow(
 	const struct layout_box *child;
 	const struct layout_box **ordered;
 	size_t index;
+	int unseen;
 
 	/* A block of lines. */
 	if (box->children_inline) {
@@ -4830,14 +4942,20 @@ list_flow(
 		if (phase != LIST_FLOW_INLINE)
 			return;
 		ordered = list_children_ordered(box);
-		for (index = 0, child = list_child(box, ordered, 0); child != NULL; child = list_child(child, ordered, ++index))
-			list_box(walk, child, layer, depth + 1);
+		for (index = 0, child = list_child(box, ordered, 0); child != NULL; child = list_child(child, ordered, ++index)) {
+			unseen = list_shown_past(walk, child);
+			if (!unseen)
+				list_box(walk, child, layer, depth + 1);
+		}
 		free(ordered);
 		return;
 	}
 
 	/* The children in tree order (a positioned one paints in its own turn). */
 	for (child = box->first_child; child != NULL; child = child->next) {
+		unseen = list_shown_past(walk, child);
+		if (unseen)
+			continue;
 		if (child->floating != CSS_FLOAT_NONE) {
 			if (phase == LIST_FLOW_FLOATS)
 				list_box(walk, child, layer, depth + 1);
@@ -7820,9 +7938,13 @@ list_lines(
 	layout_unit left;
 	layout_unit top;
 	struct list_clipset set;
+	layout_unit line_top;
+	layout_unit line_bottom;
 	size_t index;
 	size_t item;
 	int whole;
+	int unseen;
+	int far;
 
 	/* The content box's origin, which the lines are placed from. */
 	left = box->x + box->border[CSS_LEFT] + box->padding[CSS_LEFT];
@@ -7863,12 +7985,27 @@ list_lines(
 			list_line_ellipsis(walk, box, layer, depth, line, left, top);
 			continue;
 		}
+
+		/* The text of a line that the scroller around it does not show is left out. */
+		unseen = 0;
+		if (walk->shown_set && !box->vertical_inline && !box->fragmented) {
+			line_top = list_pen_add(top, line->y);
+			line_bottom = list_pen_add(line_top, line->height);
+			if (line_top > walk->shown[3] || line_bottom < walk->shown[1])
+				unseen = 1;
+		}
+
 		for (item = 0; item < line->fragment_count; item++) {
 			fragment = &line->fragments[item];
 			if (list_vt_inline_left_out(walk, fragment->box, box))
 				continue;
 			if (!list_line_holds(walk, fragment->box, box))
 				continue;
+			if (unseen && fragment->box->kind == LAYOUT_TEXT) {
+				far = layout_box_paints_far(fragment->box);
+				if (!far)
+					continue;
+			}
 			list_inline_clip_to(walk, &set, box, fragment->box->kind == LAYOUT_INLINE ? fragment->box : fragment->box->parent);
 			list_line_fragment(walk, box, layer, depth, line, fragment, left, top);
 		}
