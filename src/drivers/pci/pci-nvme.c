@@ -140,6 +140,18 @@ _Static_assert(NVME_IO_MAX_SLOTS <= 64U, "the free-slot hint is one 64-bit word"
  * requests succeed on the recovered queue.
  */
 #define NVME_IO_TIMEOUT_RETRIES 3U
+
+/*
+ * The Do Not Retry bit of a completion's status field, and how long the
+ * driver waits before it gives a command again that the controller was not
+ * ready for.  A status with the bit clear says that the same command may
+ * succeed when it is given again (NVMe Base Specification 2.0, completion
+ * queue entry: status field).  The controller's own delays are not used: they
+ * are only given to a host that asked for them.
+ */
+#define NVME_STATUS_DO_NOT_RETRY 0x8000U
+#define NVME_IO_REPEAT_WAIT_MS 100U
+
 /*
  * How many commands of one block request stay posted at once: a request of
  * NVME_IO_MAX_BIO_BYTES in commands of NVME_IO_PAGE_COMMAND_BYTES, all at
@@ -231,6 +243,13 @@ enum nvme_io_slot_state {
 	NVME_IO_SLOT_CQ_DONE,
 	NVME_IO_SLOT_FAULTED,
 	NVME_IO_SLOT_COPYING
+};
+
+/* Whether a command the controller answered with an error is worth giving again. */
+enum nvme_io_repeat {
+	NVME_IO_REPEAT_NO,	/* the answer stands */
+	NVME_IO_REPEAT_NOW,	/* the same command may succeed at once */
+	NVME_IO_REPEAT_LATER	/* the controller was not ready for it: after a wait */
 };
 
 enum drv_nvme_lifecycle_event {
@@ -326,6 +345,8 @@ struct nvme_io_slot {
 	uint64_t done_ns;
 	uint32_t epoch;
 	int error;
+	/* What the controller's answer says about giving the command again. */
+	enum nvme_io_repeat repeat;
 };
 
 /* One logical chunk; its slot owns DMA until completion or quiescence. */
@@ -593,7 +614,7 @@ static void nvme_io_fail_all_locked(struct nvme_controller *controller, int erro
 static int nvme_attach(struct drv_pci_device *device, const struct drv_pci_id *id);
 static int nvme_detach(struct drv_pci_device *device, unsigned flags);
 static int nvme_disk_submit(struct disk *disk, struct bio *bio);
-static int nvme_disk_run(struct nvme_controller *controller, struct bio *bio, size_t *transferred, int *ended);
+static int nvme_disk_run(struct nvme_controller *controller, struct bio *bio, size_t *transferred, int *ended, enum nvme_io_repeat *repeat);
 static void nvme_lifecycle_bar_release(void *context);
 static int nvme_lifecycle_bar_restore(void *context);
 static void nvme_lifecycle_bar_unmap(void *context);
@@ -748,11 +769,13 @@ static unsigned nvme_io_slot_find_free(struct nvme_controller *controller);
 static int nvme_io_slot_acquire(struct nvme_controller *controller, struct nvme_io_slot **result, int may_wait);
 static int nvme_io_latency_sampled(const struct nvme_io_slot *slot);
 static int nvme_io_post(struct nvme_controller *controller, struct nvme_io_slot *slot, const struct drv_nvme_command *command, int uses_payload);
-static int nvme_io_wait_completion(struct nvme_controller *controller, struct nvme_io_slot *slot, int *recovery_owner, int *dma_uncertain, uint64_t *fence, unsigned *finish, enum bio_op operation);
+static int nvme_io_wait_completion(struct nvme_controller *controller, struct nvme_io_slot *slot, int *recovery_owner, int *dma_uncertain, uint64_t *fence, unsigned *finish, enum bio_op operation, enum nvme_io_repeat *repeat);
 static void nvme_io_slot_release(struct nvme_controller *controller, struct nvme_io_slot *slot);
 static void nvme_io_slot_release_locked(struct nvme_controller *controller, struct nvme_io_slot *slot);
 static void nvme_io_slot_release_end(struct nvme_controller *controller, struct nvme_io_slot *slot, enum bio_op operation);
-static int nvme_io_execute(struct nvme_controller *controller, uint8_t opcode, uint64_t first_block, uint32_t block_count, void *bytes);
+static int nvme_io_execute(struct nvme_controller *controller, uint8_t opcode, uint64_t first_block, uint32_t block_count, void *bytes, enum nvme_io_repeat *repeat);
+static enum nvme_io_repeat nvme_io_answer_repeat(const struct drv_nvme_completion *completion, int error);
+static void nvme_io_repeat_wait(struct nvme_controller *controller);
 static int nvme_io_start(struct nvme_controller *controller, uint8_t opcode, uint64_t first_block, uint32_t *block_count, void *bytes, const uint64_t *pages, int may_wait, struct nvme_io_slot **result, int *bounced);
 static int nvme_io_build_command(struct nvme_controller *controller, struct nvme_io_slot *slot, uint8_t opcode, uint64_t first_block, uint32_t *block_count, void *bytes, const uint64_t *pages, struct drv_nvme_command *command, int *bounced);
 static void nvme_io_bounce_pages(struct nvme_controller *controller, struct nvme_io_slot *slot, const uint64_t *pages, uint32_t page_count, int to_bounce);
@@ -4564,6 +4587,35 @@ nvme_io_completion_owner_locked(
 	return NULL;
 }
 
+/*
+ * Tells from a completion, and the error made of it, whether the command is
+ * worth giving again.
+ */
+static enum nvme_io_repeat
+nvme_io_answer_repeat(
+	const struct drv_nvme_completion *completion,
+	int error)
+{
+	/* The controller says that the same command fails again. */
+	if ((completion->status & NVME_STATUS_DO_NOT_RETRY) != 0U)
+		return NVME_IO_REPEAT_NO;
+
+	/* Sorts the errors; one that refuses the command stands even without the bit. */
+	switch (error) {
+	case EIO:
+	case ECANCELED:
+		return NVME_IO_REPEAT_NOW;
+	case EAGAIN:
+	case EBUSY:
+		return NVME_IO_REPEAT_LATER;
+	default:
+		break;
+	}
+
+	/* Succeeded: the answer stands. */
+	return NVME_IO_REPEAT_NO;
+}
+
 /* Serves the completions the I/O queue has posted. */
 static unsigned
 nvme_irq_io_locked(
@@ -4625,6 +4677,7 @@ nvme_irq_io_locked(
 			nvme_io_fail_all_locked(controller, EIO);
 		} else {
 			slot->error = drv_nvme_completion_error(&completion);
+			slot->repeat = nvme_io_answer_repeat(&completion, slot->error);
 			__atomic_store_n(&slot->state, NVME_IO_SLOT_CQ_DONE, __ATOMIC_RELEASE);
 			slot->done_ns = now_ns;
 			slot->posted = 0;
@@ -5820,7 +5873,8 @@ nvme_io_wait_completion(
 	int *dma_uncertain,
 	uint64_t *fence,
 	unsigned *finish,
-	enum bio_op operation)
+	enum bio_op operation,
+	enum nvme_io_repeat *repeat)
 {
 	uint64_t deadline = clock_ticks() + controller->command_timeout_ticks;
 	unsigned long irq;
@@ -5837,6 +5891,7 @@ nvme_io_wait_completion(
 	int log_latency;
 
 	*recovery_owner = 0;
+	*repeat = NVME_IO_REPEAT_NO;
 	log_device = 0;
 	log_wake = 0;
 	log_device_max = 0;
@@ -5900,6 +5955,18 @@ nvme_io_wait_completion(
 		if (error != 0 && slot->state == NVME_IO_SLOT_CQ_DONE &&
 		    operation == BIO_FLUSH)
 			error = EIO;
+
+		/*
+		 * Says whether the command is worth giving again.  A flush is only
+		 * given again when the controller was not ready for it: after one
+		 * that failed on the medium or inside the device, a second may
+		 * succeed without the writes the first one lost.
+		 */
+		if (error != 0 && slot->state == NVME_IO_SLOT_CQ_DONE)
+			*repeat = slot->repeat;
+		if (operation == BIO_FLUSH && *repeat == NVME_IO_REPEAT_NOW)
+			*repeat = NVME_IO_REPEAT_NO;
+
 		slot->state = NVME_IO_SLOT_COPYING;
 	} else if (error == 0) {
 		error = EIO;
@@ -6339,13 +6406,15 @@ nvme_io_execute(
 	uint8_t opcode,
 	uint64_t first_block,
 	uint32_t block_count,
-	void *bytes)
+	void *bytes,
+	enum nvme_io_repeat *repeat)
 {
 	struct nvme_io_slot *slot;
 	int recovery_owner;
 	int bounced;
 	int error;
 
+	*repeat = NVME_IO_REPEAT_NO;
 	error = nvme_io_start(controller, opcode, first_block, &block_count,
 	    bytes, NULL, 1, &slot, &bounced);
 	if (slot == NULL)
@@ -6359,7 +6428,8 @@ nvme_io_execute(
 		NULL,
 		NULL,
 		NULL,
-		BIO_FLUSH);
+		BIO_FLUSH,
+		repeat);
 	if (error == 0 && opcode == DRV_NVME_NVM_READ) {
 		kern_io_read_barrier();
 		kern_memcpy(bytes, slot->bounce_dma.address,
@@ -6377,7 +6447,8 @@ nvme_io_pipeline(
 	struct nvme_controller *controller,
 	struct bio *bio,
 	size_t *transferred,
-	int *ended)
+	int *ended,
+	enum nvme_io_repeat *repeat)
 {
 	struct nvme_io_chunk chunks[NVME_IO_PIPELINE_DEPTH];
 	struct nvme_io_chunk *entry;
@@ -6405,12 +6476,14 @@ nvme_io_pipeline(
 	int chunk_uncertain;
 	uint64_t chunk_fence;
 	int recovery_owner = 0;
+	enum nvme_io_repeat chunk_repeat;
 	unsigned finish;
 	int last;
 
 	opcode = bio->b_op == BIO_READ ? DRV_NVME_NVM_READ : DRV_NVME_NVM_WRITE;
 	*transferred = 0;
 	*ended = 0;
+	*repeat = NVME_IO_REPEAT_NO;
 	fence = 0;
 
 	/* A page list goes only to a controller that announced it, in whole pages. */
@@ -6532,7 +6605,8 @@ nvme_io_pipeline(
 			&chunk_uncertain,
 			&chunk_fence,
 			&finish,
-			bio->b_op);
+			bio->b_op,
+			&chunk_repeat);
 
 		/* Notes that the wait ended the request. */
 		if ((finish & NVME_IO_FINISH_END_BIO) != 0U)
@@ -6544,8 +6618,10 @@ nvme_io_pipeline(
 
 		/* Stops the pipeline at the first failed command. */
 		if (current != 0) {
-			if (error == 0)
+			if (error == 0) {
 				error = current;
+				*repeat = chunk_repeat;
+			}
 			stopped = 1;
 		}
 
@@ -6613,6 +6689,7 @@ nvme_disk_submit(
 {
 	struct nvme_controller *controller;
 	size_t transferred;
+	enum nvme_io_repeat repeat;
 	unsigned retries;
 	int owned;
 	int admitted;
@@ -6651,12 +6728,17 @@ nvme_disk_submit(
 	 * admitted again once the queue is back; a controller that is gone or
 	 * quarantined refuses the admission at once.  Reads, writes of the
 	 * same data and flushes are all safe to repeat.
+	 *
+	 * A command the controller answered with an error that may pass runs
+	 * again as well, within the same number of runs.
 	 */
 	retries = 0;
 	ran = 0;
 	error = 0;
 	transferred = 0;
 	for (;;) {
+		repeat = NVME_IO_REPEAT_NO;
+
 		/* Admits the request, waiting out a recovery of the queue. */
 		admitted = nvme_io_begin_bio(controller, bio->b_op, &owned);
 		if (admitted == 0 && !owned)
@@ -6669,7 +6751,7 @@ nvme_disk_submit(
 			error = admitted;
 		} else {
 			/* Runs the request once on the admitted queue. */
-			error = nvme_disk_run(controller, bio, &transferred, &ended);
+			error = nvme_disk_run(controller, bio, &transferred, &ended, &repeat);
 			ran = 1;
 
 			/* Ends the admission here unless the last command ended it already. */
@@ -6677,12 +6759,20 @@ nvme_disk_submit(
 				nvme_io_end_bio(controller, bio->b_op);
 		}
 
-		/* Only a reset of the queue, and only a bounded number of them, is tried again. */
-		if (error != ETIMEDOUT && error != ENXIO)
+		/* A reset of the queue stopped the request, which says nothing against it. */
+		if (error == ETIMEDOUT || error == ENXIO)
+			repeat = NVME_IO_REPEAT_NOW;
+
+		/* Ends with any other answer that stands, and after a bounded number of runs. */
+		if (repeat == NVME_IO_REPEAT_NO)
 			break;
 		if (retries >= NVME_IO_TIMEOUT_RETRIES)
 			break;
 		retries++;
+
+		/* Gives a controller that was not ready some time, with the admission let go. */
+		if (repeat == NVME_IO_REPEAT_LATER)
+			nvme_io_repeat_wait(controller);
 	}
 
 	/* A request that never ran goes back to the caller with the admission's failure. */
@@ -6696,13 +6786,34 @@ nvme_disk_submit(
 	return 0;
 }
 
+/* Waits before a command is given again to a controller that was not ready for it. */
+static void
+nvme_io_repeat_wait(
+	struct nvme_controller *controller)
+{
+	uint64_t deadline;
+	unsigned long irq;
+	int error;
+
+	/* Sleeps through the wakes meant for others, until the time has passed. */
+	deadline = clock_ticks() + nvme_timeout_ticks(NVME_IO_REPEAT_WAIT_MS);
+	irq = spin_lock_irqsave(&controller->command_lock);
+
+	error = 0;
+	while (error == 0)
+		error = nvme_io_wait_locked(controller, &controller->io_state_waitq, deadline, &irq);
+
+	spin_unlock_irqrestore(&controller->command_lock, irq);
+}
+
 /* Runs one admitted request once: a flush, or a read or write pipeline. */
 static int
 nvme_disk_run(
 	struct nvme_controller *controller,
 	struct bio *bio,
 	size_t *transferred,
-	int *ended)
+	int *ended,
+	enum nvme_io_repeat *repeat)
 {
 	int error;
 
@@ -6710,9 +6821,9 @@ nvme_disk_run(
 	*transferred = 0;
 	*ended = 0;
 	if (bio->b_op == BIO_FLUSH) {
-		error = nvme_io_execute(controller, DRV_NVME_NVM_FLUSH, 0U, 0U, NULL);
+		error = nvme_io_execute(controller, DRV_NVME_NVM_FLUSH, 0U, 0U, NULL, repeat);
 	} else {
-		error = nvme_io_pipeline(controller, bio, transferred, ended);
+		error = nvme_io_pipeline(controller, bio, transferred, ended, repeat);
 	}
 
 	/* Reports why the request failed. */
@@ -6728,6 +6839,7 @@ static int
 nvme_io_flush_internal(
 	struct nvme_controller *controller)
 {
+	enum nvme_io_repeat repeat;
 	int owned;
 	int error;
 
@@ -6739,7 +6851,7 @@ nvme_io_flush_internal(
 	/* Handles the owned condition. */
 	if (!owned)
 		return EIO;
-	error = nvme_io_execute(controller, DRV_NVME_NVM_FLUSH, 0U, 0U, NULL);
+	error = nvme_io_execute(controller, DRV_NVME_NVM_FLUSH, 0U, 0U, NULL, &repeat);
 	nvme_io_end_bio(controller, BIO_FLUSH);
 
 	/* Reports the failure. */

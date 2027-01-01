@@ -57,6 +57,8 @@
  *   after-shutdown    a recovery that runs after a shutdown claimed the controller
  *   late-gate         a request let in after a recovery longer than a command,
  *                     with a flush ahead of it
+ *   answer-repeated   writes and flushes the controller answers with an error
+ *   answer-pipeline   the same for one command of a longer write
  *   gone-bridge       a controller that is gone, alone below its bridge
  *   pending-bridge    pending transactions that never end, alone below a bridge
  *   bridge-unneeded   a hung controller that shows enough by itself
@@ -97,6 +99,11 @@ char *strstr(const char *, const char *);
 #define TEST_RESUME_TICKS	100U
 #define TEST_RESET_TICKS	200U
 #define TEST_LIMIT_TICKS	60000U
+
+/* The Do Not Retry bit above a status, the wait before a later try, and the pages of a full command. */
+#define TEST_DO_NOT_RETRY	0x4000U
+#define TEST_REPEAT_TICKS	100U
+#define TEST_COMMAND_PAGES	64U
 
 /* The least time the bus master stays off before an access can count as over. */
 #define TEST_SETTLE_TICKS	100U
@@ -253,9 +260,20 @@ static unsigned failures_logged;
 /* How many write-backs of its own the driver told the disk layer of. */
 static unsigned covered_told;
 
-/* The status the model answers a flush with, and how many flushes it got. */
+/* The status the model answers a flush with, for how many of them, and how many it got. */
 static uint16_t flush_status;
+static unsigned flush_times = UINT32_MAX;
 static unsigned flushes_seen;
+
+/* The same for the writes, after the first write_skip of them. */
+static uint16_t write_status;
+static unsigned write_times;
+static unsigned write_skip;
+static unsigned writes_seen;
+
+/* How many pages a write carries, and the bytes the last request moved. */
+static unsigned request_page_count = 1U;
+static size_t request_moved;
 
 /* When the unanswered command was sent, from which the waits are counted. */
 static uint64_t dropped_at;
@@ -297,6 +315,9 @@ static void scenario_late_gate(void);
 static void scenario_suspend_covers(void);
 static void scenario_flush_answered(void);
 static void scenario_flush_lost(void);
+static void scenario_answer_repeated(void);
+static void scenario_answer_pipeline(void);
+static void answer_writes(uint16_t status, unsigned skip, unsigned times);
 static void scenario_gone_bridge(void);
 static void scenario_pending_bridge(void);
 static void scenario_bridge_unneeded(void);
@@ -361,6 +382,8 @@ static const struct scenario scenarios[] = {
 	{ "suspend-covers", scenario_suspend_covers },
 	{ "flush-answered", scenario_flush_answered },
 	{ "flush-lost", scenario_flush_lost },
+	{ "answer-repeated", scenario_answer_repeated },
+	{ "answer-pipeline", scenario_answer_pipeline },
 	{ "gone-bridge", scenario_gone_bridge },
 	{ "pending-bridge", scenario_pending_bridge },
 	{ "bridge-unneeded", scenario_bridge_unneeded },
@@ -1159,15 +1182,20 @@ setup(void)
 }
 
 /*
- * An error the controller answers to a flush is the answer: the flush is not
- * given again, and the disk layer reads that the disk was given it and
- * failed, whatever the status means for a read or a write.
+ * An error the controller answers to a flush is the answer, and the disk
+ * layer reads that the disk was given it and failed, whatever the status
+ * means for a read or a write.  Only a controller that was not ready for the
+ * flush is given it again, and not when it says that it fails again.
  */
 static void
 scenario_flush_answered(void)
 {
 	static const uint16_t statuses[] = {
-		0x01U, 0x02U, 0x03U, 0x06U, 0x0bU, 0x20U, 0x21U, 0x82U, 0x100U, 0x280U
+		0x01U, 0x02U, 0x06U, 0x07U, 0x0bU, 0x20U, 0x100U, 0x280U, 0x286U,
+		0x21U | TEST_DO_NOT_RETRY, 0x22U | TEST_DO_NOT_RETRY, 0x82U | TEST_DO_NOT_RETRY
+	};
+	static const uint16_t waiting[] = {
+		0x21U, 0x22U, 0x82U
 	};
 	unsigned index;
 	int error;
@@ -1182,6 +1210,26 @@ scenario_flush_answered(void)
 		CHECK(request_error == EIO);
 		CHECK(flushes_seen == 1);
 	}
+
+	/* One that stays unready fails the flush after a bounded number of tries. */
+	for (index = 0; index < sizeof(waiting) / sizeof(waiting[0]); index++) {
+		flush_status = waiting[index];
+		flushes_seen = 0;
+		error = request_flush();
+		CHECK(error == 0);
+		CHECK(request_ended == 1);
+		CHECK(request_error == EIO);
+		CHECK(flushes_seen == 4);
+	}
+
+	/* One that becomes ready is flushed. */
+	flush_status = 0x21U;
+	flush_times = 2U;
+	flushes_seen = 0;
+	error = request_flush();
+	CHECK(error == 0);
+	CHECK(request_error == 0);
+	CHECK(flushes_seen == 3);
 
 	/* The controller was not reset for it, and its next flush works. */
 	CHECK(master_offs == 0);
@@ -1206,6 +1254,103 @@ scenario_flush_lost(void)
 	CHECK(request_error == 0);
 	CHECK(flushes_seen == 1);
 	CHECK(gone_told == 0);
+}
+
+/*
+ * A write the controller answers with an error is given again when the
+ * status lets it, at once or after a wait, and a bounded number of times.
+ */
+static void
+scenario_answer_repeated(void)
+{
+	uint64_t started;
+	int error;
+
+	setup();
+
+	/* A write fault that passes costs nothing but the second write. */
+	answer_writes(0x280U, 0U, 1U);
+	error = request();
+	CHECK(error == 0);
+	CHECK(request_ended == 1);
+	CHECK(request_error == 0);
+	CHECK(writes_seen == 2U);
+
+	/* One that stays is reported after four writes. */
+	answer_writes(0x280U, 0U, UINT32_MAX);
+	error = request();
+	CHECK(error == 0);
+	CHECK(request_ended == 1);
+	CHECK(request_error == EIO);
+	CHECK(writes_seen == 4U);
+
+	/* One that the controller says fails again is not given again. */
+	answer_writes(0x280U | TEST_DO_NOT_RETRY, 0U, UINT32_MAX);
+	error = request();
+	CHECK(error == 0);
+	CHECK(request_error == EIO);
+	CHECK(writes_seen == 1U);
+
+	/* Nor is one that a write protected namespace refuses. */
+	answer_writes(0x20U, 0U, UINT32_MAX);
+	error = request();
+	CHECK(error == 0);
+	CHECK(request_error == EROFS);
+	CHECK(writes_seen == 1U);
+
+	/* A controller that is not ready yet is given some time. */
+	answer_writes(0x82U, 0U, 2U);
+	started = ticks;
+	error = request();
+	CHECK(error == 0);
+	CHECK(request_error == 0);
+	CHECK(writes_seen == 3U);
+	CHECK(ticks - started >= 2U * TEST_REPEAT_TICKS);
+
+	/* None of this resets the controller. */
+	CHECK(master_offs == 0);
+	CHECK(gone_told == 0);
+}
+
+/* A longer write whose second command fails once is written whole. */
+static void
+scenario_answer_pipeline(void)
+{
+	int error;
+
+	setup();
+
+	/* Three commands: two full ones and one page. */
+	request_page_count = 2U * TEST_COMMAND_PAGES + 1U;
+	answer_writes(0x280U, 1U, 1U);
+	error = request();
+	CHECK(error == 0);
+	CHECK(request_ended == 1);
+	CHECK(request_error == 0);
+	CHECK(request_moved == (size_t)request_page_count * 4096U);
+	CHECK(writes_seen >= 5U);
+	CHECK(writes_seen <= 6U);
+
+	/* One whose second command stays bad reports only the bytes before it. */
+	answer_writes(0x280U | TEST_DO_NOT_RETRY, 1U, UINT32_MAX);
+	error = request();
+	CHECK(error == 0);
+	CHECK(request_error == EIO);
+	CHECK(request_moved == (size_t)TEST_COMMAND_PAGES * 4096U);
+	CHECK(master_offs == 0);
+}
+
+/* Makes the model answer writes with a status: times of them, after the first skip. */
+static void
+answer_writes(
+	uint16_t status,
+	unsigned skip,
+	unsigned times)
+{
+	write_status = status;
+	write_skip = skip;
+	write_times = times;
+	writes_seen = 0;
 }
 
 /* A controller that is gone is cut off at its own bridge, which ends the request. */
@@ -1361,23 +1506,25 @@ request_flush(void)
 	return error;
 }
 
-/* Writes one page of the caller's own memory to the disk and reports what the submission answered. */
+/* Writes pages of the caller's own memory to the disk and reports what the submission answered. */
 static int
 request(void)
 {
-	static uint64_t pages[1];
+	static uint64_t pages[2U * TEST_COMMAND_PAGES + 1U];
 	struct bio bio;
+	unsigned index;
 	int error;
 
-	/* Describes a write whose data is a page the controller reads itself. */
-	pages[0] = (uint64_t)(uintptr_t)request_page;
+	/* Describes a write whose data is pages the controller reads itself. */
+	for (index = 0; index < request_page_count; index++)
+		pages[index] = (uint64_t)(uintptr_t)request_page;
 	kern_memset(&bio, 0, sizeof(bio));
 	bio.b_op = BIO_WRITE;
 	bio.b_disk = &medium;
 	bio.b_mapped_block = 8U;
-	bio.b_block_count = 8U;
+	bio.b_block_count = 8U * request_page_count;
 	bio.b_pages = pages;
-	bio.b_page_count = 1U;
+	bio.b_page_count = request_page_count;
 
 	/* Runs it to its end. */
 	request_ended = 0;
@@ -1603,9 +1750,21 @@ model_step(void)
 		status = 0;
 		if ((command->cdw0 & 0xffU) == DRV_NVME_NVM_FLUSH) {
 			flushes_seen++;
-			status = flush_status;
+			if (flush_times != 0) {
+				status = flush_status;
+				if (flush_times != UINT32_MAX)
+					flush_times--;
+			}
 		} else {
 			CHECK(command->prp1 == (uint64_t)(uintptr_t)request_page);
+			writes_seen++;
+			if (write_skip != 0) {
+				write_skip--;
+			} else if (write_times != 0) {
+				status = write_status;
+				if (write_times != UINT32_MAX)
+					write_times--;
+			}
 		}
 		model_answer(&model.io, NVME_IO_QUEUE_ID, (uint16_t)(command->cdw0 >> 16), status);
 		answered = 1;
@@ -2108,7 +2267,7 @@ bio_complete(
 	size_t transferred)
 {
 	(void)bio;
-	(void)transferred;
+	request_moved = transferred;
 	request_ended++;
 	request_error = error;
 	master_at_end = (command_word & NVME_PCI_COMMAND_MASTER) != 0;

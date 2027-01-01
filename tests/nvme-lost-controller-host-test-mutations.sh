@@ -185,6 +185,21 @@ mutate flush-status-errno 's/operation == BIO_FLUSH\)\n\t\t\terror = EIO;/operat
 # A flush the controller never answered fails as one it did.
 mutate flush-lost-final 's/error != 0 && slot->state == NVME_IO_SLOT_CQ_DONE &&\n\t\t    operation/error != 0 && operation/' \
     flush-lost
+# No answer is ever worth a second try.
+mutate answer-final 's/\*repeat = slot->repeat;/*repeat = NVME_IO_REPEAT_NO;/' \
+    answer-repeated answer-pipeline flush-answered
+# The Do Not Retry bit is not looked at.
+mutate do-not-retry-blind 's/NVME_STATUS_DO_NOT_RETRY\) != 0U/NVME_STATUS_DO_NOT_RETRY) == 1U/' \
+    answer-repeated answer-pipeline flush-answered
+# A flush that failed on the medium is given again.
+mutate flush-repeated 's/operation == BIO_FLUSH && \*repeat == NVME_IO_REPEAT_NOW/operation == BIO_FLUSH \&\& *repeat == NVME_IO_REPEAT_NO/' \
+    flush-answered
+# A controller that was not ready is asked again without a wait.
+mutate repeat-at-once 's/repeat == NVME_IO_REPEAT_LATER\)\n/repeat == NVME_IO_REPEAT_LATER \&\& 0)\n/' answer-repeated
+# The answer of a write's command is not passed on.
+mutate repeat-forgotten 's/\t\t\t\t\*repeat = chunk_repeat;/\t\t\t\t(void)chunk_repeat;/' answer-repeated answer-pipeline
+# The tries have no end.
+mutate repeat-unbounded 's/if \(retries >= NVME_IO_TIMEOUT_RETRIES\)/if (retries >= 40U)/' answer-repeated flush-answered
 
 echo "$((n - survived)) of $n mutations killed"
 if [ "$survived" -ne 0 ]; then
