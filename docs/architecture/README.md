@@ -85,6 +85,9 @@ the target design; the implementation follows ([rules](../style.md)).
 - [The browser's style engine and shadow trees](browser-style.md): When a kept
   style engine is brought up to a document's changes and when it is made again,
   and the rules a change to it must keep.
+- [The browser's layout](browser-layout.md): What a box is given, which layouts
+  are kept and under which keys, when a height is definite, and how to check a
+  change.
 - [The browser's scrolls that move by themselves](browser-scroll.md): Who holds
   a scroll's place, how a smooth scroll moves, where `scroll-behavior` is read,
   and what stops one under way.
