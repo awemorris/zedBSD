@@ -210,6 +210,12 @@ zedBSD's Vulkan implementation integrates natively with Wayland through
    - If `kl_gpu_buffer_v1` revision 2+ is available, passes the acquire fence
      descriptor to the compositor via `kl_gpu_buffer_v1_set_acquire_fence()`.
    - Attaches the swapchain buffer and commits the surface.
+   - The commit is sent by the swapchain's own thread, after the frame before
+     it was shown, so `vkQueuePresentKHR` returns earlier.  A program that
+     moves a sub-surface with its frame (a video under a hole) waits for the
+     present fence (`VK_EXT_swapchain_maintenance1`) of the present before,
+     tells the sub-surface its place, and presents: told earlier, the place
+     would go with the earlier frame (the browser's `shell/video.c`).
 3. **Hardware Video Acceleration via Vulkan Video**:
    - Hardware decode (e.g. H.264 playback) submits bitstreams directly to the
      GPU's video decode queue (`VK_QUEUE_VIDEO_DECODE_BIT_KHR`).
