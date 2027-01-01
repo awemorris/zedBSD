@@ -8109,8 +8109,9 @@ remote_input(
 			(void)page_list_box_press(page, &pointer);
 			page_list_bar_press(page, &pointer);
 			(void)page_picker_press_default(page, &pointer);
-		} else if (!canceled && pointer.button == BROWSER_BUTTON_SECONDARY) {
-			/* A menu's press places the focus and the selection, with no slider or list box. */
+		} else if (!canceled &&
+		    (pointer.button == BROWSER_BUTTON_SECONDARY || pointer.button == BROWSER_BUTTON_MIDDLE)) {
+			/* A menu's press, and the middle button's, place the focus and the selection, with no slider or list box. */
 			(void)page_layout_current(page);
 			remote_focus_take(remote, REMOTE_FOCUS_PRESSED, entry->serial);
 			(void)page_layout_current(page);

@@ -3679,10 +3679,10 @@ view_pointer_button_run(
 			return error;
 	}
 
-	/* The press of the secondary button places the focus and the selection for a menu, unless mousedown was canceled. */
+	/* The press of the secondary button, for a menu, or of the middle one places the focus and the selection, unless mousedown was canceled. */
 	if (pressed &&
 	    !canceled &&
-	    button == BROWSER_BUTTON_SECONDARY &&
+	    (button == BROWSER_BUTTON_SECONDARY || button == BROWSER_BUTTON_MIDDLE) &&
 	    view->page != NULL) {
 		error = view_update_page(view);
 		if (error != 0)
