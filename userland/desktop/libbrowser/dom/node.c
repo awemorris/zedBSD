@@ -2284,6 +2284,7 @@ node_trace(
 		VM_HEAP_VISIT_FIELD(visitor->heap, node->document->resource_url);
 		VM_HEAP_VISIT_FIELD(visitor->heap, node->document->resource_mime);
 		VM_HEAP_VISIT_FIELD(visitor->heap, node->document->fallback_base);
+		VM_HEAP_VISIT_FIELD(visitor->heap, node->document->blank_url);
 		VM_HEAP_VISIT_FIELD(visitor->heap, node->document->xml_encoding);
 		VM_HEAP_VISIT_FIELD(visitor->heap, node->document->referrer);
 		VM_HEAP_VISIT_FIELD(visitor->heap, node->document->target);

@@ -1125,6 +1125,7 @@ static int view_selecting_release(struct browser_view *view, float x, float y, i
 static void view_follow_link(struct browser_view *view, const char *href, const char *referrer, int referrer_policy, const char *initiator, const struct bind_post *post);
 static int view_refuses_top_data(struct browser_view *view, const char *href);
 static int view_link_runs_script(const char *href);
+static int view_refuses_scheme(struct browser_view *view, const char *from, const char *href, int shown);
 static void view_before_unload(struct browser_view *view);
 static int view_key_default(struct browser_view *view, const char *key, const char *text, int repeat, uint32_t modifiers);
 static int view_key_action(const char *key, int repeat, uint32_t modifiers);
@@ -16195,6 +16196,12 @@ view_script_open(
 		return;
 	}
 
+	/* Nor a URL of a scheme that no view opens, whose window would stay empty. */
+	if (view_refuses_scheme(view, asked.base, asked.url, 0)) {
+		bind_open_request_release(&asked);
+		return;
+	}
+
 	/* A document that is not a local file opens no local file (the console says so, as other browsers do); it is the asking document that counts, not the top's. */
 	if (!page_may_open(asked.base, asked.url)) {
 		wb_buffer_init(&line);
@@ -17270,6 +17277,15 @@ view_script_navigation_of(
 		return;
 	}
 
+	/* One of a scheme that no view opens leaves the page, or the page on its way, as it is. */
+	if (view_refuses_scheme(view, from, location, page == view->page)) {
+		free(rules);
+		free(post);
+		free(location);
+		wb_buffer_release(&given);
+		return;
+	}
+
 	/* Its page, resolved against the page's location. */
 	wb_buffer_init(&path);
 	error = page_resolve_document(from, location, &path);
@@ -17374,9 +17390,75 @@ view_follow_link(
 	if (view->callbacks.link != NULL)
 		policy = view->callbacks.link(view->callbacks.context, view, href);
 
+	/* A refused one goes nowhere. */
+	if (policy != BROWSER_POLICY_ALLOW)
+		return;
+
+	/* Nor does one of a scheme that no view opens. */
+	if (view_refuses_scheme(view, view->path, href, 1))
+		return;
+
 	/* An allowed link is followed. */
-	if (policy == BROWSER_POLICY_ALLOW)
-		(void)view_follow(view, href, 1, referrer, referrer_policy, initiator, post);
+	(void)view_follow(view, href, 1, referrer, referrer_policy, initiator, post);
+}
+
+/*
+ * Tells whether a location a page asks for (href, read against from) is of a
+ * scheme that no view opens: mailto:, tel:, an application's own.  The page
+ * stays, the program hears of no load and the console says so, as in other
+ * browsers; the page shown (shown) hears beforeunload, as it does before any
+ * navigation.
+ */
+static int
+view_refuses_scheme(
+	struct browser_view *view,
+	const char *from,
+	const char *href,
+	int shown)
+{
+	static const char *const opened[] = { "http", "https", "file", "data", "blob", "about", "javascript" };
+	struct wb_buffer path;
+	struct wb_buffer line;
+	struct net_url url;
+	size_t index;
+	int differs;
+	int local;
+	int error;
+
+	/* The whole location; a file's path, absolute or what is no URL, is opened (a drive's path, C:\x, would parse as a URL). */
+	wb_buffer_init(&path);
+	memset(&url, 0, sizeof(url));
+	local = 0;
+	error = page_resolve_document(from, href, &path);
+	if (error == 0)
+		local = wb_os_path_is_absolute(wb_buffer_string(&path));
+	if (error == 0 && !local)
+		error = net_url_parse(wb_buffer_string(&path), path.length, NULL, &url);
+	if (error != 0 || local) {
+		wb_buffer_release(&path);
+		return 0;
+	}
+
+	/* A scheme a view opens, or refuses on its own account. */
+	differs = 1;
+	for (index = 0; index < sizeof(opened) / sizeof(opened[0]) && differs != 0; index++)
+		differs = strcmp(url.scheme, opened[index]);
+	net_url_release(&url);
+	if (differs == 0) {
+		wb_buffer_release(&path);
+		return 0;
+	}
+
+	/* Refused, with the line other browsers write. */
+	wb_buffer_init(&line);
+	error = wb_buffer_printf(&line, "Failed to launch '%s' because the scheme does not have a registered handler.", wb_buffer_string(&path));
+	wb_buffer_release(&path);
+	if (shown)
+		view_before_unload(view);
+	if (error == 0)
+		view_console(view, 2, wb_buffer_string(&line), line.length);
+	wb_buffer_release(&line);
+	return 1;
 }
 
 /*
