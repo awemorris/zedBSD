@@ -51,9 +51,9 @@ static void tty_output_delay_newline(unsigned oflag, unsigned *milliseconds, uns
 static void tty_output_delay_return(unsigned oflag, unsigned column, unsigned *milliseconds, unsigned *fill_count);
 static void tty_output_delay_tab(unsigned oflag, unsigned column, unsigned *milliseconds, unsigned *fill_count);
 static void tty_output_append(struct tty_output_step *step, uint8_t byte);
-static void tty_output_newline(unsigned oflag, unsigned *column, struct tty_output_step *step);
-static void tty_output_return(unsigned oflag, unsigned *column, struct tty_output_step *step);
-static void tty_output_tab(unsigned oflag, unsigned *column, struct tty_output_step *step);
+static void tty_output_newline(unsigned oflag, struct tty_column *column, struct tty_output_step *step);
+static void tty_output_return(unsigned oflag, struct tty_column *column, struct tty_output_step *step);
+static void tty_output_tab(unsigned oflag, struct tty_column *column, struct tty_output_step *step);
 
 /*
  * Processes one byte under the output flags.
@@ -64,7 +64,7 @@ static void tty_output_tab(unsigned oflag, unsigned *column, struct tty_output_s
 void
 tty_output_process(
 	unsigned oflag,
-	unsigned *column,
+	struct tty_column *column,
 	uint8_t byte,
 	struct tty_output_step *step)
 {
@@ -80,8 +80,11 @@ tty_output_process(
 		return;
 	}
 
+	/* Counts the byte into the characters; a printing one takes its columns here. */
+	tty_column_advance(column, byte);
+
 	/* The column before the byte decides the tab, the backspace and some delays. */
-	before = *column;
+	before = column->column;
 
 	/* Applies the rule of the byte; a byte with no rule is sent as it is. */
 	switch (byte) {
@@ -98,7 +101,7 @@ tty_output_process(
 		/* A backspace moves the cursor back one column unless it is at the edge. */
 		tty_output_append(step, byte);
 		if (before != 0)
-			*column = before - 1U;
+			column->column = before - 1U;
 
 		/* A backspace asks for the delay of its own type. */
 		tty_output_delay(oflag, TTY_OUTPUT_KIND_BACKSPACE, before, step);
@@ -115,17 +118,10 @@ tty_output_process(
 		break;
 	default:
 		/*
-		 * A printing character takes one column.  A byte from 0x80
-		 * to 0xbf continues a UTF-8 character that took its column
-		 * at the first byte, and the other control characters do not
-		 * move the cursor.
+		 * A printing character has already taken its columns, and the
+		 * other control characters do not move the cursor.
 		 */
 		tty_output_append(step, byte);
-		if (byte >= 0x20U && byte <= 0x7eU)
-			*column = before + 1U;
-		else if (byte >= 0xc0U)
-			*column = before + 1U;
-
 		break;
 	}
 }
@@ -149,14 +145,14 @@ tty_output_append(
 static void
 tty_output_newline(
 	unsigned oflag,
-	unsigned *column,
+	struct tty_column *column,
 	struct tty_output_step *step)
 {
 	unsigned before;
 	enum tty_output_kind kind;
 
 	/* The column before the newline decides the delay of a carriage return. */
-	before = *column;
+	before = column->column;
 
 	/* A newline sent as a carriage return and a newline. */
 	if ((oflag & ONLCR) != 0)
@@ -167,7 +163,7 @@ tty_output_newline(
 
 	/* ONLCR and ONLRET both leave the cursor at the start of the line. */
 	if ((oflag & (ONLCR | ONLRET)) != 0)
-		*column = 0;
+		column->column = 0;
 
 	/* The delay follows the carriage return when the newline returns the cursor. */
 	kind = TTY_OUTPUT_KIND_NEWLINE;
@@ -182,14 +178,14 @@ tty_output_newline(
 static void
 tty_output_return(
 	unsigned oflag,
-	unsigned *column,
+	struct tty_column *column,
 	struct tty_output_step *step)
 {
 	unsigned before;
 	enum tty_output_kind kind;
 
 	/* The column before the carriage return decides ONOCR and the delay. */
-	before = *column;
+	before = column->column;
 
 	/* No carriage return is sent at column 0 under ONOCR. */
 	if ((oflag & ONOCR) != 0 && before == 0)
@@ -202,7 +198,7 @@ tty_output_return(
 		/* The newline returns the cursor only under ONLRET. */
 		kind = TTY_OUTPUT_KIND_NEWLINE;
 		if ((oflag & ONLRET) != 0) {
-			*column = 0;
+			column->column = 0;
 			kind = TTY_OUTPUT_KIND_RETURN;
 		}
 
@@ -213,7 +209,7 @@ tty_output_return(
 
 	/* A carriage return sent as it is returns the cursor. */
 	tty_output_append(step, '\r');
-	*column = 0;
+	column->column = 0;
 	tty_output_delay(oflag, TTY_OUTPUT_KIND_RETURN, before, step);
 }
 
@@ -221,7 +217,7 @@ tty_output_return(
 static void
 tty_output_tab(
 	unsigned oflag,
-	unsigned *column,
+	struct tty_column *column,
 	struct tty_output_step *step)
 {
 	unsigned before;
@@ -229,7 +225,7 @@ tty_output_tab(
 	unsigned i;
 
 	/* The column before the tab decides how far it goes and its delay. */
-	before = *column;
+	before = column->column;
 
 	/* Under TAB3 the tab is spaces up to the next stop and asks for no delay. */
 	if ((oflag & TABDLY) == TAB3) {
@@ -242,13 +238,13 @@ tty_output_tab(
 			tty_output_append(step, ' ');
 
 		/* The spaces carry the cursor to the stop. */
-		*column = before + spaces;
+		column->column = before + spaces;
 		return;
 	}
 
 	/* A tab sent as it is moves the cursor to the next stop. */
 	tty_output_append(step, '\t');
-	*column = (before | (TTY_OUTPUT_TAB_WIDTH - 1U)) + 1U;
+	column->column = (before | (TTY_OUTPUT_TAB_WIDTH - 1U)) + 1U;
 	tty_output_delay(oflag, TTY_OUTPUT_KIND_TAB, before, step);
 }
 

@@ -67,7 +67,7 @@ KERN_LOG_CLASS_ROW(UCSI, "ucsi", 0)
 /* "platform": the Raspberry Pi's board, SoC and PCIe drivers. */
 KERN_LOG_CLASS_ROW(PLATFORM, "platform", 0)
 
-/* "storage": the SD card controller drivers. */
+/* "storage": the disk drivers (NVMe, AHCI, SD card), the disks and partition tables found at the start. */
 KERN_LOG_CLASS_ROW(STORAGE, "storage", 1)
 
 /* "usb": the USB host controller, core and class drivers. */
