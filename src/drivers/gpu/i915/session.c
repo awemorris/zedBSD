@@ -42,6 +42,7 @@
 
 static int i915_open(void *opaque, void **result);
 static void i915_close(void *opaque, void *private_session);
+static void i915_memory_account(void *opaque, void *private_session, struct drv_gpu_memory_account *account);
 static int i915_get_info(void *opaque, void *private_session, struct gpu_info *info);
 static void i915_session_contexts_destroy(struct i915_device *device, struct i915_session *session);
 static void i915_session_batches_destroy(struct i915_device *device, struct i915_session *session);
@@ -57,6 +58,7 @@ drv_i915_session_bind_ops(
 	ops->open = i915_open;
 	ops->close = i915_close;
 	ops->get_info = i915_get_info;
+	ops->memory_account = i915_memory_account;
 }
 
 /*
@@ -250,6 +252,9 @@ i915_close(
 	i915_session_batches_destroy(device, session);
 	i915_session_contexts_destroy(device, session);
 
+	/* The account goes with the session; the address space may outlive both. */
+	session->vm->account = NULL;
+
 	/*
 	 * The tables of a quarantined session, or of one whose engine use could
 	 * not be ended, stay device-owned until the checked reset frees them.
@@ -269,6 +274,30 @@ i915_close(
 	mutex_unlock(&device->mutex);
 
 	kern_free(session);
+}
+
+/* Starts counting a new session's memory, with the tables its address space was made with. */
+static void
+i915_memory_account(
+	void *opaque,
+	void *private_session,
+	struct drv_gpu_memory_account *account)
+{
+	struct i915_device *device;
+	struct i915_session *session;
+	uint64_t tables;
+
+	device = opaque;
+	session = private_session;
+
+	/* The top table and the scratch chain are there from the create on. */
+	mutex_lock(&device->mutex);
+
+	session->vm->account = account;
+	tables = 1U + I915_PPGTT_LEVELS + session->vm->page_count;
+	drv_gpu_account_system(account, tables * I915_PAGE_BYTES, 1);
+
+	mutex_unlock(&device->mutex);
 }
 
 /* Describes the node to userspace. */

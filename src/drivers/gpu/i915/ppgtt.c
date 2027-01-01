@@ -538,6 +538,7 @@ drv_i915_ppgtt_destroy(
 		(void)kern_pmem_free(&page->run);
 		kern_free(page);
 		vm->page_count--;
+		drv_gpu_account_system(vm->account, I915_PAGE_BYTES, 0);
 	}
 
 	/* Releases the top table next, so no entry names a released scratch table. */
@@ -1113,6 +1114,7 @@ i915_ppgtt_walk(
 		page->next = vm->pages;
 		vm->pages = page;
 		vm->page_count++;
+		drv_gpu_account_system(vm->account, I915_PAGE_BYTES, 1);
 
 		/* Points the parent at the real table with cacheable table bits. */
 		*entry = (uint64_t)page->run.paddr | I915_PPGTT_TABLE_BITS;

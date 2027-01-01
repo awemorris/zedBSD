@@ -12,11 +12,13 @@
 #ifndef DRIVERS_GPU_H
 #define DRIVERS_GPU_H
 
+#include <drivers/kapi/atomic.h>
 #include <uapi/gpu.h>
 #include <drivers/gpu/gpu-display.h>
 #include <drivers/gpu/gpu-share.h>
 #include <drivers/gpu/gpu-scanout.h>
 
+#include <stddef.h>
 #include <stdint.h>
 
 #define DRV_GPU_INTERFACE_VERSION	10U
@@ -188,6 +190,29 @@ struct drv_gpu_memory_account {
 	volatile uint64_t system_bytes;
 	volatile uint64_t local_bytes;
 };
+
+/*
+ * Adds bytes of system memory to an account (taken is nonzero), or takes
+ * them off it.  Nothing is counted without an account.
+ */
+static inline void
+drv_gpu_account_system(
+	struct drv_gpu_memory_account *account,
+	uint64_t bytes,
+	int taken)
+{
+	uint64_t change;
+
+	/* The account is not given yet, or is forgotten already. */
+	if (account == NULL)
+		return;
+
+	/* Memory given back is taken off the count. */
+	change = bytes;
+	if (!taken)
+		change = 0U - bytes;
+	(void)atomic_u64_fetch_add_relaxed(&account->system_bytes, change);
+}
 
 struct drv_gpu_ops {
 	uint32_t version;

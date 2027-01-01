@@ -689,6 +689,10 @@ drv_i915_gem_bind_vm(
 	object->vm = vm;
 	object->va = va;
 
+	/* The session pays for what it made; an alias's memory is the exporter's. */
+	if (object->alias_of == NULL)
+		drv_gpu_account_system(vm->account, object->bytes, 1);
+
 	/* Succeeded: GPU commands in this context address the object at va. */
 	return 0;
 }
@@ -714,6 +718,10 @@ drv_i915_gem_unbind_vm(
 		object->quarantined = 1U;
 	else
 		drv_i915_ppgtt_va_free(object->vm, object->va, object->bytes);
+
+	/* The session no longer pays for it. */
+	if (object->alias_of == NULL)
+		drv_gpu_account_system(object->vm->account, object->bytes, 0);
 	object->vm = NULL;
 	object->va = 0U;
 }
