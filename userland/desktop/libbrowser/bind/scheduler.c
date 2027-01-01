@@ -482,9 +482,9 @@ scheduler_native_priority_event(
 	mark = vm_pin_enter(realm->heap);
 	arguments[0] = VM_VALUE_UNDEFINED;
 	arguments[1] = js_argument(args, count, 0);
-	new_target = realm->new_target;
 	vm_pin_local_values(realm->heap, arguments, 2U);
 	vm_pin_local(realm->heap, &new_target);
+	new_target = realm->new_target;
 
 	/* The interface, and the event's type. */
 	status = bind_surface_number("TaskPriorityChangeEvent", &number);
