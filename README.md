@@ -24,6 +24,11 @@ intended to run on modern computers, including tablets and SBCs.
 power-constrained computers with touch displays, but not limited to
 them.
 
+A web browser, mail, calendar, a file manager, photos, music, a PDF
+viewer, a terminal, remote desktop and more come with the desktop, and you
+can boot it today on a PC or a Raspberry Pi.  See
+[Applications of the Keiland desktop](docs/applications.md).
+
 Note that `zedBSD/Keiland` is production software for inhouse computer
 chips.  It is also published under the zlib license, and runs on open
 systems such as x86_64.
@@ -142,7 +147,8 @@ the launcher of the desktop.
 | Settings        | `settings`    | Settings of the desktop and the computer                              |
 | Installer       | `installer`   | Installs zedBSD on a disk                                             |
 
-Every application has a manual page, such as `man files`.
+Every application has a manual page, such as `man files`.  What each one
+does is in [Applications of the Keiland desktop](docs/applications.md).
 
 ---
 
