@@ -232,41 +232,6 @@ amdrdna_context_submitted(
 }
 
 /*
- * Reports whether every ring has finished the work a context ran: no
- * fence it recorded is ahead of the ring's.
- */
-bool
-amdrdna_context_idle(
-	const struct amdrdna_context_pool *pool,
-	unsigned context,
-	const uint32_t *passed)
-{
-	const struct amdrdna_context_slot *slot;
-	unsigned ring;
-	bool done;
-
-	/* A context outside the pool runs nothing of a space. */
-	if (context < AMDRDNA_FIRST_USER_CONTEXT || context >= AMDRDNA_CONTEXTS)
-		return true;
-
-	/* Each ring the context ran work on. */
-	slot = &pool->slots[context];
-	for (ring = 0U; ring < AMDRDNA_TRACKED_RINGS; ring++) {
-		/* A ring that ran nothing in it. */
-		if (!slot->used[ring])
-			continue;
-
-		/* A ring that has not passed the context's last work. */
-		done = amdrdna_fence_passed(passed[ring], slot->last[ring]);
-		if (!done)
-			return false;
-	}
-
-	/* Succeeded: the context runs nothing. */
-	return true;
-}
-
-/*
  * Gives back the context an address space held when the space goes: it
  * is nobody's from now on, so a new space with the same identifier never
  * finds it as its own.  The fences of its work stay, so it is handed out

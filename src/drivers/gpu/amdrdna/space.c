@@ -96,8 +96,11 @@
 /* The most words a run puts on its ring: a sync, a drop, the indirect buffer and a timed run's two timestamps. */
 #define SPACE_RUN_COMMANDS		64U
 
-/* How long the work of a run may take before the space is lost and its queue reset (the waits of another space's runs take twice it). */
+/* How long the work of a run may take before the space is lost and its queue reset (the waits of another space's runs take SPACE_OTHER_TRIES times it). */
 #define SPACE_RUN_MS			2000U
+
+/* How many times SPACE_RUN_MS a run waits for another space's runs on its ring. */
+#define SPACE_OTHER_TRIES		2U
 
 /* How many runs of system memory say where they are. */
 #define SPACE_SYSTEM_MARKS		8U
@@ -121,9 +124,9 @@ static void space_table_write(struct amdrdna_device *device, struct amdrdna_tabl
 static int space_leaf(struct amdrdna_space *space, uint64_t address, struct amdrdna_table **leaf);
 static void space_clear(struct amdrdna_space *space, uint64_t address, uint64_t bytes);
 static void space_changed(struct amdrdna_space *space);
-static void space_lose(struct amdrdna_space *space, int error);
+static void space_lose(struct amdrdna_device *device, uint32_t id, int error);
 static uint32_t space_wave_read(struct amdrdna_device *device, uint32_t wave, uint32_t index);
-static void space_hang(struct amdrdna_space *space, const struct amdrdna_space_ticket *ticket);
+static bool space_hang(struct amdrdna_device *device, uint32_t waiter, unsigned tracked, uint32_t sequence, uint32_t began);
 static bool space_dropped_locked(struct amdrdna_device *device, const struct amdrdna_space_ticket *ticket);
 static void space_reset(struct amdrdna_device *device, unsigned tracked, unsigned context);
 static uint64_t space_table_word(struct amdrdna_device *device, uint64_t vram);
@@ -161,6 +164,7 @@ amdrdna_spaces_init(
 	/* No ring has a run or a reset yet. */
 	kern_memset(spaces->last_space, 0, sizeof(spaces->last_space));
 	kern_memset(spaces->last_sequence, 0, sizeof(spaces->last_sequence));
+	kern_memset(spaces->pending, 0, sizeof(spaces->pending));
 	kern_memset(spaces->resets_of, 0, sizeof(spaces->resets_of));
 	kern_memset(spaces->dropped_after, 0, sizeof(spaces->dropped_after));
 	kern_memset(spaces->dropped_last, 0, sizeof(spaces->dropped_last));
@@ -202,7 +206,8 @@ amdrdna_spaces_fault(
 /*
  * Lets the address spaces run work again after a reset of the GPU, which
  * took the hubs' contexts and VRAM: with no space left, every context is
- * free again and runs are taken.  A space still there holds tables the
+ * free again and runs are taken (the rings count their runs from 0 again,
+ * so the old ones are forgotten).  A space still there holds tables the
  * reset lost, so the spaces stay refused then.
  *
  * Returns 0, or EBUSY when a space is still there.
@@ -222,6 +227,8 @@ amdrdna_spaces_restart(
 	count = spaces->count;
 	if (count == 0U) {
 		amdrdna_context_pool_init(&spaces->pool);
+		kern_memset(spaces->last_space, 0, sizeof(spaces->last_space));
+		kern_memset(spaces->pending, 0, sizeof(spaces->pending));
 		spaces->faulted = false;
 		spaces->ready = true;
 	}
@@ -546,7 +553,8 @@ amdrdna_space_run(
  * The power side hears that the GPU works, and the CPU's writes to VRAM
  * are made visible.  Work another space put on the ring and the GPU has
  * not finished is waited for first, at most twice the run time
- * SPACE_RUN_MS: a queue reset after a run that does not end drops what is
+ * SPACE_RUN_MS, and a run the ring stays at for that time is given up
+ * here: a queue reset after a run that does not end drops what is
  * queued behind it, so one session's hang never takes another's work with
  * it.  The space gets a hub context; when the context's translations are
  * stale they are dropped on the ring before the commands (the context
@@ -557,8 +565,8 @@ amdrdna_space_run(
  *
  * Returns 0, EINVAL for a bad buffer, ENOTSUP for the copy engine, ENODEV
  * for a ring that does not run, EIO for a space that is lost or a device
- * that failed, EBUSY when the ring is full, ETIMEDOUT when no context
- * became free.
+ * that failed, EBUSY when the ring is full or has AMDRDNA_RING_HISTORY
+ * runs not done, ETIMEDOUT when no context became free.
  *
  * Procedure referenced: Linux v6.19
  * drivers/gpu/drm/amd/amdgpu/amdgpu_vm.c (amdgpu_vm_flush: the pipeline
@@ -580,13 +588,18 @@ amdrdna_space_submit(
 	struct amdrdna_device *device;
 	struct amdrdna_ring *ring;
 	struct amdrdna_ring *waited;
+	struct amdrdna_pending_run *pending;
 	unsigned long irq;
 	uint32_t sequence;
 	uint32_t other_sequence;
+	uint32_t began;
+	uint32_t next;
 	unsigned count;
 	unsigned tries;
 	bool submitted;
 	bool other;
+	bool again;
+	bool done;
 	int error;
 
 	/* No run yet. */
@@ -610,9 +623,18 @@ amdrdna_space_submit(
 
 	spin_unlock_irqrestore(&device->spaces.lock, irq);
 
-	/* Waits for it to end, or for a reset to drop it; a run that is not done by then is queued behind it all the same. */
-	if (other)
-		(void)amdrdna_ring_wait(device, ring, other_sequence, SPACE_RUN_MS * 2U);
+	/* Waits for it to end, or for a reset to drop it; behind a ring that still gets on, the run is queued all the same. */
+	for (tries = 0U; other && tries < SPACE_OTHER_TRIES; tries++) {
+		began = amdrdna_ring_fence(device, ring);
+		error = amdrdna_ring_wait(device, ring, other_sequence, SPACE_RUN_MS);
+		if (error == 0)
+			break;
+
+		/* The run the ring stayed at is given up. */
+		again = space_hang(device, 0U, tracked, other_sequence, began);
+		if (!again)
+			break;
+	}
 
 	/* Tells the power side the GPU works, so the graphics clock is raised for it. */
 	amdrdna_power_busy(device);
@@ -646,6 +668,19 @@ amdrdna_space_submit(
 		request.generation = space->generation;
 		request.ring = tracked;
 		space_passed(device, passed);
+
+		/* The run's place among those kept must be free of a run not done; one still there is as good as a full ring. */
+		next = amdrdna_ring_sequence(ring) + 1U;
+		pending = &device->spaces.pending[tracked][next % AMDRDNA_RING_HISTORY];
+		done = amdrdna_fence_passed(passed[tracked], pending->sequence);
+		if (pending->space != 0U && !done) {
+			spin_unlock_irqrestore(&device->spaces.lock, irq);
+			mutex_unlock(&device->spaces.submit_lock);
+			amdrdna_mark("space %u: run on ring %u refused (run %u not done)", (unsigned)space->id, tracked, (unsigned)pending->sequence);
+			return EBUSY;
+		}
+
+		/* A context for the run. */
 		error = amdrdna_context_grant(&device->spaces.pool, &request, passed, &grant);
 		if (error != 0) {
 			spin_unlock_irqrestore(&device->spaces.lock, irq);
@@ -672,6 +707,10 @@ amdrdna_space_submit(
 			device->spaces.runs++;
 			device->spaces.last_space[tracked] = space->id;
 			device->spaces.last_sequence[tracked] = sequence;
+			pending = &device->spaces.pending[tracked][sequence % AMDRDNA_RING_HISTORY];
+			pending->sequence = sequence;
+			pending->space = space->id;
+			pending->context = grant.context;
 			ticket->resets = device->spaces.resets_of[tracked];
 			submitted = true;
 		}
@@ -681,7 +720,7 @@ amdrdna_space_submit(
 		break;
 	}
 
-	/* Reports a ring that was full. */
+	/* Reports a ring that had no room. */
 	if (error != 0)
 		return error;
 
@@ -699,8 +738,9 @@ amdrdna_space_submit(
 
 /*
  * Waits up to milliseconds for a run of an address space to end.  A run
- * that does not end loses the space, and its queue is reset so the other
- * sessions go on (a queue that cannot be reset fails the device); a run
+ * that does not end loses its space, and its queue is reset so the other
+ * sessions go on (a queue that cannot be reset fails the device); behind
+ * another space's run that only just began the wait starts again.  A run
  * a reset dropped, or of a space that was lost, failed too.  A ticket of
  * no run has nothing to wait for.
  *
@@ -718,8 +758,10 @@ amdrdna_space_wait(
 	uint32_t resets;
 	uint32_t after;
 	uint32_t last;
+	uint32_t began;
 	bool dropped;
 	bool lost;
+	bool again;
 	int error;
 
 	/* No run, nothing to wait for. */
@@ -733,10 +775,16 @@ amdrdna_space_wait(
 		return EIO;
 
 	/* Waits for the fence after the run; a run that does not end hangs the queue. */
-	error = amdrdna_ring_wait(device, ring, ticket->sequence, milliseconds);
-	if (error != 0) {
-		space_hang(space, ticket);
-		return EIO;
+	for (;;) {
+		began = amdrdna_ring_fence(device, ring);
+		error = amdrdna_ring_wait(device, ring, ticket->sequence, milliseconds);
+		if (error == 0)
+			break;
+
+		/* The queue was reset, unless another space's run ahead has time left. */
+		again = space_hang(device, space->id, ticket->tracked, ticket->sequence, began);
+		if (!again)
+			return EIO;
 	}
 
 	/* A run a reset dropped, or of a lost space, did not do its work. */
@@ -822,8 +870,8 @@ amdrdna_space_newest(
 }
 
 /*
- * Reports whether no work of an address space can still run: it holds
- * no context, or every ring has passed the work of its context.
+ * Reports whether no work of an address space can still run: every ring
+ * has passed the runs the space put on it.
  */
 bool
 amdrdna_space_quiet(
@@ -2023,24 +2071,32 @@ space_changed(
 	spin_unlock_irqrestore(&space->device->spaces.lock, irq);
 }
 
-/* Loses a space whose run did not end: it runs nothing more, and its session is told. */
+/*
+ * Loses the space an identifier names, whose run did not end: it runs
+ * nothing more, and its session is told.  One already destroyed has no
+ * session to tell.
+ */
 static void
 space_lose(
-	struct amdrdna_space *space,
+	struct amdrdna_device *device,
+	uint32_t id,
 	int error)
 {
-	struct amdrdna_device *device;
+	struct amdrdna_space *space;
 	unsigned long irq;
 	void *session;
 	bool first;
 
-	/* Marks it lost, once. */
-	device = space->device;
+	/* Finds it and marks it lost, once. */
 	first = false;
 	session = NULL;
 	irq = spin_lock_irqsave(&device->spaces.lock);
 
-	if (!space->lost) {
+	for (space = device->spaces.list; space != NULL; space = space->next) {
+		if (space->id == id)
+			break;
+	}
+	if (space != NULL && !space->lost) {
 		space->lost = true;
 		space->lost_error = error;
 		device->spaces.lost++;
@@ -2053,7 +2109,7 @@ space_lose(
 	/* Says so the first time, and tells the session. */
 	if (!first)
 		return;
-	amdrdna_mark("space %u lost: its run did not end (%d)", (unsigned)space->id, error);
+	amdrdna_mark("space %u lost: its run did not end (%d)", (unsigned)id, error);
 	amdrdna_spaces_mark_status(device);
 	amdrdna_spaces_mark_waves(device);
 	if (session != NULL)
@@ -2061,61 +2117,92 @@ space_lose(
 }
 
 /*
- * Takes a run that did not end in time: unless its fence came meanwhile
- * (it ended late, or another waiter's reset dropped it), the space is lost
- * and the run's queue reset, once, with no run submitted meanwhile.  The
- * reset drops every run queued on the ring; the fence then passes them
- * all, and the values from just after the fence then to the newest run
- * are kept, so their waiters know their runs did no work.
+ * Takes a wait that ran out for the run of a fence value on a tracked
+ * ring.  The run that hangs the ring is the first one after the ring's
+ * fence, whoever waited: its space is lost and the ring's queue reset,
+ * once, with no run submitted meanwhile.  The reset drops every run queued
+ * on the ring; the fence then passes them all, and the values from just
+ * after the fence then to the newest run are kept, so their waiters know
+ * their runs did no work.
+ *
+ * Nothing is done, and true returned for the caller to wait again, when
+ * the awaited run passed meanwhile (it ended late, or another waiter's
+ * reset dropped it), or when the ring got on since the wait began, where
+ * its fence was at began, to a run of another space than the waiter's
+ * (waiter is 0 for none).
  */
-static void
+static bool
 space_hang(
-	struct amdrdna_space *space,
-	const struct amdrdna_space_ticket *ticket)
+	struct amdrdna_device *device,
+	uint32_t waiter,
+	unsigned tracked,
+	uint32_t sequence,
+	uint32_t began)
 {
-	struct amdrdna_device *device;
+	struct amdrdna_pending_run *pending;
+	struct amdrdna_pending_run hung;
 	struct amdrdna_ring *ring;
 	unsigned long irq;
 	uint32_t fence;
 	uint32_t newest;
+	uint32_t first;
 
 	/* The ring the run is on. */
-	device = space->device;
-	ring = space_ring(device, ticket->tracked);
+	ring = space_ring(device, tracked);
 	if (ring == NULL)
-		return;
+		return false;
 
 	/* One reset at a time, and no run put on a ring meanwhile. */
 	mutex_lock(&device->spaces.submit_lock);
 
-	/* A run that passed meanwhile needs no reset (it ended late, or another waiter's reset dropped it). */
+	/* A run that passed meanwhile needs no reset. */
 	fence = amdrdna_ring_fence(device, ring);
-	if ((int32_t)(fence - ticket->sequence) >= 0) {
+	if ((int32_t)(fence - sequence) >= 0) {
 		mutex_unlock(&device->spaces.submit_lock);
-		amdrdna_mark("space %u: run %u on ring %u passed after its time (fence %u)", (unsigned)space->id, (unsigned)ticket->sequence,
-		    ticket->tracked, (unsigned)fence);
-		return;
+		amdrdna_mark("space %u: run %u on ring %u passed after its time (fence %u)", (unsigned)waiter, (unsigned)sequence, tracked, (unsigned)fence);
+		return true;
+	}
+
+	/* The first run of a space after the fence: the ring is at it (the awaited run is the last that can be). */
+	irq = spin_lock_irqsave(&device->spaces.lock);
+
+	for (first = fence + 1U; first != sequence; first++) {
+		pending = &device->spaces.pending[tracked][first % AMDRDNA_RING_HISTORY];
+		if (pending->sequence == first)
+			break;
+	}
+	hung = device->spaces.pending[tracked][first % AMDRDNA_RING_HISTORY];
+
+	spin_unlock_irqrestore(&device->spaces.lock, irq);
+
+	/* Another space's run the ring came to during the wait has time left. */
+	if (fence != began && hung.space != waiter) {
+		mutex_unlock(&device->spaces.submit_lock);
+		return true;
 	}
 
 	/* The runs the reset drops: after the fence up to the newest. */
 	newest = amdrdna_ring_sequence(ring);
 	irq = spin_lock_irqsave(&device->spaces.lock);
 
-	device->spaces.dropped_after[ticket->tracked] = fence;
-	device->spaces.dropped_last[ticket->tracked] = newest;
-	device->spaces.resets_of[ticket->tracked]++;
+	device->spaces.dropped_after[tracked] = fence;
+	device->spaces.dropped_last[tracked] = newest;
+	device->spaces.resets_of[tracked]++;
 
 	spin_unlock_irqrestore(&device->spaces.lock, irq);
 
-	/* The space is lost, and its queue reset so the other sessions go on. */
-	space_lose(space, ETIMEDOUT);
-	space_reset(device, ticket->tracked, ticket->context);
+	/* The run's space is lost, and its queue reset so the other sessions go on. */
+	space_lose(device, hung.space, ETIMEDOUT);
+	space_reset(device, tracked, hung.context);
 
 	/* What still works after the reset: the units' status and the waves left. */
 	amdrdna_spaces_mark_status(device);
 	amdrdna_spaces_mark_waves(device);
 
 	mutex_unlock(&device->spaces.submit_lock);
+
+	/* Succeeded: the run is given up, and nothing is left to wait for. */
+	return false;
 }
 
 /*
@@ -2216,36 +2303,41 @@ space_table_word(
 }
 
 /*
- * Reports whether no work of a space can still run; the caller holds the
- * spaces' lock.  A space whose context changed hands ran nothing more in
- * it: the context was handed on only once its work had ended.
+ * Reports whether no work of a space can still run: every ring has passed
+ * every run the space put on it, in whichever context it ran.  The
+ * caller holds the spaces' lock.
  */
 static bool
 space_quiet_locked(
 	struct amdrdna_space *space)
 {
 	uint32_t passed[AMDRDNA_TRACKED_RINGS];
+	const struct amdrdna_pending_run *pending;
 	struct amdrdna_device *device;
-	bool idle;
+	unsigned tracked;
+	unsigned index;
+	bool done;
 
 	/* A space the video engine may still run in is never quiet. */
 	device = space->device;
 	if (space->video_held)
 		return false;
 
-	/* A space that never held a context ran nothing. */
-	if (space->context == 0U)
-		return true;
-
-	/* A context handed on carries nothing of the space's. */
-	if (device->spaces.pool.slots[space->context].owner != space->id)
-		return true;
-
-	/* Every ring passed the context's work. */
+	/* Each ring's latest runs, which hold every run not done. */
 	space_passed(device, passed);
-	idle = amdrdna_context_idle(&device->spaces.pool, space->context, passed);
-	if (!idle)
-		return false;
+	for (tracked = 0U; tracked < AMDRDNA_TRACKED_RINGS; tracked++) {
+		for (index = 0U; index < AMDRDNA_RING_HISTORY; index++) {
+			/* A run of another space, or none. */
+			pending = &device->spaces.pending[tracked][index];
+			if (pending->space != space->id)
+				continue;
+
+			/* A run of the space the ring has not passed. */
+			done = amdrdna_fence_passed(passed[tracked], pending->sequence);
+			if (!done)
+				return false;
+		}
+	}
 
 	/* Succeeded: nothing of the space runs. */
 	return true;
