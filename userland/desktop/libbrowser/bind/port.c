@@ -26,12 +26,15 @@
  *   messages already wait in the queue of the port that stays.
  * - portClaim(end): makes this window the home of an end and gives the number
  *   of the message it receives first; 0 when the end is closed.
- * - portPost(end, value, transfer, source, what): sends a message from an end.
+ * - portPost(end, value, transfer, source, what, failed): sends a message
+ *   from an end; failed sends an empty tape, a message that cannot be read
+ *   (the other arguments are not used).
  * - portCopy(value, transfer, source, what): a message as the port's own window
  *   would receive it, [value, ports]: what the list transfers leaves the
  *   sender, and the rest is copied; null for a message that is to go as it
  *   is (the copy cannot carry it, or it transfers only ports that this window
- *   cannot carry), undefined for one that goes nowhere.  what is the
+ *   cannot carry), undefined for one that goes nowhere, false for one that
+ *   was written and cannot be read back.  what is the
  *   interface the errors name (MessagePort when there is none).
  * - portRequeue(end, seq, value, transfer, failed): sends a message again to
  *   an end under its number (an unwritable one as a gap that is filled);
@@ -84,7 +87,7 @@ static const struct port_native port_natives[] = {
 	{ "portHooks", 1, port_hooks },
 	{ "portOpen", 1, port_open },
 	{ "portClaim", 1, port_claim },
-	{ "portPost", 5, port_post },
+	{ "portPost", 6, port_post },
 	{ "portCopy", 4, port_copy },
 	{ "portRequeue", 5, port_requeue },
 	{ "portMove", 2, port_move },
@@ -797,7 +800,7 @@ port_claim(
 	return 0;
 }
 
-/* portPost(end, value, transfer, source, what): sends a message from an end to its other end. */
+/* portPost(end, value, transfer, source, what, failed): sends a message from an end to its other end. */
 static int
 port_post(
 	struct vm_realm *realm,
@@ -824,6 +827,12 @@ port_post(
 	status = port_end(realm, args, count, 0, &id);
 	if (status != 0)
 		return status;
+
+	/* A message that cannot be read goes as an empty tape: it takes its number, and the end's home hears it as an error. */
+	if (vm_to_boolean(js_argument(args, count, 5))) {
+		bind_tape_init(&tape);
+		return window->host.remote->port_send(window->host.remote_context, id, &tape);
+	}
 	status = bind_remote_ready(window);
 	if (status != 0)
 		return status;
@@ -916,9 +925,11 @@ port_copy(
 		bind_tape_release(&tape);
 	}
 
-	/* The pair, unless the message is kept or could not be read (it is dropped then, and the console has been told). */
+	/* The pair of a message read back; false for one written that cannot be (the console has been told), while the window is here. */
 	if (status == 0 && holder != NULL)
 		status = js_builtin_array(realm, items, 2U, result);
+	else if (status == 0 && !kept && !window->detached)
+		*result = VM_VALUE_FALSE;
 	vm_heap_remove_root(realm->heap, &holder);
 	return vm_pin_return(realm->heap, mark, status);
 }
