@@ -379,6 +379,29 @@ unsigned truetype_indic_order(const uint32_t *code_points, unsigned count, uint3
 size_t truetype_indic_signs(const char *text, size_t length, size_t offset);
 
 /*
+ * The code point a raised tone mark of Thai or Lao is known by between the
+ * walk over a text and the drawing of its glyph: TRUETYPE_RAISED + the mark.
+ * These fall among the surrogates, which are no characters.
+ */
+#define TRUETYPE_RAISED		0xd000U
+#define TRUETYPE_IS_RAISED(code_point) \
+	((code_point) >= TRUETYPE_RAISED + 0x0e48U && (code_point) <= TRUETYPE_RAISED + 0x0eccU)
+
+/*
+ * Tells whether a tone mark of Thai or Lao is drawn raised over another mark:
+ * the code points before and after it in its text decide (0 at an end of the
+ * text) (indic.c).
+ */
+int truetype_tone_raised(uint32_t before, uint32_t mark, uint32_t after);
+
+/*
+ * The vowel mark a raised tone mark has to clear, the tallest of its script:
+ * the glyph is moved up until its foot is a little over that one's top
+ * (indic.c).
+ */
+uint32_t truetype_tone_vowel(uint32_t mark);
+
+/*
  * One axis of a variable font (the fvar table): its tag, the four letters
  * in one 32-bit number with the first letter highest ('wght' is
  * 0x77676874), and its range and default in user units.

@@ -277,6 +277,7 @@ static int font_embolden(unsigned pixels, const struct text_glyph_entry *entry);
 static unsigned font_face_pixels(const struct text_system *system, int face, const struct text_font *font);
 static float font_probe(const struct text_font *font, struct text_font *probe);
 static void font_glyph_enlarge(struct text_glyph *glyph, float ratio);
+static void font_glyph_raise(struct text_system *system, const struct text_font *font, uint32_t mark, struct text_glyph *glyph);
 static void font_spread(uint8_t *line, size_t step, int count, int radius, uint8_t *copy);
 static void font_widen(uint8_t *line, size_t step, int count, int before, int after, uint8_t *copy);
 static int font_stroke_radius(const struct text_glyph_entry *entry);
@@ -3873,6 +3874,17 @@ font_glyph(
 		return 0;
 	}
 
+	/* A raised tone mark is the mark's own glyph, standing higher. */
+	if (TRUETYPE_IS_RAISED(code_point)) {
+		error = font_glyph(system, font, code_point - TRUETYPE_RAISED, phase, with_bitmap, glyph);
+		if (error != 0)
+			return error;
+		font_glyph_raise(system, font, code_point - TRUETYPE_RAISED, glyph);
+
+		/* Succeeded: the mark, clear of the one under it. */
+		return 0;
+	}
+
 	/* A size the rasterizer does not draw is measured at the largest it does and enlarged. */
 	ratio = font_probe(font, &probe);
 	if (ratio > 1.0f) {
@@ -4023,6 +4035,10 @@ text_glyph_cached(
 		index = text_glyph_cached(system, &probe, code_point - TEXT_GLYPH_SMALL);
 		return index;
 	}
+
+	/* A raised tone mark is the mark's own glyph. */
+	if (TRUETYPE_IS_RAISED(code_point))
+		code_point -= TRUETYPE_RAISED;
 
 	/* A size past the rasterizer's is measured, and so cached, at the largest it draws. */
 	(void)font_probe(font, &probe);
@@ -4288,8 +4304,41 @@ text_glyph_outline(
 	int *face)
 {
 	struct text_font small;
+	struct text_glyph plain;
+	struct text_glyph raised;
 	float scaled;
+	unsigned point;
+	int up;
 	int error;
+
+	/* A raised tone mark's outline is the mark's own, moved up as far as its glyph is. */
+	if (TRUETYPE_IS_RAISED(code_point)) {
+		error = text_glyph_outline(system, font, code_point - TRUETYPE_RAISED, outline, units_per_em, face);
+		if (error != 0)
+			return error;
+
+		/* A font of no size gives no distance to move by. */
+		if (font->size <= 0.0f)
+			return 0;
+
+		/* How far the raised glyph stands over the mark's own, in pixels. */
+		error = text_glyph(system, font, code_point - TRUETYPE_RAISED, 0, &plain);
+		if (error != 0)
+			return error;
+		error = text_glyph(system, font, code_point, 0, &raised);
+		if (error != 0)
+			return error;
+
+		/* Moves every point and the box up by that distance, in the outline's units. */
+		up = (int)((float)(raised.top - plain.top) * (float)*units_per_em / font->size);
+		for (point = 0U; point < outline->point_count; point++)
+			outline->points[point].y += up;
+		outline->y_min += up;
+		outline->y_max += up;
+
+		/* Succeeded: the outline of the raised mark. */
+		return 0;
+	}
 
 	/*
 	 * A small capital's outline is its character's, drawn at a smaller size:
@@ -5962,6 +6011,40 @@ font_glyph_enlarge(
 
 	/* What draws it draws the smaller glyph enlarged. */
 	glyph->bitmap = NULL;
+}
+
+/*
+ * Moves the glyph of a tone mark of Thai or Lao up, until its foot stands a
+ * little over the tallest vowel mark of its script.  A font that draws the
+ * mark that high already, and one that takes the two from different faces,
+ * leaves it where it is.
+ */
+static void
+font_glyph_raise(
+	struct text_system *system,
+	const struct text_font *font,
+	uint32_t mark,
+	struct text_glyph *glyph)
+{
+	struct text_glyph vowel;
+	int foot;
+	int clear;
+	int error;
+
+	/* The vowel mark's box, in the font the tone mark is drawn with. */
+	error = text_glyph(system, font, truetype_tone_vowel(mark), 0, &vowel);
+	if (error != 0 || vowel.index == 0U || vowel.face != glyph->face)
+		return;
+
+	/* A mark with no ink has no box to measure. */
+	if (vowel.height <= 0 || glyph->height <= 0)
+		return;
+
+	/* The foot belongs over the vowel's top by a thirteenth of the size, the room a Thai font leaves. */
+	foot = glyph->top - glyph->height;
+	clear = vowel.top + (int)(font->size / 13.0f + 0.5f);
+	if (foot < clear)
+		glyph->top += clear - foot;
 }
 
 /* Half the width of the outline a glyph is drawn as, in 1/256 pixels (0: its ink), at most FONT_STROKE_RADIUS_MAX. */

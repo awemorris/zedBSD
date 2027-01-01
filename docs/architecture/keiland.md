@@ -1314,8 +1314,12 @@ Lao and Thaana are drawn with the desktop's Noto Sans of each
 (`keiland-armenian.ttf`, `keiland-georgian.ttf`, `keiland-ethiopic.ttf`,
 `keiland-lao.ttf`, `keiland-thaana.ttf`), looked in after every other font by
 libtruetype's script table. None of them is shaped and GPOS is not read: a
-mark stands where its glyph's outline puts it, so a tone mark over a Lao vowel
-mark overlaps it, and the Lao font stays at 2.002, whose marks are drawn so.
+mark stands where its glyph's outline puts it, and the Lao font stays at 2.002,
+whose marks are drawn so. The exception is a Thai or Lao tone mark over a vowel
+mark, or before the vowel am (U+0E33, U+0EB3) whose ring is under it: the
+browser raises it until it is clear of its script's long i (libtruetype
+`truetype_tone_raised`; libbrowser `text/shape.c`, `text/font.c`). Elsewhere the
+two are drawn over each other.
 Thaana runs from the right; in the browser its vowel marks stand at their
 consonant's left edge as the Arabic ones do (libbrowser `paint/list.c`).
 

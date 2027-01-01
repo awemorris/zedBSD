@@ -45,6 +45,8 @@
  */
 struct canvas_glyph_key {
 	uint64_t generation;
+	/* Whether the glyph is a tone mark's moved up (1, or 0); as wide as the field above, so that the key has no padding. */
+	uint64_t raised;
 	int face;
 	unsigned index;
 	int bold;
@@ -193,6 +195,8 @@ canvas_glyph_take(
 	key.generation = portable_atomic_load(&system->generation, PORTABLE_ACQUIRE);
 	key.face = glyph->face;
 	key.index = glyph->index;
+	if (TRUETYPE_IS_RAISED(code_point))
+		key.raised = 1U;
 	key.bold = glyph->bold;
 	key.size = canvas_glyph_bits(font->size);
 	for (index = 0; index < 4U; index++)
