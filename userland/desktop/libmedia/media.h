@@ -115,8 +115,9 @@
  * picture media_engine_picture took; before the first, the video track's;
  * 0 without pictures; both the size the picture is shown at, its sides
  * exchanged when the track turns it by a quarter turn or three), whether there are pictures and sound, the length
- * (0 when unknown, as for a feed) and the position
- * (seconds), the number of the latest picture taken (it grows by one
+ * (0 when unknown, as for a feed; it grows when a picture of a file turns out
+ * to start at it or later, as long as no edit list ends the video there) and
+ * the position (seconds), the number of the latest picture taken (it grows by one
  * each time media_engine_picture takes a newer one) and that picture's
  * time in the media (seconds, 0 before the first), whether a playing
  * engine stands still for want of data (a feed with no frame appended at

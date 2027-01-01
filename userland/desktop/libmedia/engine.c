@@ -172,6 +172,12 @@
 #define ENGINE_END_SLACK	0.05
 
 /*
+ * How long past the end of a file whose edit list ends the video its packets
+ * are still decoded, as pictures before the end may need them (microseconds).
+ */
+#define ENGINE_EDIT_ROOM_US	1000000
+
+/*
  * A video packet read ahead of its decoding: a copy of the container's
  * packet whose bytes the queue owns, or the end of the video track (which
  * drains the decoder).  sent says that the decoder has taken it; it stays
@@ -209,7 +215,9 @@ struct engine_queued {
  * for want of room, the end of the video track queued), the sound
  * converted and its place (the first sound's time after a flush, whether
  * the decoder trimmed a seek, whether the sound decoder was drained), the
- * end of the last picture, and the deblocking filter's following: deblock
+ * end of the last picture, the time no picture is shown from (video_end_us:
+ * the length of a file whose edit list ends the video, else 0), and the
+ * deblocking filter's following: deblock
  * is the filter chosen (MEDIA_DEBLOCK_*), late_time the time late added up
  * (seconds), judged_at the clock's time at the last picture judged,
  * calm_since when they began to come in time (negative while late),
@@ -315,6 +323,7 @@ struct media_engine {
 	int64_t sound_anchor_us;
 	int sound_drained;
 	double last_picture_end;
+	int64_t video_end_us;
 	unsigned deblock;
 	int came_late;
 	int unseen_told;
@@ -497,6 +506,7 @@ static int engine_read_end(struct media_engine *engine);
 static int engine_finish(struct media_engine *engine);
 static int engine_feed(struct media_engine *engine, struct media_decoder *decoder, const struct media_packet *packet);
 static int engine_drain(struct media_engine *engine, struct media_decoder *decoder);
+static int engine_file_video(struct media_engine *engine, const struct media_packet *packet);
 static int engine_picture(struct media_engine *engine, struct media_frame *picture, double time);
 static int engine_place(struct media_engine *engine);
 static int engine_picture_put(struct media_engine *engine, struct media_frame *picture, double time, int sought);
@@ -1389,7 +1399,7 @@ engine_step(
 	 */
 	status = 0;
 	if (engine->video != NULL && packet.track == engine->video_track)
-		status = engine_enqueue_video(engine, &packet);
+		status = engine_file_video(engine, &packet);
 	else if (engine->sound != NULL && engine->sink_writes && packet.track == engine->sound_track)
 		status = engine_feed(engine, engine->sound, &packet);
 
@@ -1399,6 +1409,31 @@ engine_step(
 
 	/* Succeeded: the packet is dealt with. */
 	return 0;
+}
+
+/*
+ * Queues a video packet of a file, but for those that lie well after the
+ * time no picture is shown from (video_end_us).  Returns what
+ * engine_enqueue_video returns.
+ */
+static int
+engine_file_video(
+	struct media_engine *engine,
+	const struct media_packet *packet)
+{
+	int64_t after_us;
+	int status;
+
+	/* Past the end in the order of decoding and in that of showing, by enough that no picture before the end needs it. */
+	after_us = engine->video_end_us + ENGINE_EDIT_ROOM_US;
+	if (engine->video_end_us > 0 &&
+	    packet->dts_us >= after_us &&
+	    packet->pts_us >= after_us)
+		return 0;
+
+	/* Any other joins the queue. */
+	status = engine_enqueue_video(engine, packet);
+	return status;
 }
 
 /*
@@ -1512,6 +1547,16 @@ engine_open_file(
 	if (length_us > 0)
 		engine->duration = (double)length_us / 1000000.0;
 	engine->has_video = engine->video != NULL;
+
+	/*
+	 * An edit list may end the video before the samples do.  The pictures stop at the file's length and not at the end
+	 * told of the first edit, which others may follow.
+	 */
+	if (length_us > 0 && engine->video != NULL) {
+		track = media_file_track(engine->file, engine->video_track);
+		if (track->end_us > 0)
+			engine->video_end_us = length_us;
+	}
 	engine->has_audio = sound_status == 0;
 
 	/*
@@ -3079,6 +3124,10 @@ engine_finish(
 				end = engine->duration;
 				if (engine->has_video)
 					end = engine->last_picture_end;
+
+				/* The last picture may be longer than what is left of the file: the clock stops at the file's end. */
+				if (engine->duration > 0.0 && end > engine->duration)
+					end = engine->duration;
 				if (engine->duration <= 0.0 && !engine->has_video)
 					done = 1;
 				else if (clock >= end - ENGINE_END_SLACK)
@@ -3216,6 +3265,12 @@ engine_picture(
 	/* What the decoder gives of the pictures the GPU holds is noted for the caller's status. */
 	engine_gpu_note(engine, picture);
 
+	/* One that starts where the edit list ended the video, or later, is no part of what is shown. */
+	if (engine->video_end_us > 0 && time >= (double)engine->video_end_us / 1000000.0) {
+		media_frame_free(&picture);
+		return 0;
+	}
+
 	/* After a seek: what ends by the time sought is kept, what holds it goes in, what follows it is the end of the search. */
 	if (engine->seek_keeping) {
 		length = (double)engine_frame_us(engine) / 1000000.0;
@@ -3334,6 +3389,12 @@ engine_picture_put(
 	media_os_mutex_lock(&engine->lock);
 	engine->decoded++;
 	engine->av_ahead_ms = (unsigned)(engine->skip_ahead * 1000.0 + 0.5);
+
+	/* The file is longer than it says when a picture starts at its end or later: the clock goes on to where the picture ends. */
+	if (engine->duration > 0.0 && time >= engine->duration)
+		engine->duration = time + length;
+
+	/* What the clock says. */
 	playing = 0;
 	if (engine->state == MEDIA_PLAYING && !engine->seek_wanted && !sought)
 		playing = 1;
