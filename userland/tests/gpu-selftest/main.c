@@ -390,9 +390,8 @@ wait_attach(
 }
 
 /*
- * Says whether standard output is the console itself (the boot's service
- * runs the selftest with its output there), so that -c does not write
- * each line twice.
+ * Says whether standard output is the console itself (the selftest run by
+ * hand there), so that -c does not write each line twice.
  */
 static int
 stdout_is_console(void)
