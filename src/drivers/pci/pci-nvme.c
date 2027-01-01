@@ -698,6 +698,7 @@ static int nvme_wait_ready(struct nvme_controller *controller, int expected_read
 static int nvme_wait_shutdown_complete(struct nvme_controller *controller);
 static int nvme_bus_master_disable(struct nvme_controller *controller);
 static int nvme_dma_settle(struct nvme_controller *controller);
+static int nvme_bus_stop(struct nvme_controller *controller);
 static int nvme_upstream_stop(struct nvme_controller *controller);
 static int nvme_upstream_is_off(struct drv_pci_device *bridge);
 static int nvme_count_function(struct drv_pci_device *function, void *argument);
@@ -2575,7 +2576,7 @@ nvme_suspend_stop(
 	if (enabled && controller->namespace_disk != NULL)
 		disk_flush_succeeded(controller->namespace_disk);
 
-	/* Disables it, which proves it no longer touches its queues. */
+	/* Disables it.  The queues stay allocated, and nvme_resume_steps() waits when this showed nothing. */
 	error = nvme_controller_disable(controller, controller->ready_timeout_ticks);
 	if (error != 0)
 		return error;
@@ -2636,6 +2637,13 @@ nvme_resume_steps(
 	error = nvme_controller_disable(controller, controller->resume_timeout_ticks);
 	if (error != 0)
 		return error;
+
+	/* A disable that showed nothing is followed by the wait for the accesses to end. */
+	if (controller->stop_unproven != 0) {
+		error = nvme_bus_stop(controller);
+		if (error != 0)
+			return error;
+	}
 
 	/* Quiesces the I/O path again, as a stop that failed may have left it online. */
 	error = nvme_io_lifecycles_quiesce(controller);
@@ -3011,6 +3019,36 @@ nvme_dma_settle(
 		/* Lets other threads run while the function finishes. */
 		kern_thread_yield();
 	}
+
+	/* Succeeded: no access of the controller is left on the way. */
+	return 0;
+}
+
+/*
+ * Takes a disabled controller off the bus, and after a disable that showed
+ * nothing waits until no access of it can still be on the way.  Called
+ * without command_lock.  The wait has the bound of nvme_dma_settle(); when it
+ * fails, the caller keeps the memory the controller was given.
+ */
+static int
+nvme_bus_stop(
+	struct nvme_controller *controller)
+{
+	int error;
+
+	/* Stops new accesses. */
+	error = nvme_bus_master_disable(controller);
+	if (error != 0)
+		return error;
+
+	/* A ready bit that answered the disable showed that the old ones have ended. */
+	if (controller->stop_unproven == 0)
+		return 0;
+
+	/* Waits for the old ones to end. */
+	error = nvme_dma_settle(controller);
+	if (error != 0)
+		return error;
 
 	/* Succeeded: no access of the controller is left on the way. */
 	return 0;
@@ -4167,8 +4205,8 @@ nvme_lifecycle_master_disable(
 {
 	int error;
 
-	/* Obtains the nvme bus master disable result. */
-	error = nvme_bus_master_disable(context);
+	/* Obtains the nvme bus stop result. */
+	error = nvme_bus_stop(context);
 
 	/* Returns the computed result. */
 	return error;

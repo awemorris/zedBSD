@@ -41,6 +41,13 @@
  *   disable-worked    the controller stops but does not start again
  *   fell              the ready bit clears by itself, and accesses end later
  *   fell-busy         the same, and they never end
+ *   cleanup-sound     the teardown of a controller that stops when asked
+ *   cleanup-fell      the teardown of one whose ready bit cleared by itself
+ *   cleanup-busy      the same, with accesses that outlast the first try
+ *   cleanup-not-ready the teardown of one that never became ready
+ *   suspend-sound     a suspend and a resume of a sound controller
+ *   suspend-fell      a suspend that finds the ready bit clear
+ *   suspend-busy      the same, and its accesses never end
  *   owner-stuck       another request holds a slot longer than the recovery
  *   suspend-refused   a suspend of a controller that was given up
  *   stopped-clock     the settle wait with a clock that stands still
@@ -70,6 +77,7 @@ void abort(void);
 void _Exit(int);
 void *aligned_alloc(size_t, size_t);
 void *calloc(size_t, size_t);
+void free(void *);
 int strcmp(const char *, const char *);
 char *strstr(const char *, const char *);
 
@@ -204,6 +212,12 @@ static int pending_at_end;
 static unsigned status_reads;
 static unsigned master_ons;
 
+/* Whether an access was still on the way when the bus master was last turned on. */
+static int pending_at_on;
+
+/* How many pieces of DMA memory the driver gave back. */
+static unsigned frees;
+
 /* The driver's state of the controller, its disk, and the page a request moves. */
 static struct nvme_controller controller_state;
 static struct disk medium;
@@ -262,6 +276,16 @@ static void scenario_master_returns(void);
 static void scenario_disable_worked(void);
 static void scenario_fell(void);
 static void scenario_fell_busy(void);
+static void scenario_cleanup_sound(void);
+static void scenario_cleanup_fell(void);
+static void scenario_cleanup_busy(void);
+static void scenario_cleanup_not_ready(void);
+static void scenario_suspend_sound(void);
+static void scenario_suspend_fell(void);
+static void scenario_suspend_busy(void);
+static void own_controller(void);
+static void publish(void);
+static void fall(uint64_t pending);
 static void scenario_owner_stuck(void);
 static void scenario_suspend_refused(void);
 static void scenario_stopped_clock(void);
@@ -319,6 +343,13 @@ static const struct scenario scenarios[] = {
 	{ "disable-worked", scenario_disable_worked },
 	{ "fell", scenario_fell },
 	{ "fell-busy", scenario_fell_busy },
+	{ "cleanup-sound", scenario_cleanup_sound },
+	{ "cleanup-fell", scenario_cleanup_fell },
+	{ "cleanup-busy", scenario_cleanup_busy },
+	{ "cleanup-not-ready", scenario_cleanup_not_ready },
+	{ "suspend-sound", scenario_suspend_sound },
+	{ "suspend-fell", scenario_suspend_fell },
+	{ "suspend-busy", scenario_suspend_busy },
 	{ "owner-stuck", scenario_owner_stuck },
 	{ "suspend-refused", scenario_suspend_refused },
 	{ "stopped-clock", scenario_stopped_clock },
@@ -700,6 +731,155 @@ scenario_fell_busy(void)
 	CHECK(!"a request ended without a proof that its pages are safe");
 }
 
+/* The teardown of a controller that stops when asked gives the memory back without a wait. */
+static void
+scenario_cleanup_sound(void)
+{
+	uint64_t started;
+	int error;
+
+	setup();
+	own_controller();
+
+	/* The ready bit answers the disable, so the device status is not read. */
+	started = ticks;
+	error = nvme_cleanup(&controller_state);
+	CHECK(error == 0);
+	CHECK(frees != 0);
+	CHECK(status_reads == 0);
+	CHECK(ticks - started < TEST_SETTLE_TICKS);
+}
+
+/* The teardown of a controller that left its ready state by itself waits for its accesses. */
+static void
+scenario_cleanup_fell(void)
+{
+	int error;
+
+	setup();
+	own_controller();
+
+	/* The memory goes back after the accesses, which drv_dma_free_coherent() checks. */
+	fall(2000U);
+	error = nvme_cleanup(&controller_state);
+	CHECK(error == 0);
+	CHECK(frees != 0);
+	CHECK(ticks - first_off >= pending_ticks);
+}
+
+/* A teardown whose wait ran out keeps the memory, and a later one gives it back. */
+static void
+scenario_cleanup_busy(void)
+{
+	uint64_t started;
+	int error;
+
+	setup();
+	own_controller();
+
+	/* The accesses outlast the first wait, which has a bound of its own. */
+	fall(8000U);
+	started = ticks;
+	error = nvme_cleanup(&controller_state);
+	CHECK(error == ETIMEDOUT);
+	CHECK(frees == 0);
+	CHECK(controller_state.admin_submission != NULL);
+	CHECK(ticks - started < NVME_DMA_SETTLE_LIMIT_MS + 200U);
+
+	/* They end within the second one. */
+	error = nvme_cleanup(&controller_state);
+	CHECK(error == 0);
+	CHECK(frees != 0);
+	CHECK(ticks - first_off >= pending_ticks);
+}
+
+/* The teardown of a controller that was enabled and never became ready, as a failed attach does it. */
+static void
+scenario_cleanup_not_ready(void)
+{
+	uint64_t started;
+	int error;
+
+	setup();
+	own_controller();
+
+	/* The controller is started again and its ready bit stays clear. */
+	error = nvme_controller_disable(&controller_state, TEST_READY_TICKS);
+	CHECK(error == 0);
+	never_ready = 1;
+	error = nvme_controller_enable(&controller_state, TEST_READY_TICKS);
+	CHECK(error == ETIMEDOUT);
+
+	/* The teardown waits for its accesses, and not much longer. */
+	pending_ticks = 120U;
+	started = ticks;
+	error = nvme_cleanup(&controller_state);
+	CHECK(error == 0);
+	CHECK(frees != 0);
+	CHECK(ticks - first_off >= pending_ticks);
+	CHECK(ticks - started < pending_ticks + 50U);
+}
+
+/* A suspend and a resume of a sound controller wait for nothing more than its ready bit. */
+static void
+scenario_suspend_sound(void)
+{
+	int error;
+
+	setup();
+	publish();
+
+	/* The controller stops and starts again. */
+	error = nvme_suspend(controller_state.pci);
+	CHECK(error == 0);
+	error = nvme_resume(controller_state.pci);
+	CHECK(error == 0);
+	CHECK(status_reads == 0);
+	expect_recovered();
+}
+
+/* A suspend that finds the ready bit clear starts the controller again after its accesses. */
+static void
+scenario_suspend_fell(void)
+{
+	int error;
+
+	setup();
+	publish();
+
+	/* The shutdown goes unanswered, so the suspend fails and the controller runs on. */
+	fall(2000U);
+	error = nvme_suspend(controller_state.pci);
+	CHECK(error == ETIMEDOUT);
+	CHECK(master_ons == 1);
+	CHECK(pending_at_on == 0);
+	CHECK(ticks - first_off >= pending_ticks);
+
+	/* The disk works on. */
+	expect_recovered();
+}
+
+/* Such a controller whose accesses never end is not started again, within a bounded time. */
+static void
+scenario_suspend_busy(void)
+{
+	uint64_t started;
+	int error;
+
+	setup();
+	publish();
+
+	/* The queue memory stays as it is, and the disk is given up. */
+	fall(TEST_PENDING_FOREVER);
+	started = ticks;
+	error = nvme_suspend(controller_state.pci);
+	CHECK(error != 0);
+	CHECK(master_ons == 0);
+	CHECK(ticks - started < TEST_READY_TICKS + NVME_DMA_SETTLE_LIMIT_MS + 200U);
+	expect_refused();
+	CHECK(gone_told == 1);
+}
+
 /* A recovery given up for another request's slot does not start the controller again. */
 static void
 scenario_owner_stuck(void)
@@ -884,6 +1064,34 @@ expect_recovered(void)
 	CHECK(gone_told == 0);
 	CHECK(failures_logged == 0);
 	CHECK(controller_state.quarantined == 0);
+}
+
+/* Records what an attach that got as far as the queues has to undo. */
+static void
+own_controller(void)
+{
+	controller_state.lifecycle.controller_claimed = 1;
+	controller_state.lifecycle.master_disable_required = 1;
+	controller_state.lifecycle.dma_allocated = 1;
+	controller_state.lifecycle.irq_may_be_busy = 1;
+}
+
+/* Puts the controller in the registry, where a suspend finds it by its function. */
+static void
+publish(void)
+{
+	controller_state.pci = (struct drv_pci_device *)(void *)&model;
+	nvme_publish_controller(&controller_state);
+}
+
+/* Clears the ready bit as a controller that stops by itself does, with accesses that end later. */
+static void
+fall(
+	uint64_t pending)
+{
+	model.state = FATE_FELL;
+	*model_register(DRV_NVME_REG_CSTS) = 0;
+	pending_ticks = pending;
 }
 
 /* Loses a command of a hung controller, and expects the request to wait for good. */
@@ -1665,6 +1873,7 @@ drv_pci_device_set_bus_master(
 
 	if (on) {
 		master_ons++;
+		pending_at_on = pending_now();
 	} else {
 		master_offs++;
 		if (first_off == 0)
@@ -1764,6 +1973,20 @@ drv_dma_alloc_coherent(
 	return 0;
 }
 
+void
+drv_dma_free_coherent(
+	struct drv_dma_device *device,
+	struct drv_dma_buffer *buffer)
+{
+	(void)device;
+
+	/* No access may be on the way to memory that goes back. */
+	CHECK(pending_now() == 0);
+	free(buffer->address);
+	buffer->address = NULL;
+	frees++;
+}
+
 int
 drv_dma_physical_address(
 	struct drv_dma_device *device,
@@ -1793,6 +2016,13 @@ kern_calloc(
 	size_t size)
 {
 	return calloc(count, size);
+}
+
+void
+kern_free(
+	void *memory)
+{
+	free(memory);
 }
 
 /*
