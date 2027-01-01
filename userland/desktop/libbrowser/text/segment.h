@@ -75,7 +75,8 @@ extern const size_t text_sentence_range_count;
 enum text_segment_kind {
 	TEXT_SEGMENT_GRAPHEME = 0,
 	TEXT_SEGMENT_WORD,
-	TEXT_SEGMENT_SENTENCE
+	TEXT_SEGMENT_SENTENCE,
+	TEXT_SEGMENT_LINE
 };
 
 /*
@@ -84,7 +85,7 @@ enum text_segment_kind {
  *
  * offset has to be 0 or an end given before (a boundary) and less than
  * length.  *word_like is 1 for a word with a letter, a digit or an ideograph
- * and 0 otherwise.  Allocates nothing; a time in proportion to the segment
+ * and for a line's part that a line break ends, and 0 otherwise.  Allocates nothing; a time in proportion to the segment
  * and to what a rule has to look at after it.
  */
 size_t text_segment_end(const uint16_t *text, size_t length, size_t offset, enum text_segment_kind kind, int *word_like);
