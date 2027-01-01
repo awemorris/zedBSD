@@ -116,6 +116,7 @@ static void window_configure(void *data, struct xdg_surface *surface, uint32_t s
 static void window_toplevel_configure(void *data, struct xdg_toplevel *toplevel, int32_t width, int32_t height, struct wl_array *states);
 static void window_toplevel_close(void *data, struct xdg_toplevel *toplevel);
 static void window_toplevel_bounds(void *data, struct xdg_toplevel *toplevel, int32_t width, int32_t height);
+static void window_toplevel_capabilities(void *data, struct xdg_toplevel *toplevel, struct wl_array *capabilities);
 static void window_seat_capabilities(void *data, struct wl_seat *seat, uint32_t capabilities);
 static void window_seat_name(void *data, struct wl_seat *seat, const char *name);
 static void window_desktop_configure(void *data, struct kl_desktop *desktop, uint32_t serial, int32_t x, int32_t y, int32_t width, int32_t height);
@@ -329,9 +330,9 @@ static const struct xdg_surface_listener surface_listener = {
 	window_configure
 };
 
-/* The size the compositor gives the window, its request to close, and the largest size it may choose; wm_capabilities (version 5) is not used. */
+/* The size and states the compositor gives the window, its request to close, the largest size it may choose, and the window operations it offers. */
 static const struct xdg_toplevel_listener toplevel_listener = {
-	window_toplevel_configure, window_toplevel_close, window_toplevel_bounds, NULL
+	window_toplevel_configure, window_toplevel_close, window_toplevel_bounds, window_toplevel_capabilities
 };
 
 /* The seat's devices and name. */
@@ -1109,8 +1110,13 @@ kl_window_frame_wait(
 
 	/* A window that does not pace its frames draws whenever it likes; else as the pace stands now. */
 	wait = 0;
-	if ((window->pacing & KL_PACING_FRAME) != 0U)
+	if ((window->pacing & KL_PACING_FRAME) != 0U) {
 		wait = keiui_pace_wait(&window->pace, now_us);
+
+		/* Nothing of a window out of sight is seen: it waits until it is seen again. */
+		if (window->suspended)
+			wait = -1;
+	}
 
 	/* The answer, for the trace of the frames: a wait begins, or the frame is drawn from now. */
 	if (window->trace != NULL)
@@ -1795,6 +1801,19 @@ kl_window_fullscreen(
 {
 	/* The state as last configured. */
 	return window->fullscreen;
+}
+
+/*
+ * Reports whether the compositor's last configure said the window is out of
+ * sight (KL_VERSION 146).  The value holds also when the input that told the
+ * change was dropped by a full queue.
+ */
+int
+kl_window_suspended(
+	const struct kl_window *window)
+{
+	/* The state as last configured. */
+	return window->suspended;
 }
 
 /*
@@ -2642,13 +2661,13 @@ window_search(
 		return;
 	}
 
-	/* The shell, version 4 at most. */
+	/* The shell, version 6 at most. */
 	match = strcmp(interface, "xdg_wm_base");
 	if (match == 0 && found->shell == 0U) {
 		found->shell = name;
 		found->shell_version = version;
-		if (version > 4U)
-			found->shell_version = 4U;
+		if (version > 6U)
+			found->shell_version = 6U;
 		return;
 	}
 
@@ -2862,11 +2881,11 @@ window_global(
 		return;
 	}
 
-	/* The shell gives the surface its window role; version 4 tells the largest size the window may choose. */
+	/* The shell gives the surface its window role; version 4 tells the largest size the window may choose, version 6 whether it is out of sight. */
 	match = strcmp(interface, "xdg_wm_base");
 	if (match == 0 && window->shell == NULL) {
-		if (version > 4U)
-			version = 4U;
+		if (version > 6U)
+			version = 6U;
 		window->shell = wl_registry_bind(registry, name, &xdg_wm_base_interface, version);
 		if (window->shell != NULL)
 			(void)xdg_wm_base_add_listener(window->shell, &shell_listener, window);
@@ -3056,25 +3075,31 @@ window_toplevel_configure(
 	const uint32_t *state;
 	size_t count;
 	size_t index;
+	struct kl_window_event *event;
 	int was_fullscreen;
 	int was_maximized;
+	int was_suspended;
 	int resized;
 
-	/* Whether the compositor made the window fullscreen or maximized (the other states change nothing here). */
+	/* Whether the compositor made the window fullscreen or maximized, or says it is out of sight (the other states change nothing here). */
 	(void)toplevel;
 	window = data;
 	was_fullscreen = window->fullscreen;
 	was_maximized = window->maximized;
+	was_suspended = window->suspended;
 	window->fullscreen = 0;
 	window->maximized = 0;
+	window->suspended = 0;
 	state = states->data;
 	count = states->size / sizeof(uint32_t);
 	for (index = 0; index < count; index++) {
-		/* The fullscreen and maximized states among the window's states. */
+		/* The fullscreen, maximized and suspended states among the window's states. */
 		if (state[index] == XDG_TOPLEVEL_STATE_FULLSCREEN)
 			window->fullscreen = 1;
 		if (state[index] == XDG_TOPLEVEL_STATE_MAXIMIZED)
 			window->maximized = 1;
+		if (state[index] == XDG_TOPLEVEL_STATE_SUSPENDED)
+			window->suspended = 1;
 	}
 
 	/* A width left to the window is the one it would like, within the compositor's bounds. */
@@ -3115,8 +3140,28 @@ window_toplevel_configure(
 	if (resized)
 		(void)window_push(window, KL_WINDOW_RESIZE);
 
+	/* Then of a window going out of sight or about to be seen again; this is no change of size. */
+	if (was_suspended != window->suspended) {
+		event = window_push(window, KL_WINDOW_SUSPENDED);
+		if (event != NULL)
+			event->pressed = window->suspended;
+	}
+
 	/* The surface's configure that ends this one learns whether it may wait (a deferring window's). */
 	window->configure_resized = resized;
+}
+
+/* The window operations the compositor offers (version 5): nothing in the library depends on them. */
+static void
+window_toplevel_capabilities(
+	void *data,
+	struct xdg_toplevel *toplevel,
+	struct wl_array *capabilities)
+{
+	/* Heard only so the listener has no empty slot. */
+	(void)data;
+	(void)toplevel;
+	(void)capabilities;
 }
 
 /* The compositor asks the window to close (its close button). */

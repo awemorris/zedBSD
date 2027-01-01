@@ -527,6 +527,9 @@ struct kl_window {
 	int fullscreen;
 	int maximized;
 
+	/* Whether the last configure said the window is out of sight (KL_VERSION 146). */
+	int suspended;
+
 	/*
 	 * The configures whose acknowledgement waits for the application
 	 * (KL_VERSION 109, kl_window_set_configure_deferred), all on the

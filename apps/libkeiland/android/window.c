@@ -365,6 +365,19 @@ kl_window_fullscreen(
 }
 
 /*
+ * Reports whether the window is out of sight (KL_VERSION 146): never.  The
+ * system's own notice is not carried to the program.
+ */
+int
+kl_window_suspended(
+	const struct kl_window *window)
+{
+	/* Nothing tells it here. */
+	(void)window;
+	return 0;
+}
+
+/*
  * Takes the system's window: held until it is detached, and the windows fit
  * it.
  */

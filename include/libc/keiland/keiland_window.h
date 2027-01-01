@@ -285,7 +285,8 @@ int kl_window_present_parts(struct kl_window *window, const uint32_t *pixels, si
  * ENOTSUP for a window of KL_PRESENT_NONE.  kl_window_frame_wait tells
  * when the next frame may be drawn, changing nothing: 0 now (always
  * without KL_PACING_FRAME), a number of milliseconds to wait at most, or
- * -1 to wait for the compositor alone (its answer wakes the wait).
+ * -1 to wait for the compositor alone (its answer wakes the wait); a window
+ * out of sight (KL_VERSION 146) waits so until it is seen again.
  */
 #define KL_PACING_FRAME	2U
 int kl_window_set_pacing(struct kl_window *window, unsigned flags, unsigned max_fps);
@@ -448,6 +449,9 @@ size_t kl_window_paste_primary(struct kl_window *window, char *text, size_t size
  */
 void kl_window_set_fullscreen(struct kl_window *window, int fullscreen);
 int kl_window_fullscreen(const struct kl_window *window);
+
+/* KL_VERSION 146: whether the window is out of sight now (KL_WINDOW_SUSPENDED): 1, or 0 where the system does not tell. */
+int kl_window_suspended(const struct kl_window *window);
 
 /*
  * KL_VERSION 42: what the window shows, told to the compositor
@@ -751,6 +755,17 @@ int kl_window_set_glass_blur(struct kl_window *window, int enabled);
  * program asks kl_window_video_caps once the window is open.
  */
 #define KL_WINDOW_VIDEO_CAPS	37U
+
+/*
+ * KL_VERSION 146: the window went out of sight (App Home over it, minimized,
+ * on another desktop, behind the lock screen, the screen off), or is about
+ * to be seen again; pressed is 1 or 0.  While it is out of sight a program
+ * may stop drawing: nothing it shows is seen.  It is not told to look
+ * inactive, and its sound, its transfers and its work go on.  Inputs such as
+ * a new size still come, and are drawn once when the window is seen again.
+ * A window of KL_PACING_FRAME stops by itself (kl_window_frame_wait).
+ */
+#define KL_WINDOW_SUSPENDED	39U
 
 /* The actions of drag and drop (bits, as wl_data_device_manager's). */
 #define KL_DND_COPY		1U
