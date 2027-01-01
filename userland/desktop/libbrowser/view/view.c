@@ -961,8 +961,8 @@ static int view_load_blob(struct browser_view *view, struct page *page, const ch
 static int view_blob_opened(const struct browser_view *view, const char *path, int step);
 static int view_blob_origin_is(const char *url, const char *origin);
 static int view_hold_blob(struct browser_view *view, const struct bind_open_request *asked, struct wb_buffer *referrer, uint64_t *serial);
-static void view_restore_give(struct browser_view *view, struct page *page, int reload, const char *url, int step, size_t history_index, int whole, int entry);
-static void view_left_give(struct browser_view *view, struct page *page, const char *url, int step, size_t history_index, int whole, int entry);
+static void view_restore_give(struct browser_view *view, struct page *page, int reload, const char *url, int step, size_t history_index, int entry);
+static void view_left_give(struct browser_view *view, struct page *page, const char *url, int step, size_t history_index, int entry);
 static void view_left_hold(struct browser_view *view, struct page *page, size_t index);
 static void view_left_release(struct browser_view *view, size_t index);
 static void view_left_fill(struct browser_view *view, struct page *page, struct view_left *left);
@@ -9711,7 +9711,8 @@ view_make_remote_page(
 
 /*
  * Makes a page and reads into it a location that joins the history at history_index by step; a failure goes to the
- * load callback.
+ * load callback.  The location is not an http or https one: view_navigate
+ * fetches those (view_start_load).
  */
 static int
 view_open_page(
@@ -9725,7 +9726,6 @@ view_open_page(
 	struct page *loaded;
 	char *plain;
 	int parted;
-	int remote;
 	int error;
 
 	/* The page, and the location the history compares it by, which has no fragment directive. */
@@ -9744,22 +9744,15 @@ view_open_page(
 	view_note_text_arrival(view, step, initiator, &loaded->text_arrival);
 
 	/* On a reload the place of the page shown, then the entries around the document in the history, for its scripts. */
-	/* This way gives before the load, so the origin an http or https redirect ends at is not known yet. */
-	remote = page_net_is_remote(path);
-	view_restore_give(view, loaded, view->navigation_reload, plain, step, history_index, !remote, view->navigation_entry);
+	view_restore_give(view, loaded, view->navigation_reload, plain, step, history_index, view->navigation_entry);
 	view_history_give(view, loaded, step, history_index);
 	free(plain);
 
 	/* The location: an object URL is the page shown's to read, or the Blob the view was opened at; else it is fetched. */
 	loaded->navigation_type = view_navigation_type(step, view->navigation_revalidate);
 
-	/* A page read at once shows no headers, so a web page read so counts as one a redirect with a policy led to. */
+	/* Publishes the document to the window registry with the origin of its location, before its first script runs. */
 	view_opener_origin(path, &loaded->opener);
-	if (remote) {
-		loaded->opener.redirected = 1;
-		loaded->opener.hop_policy = 1;
-	}
-
 	parted = view_opener_publish(view, loaded, path);
 	view_name_give(view, loaded, step, history_index, path, parted);
 	view->blob_downloaded = 0;
@@ -10005,8 +9998,7 @@ view_navigation_type(
  * fragment) the entries of the page shown's history, with their states, and
  * the place it is scrolled to; on a step gone back or forward to what that
  * step left, at its entry of number entry (-1: the one left at).  The page puts the place back itself (page_scroll_restore),
- * before its load is heard.  whole is zero to give no entries and no states,
- * only the scroll restoration mode and the place.
+ * before its load is heard.
  */
 static void
 view_restore_give(
@@ -10016,7 +10008,6 @@ view_restore_give(
 	const char *url,
 	int step,
 	size_t history_index,
-	int whole,
 	int entry)
 {
 	struct view_left *given;
@@ -10035,7 +10026,7 @@ view_restore_give(
 		same = view_same_location(given->url, url);
 		if (same) {
 			page->history_reloaded = given->reloaded;
-			error = bind_window_history_adopt(page->window, given->copy, 0, whole, -1);
+			error = bind_window_history_adopt(page->window, given->copy, 0, 1, -1);
 			if (error != 0 && view->callbacks.script_error != NULL)
 				view->callbacks.script_error(view->callbacks.context, view, error);
 			view_left_drop(given);
@@ -10045,7 +10036,7 @@ view_restore_give(
 
 	/* A step gone back or forward to, whose document has to be loaded again, takes what that step left. */
 	if (!reload) {
-		view_left_give(view, page, url, step, history_index, whole, entry);
+		view_left_give(view, page, url, step, history_index, entry);
 		return;
 	}
 
@@ -10067,7 +10058,7 @@ view_restore_give(
 	 */
 	error = bind_window_history_copy(view->page->window, &copy);
 	if (error == 0)
-		error = bind_window_history_adopt(page->window, copy, 0, whole, -1);
+		error = bind_window_history_adopt(page->window, copy, 0, 1, -1);
 	bind_history_copy_release(copy);
 	if (error != 0 && view->callbacks.script_error != NULL)
 		view->callbacks.script_error(view->callbacks.context, view, error);
@@ -10082,8 +10073,7 @@ view_restore_give(
  * Gives a page about to load at url for a step of the history gone to what
  * that step left: its document's entries, before any script runs, at its
  * entry of number entry (-1: the one left at), and where that entry was
- * scrolled when it was left.  whole is zero to give no entries and no
- * states, only the scroll restoration mode and the place.
+ * scrolled when it was left.
  */
 static void
 view_left_give(
@@ -10092,7 +10082,6 @@ view_left_give(
 	const char *url,
 	int step,
 	size_t history_index,
-	int whole,
 	int entry)
 {
 	const struct view_left *left;
@@ -10132,7 +10121,7 @@ view_left_give(
 		return;
 
 	/* The entries, which the document reads as gone to by a step of the history. */
-	error = bind_window_history_adopt(page->window, left->copy, 1, whole, at);
+	error = bind_window_history_adopt(page->window, left->copy, 1, 1, at);
 	if (error != 0 && view->callbacks.script_error != NULL)
 		view->callbacks.script_error(view->callbacks.context, view, error);
 
@@ -12105,9 +12094,8 @@ view_opener_place(
 		address = wb_buffer_string(&url);
 
 	/*
-	 * The registry gives the address to whoever has the origin the document was published with.  An address of
-	 * another one (a page read at once, published with the URL asked for, that a redirect took elsewhere) is told
-	 * as about:blank.
+	 * The registry gives the address to whoever has the origin the document was published with, so an address
+	 * whose origin is another one is told as about:blank.
 	 */
 	if (address != NULL) {
 		memset(&seen, 0, sizeof(seen));
@@ -12183,7 +12171,7 @@ view_commit_document(
 
 		/* A PDF's viewer reads its own fragment, so only a document takes what the one before it kept. */
 		if (pdf == NULL)
-			view_restore_give(view, page, view->pending_reload, plain, step, history_index, 1, view->pending_entry);
+			view_restore_give(view, page, view->pending_reload, plain, step, history_index, view->pending_entry);
 		view_history_give(view, page, step, history_index);
 		if (error == 0) {
 			page_navigation_timing(page->window, plain, view->arrived_status, mime, mime_length, length, &view->arrived_timing,
@@ -12927,7 +12915,7 @@ view_prefetch_page(
 		page_sandbox_add(page, view->arrived_sandbox);
 
 		/* The entries around the document in the history, and the Content-Security-Policies its response's headers carry and its referrer, before its first script runs. */
-		view_restore_give(view, page, view->pending_reload, plain, view->pending_step, view->pending_index, 1, view->pending_entry);
+		view_restore_give(view, page, view->pending_reload, plain, view->pending_step, view->pending_index, view->pending_entry);
 		view_history_give(view, page, view->pending_step, view->pending_index);
 		error = page_policy_install(page->window, view->arrived_status, view->arrived_headers, view->arrived_headers_length, plain);
 		if (error == 0)

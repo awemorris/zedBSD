@@ -1634,7 +1634,7 @@ test_coop_blank(
 	browser_view_destroy(views[1]);
 }
 
-/* A view that reads every page at once cannot see a response's headers, so its first web page parts it. */
+/* A view that loads every page at once reads a response's headers, so a first web page without a policy keeps its window. */
 static void
 test_coop_at_once(
 	struct browser_instance *instance,
@@ -1652,7 +1652,7 @@ test_coop_at_once(
 
 	openers = instance->openers;
 	error = test_view_make_fetching(instance, &probe, &view, BROWSER_FETCH_AT_ONCE, 0U);
-	test_view_check(error == 0, "coop: make a view that reads at once", "error=%d", error);
+	test_view_check(error == 0, "coop: make a view that loads at once", "error=%d", error);
 	if (error != 0)
 		return;
 	index = test_view_openers_count(openers) - 1U;
@@ -1664,8 +1664,8 @@ test_coop_at_once(
 	shown = error == 0 && test_view_wait_committed(view, &probe, 1U, NULL);
 	test_view_pump_ms(view, NULL, 100);
 	test_view_row_at(openers, index, &shown_row);
-	test_view_check(shown && shown_row.number != made.number && shown_row.group != made.group,
-	    "coop: a web page read at once parts the window", "number=%llu,%llu group=%llu,%llu",
+	test_view_check(shown && shown_row.number == made.number && shown_row.group == made.group,
+	    "coop: a web page loaded at once keeps a window without a policy", "number=%llu,%llu group=%llu,%llu",
 	    (unsigned long long)made.number, (unsigned long long)shown_row.number,
 	    (unsigned long long)made.group, (unsigned long long)shown_row.group);
 	browser_view_destroy(view);
@@ -1736,8 +1736,8 @@ test_view_addressed(
 }
 
 /*
- * The address the registry holds for a window that a redirect took elsewhere: the final one of a fetched page,
- * with its own origin, and no address of another origin for a page read at once and published with the URL asked for.
+ * The address the registry holds for a window that a redirect took elsewhere: the final one, with its own origin,
+ * whether the view goes on while it fetches or loads at once.
  */
 static void
 test_view_redirects(
@@ -1787,19 +1787,20 @@ test_view_redirects(
 	test_view_addressed(openers, "redirect: shown with the final address", page, there, ok);
 	browser_view_destroy(views[1]);
 
-	/* A page read at once is published with the URL asked for: within its origin it moves to the final one. */
+	/* A view that loads at once: a redirect within the origin. */
 	error = test_view_make_fetching(instance, &probes[1], &views[1], BROWSER_FETCH_AT_ONCE, 0U);
-	test_view_check(error == 0, "redirect: create a view read at once", "error=%d", error);
+	test_view_check(error == 0, "redirect: create a view that loads at once", "error=%d", error);
 	ok = test_view_go_commit(views, probes, port, "hop-same") && test_view_wait_held(openers, views, 0);
 	snprintf(url, sizeof(url), "%s/b.html", here);
-	test_view_addressed(openers, "redirect: read at once within an origin", url, here, ok);
+	test_view_addressed(openers, "redirect: loaded at once within an origin", url, here, ok);
 	browser_view_destroy(views[1]);
 
-	/* Taken to another origin, its address is not told: the registry holds the origin of the URL asked for. */
+	/* Taken to another origin, the final address is told, with that origin. */
 	error = test_view_make_fetching(instance, &probes[1], &views[1], BROWSER_FETCH_AT_ONCE, 0U);
-	test_view_check(error == 0, "redirect: create a second view read at once", "error=%d", error);
+	test_view_check(error == 0, "redirect: create a second view that loads at once", "error=%d", error);
 	ok = test_view_go_commit(views, probes, port, "hop-cross") && test_view_wait_held(openers, views, 0);
-	test_view_addressed(openers, "redirect: read at once to another origin", "about:blank", here, ok);
+	snprintf(url, sizeof(url), "%s/b.html", there);
+	test_view_addressed(openers, "redirect: loaded at once to another origin", url, there, ok);
 	browser_view_destroy(views[1]);
 	browser_view_destroy(views[0]);
 }
