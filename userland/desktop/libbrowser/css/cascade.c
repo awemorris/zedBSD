@@ -85,8 +85,8 @@
 /* The most ancestors looked at for an SVG element above an element that has no box (more: it is taken to have one). */
 #define CASCADE_BOXLESS_DEPTH	512U
 
-/* How many :has() the engine traces one by one (more are one change of all), how many elements of a subtree that came in or went out it looks at for the names a :has() mentions, and how many words of a class attribute it tells apart. */
-#define CASCADE_HAS_ENTRIES_MAX	1024U
+/* How many :has() the engine traces one by one (more, which a number of has_refs could not name, are one change of all), how many elements of a subtree that came in or went out it looks at for the names a :has() mentions, and how many words of a class attribute it tells apart. */
+#define CASCADE_HAS_ENTRIES_MAX	65536U
 #define CASCADE_HAS_VISITS	4096U
 #define CASCADE_HAS_WORDS	24U
 #define CASCADE_HAS_RUN	32U
@@ -1150,6 +1150,9 @@ struct css_engine {
 	/* The :has() of the sheets that can be traced (css_has_entry), found with the features. */
 	const struct css_has_entry **has_entries;
 	size_t has_entry_count;
+
+	/* Room for the :has() one change reaches (cascade_has_invalidate) and, after it, for those its neighbours reach (cascade_has_near): a byte for each of has_entries, twice. */
+	unsigned char *has_hits;
 	/* The states of the user's doings (DOM_USER_*) the sheets' selectors name, those named inside a :has() and those named in the S of an :nth-child(of S), found with the features. */
 	unsigned user_states;
 	unsigned has_user_states;
@@ -2809,6 +2812,7 @@ css_engine_destroy(
 	wb_units_release(&engine->home->hint_pending);
 	wb_vector_release(&engine->home->hint_pending_texts);
 	free(engine->has_entries);
+	free(engine->has_hits);
 	free(engine->has_slots);
 	free(engine->has_refs);
 	free(engine->share_table);
@@ -24940,7 +24944,9 @@ cascade_features(
 
 	/* The :has() of the sheets are found again. */
 	free(engine->has_entries);
+	free(engine->has_hits);
 	engine->has_entries = NULL;
+	engine->has_hits = NULL;
 	engine->has_entry_count = 0;
 	free(engine->has_slots);
 	free(engine->has_refs);
@@ -24985,7 +24991,8 @@ cascade_features(
 		features |= CASCADE_FEATURE_HAS_NESTED;
 	} else if (total != 0) {
 		engine->has_entries = malloc(total * sizeof(*engine->has_entries));
-		if (engine->has_entries == NULL) {
+		engine->has_hits = malloc(total * 2U);
+		if (engine->has_entries == NULL || engine->has_hits == NULL) {
 			features |= CASCADE_FEATURE_HAS_NESTED;
 		} else {
 			/* Lists the :has() of each sheet. */
@@ -26693,7 +26700,7 @@ cascade_has_near(
 	const struct dom_node *child,
 	unsigned char *hit)
 {
-	unsigned char reached[CASCADE_HAS_ENTRIES_MAX];
+	unsigned char *reached;
 	const struct dom_document *document;
 	const struct dom_node *previous;
 	const struct dom_node *next;
@@ -26702,7 +26709,8 @@ cascade_has_near(
 	size_t index;
 	int all;
 
-	/* What is left to find: the :has() that join siblings and are not reached. */
+	/* What is left to find: the :has() that join siblings and are not reached (reached is the second half of the room hit is in). */
+	reached = engine->has_hits + engine->has_entry_count;
 	unresolved = 0;
 	for (index = 0; index < engine->has_entry_count; index++) {
 		reached[index] = hit[index] || (engine->has_entries[index]->flags & CSS_HAS_SIBLING) == 0U;
@@ -27112,7 +27120,7 @@ cascade_has_invalidate(
 {
 	struct cascade_has_word old_words[CASCADE_HAS_WORDS];
 	struct cascade_has_word new_words[CASCADE_HAS_WORDS];
-	unsigned char hit[CASCADE_HAS_ENTRIES_MAX];
+	unsigned char *hit;
 	struct cascade_has_change change;
 	const struct css_has_entry *entry;
 	const struct dom_attribute *record;
@@ -27184,6 +27192,7 @@ cascade_has_invalidate(
 	child_type = child_known ? (int)child->type : 0;
 
 	/* Which :has() the change reaches, by what each looks at. */
+	hit = engine->has_hits;
 	subtree = 0;
 	siblings = 0;
 	for (index = 0; index < engine->has_entry_count; index++) {
