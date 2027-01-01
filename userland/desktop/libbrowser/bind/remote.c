@@ -75,7 +75,7 @@
 /* The message of the SecurityError for touching a window of another origin. */
 #define REMOTE_BLOCKED		"Blocked a frame from accessing a cross-origin frame."
 
-/* What the sender's console says of a message a window of another view had no room for. */
+/* What the sender's console says of a message another window had no room for. */
 #define REMOTE_DROPPED		"A message to another window was dropped: too many are waiting there."
 
 static int remote_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -2258,8 +2258,8 @@ remote_set(
 /*
  * post(kind, frame, message, transfer, targetOrigin): a message given to the embedder.  The sender is the window whose
  * script posts (HTML's incumbent), which may be another window than the proxy's of the same agent: the message is
- * written by its prelude, in its realm, and its origin is the message's.  A message to the window of another view
- * that the embedder has no room for (ENOBUFS) is dropped with a line in the sender's console.
+ * written by its prelude, in its realm, and its origin is the message's.  A message that the embedder has no room
+ * for (ENOBUFS) is dropped with a line in the sender's console, and the script goes on.
  */
 static int
 remote_post(
@@ -2337,8 +2337,8 @@ remote_post(
 	wb_buffer_release(&target);
 	wb_buffer_release(&origin);
 
-	/* A window of another view with no room for it drops this one message, which its sender's console says. */
-	if (status == ENOBUFS && (int)kind == BIND_REMOTE_OPENER) {
+	/* A window with no room for it drops this one message, which its sender's console says. */
+	if (status == ENOBUFS) {
 		bind_console(sender, BIND_CONSOLE_ERROR, REMOTE_DROPPED);
 		status = 0;
 	}
@@ -2469,8 +2469,8 @@ remote_navigate(
 		status = 0;
 	}
 
-	/* A window of another view with no room for the navigation, which the sender's console says. */
-	if (status == ENOBUFS && (int)kind == BIND_REMOTE_OPENER) {
+	/* A window with no room for the navigation, which the sender's console says. */
+	if (status == ENOBUFS) {
 		bind_console(caller, BIND_CONSOLE_ERROR, REMOTE_DROPPED);
 		status = 0;
 	}
