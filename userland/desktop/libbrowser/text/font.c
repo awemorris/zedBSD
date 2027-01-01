@@ -5054,7 +5054,10 @@ text_ignorable(
 /*
  * Finds a code point's glyph in a face (0 when it lacks it).  A no-break
  * space is the face's space: the default faces lack it, and the companion
- * that would give it draws another font at that font's width.
+ * that would give it draws another font at that font's width.  A letter the
+ * sans face has only from its monospaced companion is the glyph of the font of
+ * the Latin, Greek and Cyrillic letters, which *face_index then names; without
+ * that font it stays the companion's.
  */
 static unsigned
 font_face_find(
@@ -5063,6 +5066,8 @@ font_face_find(
 	uint32_t code_point,
 	int *face_index)
 {
+	enum truetype_script script;
+	unsigned letter;
 	unsigned index;
 
 	/* The face. */
@@ -5074,6 +5079,14 @@ font_face_find(
 	/* The non-breaking hyphen and the figure dash are the hyphen when the face lacks them. */
 	if (index == 0 && (code_point == 0x2011U || code_point == 0x2012U))
 		index = truetype_glyph_index(system->faces[*face_index].face, 0x2dU);
+
+	/* A letter that only the companion has comes from the font of its script. */
+	script = truetype_script_letter(system->faces[face].face, index, code_point);
+	letter = font_script_find(system, script, code_point, face_index);
+	if (letter != 0)
+		return letter;
+
+	/* The face's glyph. */
 	return index;
 }
 

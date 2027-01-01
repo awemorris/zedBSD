@@ -28,6 +28,7 @@
 		truetype_color_glyph;
 		truetype_script_of;
 		truetype_script_last;
+		truetype_script_letter;
 		truetype_script_font;
 		truetype_indic_order;
 		truetype_indic_extra;
