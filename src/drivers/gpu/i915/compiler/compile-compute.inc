@@ -252,7 +252,7 @@ i915_compile_atomic(
 	high.type = COMPILE_TYPE_UD;
 
 	/* Reads the operands' registers: the offset and the value. */
-	operands = i915_compile_operands(inst);
+	operands = drv_gpu_ir_operands(inst);
 	offset_grf = i915_compile_grf(state, inst->src[0]);
 	value_grf = i915_compile_grf(state, inst->src[1]);
 
@@ -585,7 +585,7 @@ i915_compile_atomic_shared(
 	int returns;
 
 	/* Reads the operands' registers: the offset and the value. */
-	operands = i915_compile_operands(inst);
+	operands = drv_gpu_ir_operands(inst);
 	offset_grf = i915_compile_grf(state, inst->src[0]);
 	value_grf = i915_compile_grf(state, inst->src[1]);
 

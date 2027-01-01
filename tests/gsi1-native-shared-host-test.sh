@@ -16,6 +16,7 @@ ${CC:-cc} -std=c11 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all
     userland/desktop/libopencl/front/ocl-lower.c \
     userland/desktop/libopencl/native/ocl-native.c \
     src/drivers/gpu/compiler/optimize.c \
+    src/drivers/gpu/compiler/skip.c \
     src/drivers/gpu/compiler/spirv.c \
     src/drivers/gpu/i915/compiler/compile.c \
     src/drivers/gpu/i915/compiler/eu.c \

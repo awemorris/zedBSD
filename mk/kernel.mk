@@ -608,6 +608,7 @@ KERN_SOURCES += \
 	src/drivers/gpu/display/timing.c \
 	src/drivers/gpu/compiler/spirv.c \
 	src/drivers/gpu/compiler/optimize.c \
+	src/drivers/gpu/compiler/skip.c \
 	src/drivers/gpu/i915/vk/vk-codec.c \
 	src/drivers/gpu/video/vp9-picture.c \
 	src/drivers/gpu/video/vp9-tables.c \

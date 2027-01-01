@@ -29,6 +29,7 @@ ${CC:-cc} -std=c11 -D_POSIX_C_SOURCE=200809L -O1 -g -fsanitize=address,undefined
     userland/desktop/libopencl/api/queue.c \
     userland/desktop/libopencl/api/enqueue.c \
     src/drivers/gpu/compiler/optimize.c \
+    src/drivers/gpu/compiler/skip.c \
     src/drivers/gpu/compiler/spirv.c \
     src/drivers/gpu/i915/compiler/compile.c \
     src/drivers/gpu/i915/compiler/eu.c \
