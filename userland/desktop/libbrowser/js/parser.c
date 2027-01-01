@@ -87,6 +87,9 @@ js_parse_at(
 	wb_stats_add(WB_STAT_JS_PARSE_US, wb_stats_now_us() - started);
 	wb_stats_add(WB_STAT_JS_PARSE_BYTES, (int64_t)length * 2);
 
+	/* The tree, until the program is released (a failed parse left none). */
+	js_program_count(program);
+
 	/* Succeeded or not: the parse's own result. */
 	return status;
 }
@@ -115,6 +118,9 @@ js_parse_until(
 	status = parser_run(source, length, how, 1U, 1U, stop, stop_context, program, error);
 	wb_stats_add(WB_STAT_JS_PARSE_US, wb_stats_now_us() - started);
 	wb_stats_add(WB_STAT_JS_PARSE_BYTES, (int64_t)length * 2);
+
+	/* The tree, until the program is released (a failed parse left none). */
+	js_program_count(program);
 
 	/* Succeeded or not: the parse's own result. */
 	return status;
@@ -260,6 +266,9 @@ js_parse_lazy(
 	status = parser_run_lazy(units, length, origin, line, column, state, program, error);
 	wb_stats_add(WB_STAT_JS_REPARSE_US, wb_stats_now_us() - started);
 	wb_stats_add(WB_STAT_JS_REPARSE_BYTES, (int64_t)length * 2);
+
+	/* The tree, until the program is released (a failed parse left none). */
+	js_program_count(program);
 
 	/* Succeeded or not: the parse's own result. */
 	return status;
@@ -524,6 +533,22 @@ js_context_restore(
 }
 
 /*
+ * Counts the bytes a program's arena holds now among the memory of the
+ * process, in place of those counted for it before.
+ */
+void
+js_program_count(
+	struct js_program *program)
+{
+	size_t bytes;
+
+	/* The difference to what was counted last. */
+	bytes = wb_arena_bytes(&program->arena);
+	wb_stats_memory_add(WB_MEMORY_SCRIPT, (int64_t)bytes - (int64_t)program->counted);
+	program->counted = bytes;
+}
+
+/*
  * Frees a program's tree.
  */
 void
@@ -532,6 +557,7 @@ js_program_release(
 {
 	/* Every node and string is in the arena. */
 	wb_arena_release(&program->arena);
+	js_program_count(program);
 	memset(program, 0, sizeof(*program));
 }
 

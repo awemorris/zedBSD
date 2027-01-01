@@ -347,12 +347,13 @@ int wb_os_data_directory(char *buffer, size_t size);
 
 /*
  * Reports the bytes the process's C library allocator has handed out and
- * not taken back (*bytes).  Returns 0, or ENOTSUP when the system's C
- * library does not tell it (*bytes is then 0).
+ * not taken back (*bytes), and those it has from the system (*mapped), which
+ * the free ones it keeps make more.  Returns 0, or ENOTSUP when the system's
+ * C library does not tell it (both are then 0).
  * POSIX: mallinfo2 of the GNU C library (2.33 or later); ENOTSUP elsewhere.
  * Windows: ENOTSUP.
  */
-int wb_os_heap_in_use(size_t *bytes);
+int wb_os_heap_in_use(size_t *bytes, size_t *mapped);
 
 /*
  * Reports the bytes of physical memory the machine has (*bytes).  Returns 0,
