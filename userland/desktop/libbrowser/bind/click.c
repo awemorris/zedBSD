@@ -1133,25 +1133,36 @@ bind_element_disabled(
 	return dom_element_disabled(element);
 }
 
-/* Tells whether an element is a hyperlink: an HTML a or area, or an SVG a. */
+/* Tells whether an element is a hyperlink: an HTML a or area with an href, or an SVG a with an href or an xlink:href. */
 static int
 click_link(
 	struct dom_element *element)
 {
-	int html;
-	int svg;
+	const struct dom_attribute *attribute;
+	size_t index;
+	int matches;
 
-	/* The HTML links. */
-	html = click_html(element, DOM_TAG_A) || click_html(element, DOM_TAG_AREA);
-	if (html)
-		return 1;
+	/* The HTML links; one without an href leaves the click to what it is in. */
+	matches = click_html(element, DOM_TAG_A) || click_html(element, DOM_TAG_AREA);
+	if (matches)
+		return dom_attribute_ascii(element, "href") != NULL;
 
-	/* SVG's a element. */
-	svg = element->ns == DOM_NS_SVG && vm_string_equal_ascii(element->local_name, "a");
-	if (svg)
-		return 1;
+	/* SVG's a element; nothing else is a link. */
+	matches = element->ns == DOM_NS_SVG && vm_string_equal_ascii(element->local_name, "a");
+	if (!matches)
+		return 0;
 
-	/* Anything else is not a link. */
+	/* Its href, of no namespace or of XLink's. */
+	for (index = 0; index < element->attribute_count; index++) {
+		attribute = &element->attributes[index];
+		if (attribute->ns != DOM_NS_NONE && attribute->ns != DOM_NS_XLINK)
+			continue;
+		matches = vm_string_equal_ascii(attribute->name, "href");
+		if (matches)
+			return 1;
+	}
+
+	/* It names nothing to go to. */
 	return 0;
 }
 
