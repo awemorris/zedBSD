@@ -149,19 +149,19 @@ page_storable_locked(
 {
 	const struct vm_object *object;
 
-	/* A page of no object, or of anonymous memory, needs no file storage. */
+	/* A page of no object needs no file storage. */
 	object = page->owner;
 	if (object == NULL)
 		return 1;
+
+	/* Neither does anonymous memory, which no file takes back. */
 	if ((object->flags & VM_OBJECT_ANONYMOUS) != 0)
 		return 1;
 
 	/* A file system that maps no data takes what it needs in its own write. */
-	if (object->inode == NULL)
-		return 1;
-	if (object->inode->i_op == NULL)
-		return 1;
-	if (object->inode->i_op->data_map == NULL)
+	if (object->inode == NULL ||
+	    object->inode->i_op == NULL ||
+	    object->inode->i_op->data_map == NULL)
 		return 1;
 
 	/* Refuses a page over a hole nothing holds storage for yet. */
@@ -302,8 +302,11 @@ retry:
 		/* Holds the hit for the caller and gives it a second chance on the clock. */
 		page->hold_count++;
 		vm_object_page_touch(page);
+
+		/* Reads, under the lock that took the hold, whether it may be stored into. */
 		if (storable != NULL)
 			*storable = page_storable_locked(page);
+
 		*result = page;
 		spin_unlock_irqrestore(&object->lock, irq);
 		return 0;
@@ -902,8 +905,11 @@ vm_object_fault_resident(
 	if (error == 0) {
 		page->hold_count++;
 		vm_object_page_touch(page);
+
+		/* Reads, under the lock that took the hold, whether it may be stored into. */
 		if (storable != NULL)
 			*storable = page_storable_locked(page);
+
 		*result = page;
 	}
 
@@ -937,6 +943,8 @@ vm_object_page_storable(
 	irq = spin_lock_irqsave(&owner->lock);
 
 	storable = page_storable_locked(page);
+
+	/* A transaction or a write-back that holds the page is told of. */
 	if ((page->flags & (VM_OBJECT_PAGE_BUSY | VM_OBJECT_PAGE_WRITEBACK)) != 0)
 		*busy = 1;
 
@@ -1021,9 +1029,11 @@ vm_object_store_reserve(
 	unsigned changing;
 	int error;
 
-	/* Rejects an offset off a page, and an object nothing can write. */
+	/* Rejects an offset that is not the start of a page. */
 	if (offset < 0 || (offset & (PAGE_SIZE - 1U)) != 0)
 		return EINVAL;
+
+	/* Refuses an object that has no handle to write it through. */
 	if (target->file == NULL)
 		return EIO;
 
@@ -1065,7 +1075,8 @@ vm_object_store_reserve(
 	 * none ahead of its write.
 	 */
 	error = EOPNOTSUPP;
-	if (io.content_inode == inode && inode->i_op != NULL &&
+	if (io.content_inode == inode &&
+	    inode->i_op != NULL &&
 	    inode->i_op->data_map != NULL) {
 		length = (uint64_t)(size - offset);
 		if (length > VM_OBJECT_STORE_WINDOW)
