@@ -9,7 +9,7 @@
  * Host test of a run that does not end: the session that put it on the
  * ring is lost and its context reset, whoever waited, and the runs of the
  * other sessions are done.  The graphics ring is a clock and the time each
- * run takes; a wait moves the clock.
+ * run takes, and has room whatever is on it; a wait moves the clock.
  *
  * Build and run:
  *   sh tests/amdrdna-hang-host-test.sh [WORKDIR]
@@ -22,7 +22,7 @@
 
 /* How long a run that never ends takes, and the most runs of a check. */
 #define TEST_NEVER		0xffffffffU
-#define TEST_RUNS		32U
+#define TEST_RUNS		128U
 
 static struct amdrdna_device test_device;
 static struct amdrdna_space test_first;
@@ -53,6 +53,8 @@ static unsigned test_behind(void);
 static unsigned test_reset_fails(void);
 static unsigned test_handed_on(void);
 static unsigned test_restart(void);
+static unsigned test_most(void);
+static unsigned test_most_behind(void);
 static unsigned test_expect(const char *name, int ok);
 
 /* Runs every check. */
@@ -69,6 +71,8 @@ main(void)
 	failures += test_reset_fails();
 	failures += test_handed_on();
 	failures += test_restart();
+	failures += test_most();
+	failures += test_most_behind();
 
 	/* A failure is the exit status. */
 	if (failures != 0U)
@@ -248,6 +252,73 @@ test_restart(void)
 	if (error == 0)
 		error = test_submit(&test_second, 10U, &ticket);
 	failures = test_expect("restart: the run is taken at once", error == 0 && test_now == 0U && test_resets == 0U);
+
+	/* Succeeded: the count. */
+	return failures;
+}
+
+/*
+ * The engine reads every run, so the ring always has room, but none is
+ * done: only as many as the driver keeps are taken.
+ */
+static unsigned
+test_most(void)
+{
+	struct amdrdna_space_ticket ticket;
+	unsigned failures;
+	unsigned count;
+	int error;
+	bool quiet;
+
+	/* As many runs as are kept, then one more. */
+	test_start();
+	error = 0;
+	for (count = 0U; count < AMDRDNA_RING_HISTORY && error == 0; count++)
+		error = test_submit(&test_first, 10U, &ticket);
+	failures = test_expect("most: the kept runs are taken", error == 0);
+	error = test_submit(&test_first, 10U, &ticket);
+	failures += test_expect("most: one more is refused", error == EBUSY && !ticket.issued);
+	quiet = amdrdna_space_quiet(&test_first);
+	failures += test_expect("most: still running", !quiet && !test_first.lost);
+
+	/* The oldest ends, which makes room for one. */
+	test_pass(10U);
+	error = test_submit(&test_first, 10U, &ticket);
+	failures += test_expect("most: room again", error == 0);
+
+	/* Succeeded: the count. */
+	return failures;
+}
+
+/* A session's slow runs are not done while another's many runs pile up behind them. */
+static unsigned
+test_most_behind(void)
+{
+	struct amdrdna_space_ticket ticket;
+	unsigned failures;
+	unsigned count;
+	int error;
+	bool quiet;
+
+	/* Two of the first session's runs are left when the second's is put behind them. */
+	test_start();
+	for (count = 0U; count < 4U; count++)
+		(void)test_submit(&test_first, 1900U, &ticket);
+
+	/* The second session goes on until the ring takes no more. */
+	error = 0;
+	for (count = 0U; count < AMDRDNA_RING_HISTORY && error == 0; count++)
+		error = test_submit(&test_second, 10U, &ticket);
+	failures = test_expect("most behind: refused", error == EBUSY);
+
+	/* The first's runs are still known to run. */
+	quiet = amdrdna_space_quiet(&test_first);
+	failures += test_expect("most behind: still running", !quiet && test_fence < 4U && !test_first.lost);
+
+	/* They end, and nothing of the first runs. */
+	test_pass(10000U);
+	quiet = amdrdna_space_quiet(&test_first);
+	failures += test_expect("most behind: done", quiet);
 
 	/* Succeeded: the count. */
 	return failures;

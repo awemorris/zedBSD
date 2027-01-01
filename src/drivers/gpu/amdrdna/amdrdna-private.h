@@ -838,8 +838,10 @@ struct amdrdna_pending_run {
  * put on a ring.  Under lock, for each tracked ring: last_space and
  * last_sequence name the space of the newest run and its fence value (a
  * run of another space waits for it); pending keeps the ring's latest runs,
- * each at its fence value modulo AMDRDNA_RING_HISTORY (more than a ring
- * holds), so every run not done is there; resets_of counts the ring's resets,
+ * each at its fence value modulo AMDRDNA_RING_HISTORY, and every run not
+ * done is there: a run whose place still holds one is refused (the ring may
+ * have room for it, since the engine reads ahead of the fences); resets_of
+ * counts the ring's resets,
  * and the last one dropped the runs after dropped_after up to
  * dropped_last.
  */

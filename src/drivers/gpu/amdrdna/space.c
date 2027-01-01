@@ -565,8 +565,8 @@ amdrdna_space_run(
  *
  * Returns 0, EINVAL for a bad buffer, ENOTSUP for the copy engine, ENODEV
  * for a ring that does not run, EIO for a space that is lost or a device
- * that failed, EBUSY when the ring is full, ETIMEDOUT when no context
- * became free.
+ * that failed, EBUSY when the ring is full or has AMDRDNA_RING_HISTORY
+ * runs not done, ETIMEDOUT when no context became free.
  *
  * Procedure referenced: Linux v6.19
  * drivers/gpu/drm/amd/amdgpu/amdgpu_vm.c (amdgpu_vm_flush: the pipeline
@@ -593,11 +593,13 @@ amdrdna_space_submit(
 	uint32_t sequence;
 	uint32_t other_sequence;
 	uint32_t began;
+	uint32_t next;
 	unsigned count;
 	unsigned tries;
 	bool submitted;
 	bool other;
 	bool again;
+	bool done;
 	int error;
 
 	/* No run yet. */
@@ -666,6 +668,19 @@ amdrdna_space_submit(
 		request.generation = space->generation;
 		request.ring = tracked;
 		space_passed(device, passed);
+
+		/* The run's place among those kept must be free of a run not done; one still there is as good as a full ring. */
+		next = amdrdna_ring_sequence(ring) + 1U;
+		pending = &device->spaces.pending[tracked][next % AMDRDNA_RING_HISTORY];
+		done = amdrdna_fence_passed(passed[tracked], pending->sequence);
+		if (pending->space != 0U && !done) {
+			spin_unlock_irqrestore(&device->spaces.lock, irq);
+			mutex_unlock(&device->spaces.submit_lock);
+			amdrdna_mark("space %u: run on ring %u refused (run %u not done)", (unsigned)space->id, tracked, (unsigned)pending->sequence);
+			return EBUSY;
+		}
+
+		/* A context for the run. */
 		error = amdrdna_context_grant(&device->spaces.pool, &request, passed, &grant);
 		if (error != 0) {
 			spin_unlock_irqrestore(&device->spaces.lock, irq);
@@ -705,7 +720,7 @@ amdrdna_space_submit(
 		break;
 	}
 
-	/* Reports a ring that was full. */
+	/* Reports a ring that had no room. */
 	if (error != 0)
 		return error;
 
