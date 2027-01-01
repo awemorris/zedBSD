@@ -223,8 +223,8 @@ vm_object_sync_range(
  * Notes that bytes of a file, already written back from its pages, were
  * given up below them.
  *
- * The file system calls it, with no lock held, when it drops content that
- * the disk did not take.  The pages went clean when the file system took
+ * The file system calls it when it drops content that the disk did not take,
+ * or loads a file that lost some; it may hold its own inode locks.  The pages went clean when the file system took
  * them, so only this lets the next msync() of a mapping tell of the loss.
  */
 void

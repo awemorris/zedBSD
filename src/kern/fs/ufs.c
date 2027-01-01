@@ -1162,7 +1162,7 @@ struct ufs_mount_state {
 	struct spinlock readahead_lock;
 	/*
 	 * The files that lost content while out of memory; lost_lock guards
-	 * both and nothing but a record's own guard is taken under it.
+	 * both and nothing is taken under it.
 	 * lost_next is the entry given up next when none is free.
 	 */
 	struct spinlock lost_lock;
