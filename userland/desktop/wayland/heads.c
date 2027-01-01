@@ -661,6 +661,7 @@ heads_retime_made(
 	error = opening->error;
 	if (error == 0) {
 		head->output = opening->output;
+		head->unreadable = opening->unreadable;
 		error = heads_equip(server, head);
 	}
 
@@ -1641,8 +1642,18 @@ kwl_heads_make(
 		return;
 	}
 
-	/* Its FIFO swapchain, drawn into and copied into. */
-	result = vkdemo_display_create_swapchain_usage(compose->physical, compose->device, compose->family, &opening->output, VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+	/* Its FIFO swapchain, drawn into, copied into and read back, or not read back where the display does not let its images be. */
+	opening->unreadable = 0U;
+	result = vkdemo_display_create_swapchain_usage(
+		compose->physical,
+		compose->device,
+		compose->family,
+		&opening->output,
+		VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+	if (result == VK_ERROR_FORMAT_NOT_SUPPORTED) {
+		opening->unreadable = 1U;
+		result = vkdemo_display_create_swapchain_usage(compose->physical, compose->device, compose->family, &opening->output, VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+	}
 	if (result != VK_SUCCESS ||
 	    opening->output.image_count > KWL_SWAPCHAIN_MAX ||
 	    opening->output.format != compose->format) {
@@ -1692,6 +1703,7 @@ heads_take(
 	head->display = opening->display;
 	head->refresh = opening->refresh;
 	head->output = opening->output;
+	head->unreadable = opening->unreadable;
 	head->pixel_width = opening->width;
 	head->pixel_height = opening->height;
 	(void)snprintf(head->name, sizeof(head->name), "%s", opening->name);

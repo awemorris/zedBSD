@@ -435,6 +435,8 @@ struct kwl_head {
 	VkDisplayKHR display;
 	char name[KWL_COMPOSE_NAME];
 	struct vkdemo_display output;
+	/* Whether its images cannot be read back: the display lets them be drawn and copied into only. */
+	unsigned unreadable;
 	VkImageView views[KWL_SWAPCHAIN_MAX];
 	VkFramebuffer framebuffers[KWL_SWAPCHAIN_MAX];
 	VkSemaphore rendered[KWL_SWAPCHAIN_MAX];
@@ -542,8 +544,8 @@ struct kwl_display_list {
  * (slot), the display's place in the last enumeration (index), the
  * display and its name; the mode asked for (want_width 0: the display's
  * own choice); and what the display thread made: the display's size and
- * refresh, the swapchain's record, and 0 or the errno of making it
- * (kwl_heads_make).
+ * refresh, the swapchain's record, whether its images cannot be a copy's
+ * source (unreadable), and 0 or the errno of making it (kwl_heads_make).
  */
 struct kwl_head_opening {
 	unsigned slot;
@@ -557,6 +559,7 @@ struct kwl_head_opening {
 	uint32_t height;
 	uint32_t refresh;
 	struct vkdemo_display output;
+	unsigned unreadable;
 	int error;
 };
 
