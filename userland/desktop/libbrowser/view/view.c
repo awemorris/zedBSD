@@ -10024,8 +10024,8 @@ view_restore_give(
 /*
  * Gives a page about to load at url for a step of the history gone to what
  * that step left: its document's entries, before any script runs, at its
- * entry of number entry (-1: the one left at), and where it was scrolled when
- * it goes to the entry left at.  whole is zero to give no entries and no
+ * entry of number entry (-1: the one left at), and where that entry was
+ * scrolled when it was left.  whole is zero to give no entries and no
  * states, only the scroll restoration mode and the place.
  */
 static void
@@ -10041,8 +10041,11 @@ view_left_give(
 	const struct view_left *left;
 	const char *expected;
 	const char *entry_url;
+	double place_x;
+	double place_y;
 	int at;
 	int current;
+	int placed;
 	int same;
 	int error;
 
@@ -10076,16 +10079,21 @@ view_left_give(
 	if (error != 0 && view->callbacks.script_error != NULL)
 		view->callbacks.script_error(view->callbacks.context, view, error);
 
-	/* The place was that of the entry left at: another starts at the top. */
-	if (at >= 0) {
+	/* The place the step was left at is that of the entry it was left at: another has its own, or starts at the top. */
+	place_x = left->scroll_x;
+	place_y = left->scroll_y;
+	current = 1;
+	if (at >= 0)
 		current = bind_history_copy_current(left->copy, (uint32_t)at);
-		if (!current)
+	if (!current) {
+		placed = bind_window_history_place(page->window, &place_x, &place_y);
+		if (!placed)
 			return;
 	}
 
 	/* The place, in the device pixels of the view's scale now, which the new page has. */
-	page->restore_x = left->scroll_x * view->device_scale;
-	page->restore_y = left->scroll_y * view->device_scale;
+	page->restore_x = place_x * view->device_scale;
+	page->restore_y = place_y * view->device_scale;
 	page->restore_pending = 1;
 }
 

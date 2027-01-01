@@ -447,6 +447,8 @@ anchor_find_state(
 	double scroll_x;
 	double scroll_y;
 	int passed;
+	int fixed;
+	int held;
 
 	/* A name, and the tree. */
 	if (name == NULL || tree->root == NULL)
@@ -496,8 +498,19 @@ anchor_find_state(
 		rect->y -= layout_from_px((float)scroll_y);
 	}
 
+	/*
+	 * A box that scrolls with the page is placed by an anchor fixed to the viewport as if the page were not scrolled: it
+	 * does not follow the anchor, which would take it, and the end of the document, further with each scroll.
+	 */
+	fixed = anchor_fixed(found);
+	held = anchor_fixed(box);
+	if (fixed && !held) {
+		rect->x -= tree->scroll_x;
+		rect->y -= tree->scroll_y;
+	}
+
 	/* The box is placed by an anchor that scrolls with the page: it follows it (an anchor that is fixed itself stays with the viewport). */
-	if (!anchor_fixed(found)) {
+	if (!fixed) {
 		((struct layout_box *)box)->anchored = 1;
 		((struct layout_box *)box)->anchor_box = found;
 		((struct layout_tree *)tree)->anchor_followed = 1;
@@ -669,6 +682,7 @@ anchor_search(
 /*
  * Tells whether the last box of a candidate's chain of containing blocks below the box's containing block,
  * when it is out of the flow, comes before the box in tree order (true when it is not or is the candidate).
+ * It is also false when the chain does not come to the box's containing block.
  */
 static int
 anchor_chain_before(
@@ -690,6 +704,10 @@ anchor_chain_before(
 			break;
 		outer = up;
 	}
+
+	/* A candidate fixed to the viewport is not placed in the box's containing block: it is no anchor of the box. */
+	if (up == NULL && containing != NULL)
+		return 0;
 	if (!outer->out_of_flow || outer == candidate)
 		return 1;
 

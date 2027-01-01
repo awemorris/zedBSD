@@ -2363,6 +2363,7 @@ int bind_window_history_land(struct bind_window *window, uint32_t entry);
 int bind_window_history_leave(struct bind_window *window);
 uint32_t bind_window_history_kept(struct bind_window *window);
 int bind_window_history_manual(struct bind_window *window);
+int bind_window_history_place(struct bind_window *window, double *x, double *y);
 /* Whether the document's response asked for it to load at its top (Document-Policy: force-load-at-top), and saying so. */
 int bind_window_loads_at_top(const struct bind_window *window);
 void bind_window_set_load_at_top(struct bind_window *window, int load_at_top);
