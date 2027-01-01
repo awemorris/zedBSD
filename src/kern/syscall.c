@@ -119,6 +119,13 @@ _Static_assert(sizeof(struct tcp_info) <= SYSCALL_SOCKET_OPTION_MAX,
 #define SYSCALL_VECTORS		16
 
 /*
+ * How many elements of a readv(2) or writev(2) have their pins on the kernel
+ * stack.  A call with more takes the pins from the heap: a file system over a
+ * loop device runs on what the call leaves of the stack.
+ */
+#define SYSCALL_STACK_PINS	2
+
+/*
  * A write whose pages the heap has no records for is written a piece of
  * SYSCALL_RESERVED_PIECE bytes at a time, whose records fit in the reserved
  * ones at any alignment of each element.
@@ -195,6 +202,11 @@ struct syscall_iovec {
  * write at a time holds them, from the pin to the unpin of one piece.
  */
 static struct vmspace_pinned_page syscall_reserved_records[SYSCALL_RESERVED_RECORDS];
+
+/* The pins that go with those records, one for each element of a piece, under the same lock. */
+static struct uaccess_pin syscall_reserved_pins[SYSCALL_VECTORS];
+
+/* Held by the write that uses the reserved records and pins. */
 static struct mutex syscall_reserved_lock;
 
 static struct mutex user_atomic_lock;
@@ -250,7 +262,7 @@ static SYSCALL_EXT intptr_t sys_read_call(const uintptr_t args[6]);
 static uint8_t *syscall_io_buffer(struct file *file, size_t length, uint8_t *fallback, size_t *capacity);
 static void syscall_io_buffer_release(struct file *file, uint8_t *buffer, uint8_t *fallback, size_t capacity);
 static int syscall_takes_reserved(struct file *file);
-static intptr_t syscall_write_reserved(struct process *process, struct file *file, const struct syscall_iovec *vectors, int count, enum file_io_kind kind, off_t offset, const struct ucred *credential, struct uaccess_pin *pins, uint8_t *buffer, size_t capacity);
+static intptr_t syscall_write_reserved(struct process *process, struct file *file, const struct syscall_iovec *vectors, int count, enum file_io_kind kind, off_t offset, const struct ucred *credential, uint8_t *buffer, size_t capacity);
 static int syscall_write_pinned(struct file_io *io, const struct uaccess_pin *pins, int count, uint8_t *buffer, size_t capacity, intptr_t *written);
 static SYSCALL_EXT intptr_t syscall_write_once(struct process *process, struct file *file, uintptr_t address, size_t length, const struct ucred *cred, int *stop_out);
 static SYSCALL_EXT intptr_t syscall_write_prepared(struct process *process, struct file *outer, uintptr_t address, size_t length, const struct ucred *cred);
@@ -3192,9 +3204,6 @@ syscall_takes_reserved(
  * pieces.  The shared position stays held from the first piece to the last,
  * and a synchronous file is synced once at the end.
  *
- * pins has room for one entry for each vector; the caller lends it, so that
- * the kernel stack holds one such array.
- *
  * Holding the reserved records, a write waits for nothing that waits for
  * them: a fault reads the file, the disk or the swap inside the kernel,
  * which pins through no syscall.
@@ -3210,7 +3219,6 @@ syscall_write_reserved(
 	enum file_io_kind kind,
 	off_t offset,
 	const struct ucred *credential,
-	struct uaccess_pin *pins,
 	uint8_t *buffer,
 	size_t capacity)
 {
@@ -3261,10 +3269,10 @@ syscall_write_reserved(
 			if (size != 0) {
 				error = uaccess_pin_records((uintptr_t)vectors[next].base + at,
 				    size, HAL_SPACE_READ, syscall_reserved_records + used,
-				    SYSCALL_RESERVED_RECORDS - used, &pins[pinned]);
+				    SYSCALL_RESERVED_RECORDS - used, &syscall_reserved_pins[pinned]);
 				if (error != 0)
 					break;
-				used += pins[pinned].page_count;
+				used += syscall_reserved_pins[pinned].page_count;
 				pinned++;
 				bytes += size;
 				at += size;
@@ -3287,7 +3295,7 @@ syscall_write_reserved(
 				file_io_set_growth_limit(&io,
 				    resource_limit_current(process, RLIMIT_FSIZE));
 				io.synchronous = 0;
-				stop = syscall_write_pinned(&io, pins, pinned, buffer, capacity, &piece);
+				stop = syscall_write_pinned(&io, syscall_reserved_pins, pinned, buffer, capacity, &piece);
 				piece = file_io_complete(&io, piece);
 			} else {
 				piece = -begun;
@@ -3295,7 +3303,7 @@ syscall_write_reserved(
 		}
 		while (pinned != 0) {
 			pinned--;
-			uaccess_unpin(&pins[pinned]);
+			uaccess_unpin(&syscall_reserved_pins[pinned]);
 		}
 		mutex_unlock(&syscall_reserved_lock);
 
@@ -3731,7 +3739,7 @@ syscall_write_once(
 		vector.length = length;
 		buffer = syscall_io_buffer(file, length, small_buffer, &capacity);
 		result = syscall_write_reserved(process, file, &vector, 1,
-						FILE_IO_WRITE, 0, cred, &pin,
+						FILE_IO_WRITE, 0, cred,
 						buffer, capacity);
 		syscall_io_buffer_release(file, buffer, small_buffer, capacity);
 		if (result >= 0 && (size_t)result < length)
@@ -5949,7 +5957,7 @@ syscall_positional_once(
 		buffer = syscall_io_buffer(file, length, small_buffer, &capacity);
 		result = syscall_write_reserved(process, file, &vector, 1,
 						FILE_IO_PWRITE, offset, cred,
-						&pin, buffer, capacity);
+						buffer, capacity);
 		syscall_io_buffer_release(file, buffer, small_buffer, capacity);
 		if (result >= 0 && (size_t)result < length)
 			*stop_out = 1;
@@ -6260,7 +6268,12 @@ sys_positional_call(
 	return result;
 }
 
-/* Performs one unsplit vectored read or write on a ready file handle. */
+/*
+ * Performs one unsplit vectored read or write on a ready file handle.
+ *
+ * Without memory for its pins a regular file's write goes through the
+ * reserved ones, and any other transfer fails with ENOMEM before it begins.
+ */
 static SYSCALL_EXT intptr_t
 syscall_vector_once(
 	struct process *process,
@@ -6272,7 +6285,8 @@ syscall_vector_once(
 	const struct ucred *cred,
 	int *stop_out)
 {
-	struct uaccess_pin pins[SYSCALL_VECTORS];
+	struct uaccess_pin stack_pins[SYSCALL_STACK_PINS];
+	struct uaccess_pin *pins;
 	struct file_io io;
 	uint8_t small_buffer[SYSCALL_IO_CHUNK];
 	uint8_t *buffer = small_buffer;
@@ -6300,12 +6314,28 @@ syscall_vector_once(
 	reserved = 0;
 	*stop_out = 0;
 
+	/* Takes a pin for each element, from the heap when the stack has too few. */
+	pins = stack_pins;
+	if (count > SYSCALL_STACK_PINS) {
+		pins = kern_malloc((size_t)count * sizeof(pins[0]));
+		if (pins == NULL) {
+			/* Without that memory a regular file's write goes a piece at a time. */
+			if (writing)
+				reserved = syscall_takes_reserved(file);
+
+			/* Anything else ends here, with nothing moved. */
+			error = ENOMEM;
+			if (!reserved)
+				goto fail;
+		}
+	}
+
 	/* Pins every vector element, falling back to reserved records on ENOMEM write. */
 	if (writing)
 		access = HAL_SPACE_READ;
 	else
 		access = HAL_SPACE_WRITE;
-	for (i = 0; i < count; i++) {
+	for (i = 0; !reserved && i < count; i++) {
 		error = uaccess_pin((uintptr_t)vectors[i].base,
 		    (size_t)vectors[i].length, access, &pins[i]);
 
@@ -6329,7 +6359,7 @@ syscall_vector_once(
 		buffer = syscall_io_buffer(file, total_length, small_buffer,
 		    &capacity);
 		total = syscall_write_reserved(process, file, vectors, count,
-		    FILE_IO_WRITE, 0, cred, pins, buffer, capacity);
+		    FILE_IO_WRITE, 0, cred, buffer, capacity);
 		if (total >= 0 && (size_t)total < total_length)
 			*stop_out = 1;
 		goto out;
@@ -6515,6 +6545,11 @@ out:
 		uaccess_unpin(&pins[pinned]);
 	}
 
+	/* Gives back the pins that came from the heap. */
+	if (pins != stack_pins)
+		kern_free(pins);
+
+	/* Reports the bytes moved, or why none were. */
 	return total;
 }
 
