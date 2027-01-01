@@ -21,6 +21,7 @@ LIBOPENCL_SOURCES := \
 	userland/desktop/libopencl/api/queue.c \
 	userland/desktop/libopencl/api/enqueue.c \
 	src/drivers/gpu/compiler/optimize.c \
+	src/drivers/gpu/compiler/skip.c \
 	src/drivers/gpu/compiler/spirv.c \
 	src/drivers/gpu/i915/compiler/compile.c \
 	src/drivers/gpu/i915/compiler/eu.c \

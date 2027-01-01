@@ -46,6 +46,7 @@
 
 #include <uapi/errno.h>
 
+#include "../../compiler/skip.h"
 #include "eu-encoding.h"
 
 /*
@@ -63,8 +64,12 @@
  *                lowering are taken from the same registers for the length of
  *                that one lowering.
  * Flags:         f0.0 is written by every comparison and read by the SEL of a
- *                SELECT, the WHILE that ends a loop or the predicated message
- *                right after its own comparison.
+ *                SELECT, the WHILE that ends a loop, the IF of a region jumped
+ *                over or the predicated message right after its own comparison.
+ * Regions:       a region no channel of the thread wants (SKIP_BEGIN ..
+ *                SKIP_END, where ../../compiler/skip.c proves it may be left
+ *                out) is jumped over by an IF that either every running
+ *                channel takes or none does.
  * Loops:         the body runs between the loop's first instruction and a
  *                WHILE predicated on the channels that go round again; a
  *                channel that stops waits after the WHILE until the others
@@ -101,6 +106,25 @@
 
 /* The deepest nesting of loops the code generator follows. */
 #define COMPILE_MAX_LOOPS	16U
+
+/* The most regions jumped over in the loops open at one time; the ones past it run for every thread. */
+#define COMPILE_MAX_LOOP_SKIPS	64U
+
+/*
+ * The IR instructions a region needs for its IF: the IF costs six EU
+ * instructions (clearing the flag, two comparisons, the flag's store, IF and
+ * ENDIF), so a shorter region runs for every thread.
+ */
+#define COMPILE_SKIP_MIN_INSTRUCTIONS	6U
+
+/*
+ * What this compiler asks of the region check: a load at a wrong address
+ * faults (a flat 64-bit address), a quad's pixels are kept whole, and the
+ * lowering closes a region where the check says and makes its constants
+ * first.
+ */
+#define COMPILE_SKIP_FLAGS	(DRV_GPU_IR_SKIP_CLEAN_LOADS | DRV_GPU_IR_SKIP_CLEAN_QUADS | DRV_GPU_IR_SKIP_SHORT_END | \
+				 DRV_GPU_IR_SKIP_LOOP_MASKS | DRV_GPU_IR_SKIP_CONSTANTS_FIRST)
 
 /*
  * The stages the code generator lowers for the Gen12.5 target: one bit for
@@ -230,6 +254,28 @@ struct xe_compile_state {
 	uint32_t loop_depth;
 
 	/*
+	 * Per IR instruction: what drv_gpu_ir_skip_regions() says of it -- where
+	 * the region of a SKIP_BEGIN a thread may jump over ends, and the
+	 * constants in it to make before the jump.
+	 */
+	uint32_t *skip_ok;
+
+	/* While a region with an IF is lowered: nonzero, the IF's position, and the instruction its ENDIF comes before. */
+	int skip_active;
+	uint32_t skip_if;
+	uint32_t skip_end;
+
+	/*
+	 * The ENDIFs inside loops whose WHILE is not placed yet: the position of
+	 * each and the loop depth it is at.  The WHILE of that depth points
+	 * their JIP at itself, and they leave the list; an ENDIF outside every
+	 * loop keeps the next instruction.
+	 */
+	uint32_t endif_position[COMPILE_MAX_LOOP_SKIPS];
+	uint32_t endif_depth[COMPILE_MAX_LOOP_SKIPS];
+	uint32_t endif_count;
+
+	/*
 	 * The condition value plus one whose "not zero" f0.0 holds for the
 	 * SELECT just lowered, zero for none: a SELECT right after one on the
 	 * same condition reuses the flag.
@@ -307,6 +353,7 @@ struct xe_compile_state {
 	uint32_t gs_urb_entry_size;
 };
 
+static void xe_compile_reset(struct xe_compile_state *state);
 static int xe_compile_attempt(struct xe_compile_state *state);
 static uint32_t xe_compile_operands(const struct drv_gpu_shader_ir_inst *inst);
 static uint32_t xe_compile_source(const struct drv_gpu_shader_ir_inst *inst, uint32_t index);
@@ -349,6 +396,9 @@ static void xe_compile_move(struct xe_compile_state *state, const struct drv_gpu
 static void xe_compile_half(struct xe_compile_state *state, const struct drv_gpu_shader_ir_inst *inst);
 static void xe_compile_loop_begin(struct xe_compile_state *state);
 static void xe_compile_loop_end(struct xe_compile_state *state, const struct drv_gpu_shader_ir_inst *inst);
+static uint32_t xe_compile_if_any(struct xe_compile_state *state, uint32_t predicate);
+static void xe_compile_skip_begin(struct xe_compile_state *state, const struct drv_gpu_shader_ir_inst *inst);
+static void xe_compile_skip_close(struct xe_compile_state *state);
 static void xe_compile_interface(struct xe_compile_state *state);
 static void xe_compile_blocks(struct xe_compile_state *state);
 static void xe_compile_prologue(struct xe_compile_state *state);
@@ -614,8 +664,8 @@ xe_compile_run(
 	state.producer = producer;
 	drv_xe_eu_init(&state.code, target);
 
-	/* The register, last-use and definition maps share one allocation, which starts every value without a register. */
-	map_entries = 3U * (size_t)ir->value_count;
+	/* The register, last-use and definition maps and the skippable regions share one allocation, which starts every value without a register. */
+	map_entries = 3U * (size_t)ir->value_count + (size_t)ir->instruction_count;
 	if (map_entries == 0U)
 		map_entries = 3U;
 	state.value_grf = kern_calloc(map_entries, sizeof(uint32_t));
@@ -628,9 +678,19 @@ xe_compile_run(
 	/* Places the liveness lists after the value-register table. */
 	state.last_use = state.value_grf + ir->value_count;
 	state.def_index = state.last_use + ir->value_count;
+	state.skip_ok = state.def_index + ir->value_count;
 
-	/* Lowers the whole shader once. */
+	/* Decides which regions a thread may jump over. */
+	drv_gpu_ir_skip_regions(ir, COMPILE_SKIP_FLAGS, state.skip_ok);
+
+	/* Lowers the whole shader. */
 	error = xe_compile_attempt(&state);
+
+	/* The jumps take registers of their own: a shader that ran out is lowered again without them. */
+	if (error == 0 && state.out_of_registers != 0) {
+		xe_compile_reset(&state);
+		error = xe_compile_attempt(&state);
+	}
 	if (error != 0) {
 		drv_xe_eu_free(&state.code);
 		kern_free(state.value_grf);
@@ -685,6 +745,47 @@ xe_compile_run(
 	/* Succeeded: the caller can place and run this shader. */
 	*out = binary;
 	return 0;
+}
+
+/*
+ * Clears the lowering state for another attempt with no region jumped over,
+ * keeping the IR, the target, the producer and the maps.
+ */
+static void
+xe_compile_reset(
+	struct xe_compile_state *state)
+{
+	const struct drv_gpu_shader_ir *ir;
+	const struct xe_eu_target *target;
+	const struct xe_shader_binary *producer;
+	uint32_t *value_grf;
+	uint32_t *skip_ok;
+	uint32_t index;
+
+	/* Remembers what lasts. */
+	ir = state->ir;
+	target = state->target;
+	producer = state->producer;
+	value_grf = state->value_grf;
+	skip_ok = state->skip_ok;
+
+	/* Drops the first attempt's code and clears everything else. */
+	drv_xe_eu_free(&state->code);
+	kern_memset(state, 0, sizeof(*state));
+	drv_xe_eu_init(&state->code, target);
+
+	/* Puts back what lasts. */
+	state->ir = ir;
+	state->target = target;
+	state->producer = producer;
+	state->value_grf = value_grf;
+	state->last_use = value_grf + ir->value_count;
+	state->def_index = state->last_use + ir->value_count;
+	state->skip_ok = skip_ok;
+
+	/* Every region runs for every thread. */
+	for (index = 0U; index < ir->instruction_count; index++)
+		state->skip_ok[index] = 0U;
 }
 
 /*
@@ -830,6 +931,14 @@ xe_compile_attempt(
 	/* Each IR instruction lowers to a short EU sequence in order. */
 	for (index = 0U; index < ir->instruction_count; index++) {
 		state->index = index;
+
+		/* Closes the IF of a region that ends before this instruction. */
+		if (state->skip_active != 0 && index == state->skip_end)
+			xe_compile_skip_close(state);
+
+		/* A constant the region's start made is done. */
+		if (state->skip_active != 0 && state->skip_ok[index] != 0U)
+			continue;
 
 		/* Only a SELECT's own compare writes f0.0 between two SELECTs; anything else may write it. */
 		if (ir->instructions[index].op != DRV_GPU_IR_SELECT)
@@ -1364,8 +1473,11 @@ xe_compile_instruction(
 		break;
 
 	case DRV_GPU_IR_SKIP_BEGIN:
+		xe_compile_skip_begin(state, inst);
+		break;
+
 	case DRV_GPU_IR_SKIP_END:
-		/* A skippable region runs for every thread: jumping over it is an optimization left out. */
+		/* The region's IF, if it has one, was closed before this. */
 		break;
 
 	case DRV_GPU_IR_CONST:
@@ -2800,6 +2912,9 @@ xe_compile_loop_end(
 	const struct drv_gpu_shader_ir_inst *inst)
 {
 	uint32_t condition_grf;
+	uint32_t here;
+	uint32_t kept;
+	uint32_t index;
 
 	/* A loop end with no loop open was refused by the liveness pass. */
 	if (state->loop_depth == 0U) {
@@ -2813,7 +2928,129 @@ xe_compile_loop_end(
 
 	/* Jumps back for those channels, and closes the loop. */
 	state->loop_depth--;
+	here = drv_xe_eu_position(&state->code);
 	drv_xe_eu_while(&state->code, XE_EU_FLAG_F0_0, state->loop_tops[state->loop_depth]);
+
+	/* Points the JIP of the loop body's ENDIFs at the WHILE, and drops them from the list. */
+	kept = 0U;
+	for (index = 0U; index < state->endif_count; index++) {
+		if (state->endif_depth[index] == state->loop_depth + 1U) {
+			drv_xe_eu_patch_endif(&state->code, state->endif_position[index], here);
+			continue;
+		}
+
+		/* An ENDIF of an outer loop stays for that loop's WHILE. */
+		state->endif_position[kept] = state->endif_position[index];
+		state->endif_depth[kept] = state->endif_depth[index];
+		kept++;
+	}
+
+	/* Only the outer loops' ENDIFs are left. */
+	state->endif_count = kept;
+}
+
+/*
+ * Opens an IF on "any channel's `predicate` is true" and returns its
+ * position: f0.0 set per channel, its sixteen bits copied into a temporary
+ * register's dword, and f0.0 set again on every channel where that dword is
+ * not zero.  Every channel the execution mask enables then runs the IF's
+ * body or none does, so a body with derivatives (a sample, DDX) sees its
+ * whole quad, and a thread with no channel in the predicate jumps to the
+ * ENDIF.
+ */
+static uint32_t
+xe_compile_if_any(
+	struct xe_compile_state *state,
+	uint32_t predicate)
+{
+	struct xe_eu_reg null;
+	struct xe_eu_reg word;
+	uint32_t predicate_grf;
+	uint32_t temporary;
+	uint32_t position;
+
+	/* f0.0 where the predicate is true; cleared first, since a comparison leaves the bits of inactive channels as they were. */
+	predicate_grf = xe_compile_grf(state, predicate);
+	drv_xe_eu_flag_clear(&state->code, XE_EU_FLAG_F0_0);
+	xe_compile_predicate(state, predicate_grf);
+
+	/* The flag's bits as one dword, then f0.0 on every channel when any bit is set. */
+	temporary = xe_compile_temporaries(state, 1U);
+	drv_xe_eu_flag_store(&state->code, XE_EU_FLAG_F0_0, temporary, 0U);
+	word = drv_xe_eu_grf_scalar(temporary, 0U);
+	word.type = XE_EU_TYPE_UD;
+	null = drv_xe_eu_null();
+	null.type = XE_EU_TYPE_UD;
+	drv_xe_eu_cmp(&state->code, XE_EU_COND_NE, XE_EU_FLAG_F0_0, 0, null, word, drv_xe_eu_imm_ud(0U));
+	xe_compile_free(state, temporary, 1U);
+
+	/* The IF on it. */
+	position = drv_xe_eu_if(&state->code, XE_EU_FLAG_F0_0);
+
+	/* Succeeded: the IF waits for its ENDIF. */
+	return position;
+}
+
+/*
+ * Lowers a SKIP_BEGIN: for a region a thread may jump over, and long enough
+ * to be worth it, the constants in it that are read after it, then an IF
+ * every channel takes when any channel is in the predicate
+ * (xe_compile_if_any()).  The region's body then runs for every channel, as
+ * it would without the IF, and a thread none of whose channels is in the
+ * predicate jumps to the ENDIF.
+ */
+static void
+xe_compile_skip_begin(
+	struct xe_compile_state *state,
+	const struct drv_gpu_shader_ir_inst *inst)
+{
+	uint32_t index;
+	uint32_t end;
+
+	/* A region that was not proven, or one in a loop with no room left for its ENDIF, runs as it is. */
+	end = state->skip_ok[state->index];
+	if (end == 0U || state->skip_active != 0)
+		return;
+	if (state->loop_depth != 0U && state->endif_count >= COMPILE_MAX_LOOP_SKIPS)
+		return;
+
+	/* So does one too short to be worth its IF. */
+	if (end - state->index - 1U < COMPILE_SKIP_MIN_INSTRUCTIONS)
+		return;
+
+	/* The constants a thread that jumps needs as well. */
+	for (index = state->index + 1U; index < end; index++) {
+		if (state->skip_ok[index] != 0U)
+			xe_compile_instruction(state, &state->ir->instructions[index]);
+	}
+
+	/* Opens the IF that the instruction at the region's end closes. */
+	state->skip_if = xe_compile_if_any(state, inst->src[0]);
+	state->skip_end = end;
+	state->skip_active = 1;
+}
+
+/* Closes a region with an IF: its ENDIF, the IF pointed at it, and an ENDIF in a loop kept for the WHILE. */
+static void
+xe_compile_skip_close(
+	struct xe_compile_state *state)
+{
+	uint32_t endif_position;
+
+	/* Places the ENDIF and points the IF at it. */
+	endif_position = drv_xe_eu_endif(&state->code);
+	drv_xe_eu_patch_if(&state->code, state->skip_if, endif_position);
+	state->skip_active = 0;
+
+	/* What the region left in f0.0 is not known to a selection after it. */
+	state->select_flag = 0U;
+
+	/* An ENDIF inside a loop is pointed at the loop's WHILE when it is placed. */
+	if (state->loop_depth != 0U) {
+		state->endif_position[state->endif_count] = endif_position;
+		state->endif_depth[state->endif_count] = state->loop_depth;
+		state->endif_count++;
+	}
 }
 
 /*

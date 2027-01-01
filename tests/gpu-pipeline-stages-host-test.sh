@@ -33,7 +33,7 @@ for driver in i915 xe nvrtx; do
 	esac
 	if ! timeout 300 $CC $flags $define -I"$repo/include" -I"$repo/src" -I"$repo" \
 		-o "$out/$driver" "$repo/tests/gpu-pipeline-stages-host-test.c" \
-		"$gpu/compiler/spirv.c" "$gpu/compiler/optimize.c" "$gpu/i915/vk/vk-codec.c" $sources -lm; then
+		"$gpu/compiler/spirv.c" "$gpu/compiler/optimize.c" "$gpu/compiler/skip.c" "$gpu/i915/vk/vk-codec.c" $sources -lm; then
 		echo "FAIL gpu-pipeline-stages-host-test $driver (build)"
 		status=1
 		continue

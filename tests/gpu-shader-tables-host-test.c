@@ -51,6 +51,7 @@ kern_free(
 }
 
 #include "../src/drivers/gpu/compiler/spirv.c"
+#include "../src/drivers/gpu/compiler/skip.c"
 #ifdef TEST_XE
 #include "../src/drivers/gpu/xe/compiler/eu.c"
 #include "../src/drivers/gpu/xe/compiler/compile.c"
