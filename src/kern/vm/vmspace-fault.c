@@ -48,6 +48,7 @@ _Static_assert((uint64_t)VM_FAULT_AROUND_PAGES * PAGE_SIZE <=
 static int fault_begin(struct vmspace *vm, uint32_t required);
 static int fault_attempt(struct vmspace *vm, uintptr_t address, uint32_t required);
 static int vmspace_fault_once(struct vmspace *vm, uintptr_t address, uint32_t required);
+static int store_prepare(const struct vm_object_store_target *target, off_t offset);
 static int map_error(int status);
 static void vmspace_fault_around_locked(struct vmspace *vm, struct vm_region *region, uintptr_t address, int copy_on_write);
 static int vmspace_fault_around_page_locked(struct vmspace *vm, struct vm_region *region, uintptr_t address, uint32_t prot, int copy_on_write, struct vm_space_map_run *run);
@@ -458,6 +459,7 @@ vmspace_fault_once(
 {
 	struct vm_private_page *reserved_backing;
 	struct vm_object_page *object_page;
+	struct vm_object_store_target target;
 	struct vm_region *region;
 	struct vm_page *page;
 	int linked;
@@ -487,6 +489,8 @@ vmspace_fault_once(
 	int retry_fault;
 	int snapshot_cached;
 	int may_store;
+	int storable;
+	int reserve_store;
 	int cow_object;
 	int swapped;
 	uint64_t maximum_offset;
@@ -507,6 +511,7 @@ vmspace_fault_once(
 	mapped = 0;
 	private_io_owned = 0;
 	private_io_hold = 0;
+	reserve_store = 0;
 
 retry:
 	/* Finds the region and any existing page, waiting out a BUSY one. */
@@ -976,15 +981,32 @@ retry:
 		    ((region->prot | region->max_prot) & HAL_SPACE_WRITE) != 0;
 
 		/* Reads the page in through the object, or through the snapshot. */
+		storable = 1;
 		error = vm_object_fault(region->snapshot != NULL ?
 					region->snapshot->input.read_object :
 					region->object,
 					object_offset,
 					may_store,
-					NULL,
+					&storable,
 					&object_page);
 		if (error != 0)
 			goto remove_placeholder;
+
+		/*
+		 * A page with no storage takes no store.  A store gives the page
+		 * back, has the storage taken with nothing held and faults
+		 * again; any other access maps the page marked, so that it stays
+		 * without write also when a protection change adds write.
+		 */
+		if (may_store && !storable) {
+			if (required == HAL_SPACE_WRITE) {
+				reserve_store = 1;
+				error = EAGAIN;
+				goto remove_placeholder;
+			}
+
+			page->flags |= VM_MAPPING_COW;
+		}
 
 		/*
 		 * A snapshot keeps the page its offset is first mapped with,
@@ -1225,6 +1247,10 @@ unlink_locked:
 	if (linked)
 		vmspace_region_page_unlink(region, page);
 
+	/* Takes what a store's reservation needs while the held region shows its object. */
+	if (reserve_store)
+		vm_object_store_target_take(region->object, &target);
+
 	if (region->hold_count == 0)
 		HAL_FATAL("VM fault region hold underflow");
 	region->hold_count--;
@@ -1248,6 +1274,15 @@ unlink_locked:
 	}
 
 	vm_page_free_metadata(page);
+
+	/* Has the storage of a store taken, with nothing held, and faults again. */
+	if (reserve_store) {
+		reserve_store = 0;
+		error = store_prepare(&target, object_offset);
+		vm_object_store_target_release(&target);
+		if (error == 0)
+			goto retry;
+	}
 
 	if (error == EAGAIN)
 		goto retry;
@@ -1273,6 +1308,43 @@ release_region:
 		return error;
 
 	/* Succeeded. */
+	return 0;
+}
+
+/*
+ * Gets the page of a shared file mapping ready to be stored into: waits out
+ * a write-back of it, and has the file system hold storage for it.  The
+ * caller holds the target's references and nothing else: no VM lock, no
+ * region hold, no busy mapping and no page hold.  The fault is made again
+ * after it.
+ */
+static int
+store_prepare(
+	const struct vm_object_store_target *target,
+	off_t offset)
+{
+	struct vm_object_page *object_page;
+	int storable;
+	int error;
+
+	/* Faults the page in as a store does, which waits out what holds it, and lets it go. */
+	storable = 1;
+	error = vm_object_fault(target->object, offset, 1, &storable, &object_page);
+	if (error != 0)
+		return error;
+
+	vm_object_fault_release(object_page);
+
+	/* A page that has its storage needs nothing more. */
+	if (storable)
+		return 0;
+
+	/* Has the file system take the storage under the page. */
+	error = vm_object_store_reserve(target, offset);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the next fault may let the store through. */
 	return 0;
 }
 
