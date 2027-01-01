@@ -164,6 +164,13 @@ static void node_note_url(struct dom_element *element, const struct vm_string *n
 static void node_keep(struct dom_document *document, const struct dom_node *parent, struct dom_node *child);
 
 /*
+ * The steps up to the root of a tree after which the document keeps it (dom_tree_root_changing), and how far above the
+ * node the walk began at the node is that it is kept for.
+ */
+#define NODE_ROOT_FAR	16U
+#define NODE_ROOT_BEHIND	8U
+
+/*
  * The most subtrees, nodes in them and character units of their text (held outside the heap) a document keeps for
  * the layouts made before (more are lost: kept_lost).
  */
@@ -631,6 +638,7 @@ dom_insert_before(
 		dom_remove(child);
 
 	/* Links the node between reference's previous sibling and reference. */
+	dom_tree_root_forget(parent->document, child);
 	child->parent = parent;
 	child->next = reference;
 	if (reference != NULL) {
@@ -786,6 +794,7 @@ dom_remove(
 	node_link_barrier(parent, child);
 
 	/* The node is detached. */
+	dom_tree_root_forget(parent->document, child);
 	child->parent = NULL;
 	child->previous = NULL;
 	child->next = NULL;
@@ -2035,6 +2044,15 @@ dom_is_host_including_inclusive_ancestor(
 	const struct dom_node *walk;
 	const struct dom_element *host;
 
+	/* Without a child, a shadow root and a template's contents nothing is below it. */
+	if (ancestor->first_child == NULL) {
+		if (ancestor->type != DOM_ELEMENT)
+			return ancestor == node;
+		host = (const struct dom_element *)ancestor;
+		if (host->shadow_root == NULL && host->content == NULL)
+			return ancestor == node;
+	}
+
 	/* Walks up, crossing from a fragment root to its host. */
 	walk = node;
 	while (walk != NULL) {
@@ -2856,6 +2874,73 @@ dom_tree_root(
 	while (node->parent != NULL)
 		node = node->parent;
 	return (struct dom_node *)node;
+}
+
+/*
+ * Reports the root of the tree a node is in as dom_tree_root does, for the
+ * code that runs at each change of a tree.
+ *
+ * It keeps in the document what a long walk up found, so that a script that
+ * makes a tree deeper node by node does not walk all of it at each of them.
+ * Only the thread that may change the trees calls it: one that reads beside
+ * others uses dom_tree_root.
+ */
+struct dom_node *
+dom_tree_root_changing(
+	const struct dom_node *node)
+{
+	struct dom_document *document;
+	const struct dom_node *walk;
+	const struct dom_node *behind;
+	struct dom_node *root;
+	size_t steps;
+
+	/* Up to the root, or to the node whose root is known. */
+	document = node->document;
+	behind = node;
+	walk = node;
+	steps = 0;
+	while (walk->parent != NULL && walk != document->root_below) {
+		walk = walk->parent;
+		steps++;
+
+		/* Another node follows a few behind. */
+		if (steps > NODE_ROOT_BEHIND)
+			behind = behind->parent;
+	}
+
+	/* The walk ended at a node that is in the same tree as the root that is known. */
+	root = (struct dom_node *)walk;
+	if (walk->parent != NULL)
+		root = document->root_above;
+
+	/* The next walks begin near this node, above or below it: what is kept is a little way up. */
+	if (steps > NODE_ROOT_FAR) {
+		document->root_below = behind;
+		document->root_above = root;
+	}
+
+	/* The root of the tree as it is now. */
+	return root;
+}
+
+/*
+ * Forgets the root a document keeps, when child, which is linked to a parent
+ * or taken from it now, may be the node that it is the root of or one above
+ * that.
+ */
+void
+dom_tree_root_forget(
+	struct dom_document *document,
+	const struct dom_node *child)
+{
+	/* A node without children is above no other. */
+	if (child->first_child == NULL && child != document->root_below)
+		return;
+
+	/* The next long walk finds one again. */
+	document->root_below = NULL;
+	document->root_above = NULL;
 }
 
 /*

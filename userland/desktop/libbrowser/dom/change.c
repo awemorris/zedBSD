@@ -1500,8 +1500,7 @@ change_anchor(
 	anchor = node;
 	top = node;
 	for (;;) {
-		while (top->parent != NULL)
-			top = top->parent;
+		top = dom_tree_root_changing(top);
 		shadow = dom_shadow_of(top);
 		if (shadow == NULL || shadow->host == NULL)
 			break;

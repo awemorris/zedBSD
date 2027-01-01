@@ -228,6 +228,15 @@ adopt_tree(
 
 		/* Native wrappers and cache identities remain intact while their current owner changes. */
 		if (walk->document != target) {
+			/* Neither Document knows a root any more, and the new one has the observers that watch the node. */
+			walk->document->root_below = NULL;
+			walk->document->root_above = NULL;
+			target->root_below = NULL;
+			target->root_above = NULL;
+			if (walk->observers != NULL)
+				target->mutation_watched = 1;
+
+			/* The tokens that are rooted in it. */
 			status = dom_removal_move_root(walk, target);
 			if (status != 0)
 				return status;

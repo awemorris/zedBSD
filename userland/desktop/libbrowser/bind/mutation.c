@@ -2848,6 +2848,7 @@ mutation_list_attach(
 	made->node = node;
 	wb_vector_init(&made->entries, sizeof(struct mutation_registration));
 	node->observers = &made->cell;
+	node->document->mutation_watched = 1;
 	dom_node_barrier(node, made);
 	vm_heap_remove_root(node->document->heap, &root);
 
@@ -3073,6 +3074,10 @@ mutation_observed(
 	struct dom_node *node)
 {
 	struct dom_node *ancestor;
+
+	/* A document whose nodes nobody ever watched has none to look for. */
+	if (!node->document->mutation_watched)
+		return 0;
 
 	/* The shadow root ends the walk, since it has no parent. */
 	for (ancestor = node; ancestor != NULL; ancestor = ancestor->parent) {
