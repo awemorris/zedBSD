@@ -406,6 +406,23 @@
       for (at = i - 1; at >= 0 && r.text[at] !== '\n'; at--);
       return at >= 0 ? before(r, at + 1) : runStart(v, r);
     }
+    // A span grown so that it takes no part of an element of user-select all: a start inside one goes to its start and an end
+    // inside one to its end.  A point at the edge of one is outside it.
+    SELECTION.atomic = function (doc, s) {
+      var v = view(doc, s[0]), from = atomOf(v, s[0], s[1]), to = atomOf(v, s[2], s[3]);
+      return [from ? from[0] : s[0], from ? from[1] : s[1], to ? to[2] : s[2], to ? to[3] : s[3]];
+    };
+    // The boundary points of the element of user-select all a point is inside, or null.
+    function atomOf(v, node, offset) {
+      var top = allAround(v, node), p, a, b;
+      if (!top) return null;
+      p = placeOf(v, node, offset);
+      a = placeOf(v, top, 0);
+      b = placeOf(v, top, Infinity);
+      if (!p || !a || !b || !within(top, a.n) || !within(top, b.n)) return null;
+      if ((p.n === a.n && p.o === a.o) || (p.n === b.n && p.o === b.o)) return null;
+      return between(a, b);
+    }
     // The outermost element around a node whose user-select is all (outside the editing hosts), or null.
     function allAround(v, node) {
       var e = KIND(node) === 1 ? node : PARENT(node), top = null;
