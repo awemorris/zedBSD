@@ -89,6 +89,14 @@ void writeback_ticket_release(struct writeback_ticket *ticket);
 int writeback_ticket_fill(struct writeback_ticket *ticket, uint64_t bytes);
 /* Holding no lock, waits a bounded time for a ticket's device to have room for bytes. */
 int writeback_ticket_wait(struct writeback_ticket *ticket, uint64_t bytes);
+/*
+ * Charges bytes a store through a mapping is about to make dirty, under the
+ * lock of the page's object, and never refuses: returns the budget charged,
+ * or NULL when nothing counts the mount's writes.
+ */
+struct writeback_budget *writeback_store_charge(struct mount *mount, size_t bytes);
+/* Holding no lock, holds a storing thread back for a short time while the budget's device holds too much. */
+void writeback_store_wait(struct writeback_budget *budget);
 void writeback_budget_clean(struct writeback_budget *budget, size_t bytes);
 void writeback_budget_snapshot(struct writeback_budget_stats *stats);
 #endif

@@ -52,6 +52,14 @@
  */
 #define WB_ROOM_WAIT_MS 2000U
 
+/*
+ * How long a thread that stores through a mapping is held back for each page
+ * it makes dirty while its device holds too much, in milliseconds.  It is
+ * short because a thread that has little to do with the load is held back
+ * too, and the store then goes on: it cannot be refused.
+ */
+#define WB_STORE_WAIT_MS 200U
+
 struct writeback_worker {
 	struct writeback_unmount *unmount;
 	struct writeback_budget budget;
@@ -121,6 +129,7 @@ static void budget_unlock(bool enabled);
 static int budget_registered(struct writeback_budget *budget);
 static void budget_current_limits(struct writeback_budget_stats *stats);
 static int budget_room_locked(struct writeback_budget *budget, const struct writeback_budget_stats *limits, uint64_t bytes);
+static int budget_wait_room(struct writeback_budget *budget, uint64_t bytes, uint64_t limit_ms);
 static int ticket_open(struct writeback_budget *budget, struct writeback_ticket *ticket, int empty_on_refusal);
 static struct writeback_worker *budget_worker_locked(struct writeback_budget *budget);
 extern int loop_backing_disk_ref(struct disk *disk, struct disk **backing) __attribute__((weak));
@@ -486,16 +495,8 @@ writeback_ticket_wait(
 	struct writeback_ticket *ticket,
 	uint64_t bytes)
 {
-	struct writeback_budget_stats limits;
-	struct writeback_worker *worker;
 	struct writeback_budget *budget;
-	unsigned long irq;
-	uint64_t sequence;
-	uint64_t deadline;
-	uint64_t poll;
 	bool enabled;
-	int room;
-	int quiescing;
 	int error;
 
 	/* Rejects a ticket that was never opened. */
@@ -513,63 +514,117 @@ writeback_ticket_wait(
 	ticket->reserved = 0;
 	budget_unlock(enabled);
 
-	/* Asks the device's writer for write-back, and waits a bounded time for the room. */
-	deadline = clock_ticks() + kern_ms_to_ticks(WB_ROOM_WAIT_MS);
-	error = 0;
-	irq = spin_lock_irqsave(&policy_registry);
+	/* Waits for the device's writer to make the room. */
+	error = budget_wait_room(budget, bytes, WB_ROOM_WAIT_MS);
 
-	worker = budget_worker_locked(budget);
-	if (worker == NULL) {
-		spin_unlock_irqrestore(&policy_registry, irq);
-		return EAGAIN;
-	}
-
-	worker->requested = 1;
-	waitq_wake_all(&worker->wake);
-
-	for (;;) {
-		/* Looks at the room, and at whether the budget still takes reservations. */
-		budget_current_limits(&limits);
-		enabled = budget_lock();
-		room = budget_room_locked(budget, &limits, bytes);
-		quiescing = budget->quiescing != 0;
-		budget_unlock(enabled);
-
-		/* Stops once there is room, the budget drains, or the time is up. */
-		if (room) {
-			error = 0;
-			break;
-		}
-		if (quiescing || worker->state != WB_LIVE) {
-			error = EAGAIN;
-			break;
-		}
-		if (clock_ticks() >= deadline) {
-			error = ETIMEDOUT;
-			break;
-		}
-
-		/*
-		 * Sleeps until the writer ends a pass, looking again every
-		 * poll, since the writer makes room page by page within one.
-		 */
-		sequence = waitq_sequence(&worker->wake);
-		poll = clock_ticks() + kern_ms_to_ticks(WB_PAUSE_POLL_MS);
-		error = waitq_sleep(&worker->wake, &policy_registry, sequence,
-		    poll, WAITQ_INTERRUPTIBLE);
-		if (error != 0 && error != EAGAIN && error != ETIMEDOUT)
-			break;
-		error = 0;
-	}
-
-	spin_unlock_irqrestore(&policy_registry, irq);
-
-	/* Reports the failure. */
+	/* Reports why there is no room. */
 	if (error != 0)
 		return error;
 
 	/* Succeeded: the room is there. */
 	return 0;
+}
+
+/*
+ * Charges a page that a store through a mapping is about to make dirty.
+ *
+ * Returns the budget of the mount's device that the bytes are charged to,
+ * which writeback_budget_clean() gives them back to, or NULL when nothing
+ * counts them: a mount without delayed writes, or one whose writer is paused
+ * and waits for its dirty bytes to go.  The limits are not asked, as the
+ * store cannot be refused; writeback_store_wait() holds its thread back
+ * afterwards.  The caller holds the lock of the page's object, and this does
+ * not sleep.
+ */
+struct writeback_budget *
+writeback_store_charge(
+	struct mount *mount,
+	size_t bytes)
+{
+	struct writeback_mount_policy *policy;
+	struct writeback_budget *budget;
+	unsigned long irq;
+	bool enabled;
+
+	/* Counts nothing before the first mount with delayed writes. */
+	if (mount == NULL || atomic_load_acquire(&policy_initialized) != 2)
+		return NULL;
+
+	/*
+	 * Finds the device's budget and charges it under one hold of the
+	 * registry, so that a writer that pauses afterwards finds the page.
+	 */
+	budget = NULL;
+	irq = spin_lock_irqsave(&policy_registry);
+
+	policy = policy_find(mount);
+	if (atomic_load_acquire(&policy_shutdown) == 0 &&
+	    policy != NULL &&
+	    policy->worker->state == WB_LIVE)
+		budget = &policy->worker->budget;
+
+	/* Charges the bytes globally and to the device, unless it is draining. */
+	if (budget != NULL) {
+		enabled = budget_lock();
+		if (!budget_registered(budget) || budget->quiescing) {
+			budget = NULL;
+		} else {
+			budget->dirty += bytes;
+			dirty_bytes += bytes;
+		}
+		budget_unlock(enabled);
+	}
+
+	spin_unlock_irqrestore(&policy_registry, irq);
+
+	/* Reports the budget charged, or none. */
+	return budget;
+}
+
+/*
+ * Holds back a thread that has stored through a mapping while the device it
+ * writes to holds too much dirty data.
+ *
+ * It asks the device's writer to start once enough is dirty.  While less
+ * than a quarter of what the device may hold dirty is free, which is left to
+ * the writers that reserve before they write, it sleeps until there is room
+ * again, for a bounded time or until a signal comes.  The caller holds no
+ * lock.  A budget outlives every device, so the one charged may be passed
+ * without a reference; NULL means that nothing was charged.
+ */
+void
+writeback_store_wait(
+	struct writeback_budget *budget)
+{
+	struct writeback_budget_stats limits;
+	uint64_t spare;
+	bool enabled;
+	int room;
+
+	/* Lets a store go that no device is charged for. */
+	if (budget == NULL)
+		return;
+
+	/* Starts the device's writer once enough is dirty, as a write does. */
+	writeback_pressure(budget);
+
+	/* Leaves a quarter of the device's share to the other writers. */
+	budget_current_limits(&limits);
+	spare = (limits.device_high / 4U) & ~(uint64_t)(KERN_PAGE_SIZE - 1U);
+	if (spare == 0)
+		return;
+
+	/* Looks at the room without sleeping first, as there nearly always is some. */
+	room = 1;
+	enabled = budget_lock();
+	if (budget_registered(budget))
+		room = budget_room_locked(budget, &limits, spare);
+	budget_unlock(enabled);
+	if (room)
+		return;
+
+	/* Waits for the writer; the store goes on however the wait ends. */
+	(void)budget_wait_room(budget, spare, WB_STORE_WAIT_MS);
 }
 
 /*
@@ -1419,6 +1474,89 @@ budget_room_locked(
 
 	/* Both hold them. */
 	return 1;
+}
+
+/*
+ * Waits for a budget's device to have room for a number of dirty bytes.
+ *
+ * The caller holds no lock.  Reports 0 once the room is there, EAGAIN when
+ * the budget stops taking reservations, ETIMEDOUT when no room appeared
+ * within limit_ms, and the wait's error when a signal ended it.
+ */
+static int
+budget_wait_room(
+	struct writeback_budget *budget,
+	uint64_t bytes,
+	uint64_t limit_ms)
+{
+	struct writeback_budget_stats limits;
+	struct writeback_worker *worker;
+	unsigned long irq;
+	uint64_t sequence;
+	uint64_t deadline;
+	uint64_t poll;
+	bool enabled;
+	int room;
+	int quiescing;
+	int error;
+
+	/* Asks the device's writer for write-back, and waits a bounded time for the room. */
+	deadline = clock_ticks() + kern_ms_to_ticks(limit_ms);
+	error = 0;
+	irq = spin_lock_irqsave(&policy_registry);
+
+	worker = budget_worker_locked(budget);
+	if (worker == NULL) {
+		spin_unlock_irqrestore(&policy_registry, irq);
+		return EAGAIN;
+	}
+
+	worker->requested = 1;
+	waitq_wake_all(&worker->wake);
+
+	for (;;) {
+		/* Looks at the room, and at whether the budget still takes reservations. */
+		budget_current_limits(&limits);
+		enabled = budget_lock();
+		room = budget_room_locked(budget, &limits, bytes);
+		quiescing = budget->quiescing != 0;
+		budget_unlock(enabled);
+
+		/* Stops once there is room, the budget drains, or the time is up. */
+		if (room) {
+			error = 0;
+			break;
+		}
+		if (quiescing || worker->state != WB_LIVE) {
+			error = EAGAIN;
+			break;
+		}
+		if (clock_ticks() >= deadline) {
+			error = ETIMEDOUT;
+			break;
+		}
+
+		/*
+		 * Sleeps until the writer ends a pass, looking again every
+		 * poll, since the writer makes room page by page within one.
+		 */
+		sequence = waitq_sequence(&worker->wake);
+		poll = clock_ticks() + kern_ms_to_ticks(WB_PAUSE_POLL_MS);
+		error = waitq_sleep(&worker->wake, &policy_registry, sequence,
+		    poll, WAITQ_INTERRUPTIBLE);
+		if (error != 0 && error != EAGAIN && error != ETIMEDOUT)
+			break;
+		error = 0;
+	}
+
+	spin_unlock_irqrestore(&policy_registry, irq);
+
+	/* Reports the failure. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the room is there. */
+	return 0;
 }
 
 /*
