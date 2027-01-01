@@ -2333,11 +2333,14 @@ the bottom or the top edge and goes the same way as the swipe, so the fingers
 say which they mean: two fingers laid on the edge and held there for half a
 second (counted from the second one; they may shake by 2 mm) swipe from then
 on, at any speed. Fingers that move further before that scroll at once, by the
-travel held back so far too, with the time it took. Only fingers that landed at
-the edge count: a scroll stays a scroll until the fingers lift, also when it
-stops at an edge or comes to one from elsewhere. After the rest a move that
-does not go inward scrolls as usual. The left and the right edges' swipes,
-three fingers and the touch screen ask no rest (`touchpad.c`).
+travel held back so far too, with the time it took. Fingers are at the edge when
+both landed within 10 mm of it, or one of them within 6 mm, as beside the left
+and the right edges: a fingertip laid on a pad's edge is told as several
+millimetres in. Only fingers that landed at the edge count: a scroll stays a
+scroll until the fingers lift, also when it stops at an edge or comes to one
+from elsewhere. After the rest a move that does not go inward scrolls as usual.
+The left and the right edges' swipes, three fingers and the touch screen ask no
+rest (`touchpad.c`).
 
 - On App Home two fingers down from the top edge without the rest close it
   following them, as two fingers down from anywhere else on the pad do; up from
