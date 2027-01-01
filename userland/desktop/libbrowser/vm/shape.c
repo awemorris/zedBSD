@@ -15,6 +15,11 @@
  * their structure, vm_shape_root) and share every shape on it; the
  * transitions from a shape to the shapes made from it are kept so the path
  * is found again.
+ * A shape holds the path before it, and an object holds its shape; a
+ * transition does not hold the shape it leads to.  So a layout that no object
+ * has any more is freed by the next collection that may free fixed cells,
+ * which takes the transitions to it away and has the inline caches forget it
+ * (vm_shapes_prune).  The older heap never frees a shape: its transitions hold.
  * Keys are values: an atom, a symbol, or an int32 index.
  *
  * Deleting a key from an object of many slots adds a mark rather than
@@ -89,6 +94,10 @@ struct vm_shape_entry {
  * twice (each entry holds the last one), which every mark does, and a
  * shape before the last one then walks its path for a key whose entry is
  * past it.  mask is the entry count less one.
+ *
+ * last is NULL once the last shape has been freed.  The entries of its steps
+ * stay, at or past the count of every shape that is left, and the table takes
+ * no further key: nothing reads what such a key refers to again.
  */
 struct vm_shape_table {
 	struct vm_shape *last;
@@ -115,8 +124,8 @@ struct vm_shape_transition {
  * number of steps on the path to this shape, which is the number of slots
  * it lays out (this step's slot plus one).  live is the number of
  * properties the shape has, which is below count when the path has marks.
- * The transitions are malloc'd and freed with the shape; the shape
- * holds the shapes they lead to, so a path lives as long as its root.
+ * The transitions are malloc'd and freed with the shape, and each is taken
+ * away when the shape it leads to is about to be freed.
  * transition_mask is the entry count less one of the hash table that
  * follows the transition_capacity transitions, or 0 when there is none
  * (few transitions, or no memory for it) and they are gone through; an
@@ -143,6 +152,9 @@ struct vm_shape {
 
 static struct vm_shape *shape_transition_find(const struct vm_shape *shape, vm_value key, uint32_t attributes);
 static int shape_transition_grow(struct vm_shape *shape);
+static int shape_transition_resize(struct vm_shape *shape, uint32_t capacity);
+static void shape_transition_index(struct vm_shape *shape);
+static void shape_transition_release(struct vm_shape *shape);
 static void shape_transition_put(struct vm_shape *shape, uint32_t index);
 static uint32_t *shape_transition_entry(const struct vm_shape *shape, vm_value key, uint32_t attributes);
 static size_t shape_transition_bytes(uint32_t capacity);
@@ -152,11 +164,16 @@ static struct vm_shape_entry *shape_table_entry(const struct vm_shape_table *tab
 static int shape_table_put(struct vm_shape_table *table, vm_value key, uint32_t slot, uint32_t attributes);
 static struct vm_shape_table *shape_table_make(struct vm_shape *shape);
 static void shape_table_extend(struct vm_shape *shape, struct vm_shape *added);
+#if VM_HEAP_NEW
+static void shape_prune_cell(struct heap_space *space, struct vm_cell *cell, void *context);
+static void shape_forget_cell(struct heap_space *space, struct vm_cell *cell, void *context);
+static uint32_t shape_transition_drop(const struct heap_space *space, struct vm_shape *shape);
+#endif
 static void shape_root_visit(struct vm_visitor *visitor, void *context);
 static void shape_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static void shape_finalize(struct vm_heap *heap, struct vm_cell *cell);
 
-/* The cell type of shapes: they hold their parent, their key and the shapes made from them. */
+/* The cell type of shapes: they hold their parent and their key, and in the older heap the shapes made from them. */
 static const struct vm_cell_type shape_type = {
 	"shape", shape_trace, shape_finalize, VM_CELL_LAZY_SWEEP | VM_CELL_PRETENURE
 };
@@ -205,7 +222,7 @@ vm_shape_roots_create(
 	_Static_assert(VM_SLOT_BASE(struct vm_function) / sizeof(vm_value) < VM_SHAPE_ROOTS, "a structure's slots begin where the heap has no place for a root shape");
 	_Static_assert(sizeof(struct vm_promise) <= sizeof(struct vm_function) && sizeof(struct vm_proxy) <= sizeof(struct vm_function), "the function is the largest structure");
 
-	/* The heap keeps them (and through them every shape) as roots. */
+	/* The heap keeps them as roots, with the other shapes that C code has the address of. */
 	error = vm_root_add(heap, shape_root_visit, heap, VM_ROOT_FIXED_ONLY);
 	if (error != 0)
 		return error;
@@ -286,7 +303,7 @@ vm_shape_add(
 	if (added != NULL)
 		return added;
 
-	/* The new shape (its parent lives as long as the root shape does, which leads to every shape). */
+	/* The new shape.  Its parent stays whatever this collects, for an allocation frees no fixed cell. */
 	added = vm_heap_alloc(heap, &shape_type, sizeof(*added));
 	if (added == NULL)
 		return NULL;
@@ -569,19 +586,39 @@ static int
 shape_transition_grow(
 	struct vm_shape *shape)
 {
-	struct vm_shape_transition *transitions;
-	size_t bytes;
 	uint32_t capacity;
-	uint32_t entries;
-	uint32_t index;
+	int error;
 
-	/* Twice the room; the sizes below must not overflow. */
+	/* Twice the room; the sizes of it must not overflow. */
 	capacity = SHAPE_TRANSITIONS_MIN;
 	if (shape->transition_capacity != 0U) {
-		if (shape->transition_capacity > UINT32_MAX / 4U / sizeof(*transitions))
+		if (shape->transition_capacity > UINT32_MAX / 4U / sizeof(struct vm_shape_transition))
 			return ENOMEM;
 		capacity = shape->transition_capacity * 2U;
 	}
+
+	/* The transitions move there. */
+	error = shape_transition_resize(shape, capacity);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: there is room for a transition. */
+	return 0;
+}
+
+/*
+ * Gives a shape room for capacity transitions, which are at least those it
+ * has, with a hash table when they are enough for one.  ENOMEM leaves the
+ * shape as it was.
+ */
+static int
+shape_transition_resize(
+	struct vm_shape *shape,
+	uint32_t capacity)
+{
+	struct vm_shape_transition *transitions;
+	size_t bytes;
+	uint32_t entries;
 
 	/* From enough room on, the transitions and their hash table in one allocation. */
 	entries = 0;
@@ -617,12 +654,46 @@ shape_transition_grow(
 	bytes = shape_transition_bytes(capacity);
 	wb_stats_memory_add(WB_MEMORY_JS, (int64_t)bytes);
 	shape->transition_mask = entries - 1U;
-	memset(transitions + capacity, 0, entries * sizeof(uint32_t));
+	shape_transition_index(shape);
+
+	/* Succeeded: the transitions are found through the table. */
+	return 0;
+}
+
+/* Makes a shape's hash table of transitions anew from the transitions it has. */
+static void
+shape_transition_index(
+	struct vm_shape *shape)
+{
+	size_t entries;
+	uint32_t index;
+
+	/* Every entry free, and then each transition's place. */
+	entries = (size_t)shape->transition_mask + 1U;
+	memset(shape->transitions + shape->transition_capacity, 0, entries * sizeof(uint32_t));
 	for (index = 0; index < shape->transition_count; index++)
 		shape_transition_put(shape, index);
+}
 
-	/* Succeeded: there is room for a transition, found through the table. */
-	return 0;
+/* Frees a shape's transitions and their hash table, whose bytes were counted. */
+static void
+shape_transition_release(
+	struct vm_shape *shape)
+{
+	size_t bytes;
+
+	/* An allocation with a table counted as the scripts' memory. */
+	if (shape->transition_mask != 0U) {
+		bytes = shape_transition_bytes(shape->transition_capacity);
+		wb_stats_memory_add(WB_MEMORY_JS, -(int64_t)bytes);
+		shape->transition_mask = 0;
+	}
+
+	/* The shape has none, as when it was made. */
+	free(shape->transitions);
+	shape->transitions = NULL;
+	shape->transition_count = 0;
+	shape->transition_capacity = 0;
 }
 
 /* Puts a transition's place in the shape's hash table (the key and attributes are not in it yet, and it has a free entry). */
@@ -906,12 +977,143 @@ shape_table_extend(
 	added->table = table;
 }
 
-/* Visits a heap's root shapes, which every other shape of the heap is reached from. */
+#if VM_HEAP_NEW
+/*
+ * Takes the shapes that a marking did not reach out of the transitions that
+ * lead to them and out of the inline caches, before they are freed.
+ *
+ * It comes when all is marked, and before the first cell is freed.  After a
+ * marking that keeps the fixed cells every shape is marked, and nothing
+ * changes.
+ */
+void
+vm_shapes_prune(
+	struct vm_heap *heap)
+{
+	uint32_t dropped;
+
+	/* A marked shape loses its transitions to the dead ones. */
+	dropped = 0;
+	heap_fixed_each(&heap->space, shape_prune_cell, &dropped);
+
+	/* The path to a dead shape leaves the marked ones somewhere, for its root is marked: without such a transition none is dead. */
+	if (dropped == 0U)
+		return;
+
+	/* No cache may know one by its address, which a shape made later may have. */
+	heap_fixed_each(&heap->space, shape_forget_cell, NULL);
+}
+
+/* Takes the dead shapes out of the transitions of a cell that is a marked shape, and counts them; context is the count. */
+static void
+shape_prune_cell(
+	struct heap_space *space,
+	struct vm_cell *cell,
+	void *context)
+{
+	uint32_t *dropped;
+	int marked;
+
+	/* Another cell, or a shape that is freed itself. */
+	if (cell->type != &shape_type)
+		return;
+	marked = heap_is_marked(space, cell);
+	if (!marked)
+		return;
+
+	/* The shape's own. */
+	dropped = context;
+	*dropped += shape_transition_drop(space, (struct vm_shape *)cell);
+}
+
+/* Has the caches of a cell that is a marked code unit forget the dead shapes. */
+static void
+shape_forget_cell(
+	struct heap_space *space,
+	struct vm_cell *cell,
+	void *context)
+{
+	int marked;
+
+	UNUSED_PARAMETER(context);
+
+	/* Another cell, or a unit that is freed itself. */
+	if (cell->type != &vm_code_type)
+		return;
+	marked = heap_is_marked(space, cell);
+	if (!marked)
+		return;
+
+	/* The unit's own. */
+	vm_code_forget_shapes(space, (struct vm_code *)cell);
+}
+
+/*
+ * Takes the transitions that lead to dead shapes out of a shape, and gives
+ * back most of the room they had.  Reports how many there were.
+ */
+static uint32_t
+shape_transition_drop(
+	const struct heap_space *space,
+	struct vm_shape *shape)
+{
+	uint32_t capacity;
+	uint32_t dropped;
+	uint32_t index;
+	uint32_t kept;
+	int error;
+	int marked;
+
+	/* The others keep their order. */
+	kept = 0;
+	for (index = 0; index < shape->transition_count; index++) {
+		marked = heap_is_marked(space, &shape->transitions[index].shape->head.cell);
+		if (!marked)
+			continue;
+		if (kept != index)
+			shape->transitions[kept] = shape->transitions[index];
+		kept++;
+	}
+
+	/* All of them stay. */
+	dropped = shape->transition_count - kept;
+	if (dropped == 0U)
+		return 0;
+
+	/* None does. */
+	if (kept == 0U) {
+		shape_transition_release(shape);
+		return dropped;
+	}
+
+	/* Room that is more than three quarters empty is given back, down to twice what there is. */
+	shape->transition_count = kept;
+	capacity = shape->transition_capacity;
+	while (capacity > SHAPE_TRANSITIONS_MIN && kept <= capacity / 4U)
+		capacity /= 2U;
+	if (capacity != shape->transition_capacity) {
+		error = shape_transition_resize(shape, capacity);
+		if (error == 0)
+			return dropped;
+	}
+
+	/* The places of the others have changed. */
+	if (shape->transition_mask != 0U)
+		shape_transition_index(shape);
+	return dropped;
+}
+#endif
+
+/*
+ * Visits the shapes the heap itself has the address of: the roots, those of a
+ * function's first properties, and those the tables of lazy accessors led to.
+ */
 static void
 shape_root_visit(
 	struct vm_visitor *visitor,
 	void *context)
 {
+	const struct vm_lazy_layout *layout;
 	const struct vm_heap *heap;
 	unsigned place;
 
@@ -921,16 +1123,26 @@ shape_root_visit(
 		if (heap->root_shapes[place] != NULL)
 			vm_visit_fixed(visitor, heap->root_shapes[place]);
 	}
+
+	/* What the next function is given at once. */
+	for (place = 0; place < VM_FIRST_COUNT; place++)
+		vm_visit_fixed(visitor, heap->first_shapes[place]);
+
+	/* What the next object a table is added to has afterwards; the shape it was added to is on the path to that. */
+	for (layout = heap->lazy_layouts; layout != NULL; layout = layout->next)
+		vm_visit_fixed(visitor, layout->to);
 }
 
-/* Marks a shape's parent, its key and the shapes its transitions lead to. */
+/* Marks a shape's parent and its key, and in the older heap the shapes its transitions lead to. */
 static void
 shape_trace(
 	struct vm_visitor *visitor,
 	struct vm_cell *cell)
 {
 	struct vm_shape *shape;
+#if !VM_HEAP_NEW
 	uint32_t index;
+#endif
 
 	/* The path before it, and the key it adds (an atom or a symbol; neither is ever moved, nor is a shape). */
 	shape = (struct vm_shape *)cell;
@@ -939,9 +1151,11 @@ shape_trace(
 	if (vm_value_is_cell(shape->key))
 		vm_visit_fixed(visitor, vm_value_as_cell(shape->key));
 
+#if !VM_HEAP_NEW
 	/* The shapes made from it. */
 	for (index = 0; index < shape->transition_count; index++)
 		vm_visit_fixed(visitor, &shape->transitions[index].shape->head.cell);
+#endif
 }
 
 /* Frees a dead shape's transition table and its share of the key table. */
@@ -952,28 +1166,20 @@ shape_finalize(
 {
 	struct vm_shape_table *table;
 	struct vm_shape *shape;
-	size_t bytes;
 
 	UNUSED_PARAMETER(heap);
 
-	/* The transitions the shape owns, and their hash table, whose bytes were counted. */
+	/* The transitions the shape owns. */
 	shape = (struct vm_shape *)cell;
-	if (shape->transition_mask != 0U) {
-		bytes = shape_transition_bytes(shape->transition_capacity);
-		wb_stats_memory_add(WB_MEMORY_JS, -(int64_t)bytes);
-		shape->transition_mask = 0;
-	}
+	shape_transition_release(shape);
 
-	free(shape->transitions);
-	shape->transitions = NULL;
-	shape->transition_count = 0;
-	shape->transition_capacity = 0;
-
-	/* The key table, freed by the last shape that shares it. */
+	/* The key table, freed by the last shape that shares it, ends at no shape once the one it ended at is gone. */
 	table = shape->table;
 	shape->table = NULL;
 	if (table == NULL)
 		return;
+	if (table->last == shape)
+		table->last = NULL;
 	table->references--;
 	if (table->references != 0U)
 		return;

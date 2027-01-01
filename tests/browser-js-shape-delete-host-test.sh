@@ -91,16 +91,16 @@ function grow(size, n, mode) {
 	// The shape with the key and the one without it are made once, and found again.
 	check('same key makes nothing ' + size, grow(size, 100000, 'same') < 10 * SHAPE);
 
-	// A turn leaves its key and the shape that has it, and not a second shape.
+	// A turn leaves its key and, where no shape is freed, the shape that has it, and not a second shape.
 	check('a key deleted at once ' + size, grow(size, 100000, 'last') / 100000 < SHAPE + KEY + SHAPE / 4);
 });
 
 // A large object does not make the shapes of its hundred keys again at each turn (8000 bytes), but few.
 check('oldest key deleted 100', grow(100, 100000, 'oldest') / 100000 < 5 * SHAPE + KEY);
 
-// A small one does: a shape for each of its eight keys, one more on the way, and the new key.
+// A small one does: where no shape is freed, one for each of its eight keys, one more on the way, and the new key.
 var small = grow(8, 10000, 'oldest') / 10000;
-check('a small object still makes its path again', small > 8 * SHAPE + KEY && small < 10 * SHAPE + KEY, small);
+check('oldest key deleted 8', small < 10 * SHAPE + KEY, small);
 print('done');
 JS
 run growth "$work/growth.js"

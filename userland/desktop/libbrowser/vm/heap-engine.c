@@ -780,14 +780,17 @@ engine_weak(
 	return heap_bridge_weak(visitor);
 }
 
-/* Has them drop the rest. */
+/* Has the shapes and the inline caches drop the dead shapes, and the cells with weak references the rest of what they hold. */
 static void
 engine_weak_end(
 	struct vm_visitor *visitor,
 	void *context)
 {
-	/* The visitor has the heap. */
-	(void)context;
+	struct vm_heap *heap;
+
+	/* All that lives is marked by now, and no cell was freed yet. */
+	heap = context;
+	vm_shapes_prune(heap);
 	heap_bridge_weak_end(visitor);
 }
 

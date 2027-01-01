@@ -275,9 +275,9 @@ struct vm_position {
  * fixed value gives its data to its realm's global object without a call
  * (any other getter is called by the general read).
  * A write caches only an existing writable data property of the receiver
- * itself (depth zero).  Shapes are never freed while the heap lives, and a
- * prototype is only compared with the receiver's current one, so nothing
- * the cache keeps needs marking.
+ * itself (depth zero).  The cache keeps nothing alive: a collection that is
+ * to free a shape has the entries forget it first (vm_code_forget_shapes),
+ * and a prototype is only compared with the receiver's current one.
  *
  * A global variable instruction (get_global, get_global_typeof, put_global)
  * caches by the shape of the realm's lexicals (shapes[0]) and, when the

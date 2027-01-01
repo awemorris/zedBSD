@@ -1009,6 +1009,47 @@ dump_text(
 	return 0;
 }
 
+#if VM_HEAP_NEW
+/*
+ * Has a unit's inline caches forget the shapes that a marking did not reach
+ * and that are about to be freed: another shape may be made at the address of
+ * one, and an entry that still had it would take the objects of that for its
+ * own.
+ */
+void
+vm_code_forget_shapes(
+	const struct heap_space *space,
+	struct vm_code *code)
+{
+	struct vm_inline_cache *entry;
+	struct vm_shape *shape;
+	uint32_t index;
+	uint32_t level;
+	int marked;
+
+	/* A unit that has not run has no caches. */
+	if (code->caches == NULL)
+		return;
+
+	/* Every place of every entry, those included that what the entry is now for does not read. */
+	for (index = 0; index <= code->cache_mask; index++) {
+		entry = &code->caches[index];
+		for (level = 0; level <= VM_INLINE_CACHE_DEPTH_MAX; level++) {
+			shape = entry->shapes[level];
+			if (shape == NULL)
+				continue;
+			marked = heap_is_marked(space, (const struct vm_cell *)(const void *)shape);
+			if (marked)
+				continue;
+
+			/* Without its first shape the entry answers no object; what it counted stays. */
+			entry->shapes[level] = NULL;
+			entry->shapes[0] = NULL;
+		}
+	}
+}
+#endif
+
 /* Marks a code unit's constants, name and source. */
 static void
 code_trace(
