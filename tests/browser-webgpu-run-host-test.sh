@@ -54,6 +54,7 @@ tests/browser-webgpu-run-sets-cases.c
 tests/browser-webgpu-run-compute-cases.c
 tests/browser-webgpu-run-texture-cases.c
 tests/browser-webgpu-run-copy-cases.c
+tests/browser-webgpu-run-render-cases.c
 $directory/webgpu/buffer.c
 $directory/webgpu/client.c
 $directory/webgpu/client-buffer.c
@@ -178,6 +179,7 @@ $directory/webgpu/run-sets.c
 $directory/webgpu/run-staging.c
 $directory/webgpu/run-steps.c
 $directory/webgpu/run-submit.c
+$directory/webgpu/run-target.c
 $directory/webgpu/format.c
 $directory/webgpu/limits.c
 $directory/gpu/session.c

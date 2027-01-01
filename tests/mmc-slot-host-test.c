@@ -29,6 +29,7 @@
 #include <string.h>
 
 #include <drivers/mmc/mmc-slot.h>
+#include <kern/klog.h>
 
 /* The priority the watcher's thread is made with. */
 #define SCHED_PRIORITY_DEFAULT 8
@@ -89,11 +90,23 @@ static unsigned log_lines;
 static int failures;
 
 /* Counts a line of the log. */
-static void
+void
 kern_logf(
 	const char *format,
 	...)
 {
+	(void)format;
+	log_lines++;
+}
+
+void
+kern_logf_debug(
+	enum kern_log_class log_class,
+	const char *format,
+	...)
+{
+	/* A card's going and coming are diagnostics, counted with the rest. */
+	(void)log_class;
 	(void)format;
 	log_lines++;
 }

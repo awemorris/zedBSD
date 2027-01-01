@@ -29,6 +29,7 @@
 #include "webgpu/backend.h"
 #include "webgpu/format.h"
 #include "webgpu/limits.h"
+#include "webgpu/pipeline.h"
 #include "webgpu/run.h"
 #include "webgpu/set-form.h"
 #include "webgpu/usage.h"
@@ -46,6 +47,9 @@
 
 /* The staging memory the unfinished batches hold together, but for one place larger than it. */
 #define WEBGPU_RUN_STAGING_MOST	((uint64_t)64U * 1024U * 1024U)
+
+/* The most VkRenderPasses a run keeps. */
+#define WEBGPU_RUN_PASSES_MOST	256U
 
 /* What a piece of memory is for. */
 enum webgpu_memory_kind {
@@ -153,6 +157,24 @@ struct webgpu_run_pipeline;
 /* The descriptor pools, the sets and the layouts of the shapes (run-sets.c). */
 struct webgpu_run_sets;
 
+/* How one attachment of a pass begins, ends and lies in memory. */
+struct webgpu_run_attachment {
+	uint8_t load, store;			/* VkAttachmentLoadOp, VkAttachmentStoreOp */
+	uint8_t stencil_load, stencil_store;	/* of a depth-stencil one; else DONT_CARE */
+	uint8_t resolved;			/* a color one is resolved at the end */
+	VkImageLayout layout, resolve_layout;
+};
+
+/* What tells one VkRenderPass from another: all of it is compared, so it is zeroed before it is filled. */
+struct webgpu_run_target {
+	struct webgpu_target_layout targets;
+	struct webgpu_run_attachment colors[WEBGPU_COLOR_TARGETS_MOST];
+	struct webgpu_run_attachment depth;
+};
+
+/* One VkRenderPass of the cache (run-target.c). */
+struct webgpu_run_pass;
+
 struct webgpu_group;
 struct webgpu_compute_pipeline;
 struct webgpu_texture;
@@ -180,6 +202,8 @@ enum webgpu_retired {
 	WEBGPU_RETIRED_SET_LAYOUT,
 	WEBGPU_RETIRED_SET,
 	WEBGPU_RETIRED_QUERY_POOL,
+	WEBGPU_RETIRED_RENDER_PASS,
+	WEBGPU_RETIRED_FRAMEBUFFER,
 	WEBGPU_RETIRED_MEMORY
 };
 
@@ -249,6 +273,10 @@ struct webgpu_run {
 	/* The buffers the GPU has (run-buffer.c) and its compute pipelines (run-pipeline.c). */
 	struct webgpu_run_buffer *buffers;
 	struct webgpu_run_pipeline *pipelines;
+
+	/* Its VkRenderPasses, the one used last first (run-target.c). */
+	struct webgpu_run_pass *passes;
+	uint32_t pass_count;
 
 	/*
 	 * Its textures, views and samplers (run-texture.c, run-sampler.c), and
@@ -408,6 +436,11 @@ int webgpu_run_enter(struct webgpu_run *run, struct webgpu_scope *scope, const s
 void webgpu_run_written(const struct webgpu_run_whole *whole);
 void webgpu_run_reads(const struct webgpu_object *resource, VkPipelineStageFlags *stages, VkAccessFlags *access);
 void webgpu_run_barrier_masks(const struct webgpu_object *resource, uint16_t before, uint16_t after, struct webgpu_run_masks *masks);
+
+/* The VkRenderPasses (run-target.c); the close comes after webgpu_run_submit_close. */
+int webgpu_run_target_pass(struct webgpu_run *run, const struct webgpu_run_target *target, VkRenderPass *pass);
+void webgpu_run_target_plain(const struct webgpu_target_layout *targets, struct webgpu_run_target *target);
+void webgpu_run_targets_close(struct webgpu_run *run);
 
 /* The compute pipelines (run-pipeline.c); the close comes after webgpu_run_submit_close. */
 int webgpu_run_pipeline_make(struct webgpu_run *run, struct webgpu_compute_pipeline *pipeline, const char **why);

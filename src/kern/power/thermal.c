@@ -2342,7 +2342,7 @@ thermal_poll_passive(void)
 
 	/* Notes when the step was taken, says so, and hands the ceiling on. */
 	thermal_passive_tick = now;
-	kern_logf("thermal: passive ceiling %u permille\n", next);
+	kern_logf_debug(KERN_LOG_CLASS_POWER, "thermal: passive ceiling %u permille\n", next);
 	thermal_passive_apply(next);
 }
 

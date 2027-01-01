@@ -1723,3 +1723,13 @@ kern_logf(
 	if (strstr(format, "I/O recovery failed") != NULL)
 		failures_logged++;
 }
+
+void
+kern_logf_debug(
+	enum kern_log_class log_class,
+	const char *format,
+	...)
+{
+	(void)log_class;
+	(void)format;
+}

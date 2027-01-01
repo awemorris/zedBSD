@@ -39,6 +39,9 @@ srcs="tests/browser-indexed-read-host-test.c \
 	$LB/storage/indexed-table.c \
 	$LB/storage/indexed-name.c \
 	$LB/storage/indexed-disk.c \
+	$LB/storage/indexed-room.c \
+	$LB/storage/indexed-repair.c \
+	$LB/storage/indexed-catalogue.c \
 	$LB/storage/indexed-bytes.c \
 	$LB/storage/indexed-key.c \
 	$LB/storage/queue.c \

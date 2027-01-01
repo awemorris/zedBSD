@@ -67,7 +67,7 @@ KERN_LOG_CLASS_ROW(UCSI, "ucsi", 0)
 /* "platform": the Raspberry Pi's board, SoC and PCIe drivers. */
 KERN_LOG_CLASS_ROW(PLATFORM, "platform", 0)
 
-/* "storage": the SD card controller drivers. */
+/* "storage": the disk drivers (NVMe, AHCI, SD card), the disks and partition tables found at the start. */
 KERN_LOG_CLASS_ROW(STORAGE, "storage", 1)
 
 /* "usb": the USB host controller, core and class drivers. */
@@ -81,6 +81,12 @@ KERN_LOG_CLASS_ROW(INPUT, "input", 1)
 
 /* "acpi": the ACPI driver: the firmware's AML, its events and notifications, and the devices it lists. */
 KERN_LOG_CLASS_ROW(ACPI, "acpi", 1)
+
+/* "audio": the sound drivers: jacks, codecs and streams while the machine runs. */
+KERN_LOG_CLASS_ROW(AUDIO, "audio", 0)
+
+/* "power": sleep and wake, the processors' rates and the passive thermal ceiling. */
+KERN_LOG_CLASS_ROW(POWER, "power", 0)
 
 KERN_LOG_CLASS_GROUP("gpu", KLOG_CLASSES_GPU, 1)
 KERN_LOG_CLASS_GROUP("all", KLOG_CLASSES_ALL, 1)

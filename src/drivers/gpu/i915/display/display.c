@@ -2661,9 +2661,9 @@ drv_i915_display_output_lost(
 
 	/* Succeeded: nothing is lit until a display is claimed. */
 	if (panel.none) {
-		kern_logf("i915: resident display: the firmware's output was unplugged; the node has no output (no built-in panel), and the lease's presentations fail\n");
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: resident display: the firmware's output was unplugged; the node has no output (no built-in panel), and the lease's presentations fail\n");
 	} else {
-		kern_logf("i915: resident display: the firmware's output was unplugged; the built-in panel is the output, not lit until a display is claimed, and the lease's presentations fail\n");
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: resident display: the firmware's output was unplugged; the built-in panel is the output, not lit until a display is claimed, and the lease's presentations fail\n");
 	}
 }
 

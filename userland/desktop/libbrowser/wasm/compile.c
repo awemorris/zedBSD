@@ -255,6 +255,7 @@ static void compile_branch_table(struct compile_state *state);
 static int compile_skip(struct compile_state *state, uint32_t code);
 static void compile_end(struct compile_state *state);
 static void compile_call(struct compile_state *state);
+static uint32_t compile_call_operation(uint32_t operation, int tail);
 static void compile_step(struct compile_state *state);
 static void compile_step_plain(struct compile_state *state);
 static int compile_classify(uint32_t code, uint32_t *operation);
@@ -650,6 +651,8 @@ compile_add_references(
 			state->words[offset + 1U] += numbers;
 		/* Through a table the word's high half is the index's number register; the sum stays in the low half. */
 		if (operation == VM_RAW_CALL_WIDE || operation == VM_RAW_CALL_INDIRECT_WIDE)
+			state->words[offset + 3U] += numbers;
+		if (operation == VM_RAW_RETURN_CALL_WIDE || operation == VM_RAW_RETURN_CALL_INDIRECT_WIDE)
 			state->words[offset + 3U] += numbers;
 		if (operation == VM_RAW_THROW)
 			state->words[offset + 2U] += numbers;
@@ -2429,7 +2432,8 @@ compile_branch_table(
  * registers.  call_indirect's index, above the arguments, is read from where
  * it is by the call itself.  A table of functions holds only functions and
  * null, which the types of a checked module keep, so the loop does not look
- * at what an item is.
+ * at what an item is.  return_call and return_call_indirect are the same
+ * calls in the place of a return, after which nothing of the block is run.
  */
 static void
 compile_call(
@@ -2448,14 +2452,21 @@ compile_call(
 	uint32_t numbers;
 	uint32_t references;
 	uint32_t operands;
+	uint32_t code;
+	uint32_t operation;
 	int indirect;
+	int tail;
 	int reference;
 	int status;
 
-	/* A direct call names a function; an indirect one a type and a table. */
+	/* A direct call names a function; an indirect one a type and a table.  Either may take the place of a return. */
+	code = state->instruction.info->code;
 	indirect = 0;
-	if (state->instruction.info->code == WASM_OP_CALL_INDIRECT)
+	if (code == WASM_OP_CALL_INDIRECT || code == WASM_OP_RETURN_CALL_INDIRECT)
 		indirect = 1;
+	tail = 0;
+	if (code == WASM_OP_RETURN_CALL || code == WASM_OP_RETURN_CALL_INDIRECT)
+		tail = 1;
 	function = 0U;
 	table = 0U;
 	if (indirect != 0) {
@@ -2501,8 +2512,8 @@ compile_call(
 	first = state->number_base + state->number_height;
 	reference_first = state->reference_base + state->reference_height;
 
-	/* The results take the places the arguments had. */
-	for (index = 0U; index < gives.count; index++) {
+	/* The results take the places the arguments had; a call in the place of a return gives none to this function. */
+	for (index = 0U; tail == 0 && index < gives.count; index++) {
 		reference = wasm_type_is_reference(gives.types[index]);
 		status = compile_push_own(state, reference);
 		if (status != 0)
@@ -2515,11 +2526,13 @@ compile_call(
 	/* A call of numbers only is shorter. */
 	if (references == 0U) {
 		if (indirect == 0) {
-			compile_three(state, VM_RAW_CALL, first, numbers, function);
+			operation = compile_call_operation(VM_RAW_CALL, tail);
+			compile_three(state, operation, first, numbers, function);
 			return;
 		}
 
-		compile_three(state, VM_RAW_CALL_INDIRECT, first, numbers, index_register);
+		operation = compile_call_operation(VM_RAW_CALL_INDIRECT, tail);
+		compile_three(state, operation, first, numbers, index_register);
 		compile_emit(state, state->type_ids[type]);
 		compile_emit(state, table);
 		return;
@@ -2527,16 +2540,44 @@ compile_call(
 
 	/* With references, their first register and, through a table, the index's share a word. */
 	if (indirect == 0) {
-		compile_three(state, VM_RAW_CALL_WIDE, first, numbers, references);
+		operation = compile_call_operation(VM_RAW_CALL_WIDE, tail);
+		compile_three(state, operation, first, numbers, references);
 		compile_emit(state, reference_first);
 		compile_emit(state, function);
 		return;
 	}
 
-	compile_three(state, VM_RAW_CALL_INDIRECT_WIDE, first, numbers, references);
+	operation = compile_call_operation(VM_RAW_CALL_INDIRECT_WIDE, tail);
+	compile_three(state, operation, first, numbers, references);
 	compile_emit(state, VM_RAW_WORD(reference_first, index_register));
 	compile_emit(state, state->type_ids[type]);
 	compile_emit(state, table);
+}
+
+/* The operation of a call, or of the same call in the place of a return. */
+static uint32_t
+compile_call_operation(
+	uint32_t operation,
+	int tail)
+{
+	/* A call keeps its operation. */
+	if (tail == 0)
+		return operation;
+
+	/* The operation in the place of a return, of the same words. */
+	switch (operation) {
+	case VM_RAW_CALL:
+		return VM_RAW_RETURN_CALL;
+	case VM_RAW_CALL_WIDE:
+		return VM_RAW_RETURN_CALL_WIDE;
+	case VM_RAW_CALL_INDIRECT:
+		return VM_RAW_RETURN_CALL_INDIRECT;
+	default:
+		break;
+	}
+
+	/* Succeeded: the last of the four, through a table with references. */
+	return VM_RAW_RETURN_CALL_INDIRECT_WIDE;
 }
 
 /*
@@ -2654,6 +2695,11 @@ compile_step(
 	case WASM_OP_CALL:
 	case WASM_OP_CALL_INDIRECT:
 		compile_call(state);
+		break;
+	case WASM_OP_RETURN_CALL:
+	case WASM_OP_RETURN_CALL_INDIRECT:
+		compile_call(state);
+		state->dead = 1;
 		break;
 	case WASM_OP_DROP:
 		status = compile_require(state, 1U);

@@ -222,6 +222,12 @@ run_destroy(
 	case WEBGPU_RETIRED_QUERY_POOL:
 		vkDestroyQueryPool(run->device, (VkQueryPool)item->handle, NULL);
 		break;
+	case WEBGPU_RETIRED_RENDER_PASS:
+		vkDestroyRenderPass(run->device, (VkRenderPass)item->handle, NULL);
+		break;
+	case WEBGPU_RETIRED_FRAMEBUFFER:
+		vkDestroyFramebuffer(run->device, (VkFramebuffer)item->handle, NULL);
+		break;
 	case WEBGPU_RETIRED_MEMORY:
 		break;
 	}

@@ -2431,9 +2431,9 @@ drv_i915_present_unplugged(
 
 	/* Says what follows: the firmware's output comes back, or nothing is lit until a claim. */
 	if (moved) {
-		kern_logf("i915: resident display: the %s display was unplugged; the window is left and the firmware's output comes back\n", drv_i915_display_output_name(display));
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: resident display: the %s display was unplugged; the window is left and the firmware's output comes back\n", drv_i915_display_output_name(display));
 	} else {
-		kern_logf("i915: resident display: the %s display (the firmware's output) was unplugged; the window is left and nothing is lit until a display is claimed\n", drv_i915_display_output_name(display));
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: resident display: the %s display (the firmware's output) was unplugged; the window is left and nothing is lit until a display is claimed\n", drv_i915_display_output_name(display));
 	}
 
 	/* Wakes the worker to leave the window. */

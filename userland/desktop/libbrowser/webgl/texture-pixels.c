@@ -25,12 +25,10 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* The most bytes one level may take in OpenGL ES (webgl_texel_kept a texel). */
-#define PIXELS_MOST_LEVEL_BYTES		(UINT64_C(1) << 30)
-
-static void pixels_image(struct webgl_context *context, GLenum target, GLint level, GLint internal_format, GLsizei width, GLsizei height, GLint border, GLenum format, GLenum type, const struct webgl_bytes *bytes, int settled);
-static void pixels_sub_image(struct webgl_context *context, GLenum target, GLint level, GLint x, GLint y, GLsizei width, GLsizei height, GLenum format, GLenum type, const struct webgl_bytes *bytes, int settled);
-static unsigned char *pixels_convert(const struct webgl_context *context, GLenum format, GLenum type, const struct webgl_picture *picture, struct webgl_bytes *bytes);
+static void pixels_image(struct webgl_context *context, GLenum target, GLint level, GLint internal_format, GLsizei width, GLsizei height, GLint border, GLenum format, GLenum type, const struct webgl_bytes *bytes, const struct webgl_picture *picture);
+static void pixels_sub_image(struct webgl_context *context, GLenum target, GLint level, GLint x, GLint y, GLsizei width, GLsizei height, GLenum format, GLenum type, const struct webgl_bytes *bytes, const struct webgl_picture *picture);
+static int pixels_source(const struct webgl_context *context, GLenum format, GLenum type, GLsizei width, GLsizei height, const struct webgl_bytes *bytes, const struct webgl_picture *picture, const void **source, unsigned char **copy);
+static unsigned char *pixels_convert(const struct webgl_context *context, GLenum format, GLenum type, const struct webgl_picture *picture);
 static void pixels_texel_write(unsigned char *texel, uint32_t colour, GLenum format, GLenum type, int multiply);
 static int pixels_format_check(struct webgl_context *context, const char *function, GLenum format, GLenum type);
 static int pixels_format_valid(const struct webgl_context *context, GLenum format);
@@ -72,7 +70,7 @@ webgl_tex_image_2d(
 	const struct webgl_bytes *bytes)
 {
 	/* The bytes are turned over and multiplied as the unpack parameters ask. */
-	pixels_image(context, target, level, internal_format, width, height, border, format, type, bytes, 0);
+	pixels_image(context, target, level, internal_format, width, height, border, format, type, bytes, NULL);
 }
 
 /*
@@ -93,7 +91,7 @@ webgl_tex_sub_image_2d(
 	const struct webgl_bytes *bytes)
 {
 	/* The bytes are turned over and multiplied as the unpack parameters ask. */
-	pixels_sub_image(context, target, level, x, y, width, height, format, type, bytes, 0);
+	pixels_sub_image(context, target, level, x, y, width, height, format, type, bytes, NULL);
 }
 
 /*
@@ -111,25 +109,11 @@ webgl_tex_image_picture(
 	GLenum type,
 	const struct webgl_picture *picture)
 {
-	struct webgl_bytes bytes;
-	unsigned char *copy;
-	int lost;
+	struct webgl_bytes none;
 
-	/* A lost context does nothing. */
-	lost = webgl_context_lost(context);
-	if (lost)
-		return;
-
-	/* The picture as bytes of the format and type, in the page's row layout. */
-	copy = pixels_convert(context, format, type, picture, &bytes);
-	if (copy == NULL) {
-		webgl_memory_refused(context, "texImage2D", "no memory for the pixels");
-		return;
-	}
-
-	/* The level, with the checks the page's bytes have. */
-	pixels_image(context, target, level, internal_format, picture->width, picture->height, 0, format, type, &bytes, 1);
-	free(copy);
+	/* The level, with the checks the page's bytes have; there are none of those. */
+	memset(&none, 0, sizeof(none));
+	pixels_image(context, target, level, internal_format, picture->width, picture->height, 0, format, type, &none, picture);
 }
 
 /*
@@ -147,32 +131,18 @@ webgl_tex_sub_image_picture(
 	GLenum type,
 	const struct webgl_picture *picture)
 {
-	struct webgl_bytes bytes;
-	unsigned char *copy;
-	int lost;
+	struct webgl_bytes none;
 
-	/* A lost context does nothing. */
-	lost = webgl_context_lost(context);
-	if (lost)
-		return;
-
-	/* The picture as bytes of the format and type, in the page's row layout. */
-	copy = pixels_convert(context, format, type, picture, &bytes);
-	if (copy == NULL) {
-		webgl_memory_refused(context, "texSubImage2D", "no memory for the pixels");
-		return;
-	}
-
-	/* The rectangle, with the checks the page's bytes have. */
-	pixels_sub_image(context, target, level, x, y, picture->width, picture->height, format, type, &bytes, 1);
-	free(copy);
+	/* The rectangle, with the checks the page's bytes have; there are none of those. */
+	memset(&none, 0, sizeof(none));
+	pixels_sub_image(context, target, level, x, y, picture->width, picture->height, format, type, &none, picture);
 }
 
 /*
- * The bytes OpenGL ES keeps of a texel of a type: four channels of floats or
- * of half floats, two bytes of depth of 16 bits, eight of the other depths
- * (which may be kept as 32 bits of depth and a stencil), else four bytes (the
- * packed shorts are kept as bytes).
+ * The bytes one copy of a texel of a type takes in OpenGL ES: four channels
+ * of floats or of half floats, two bytes of a depth of 16 bits, four of one of
+ * 32, eight of a depth with a stencil (which are kept as a word each), else
+ * four bytes (the packed shorts are kept as bytes).
  */
 uint64_t
 webgl_texel_kept(
@@ -187,7 +157,9 @@ webgl_texel_kept(
 	/* The depths, which only depth textures give. */
 	if (type == GL_UNSIGNED_SHORT)
 		return 2U;
-	if (type == GL_UNSIGNED_INT || type == GL_UNSIGNED_INT_24_8)
+	if (type == GL_UNSIGNED_INT)
+		return 4U;
+	if (type == GL_UNSIGNED_INT_24_8)
 		return 8U;
 
 	/* Succeeded: RGBA8. */
@@ -195,8 +167,8 @@ webgl_texel_kept(
 }
 
 /*
- * Makes a level of the page's bytes, or of bytes already turned over and
- * multiplied as they are to be (settled).
+ * Makes a level of the page's bytes, or of a picture (NULL for none), which
+ * is made into bytes only once the call is known to be a right one.
  */
 static void
 pixels_image(
@@ -210,7 +182,7 @@ pixels_image(
 	GLenum format,
 	GLenum type,
 	const struct webgl_bytes *bytes,
-	int settled)
+	const struct webgl_picture *picture)
 {
 	struct webgl_texture *texture;
 	const void *source;
@@ -222,7 +194,7 @@ pixels_image(
 	int lost;
 	int image;
 	int valid;
-	int needed;
+	int given;
 	int begun;
 	int failed;
 	int error;
@@ -272,11 +244,12 @@ pixels_image(
 	}
 
 	/* A depth level is level 0 of a 2D texture, given no pixels (a picture always has some). */
+	given = picture != NULL || bytes->data != NULL;
 	depth = webgl_depth_format(format);
 	if (depth &&
 	    (target != GL_TEXTURE_2D ||
 	     level != 0 ||
-	     bytes->data != NULL)) {
+	     given)) {
 		webgl_error(context, "texImage2D", GL_INVALID_OPERATION, "a depth level is level 0 of a 2D texture with no pixels");
 		return;
 	}
@@ -292,7 +265,7 @@ pixels_image(
 
 	/* A level that OpenGL ES could keep. */
 	kept = (uint64_t)width * (uint64_t)height * webgl_texel_kept(type);
-	if (kept > PIXELS_MOST_LEVEL_BYTES) {
+	if (kept > WEBGL_MOST_LEVEL_BYTES) {
 		webgl_error(context, "texImage2D", GL_OUT_OF_MEMORY, "the level is too large");
 		return;
 	}
@@ -300,18 +273,11 @@ pixels_image(
 	/* What OpenGL ES is given: the page's bytes, a copy of them, or nothing (which gives zeros). */
 	source = NULL;
 	copy = NULL;
-	needed = pixels_needs_copy(context);
-	if (settled)
-		needed = 0;
-	if (required != 0U && bytes->data != NULL) {
-		source = bytes->data;
-		if (needed) {
-			copy = pixels_copy(context, format, type, width, height, bytes->data);
-			if (copy == NULL) {
-				webgl_memory_refused(context, "texImage2D", "no memory for the pixels");
-				return;
-			}
-			source = copy;
+	if (required != 0U && given) {
+		error = pixels_source(context, format, type, width, height, bytes, picture, &source, &copy);
+		if (error != 0) {
+			webgl_memory_refused(context, "texImage2D", "no memory for the pixels");
+			return;
 		}
 	} else if (required != 0U && format == GL_LUMINANCE) {
 		/* OpenGL ES leaves alpha 0 in a luminance level it was given nothing for, so it is given zeros of luminance. */
@@ -364,7 +330,11 @@ pixels_image(
 	webgl_context_spend(context, kept, 0U);
 }
 
-/* Replaces a rectangle with the page's bytes, or with bytes already as they are to be (settled). */
+/*
+ * Replaces a rectangle with the page's bytes, or with a picture (NULL for
+ * none), which is made into bytes only once the call is known to be a right
+ * one.
+ */
 static void
 pixels_sub_image(
 	struct webgl_context *context,
@@ -377,7 +347,7 @@ pixels_sub_image(
 	GLenum format,
 	GLenum type,
 	const struct webgl_bytes *bytes,
-	int settled)
+	const struct webgl_picture *picture)
 {
 	const struct webgl_texture_level *made;
 	struct webgl_texture *texture;
@@ -389,9 +359,9 @@ pixels_sub_image(
 	int lost;
 	int image;
 	int valid;
-	int needed;
 	int begun;
 	int failed;
+	int error;
 	int depth;
 
 	/* A lost context does nothing. */
@@ -453,34 +423,28 @@ pixels_sub_image(
 		return;
 	}
 
-	/* Bytes of the page's, enough for the rectangle. */
-	if (bytes->data == NULL) {
+	/* A picture, or bytes of the page's, enough for the rectangle. */
+	if (picture == NULL && bytes->data == NULL) {
 		webgl_error(context, "texSubImage2D", GL_INVALID_VALUE, "no pixels");
 		return;
 	}
 	texel = pixels_texel_bytes(format, type);
 	required = pixels_required(width, height, texel, context->state.unpack_alignment);
-	valid = pixels_view_check(context, "texSubImage2D", type, bytes, required);
-	if (!valid)
-		return;
+	if (picture == NULL) {
+		valid = pixels_view_check(context, "texSubImage2D", type, bytes, required);
+		if (!valid)
+			return;
+	}
 
 	/* Nothing to write. */
 	if (required == 0U)
 		return;
 
 	/* What OpenGL ES is given: the page's bytes or a copy of them. */
-	source = bytes->data;
-	copy = NULL;
-	needed = pixels_needs_copy(context);
-	if (settled)
-		needed = 0;
-	if (needed) {
-		copy = pixels_copy(context, format, type, width, height, bytes->data);
-		if (copy == NULL) {
-			webgl_error(context, "texSubImage2D", GL_OUT_OF_MEMORY, "no memory for the pixels");
-			return;
-		}
-		source = copy;
+	error = pixels_source(context, format, type, width, height, bytes, picture, &source, &copy);
+	if (error != 0) {
+		webgl_memory_refused(context, "texSubImage2D", "no memory for the pixels");
+		return;
 	}
 
 	/* The rectangle is given to OpenGL ES, whose errors are kept apart from this call's.  A copy has its rows one after another. */
@@ -1052,27 +1016,67 @@ pixels_scale(
 }
 
 /*
- * Writes a picture as bytes of a format and type, rows aligned as the page's
- * unpack alignment says: the last row first and the colours multiplied by
- * alpha when the page's unpack parameters ask, or as the picture was settled.
- * A picture without pixels gives zeros.  *bytes describes the copy, which the
- * caller frees; NULL without memory.
+ * Gives what OpenGL ES is given for the pixels of a call: *source is the
+ * page's bytes, or *copy, rows one after another, of a picture or of bytes
+ * the page asked to be changed.  The caller frees *copy, which is NULL when
+ * there is none.  Returns -1 without memory.
+ */
+static int
+pixels_source(
+	const struct webgl_context *context,
+	GLenum format,
+	GLenum type,
+	GLsizei width,
+	GLsizei height,
+	const struct webgl_bytes *bytes,
+	const struct webgl_picture *picture,
+	const void **source,
+	unsigned char **copy)
+{
+	unsigned char *made;
+	int needed;
+
+	/* The page's bytes as they are. */
+	needed = pixels_needs_copy(context);
+	if (picture == NULL && !needed) {
+		*source = bytes->data;
+		*copy = NULL;
+		return 0;
+	}
+
+	/* A copy of the picture, or of the bytes. */
+	if (picture != NULL)
+		made = pixels_convert(context, format, type, picture);
+	else
+		made = pixels_copy(context, format, type, width, height, bytes->data);
+	if (made == NULL)
+		return -1;
+
+	/* Succeeded: the copy is what is given. */
+	*source = made;
+	*copy = made;
+	return 0;
+}
+
+/*
+ * Writes a picture as bytes of a format and type, rows one after another: the
+ * last row first and the colours multiplied by alpha when the page's unpack
+ * parameters ask, or as the picture was settled.  A picture without pixels
+ * gives zeros.  The caller has checked that the picture, which is not empty,
+ * is the size of a level, and frees the copy; NULL without memory.
  */
 static unsigned char *
 pixels_convert(
 	const struct webgl_context *context,
 	GLenum format,
 	GLenum type,
-	const struct webgl_picture *picture,
-	struct webgl_bytes *bytes)
+	const struct webgl_picture *picture)
 {
 	unsigned char *copy;
 	unsigned char *out;
 	const uint32_t *row;
 	size_t texel;
 	size_t stride;
-	size_t unit;
-	size_t size;
 	GLsizei line;
 	GLsizei from;
 	GLsizei column;
@@ -1087,23 +1091,12 @@ pixels_convert(
 		multiply = picture->multiplied;
 	}
 
-	/* The copy, zeros for a transparent picture; an empty picture still has a place. */
+	/* The copy, zeros for a transparent picture. */
 	texel = pixels_texel_bytes(format, type);
-	unit = (size_t)context->state.unpack_alignment;
-	stride = ((size_t)picture->width * texel + unit - 1U) / unit * unit;
-	if (picture->height > 0 && stride > (SIZE_MAX - 1U) / (size_t)picture->height)
-		return NULL;
-	size = stride * (size_t)picture->height;
-	copy = calloc(size + 1U, 1U);
+	stride = (size_t)picture->width * texel;
+	copy = calloc((size_t)picture->height, stride);
 	if (copy == NULL)
 		return NULL;
-	bytes->data = copy;
-	bytes->count = size;
-	bytes->element = GL_UNSIGNED_BYTE;
-	if (type != GL_UNSIGNED_BYTE)
-		bytes->element = GL_UNSIGNED_SHORT;
-	if (type == GL_FLOAT)
-		bytes->element = GL_FLOAT;
 	if (picture->pixels == NULL)
 		return copy;
 

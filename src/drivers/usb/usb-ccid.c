@@ -301,8 +301,9 @@ usb_ccid_attach(
 	level = "short";
 	if (reader->level == CCID_LEVEL_EXTENDED)
 		level = "extended";
-	kern_logf("usb-ccid: %s: %u slot(s), %s APDUs, messages of %u bytes\n", reader->name, reader->slot_count,
-		  level, (unsigned)reader->buffer_size);
+	kern_logf_debug(KERN_LOG_CLASS_USB,
+		"usb-ccid: %s: %u slot(s), %s APDUs, messages of %u bytes\n", reader->name, reader->slot_count,
+		level, (unsigned)reader->buffer_size);
 	return 0;
 }
 

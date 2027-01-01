@@ -6231,6 +6231,10 @@ event_message_ports(
 	vm_value *result)
 {
 	struct bind_event *event;
+	vm_value array;
+	vm_value key;
+	size_t mark;
+	int done;
 	int status;
 
 	UNUSED_PARAMETER(args);
@@ -6238,11 +6242,28 @@ event_message_ports(
 	status = bind_event_this(realm, this_value, BIND_MESSAGE_EVENT, &event);
 	if (status != 0)
 		return status;
+
+	/* A message with no port: a frozen empty array, made when first asked for and kept on the event. */
 	if (event->ports == VM_VALUE_NULL) {
-		status = js_builtin_array(realm, NULL, 0, result);
+		mark = vm_pin_enter(realm->heap);
+		array = VM_VALUE_UNDEFINED;
+		vm_pin_local(realm->heap, &array);
+		status = js_builtin_array(realm, NULL, 0, &array);
 		if (status != 0)
-			return status;
-		return 0;
+			return vm_pin_return(realm->heap, mark, status);
+
+		/* Its length cannot change, and nothing can be added. */
+		key = vm_key_from_ascii(realm->heap, "length");
+		if (key == VM_VALUE_EMPTY)
+			return vm_pin_return(realm->heap, mark, ENOMEM);
+		status = vm_object_define(realm->heap, vm_object_of(array), key, vm_value_int32(0), 0U);
+		if (status != 0)
+			return vm_pin_return(realm->heap, mark, status);
+		status = vm_object_prevent_extensions(vm_object_of(array), &done);
+		if (status != 0)
+			return vm_pin_return(realm->heap, mark, status);
+		vm_write(realm->heap, &event->cell, &event->ports, array);
+		vm_pin_leave(realm->heap, mark);
 	}
 
 	/* Transferred ports remain owned by the event state. */

@@ -255,8 +255,15 @@ webgl_copy_tex_image_2d(
 	if (!valid)
 		return;
 
-	/* The level takes the type of what is read, as OpenGL ES keeps it; its memory is counted before the old level goes. */
+	/* The level takes the type of what is read, and is one that OpenGL ES could keep. */
 	type = webgl_framebuffer_colour_type(context);
+	kept = (uint64_t)width * (uint64_t)height * webgl_texel_kept(type);
+	if (kept > WEBGL_MOST_LEVEL_BYTES) {
+		webgl_error(context, "copyTexImage2D", GL_OUT_OF_MEMORY, "the level is too large");
+		return;
+	}
+
+	/* Its memory, counted before the old level goes. */
 	wanted = webgl_texture_bytes_with(texture, target, level, width, height, type);
 	error = webgl_texture_reserve(context, texture, wanted);
 	if (error != 0) {
@@ -291,7 +298,6 @@ webgl_copy_tex_image_2d(
 	is_depth = webgl_texture_depth(texture);
 	if (was_depth != is_depth)
 		webgl_texture_filters_give(texture);
-	kept = (uint64_t)width * (uint64_t)height * webgl_texel_kept(type);
 	webgl_context_spend(context, kept, 0U);
 }
 

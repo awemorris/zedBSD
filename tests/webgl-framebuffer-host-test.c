@@ -56,8 +56,8 @@ static const struct format formats[] = {
 	{ "RGB565", GL_RGB565, { 5, 6, 5, 0, 0, 0 }, 4U },
 	{ "RGB5_A1", GL_RGB5_A1, { 5, 5, 5, 1, 0, 0 }, 4U },
 	{ "DEPTH_COMPONENT16", GL_DEPTH_COMPONENT16, { 0, 0, 0, 0, 16, 0 }, 2U },
-	{ "STENCIL_INDEX8", GL_STENCIL_INDEX8, { 0, 0, 0, 0, 0, 8 }, 1U },
-	{ "DEPTH_STENCIL", GL_DEPTH_STENCIL, { 0, 0, 0, 0, 24, 8 }, 4U }
+	{ "STENCIL_INDEX8", GL_STENCIL_INDEX8, { 0, 0, 0, 0, 0, 8 }, 8U },
+	{ "DEPTH_STENCIL", GL_DEPTH_STENCIL, { 0, 0, 0, 0, 24, 8 }, 8U }
 };
 
 /* The checks that failed. */
@@ -656,7 +656,7 @@ test_renderbuffers(
 	/* The six formats: their answers and bytes. */
 	for (index = 0U; index < sizeof(formats) / sizeof(formats[0]); index++) {
 		format = &formats[index];
-		webgl_renderbuffer_storage(context, GL_RENDERBUFFER, format->format, 4, 3);
+		webgl_renderbuffer_storage(context, GL_RENDERBUFFER, format->format, 256, 192);
 		snprintf(name, sizeof(name), "storage of %s", format->name);
 		expect(context, GL_NO_ERROR, name);
 		right = 1;
@@ -667,12 +667,12 @@ test_renderbuffers(
 		}
 		snprintf(name, sizeof(name), "the answers of %s", format->name);
 		check(right &&
-		      renderbuffer_answer(context, GL_RENDERBUFFER_WIDTH) == 4 &&
-		      renderbuffer_answer(context, GL_RENDERBUFFER_HEIGHT) == 3 &&
+		      renderbuffer_answer(context, GL_RENDERBUFFER_WIDTH) == 256 &&
+		      renderbuffer_answer(context, GL_RENDERBUFFER_HEIGHT) == 192 &&
 		      renderbuffer_answer(context, GL_RENDERBUFFER_INTERNAL_FORMAT) == (GLint)format->format, name);
 		bytes = webgl_object_bytes(renderbuffer);
 		snprintf(name, sizeof(name), "the bytes of %s", format->name);
-		check(bytes == (uint64_t)12 * format->bytes, name);
+		check(bytes == (uint64_t)256 * 192 * format->bytes, name);
 	}
 
 	/* The largest side and one past it, a negative one, a format WebGL 1 has not. */
@@ -1231,7 +1231,7 @@ test_lifetime(
 	webgl_delete_texture(context, texture);
 	bytes = webgl_object_bytes(texture);
 	is = webgl_is_texture(context, texture);
-	check(!is && texture->name == name && bytes == 4U * 4U * 8U, "a deleted texture attached keeps its name and bytes");
+	check(!is && texture->name == name && bytes == WEBGL_IMAGE_LEAST, "a deleted texture attached keeps its name and bytes");
 	webgl_bind_framebuffer(context, GL_FRAMEBUFFER, first);
 	got = status_of(context);
 	right = area_is(4, 0U, 255U, 0U, 255U);
@@ -1266,7 +1266,7 @@ test_lifetime(
 	value = attachment_answer(context, GL_COLOR_ATTACHMENT0, GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE);
 	check(value.as.unsigneds[0] == GL_NONE, "its type is NONE");
 	bytes = webgl_object_bytes(renderbuffer);
-	check(bytes == 64U, "the other framebuffer keeps its bytes");
+	check(bytes == WEBGL_IMAGE_LEAST, "the other framebuffer keeps its bytes");
 	webgl_bind_framebuffer(context, GL_FRAMEBUFFER, second);
 	got = status_of(context);
 	right = area_is(4, 0U, 255U, 0U, 255U);
@@ -1680,9 +1680,9 @@ test_float_targets(
 	webgl_renderbuffer_storage(context, GL_RENDERBUFFER, GL_RGB16F, 4, 4);
 	expect(context, GL_INVALID_ENUM, "RGB16F is never a renderbuffer");
 	held = webgl_memory_held();
-	webgl_renderbuffer_storage(context, GL_RENDERBUFFER, GL_RGBA16F, 16, 16);
+	webgl_renderbuffer_storage(context, GL_RENDERBUFFER, GL_RGBA16F, 64, 64);
 	expect(context, GL_NO_ERROR, "a RGBA16F renderbuffer");
-	check(webgl_memory_held() - held == (16U * 16U * 8U) - (4U * 4U * 4U), "counted at 8 bytes a pixel");
+	check(webgl_memory_held() - held == (64U * 64U * 8U) - WEBGL_IMAGE_LEAST, "counted at 8 bytes a pixel");
 	is = renderbuffer_answer(context, GL_RENDERBUFFER_RED_SIZE) == 16 && renderbuffer_answer(context, GL_RENDERBUFFER_ALPHA_SIZE) == 16;
 	check(is, "with 16 bits a part");
 	status = status_of(context);
@@ -1697,9 +1697,9 @@ test_float_targets(
 	webgl_renderbuffer_storage(context, GL_RENDERBUFFER, GL_RGB32F, 4, 4);
 	expect(context, GL_INVALID_ENUM, "RGB32F is never a renderbuffer");
 	held = webgl_memory_held();
-	webgl_renderbuffer_storage(context, GL_RENDERBUFFER, GL_RGBA32F, 16, 16);
+	webgl_renderbuffer_storage(context, GL_RENDERBUFFER, GL_RGBA32F, 64, 64);
 	expect(context, GL_NO_ERROR, "a RGBA32F renderbuffer");
-	check(webgl_memory_held() - held == 16U * 16U * 8U, "counted at 16 bytes a pixel");
+	check(webgl_memory_held() - held == 64U * 64U * 8U, "counted at 16 bytes a pixel");
 	check(renderbuffer_answer(context, GL_RENDERBUFFER_GREEN_SIZE) == 32, "with 32 bits a part");
 	check(renderbuffer_answer(context, GL_RENDERBUFFER_INTERNAL_FORMAT) == GL_RGBA32F, "and its format");
 	status = status_of(context);

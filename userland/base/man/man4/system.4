@@ -126,9 +126,14 @@ Describe one swap source in a
 .IR "struct system_swap_source_info" .
 .TP
 .B KERN_SYSTEM_GET_POWER
-Return which parts of the power state are known (lid, AC adapter, battery),
-their state and whether the machine can sleep, in a
+Return which parts of the power state are known (lid, AC adapter, battery, the
+form of a 2-in-1), their state and whether the machine can sleep, in a
 .IR "struct system_power_info" .
+A 2-in-1 folded into a tablet sets
+.B KERN_SYSTEM_POWER_FLAG_TABLET
+when its form is known
+.RB ( KERN_SYSTEM_POWER_HAS_FORM );
+a form that is not known counts as a laptop's.
 Parts that the machine does not describe read as zero.
 .TP
 .B KERN_SYSTEM_DROP_CACHES
@@ -138,8 +143,15 @@ Discard every idle object in the page cache.
 .B KERN_SYSTEM_EVENT_SUBSCRIBE
 Choose the classes of events that this open will read, from the power and
 sleep buttons, the lid, the AC adapter, the battery, disks, input devices,
-network interfaces, USB devices and cameras, in a
+network interfaces, USB devices, cameras, sound devices and the form of a
+2-in-1, in a
 .IR "struct system_event_subscription" .
+The class
+.B KERN_SYSTEM_EVENT_FORM
+posts a change with the subject
+.B tablet-form
+and the value 1 when a 2-in-1 is folded into a tablet, 0 when it is opened into
+a laptop.
 .PP
 After a subscription, a read returns whole 128-byte
 .I "struct system_event"
