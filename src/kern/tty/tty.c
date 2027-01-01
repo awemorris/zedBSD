@@ -550,7 +550,7 @@ static void tty_input_set_mark(uint8_t *marks, unsigned index, unsigned marked);
 static void tty_input_append_locked(struct tty *tty, uint8_t byte);
 static uint8_t tty_input_take_locked(struct tty *tty);
 static uint8_t tty_edit_last(const struct tty *tty);
-static uint8_t tty_edit_remove_last_locked(struct tty *tty);
+static void tty_edit_remove_last_locked(struct tty *tty);
 static void tty_end_line_locked(struct tty *tty, unsigned ends_file);
 static int tty_cc_matches(const struct tty *tty, unsigned index, uint8_t byte);
 static void tty_echo_append(struct tty_input_result *result, uint8_t byte);
@@ -4817,19 +4817,13 @@ tty_edit_last(
 }
 
 /* Takes back the last byte of the line being edited, which is not empty. */
-static uint8_t
+static void
 tty_edit_remove_last_locked(
 	struct tty *tty)
 {
-	uint8_t erased;
-
 	/* Frees the newest slot of the queue. */
 	tty->input_head = (tty->input_head + TTY_INPUT_MAX - 1U) % TTY_INPUT_MAX;
 	tty->input_used--;
-	erased = tty->input[tty->input_head];
-
-	/* Reports the byte taken back, for the echo that rubs it out. */
-	return erased;
 }
 
 /*
@@ -5095,7 +5089,7 @@ tty_edit_remove_character_locked(
 		for (i = 0;
 		     i < taken;
 		     i++)
-			(void)tty_edit_remove_last_locked(tty);
+			tty_edit_remove_last_locked(tty);
 	} while (columns == 0 && tty->input_used != tty->line_used);
 }
 
@@ -5192,7 +5186,7 @@ tty_erase_word_locked(
 		if (last != ' ' && last != '\t')
 			break;
 
-		(void)tty_edit_remove_last_locked(tty);
+		tty_edit_remove_last_locked(tty);
 	}
 
 	/* Takes back the word before them, up to the previous blank. */
@@ -5201,7 +5195,7 @@ tty_erase_word_locked(
 		if (last == ' ' || last == '\t')
 			break;
 
-		(void)tty_edit_remove_last_locked(tty);
+		tty_edit_remove_last_locked(tty);
 	}
 
 	/* Wipes all of it from the screen at once. */
@@ -6455,6 +6449,8 @@ tty_ioctl_instance(
 
 		/* The echo of a line being edited may not look as the new settings would make it. */
 		tty->line_shown = 0;
+
+		/* Lets the readers and writers look at the new settings. */
 		waitq_wake_all(&tty->read_waitq);
 		waitq_wake_all(&tty->write_waitq);
 		spin_unlock_irqrestore(&tty->lock, irq);
