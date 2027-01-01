@@ -354,6 +354,51 @@ resolvconf_part_ipv4(
 }
 
 /*
+ * Adds another source's servers and search domains after a part's own:
+ * each once, and only while there is room.
+ */
+void
+resolvconf_part_add(
+	struct resolvconf_part *part,
+	const struct resolvconf_part *more)
+{
+	struct resolvconf_span word;
+	size_t offset;
+	size_t used;
+	size_t size;
+	unsigned index;
+	int listed;
+
+	/* Each server not listed yet. */
+	for (index = 0; index < more->server_count; index++) {
+		listed = resolvconf_server_listed(part, more->servers[index]);
+		if (listed || part->server_count >= RESOLVCONF_SERVERS)
+			continue;
+		(void)snprintf(part->servers[part->server_count++],
+			       RESOLVCONF_SERVER_TEXT, "%s", more->servers[index]);
+	}
+
+	/* Each domain not listed yet, a space before all but the first. */
+	offset = 0;
+	size = strlen(more->search);
+	for (;;) {
+		listed = resolvconf_word(more->search, size, &offset, &word);
+		if (!listed)
+			break;
+		listed = resolvconf_in_search(part->search, more->search + word.offset, word.length);
+		used = strlen(part->search);
+		if (listed || used + 1U + word.length + 1U > sizeof(part->search))
+			continue;
+
+		/* Its place at the end. */
+		if (used != 0U)
+			part->search[used++] = ' ';
+		memcpy(part->search + used, more->search + word.offset, word.length);
+		part->search[used + word.length] = '\0';
+	}
+}
+
+/*
  * Writes a part as the lines of a lease record: "dns SERVER" for each
  * server, then "search DOMAIN...".  Returns 0, or -1 when the text does not
  * fit.
