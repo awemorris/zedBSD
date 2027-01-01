@@ -237,6 +237,14 @@ static int emergency_noted;
  */
 static int thermal_descriptor = -1;
 
+/*
+ * The descriptor of /dev/system that hears the power button, read without
+ * waiting; -1 before the boot has started every service, and on a kernel
+ * without the events.  Init's loop reads it each time round.  The services
+ * do not inherit it.
+ */
+static int power_button_descriptor = -1;
+
 /* Set when the system is being stopped: a replaced service is not started then. */
 static int services_stopping;
 
@@ -367,6 +375,10 @@ static void signal_handler(int number);
 static unsigned stop_grace_ms(void);
 static void note_emergency(void);
 static void keep_kernel_log_off_console(void);
+static void power_button_open(void);
+static int power_button_pressed(void);
+static int login_on_display(void);
+static void answer_power_button(void);
 
 /*
  * Runs the init command.
@@ -447,9 +459,15 @@ main(
 	last_round_begun = 1;
 	start_round(START_ROUND_LAST);
 
+	/* From here on the loop hears the power button. */
+	power_button_open();
+
 	/* Continue until the operation reaches a terminal state. */
 	for (;;) {
 		reap_children();
+
+		/* A press of the power button turns the power off where no desktop answers it. */
+		answer_power_button();
 
 		/* Handles the action requested condition. */
 		if (action_requested != 0)
@@ -3158,4 +3176,133 @@ note_emergency(
 	(void)write(descriptor, line, (size_t)length);
 	(void)fsync(descriptor);
 	(void)close(descriptor);
+}
+
+/*
+ * Starts to hear the power button.  A press before this one is not seen, so
+ * nothing the firmware still had to tell from the machine's start turns it
+ * off again.  A system without the device or its events has no button to
+ * answer, and is left as it is without a word.
+ */
+static void
+power_button_open(
+	void)
+{
+	struct system_event_subscription subscription;
+	int result;
+
+	/* The system's device, read without waiting. */
+	power_button_descriptor = open("/dev/system", O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+	if (power_button_descriptor < 0)
+		return;
+
+	/* Only the buttons are asked for. */
+	memset(&subscription, 0, sizeof(subscription));
+	subscription.classes = KERN_SYSTEM_EVENT_POWER;
+	result = ioctl(power_button_descriptor, KERN_SYSTEM_EVENT_SUBSCRIBE, &subscription);
+	if (result == 0)
+		return;
+
+	/* A kernel without the events. */
+	(void)close(power_button_descriptor);
+	power_button_descriptor = -1;
+}
+
+/*
+ * Takes every event waiting, and tells whether the power button was pressed.
+ * The sleep button and the news of a sleep, which come with it, are passed
+ * over.
+ */
+static int
+power_button_pressed(
+	void)
+{
+	struct system_event event;
+	ssize_t length;
+	int differs;
+	int pressed;
+
+	/* Each event, until none waits. */
+	pressed = 0;
+	for (;;) {
+		length = read(power_button_descriptor, &event, sizeof(event));
+		if (length != (ssize_t)sizeof(event))
+			break;
+
+		/* Only a press counts. */
+		if (event.class_bit != KERN_SYSTEM_EVENT_POWER)
+			continue;
+		if (event.action != KERN_SYSTEM_EVENT_PRESS)
+			continue;
+
+		/* And only the power button's. */
+		differs = strncmp(event.subject, "power-button", sizeof(event.subject));
+		if (differs == 0)
+			pressed = 1;
+	}
+
+	/* Succeeded: whether one of them was a press of the power button. */
+	return pressed;
+}
+
+/*
+ * Tells whether the login screen or a desktop is on the display, which then
+ * answers the power button itself.  The mark counts only while the service
+ * that keeps it runs: one that was killed leaves its mark behind.
+ */
+static int
+login_on_display(
+	void)
+{
+	int running;
+	int error;
+
+	/* Without the graphical login the console has the display. */
+	running = desktop_running();
+	if (!running)
+		return 0;
+
+	/* The mark is there only while something of it is shown. */
+	error = access(KERN_LOGIN_SHOWN, F_OK);
+	if (error != 0)
+		return 0;
+
+	/* Succeeded: the login screen or a desktop is shown. */
+	return 1;
+}
+
+/*
+ * Turns the power off, in order, when the power button was pressed and no
+ * desktop is there to answer it: on the text console, and while the
+ * graphical login has nothing on the display.
+ */
+static void
+answer_power_button(
+	void)
+{
+	int pressed;
+	int shown;
+
+	/* Nothing is heard. */
+	if (power_button_descriptor < 0)
+		return;
+
+	/* The system is going down already. */
+	if (action_requested != 0)
+		return;
+
+	/* No press waits. */
+	pressed = power_button_pressed();
+	if (!pressed)
+		return;
+
+	/* The login screen and the desktop have their own answer. */
+	shown = login_on_display();
+	if (shown)
+		return;
+
+	/* Says why the system stops, and asks the loop for it. */
+	printf("init: power button: turning the power off\n");
+	timeline_record("power-button", "poweroff");
+	action_requested = INIT_ACTION_POWEROFF;
 }

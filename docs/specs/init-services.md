@@ -353,6 +353,16 @@ only a thermal emergency turns it into a power-off.
 The `kill` built into the shell sends these, so an open root shell can stop the
 system when the disk that holds `poweroff` is gone.
 
+A short press of the power button powers the system off in the same order when
+no desktop is there to answer it: on a machine without the graphical login, on
+one that gave the screen back to the console, and while `sessiond` starts a
+desktop that ended again. Init hears the button on `/dev/system`
+(`KERN_SYSTEM_EVENT_POWER`) once the boot has started every service, and reads
+it when its loop comes round, within a second. While a service marked
+`desktop=yes` runs and `/run/login-shown` exists, the login screen or the
+desktop has the display and answers the button itself, and init passes the press
+over. The sleep button does nothing on the console.
+
 The shutdown begins when init is back in its loop, so what init may be waiting
 for bounds how late it begins:
 
