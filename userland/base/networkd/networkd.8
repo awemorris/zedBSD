@@ -63,6 +63,18 @@ name the entries it added, so that after a restart it takes out those an
 earlier run left; any other comment line is kept.
 The name servers and search domains of DHCPv6 follow them in the same way.
 .PP
+Name servers named by hand, in
+.B net.conf
+or with
+.B net dns
+or
+.BR "net lan set \-\-dns" ,
+are written alone: no lease's or advertisement's are put in while there are
+any, unless
+.B net.conf
+says
+.BR "mode: merge" .
+.PP
 It also manages Wi-Fi: scanning, connecting and the saved networks, and
 the Wi-Fi radio's on or off state.
 It runs the Wi-Fi work in a child process and follows the machine's sleep

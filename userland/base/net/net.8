@@ -59,6 +59,7 @@ Set the default IPv4 route.
 .TP
 \fBdns\fR \fIaddress\fR...
 Replace the name servers of the resolver.
+The ones given are used alone: those of a DHCP lease or an IPv6 router are not added to them, until another \fBnet dns\fR, \fBnet lan set\fR or a commit names others or none, or \fBnetworkd\fR starts again, as at a boot, and takes those of \fBnet.conf\fR.
 .TP
 \fBwifi add\fR \fISSID\fR
 Save a WPA2 network in the store of the calling account (the system's for root). Without \fB\-\-password\fR the passphrase is read from standard input, without echo on a terminal. \fB\-\-auto\fR (default \fByes\fR) says whether it is joined automatically.

@@ -3,6 +3,7 @@
 dhcpc \- DHCP client
 .SH SYNOPSIS
 .B dhcpc
+.RB [ \-n ]
 .RB [ \-v ]
 .RB [ \-t
 .IR seconds ]
@@ -13,6 +14,7 @@ dhcpc \- DHCP client
 .RB [ \-l
 .IR seconds ]
 .RB [ \-k ]
+.RB [ \-n ]
 .RB [ \-v ]
 .RB [ \-t
 .IR seconds ]
@@ -20,6 +22,7 @@ dhcpc \- DHCP client
 .br
 .B dhcpc
 .B \-X
+.RB [ \-n ]
 .RB [ \-v ]
 .RI [ interface ]
 .br
@@ -139,10 +142,11 @@ With
 decline the lease's address (another node has it) before soliciting another.
 .TP
 .B \-n
-With
-.BR \-6 ,
-do not touch
+Do not touch
 .BR /etc/resolv.conf .
+The name servers and the search list are still kept in the lease's record.
+.BR networkd (8)
+uses this while the name servers are named by hand.
 .SH FILES
 .TP
 .B /run/dhcpc/\fIinterface\fB.dhcp4

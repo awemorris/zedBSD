@@ -395,12 +395,16 @@ static int state_changed;
 static int lan_work_due;
 
 /*
- * The name servers a wired configuration named (ws089-p022, LAN_CONFIGURE):
- * while there are any they are the resolver's, over a lease's (the
- * network preference writes them after it chose a lease's).
+ * The name servers named by hand: net.conf's when networkd starts, then
+ * those of the last net dns, commit or wired configuration.  While there
+ * are any they alone are the resolver's, and no lease's or advertisement's
+ * is put in (but with net.conf's merge mode).
  */
-static char lan_static_dns[NETWORKD_LAN_CONFIGURE_DNS_MAX][INET_ADDRSTRLEN];
-static unsigned lan_static_dns_count;
+static char named_dns[NETCONF_MAX_DNS][INET6_ADDRSTRLEN];
+static unsigned named_dns_count;
+
+/* net.conf as networkd_dns_named and named_dns_load read it, too large for the stack. */
+static struct netconf named_dns_configuration;
 
 /* An interface an event asked to be taken down, done at the next turn. */
 static char lan_down_pending[IFNAMSIZ];
@@ -812,7 +816,10 @@ static void clean_diagnostic(char *text);
 static int default_route_exists(void);
 static int default_route_clear(uint64_t deadline, char diagnostic[CHILD_OUTPUT_MAX]);
 static int write_resolver(char *const addresses[], int count);
-static void lan_static_resolver(void);
+static void named_dns_load(void);
+static int named_dns_set(char *const addresses[], unsigned count);
+static void named_dns_keep(void);
+static unsigned dhcpc_leave_resolver(char *arguments[], unsigned count);
 static void handle_lan_configure(int client, struct networkd_request *request, const struct kern_peercred *peer);
 static int lan_configure_target(const struct networkd_request *request, char *reason, size_t capacity);
 static int lan_configure_save(const struct networkd_lan_configure *configure, unsigned *mtu, char *reason, size_t capacity);
@@ -896,6 +903,9 @@ main(
 	}
 	notify_init("READY\n");
 	control_listener = listener.descriptor;
+
+	/* The name servers net.conf names, before any lease or advertisement. */
+	named_dns_load();
 
 	/* IPv6 (ws130-p006): its events, and the interfaces already up. */
 	ipv6_events = networkd_ipv6_open();
@@ -1925,6 +1935,7 @@ lan_configure_steps(
 	uint64_t deadline;
 	uint64_t started;
 	struct networkd_lan_l3 *kept;
+	unsigned count;
 	int obtained;
 	int verified;
 	int keep_l3;
@@ -2013,11 +2024,13 @@ lan_configure_steps(
 		(void)snprintf(seconds, sizeof(seconds), "%u",
 			       work->policy.dhcp_timeout);
 		diagnostic[0] = '\0';
-		arguments[0] = (char *)"/sbin/dhcpc";
-		arguments[1] = (char *)"-t";
-		arguments[2] = seconds;
-		arguments[3] = (char *)work->interface;
-		arguments[4] = NULL;
+		count = 0;
+		arguments[count++] = (char *)"/sbin/dhcpc";
+		count = dhcpc_leave_resolver(arguments, count);
+		arguments[count++] = (char *)"-t";
+		arguments[count++] = seconds;
+		arguments[count++] = (char *)work->interface;
+		arguments[count] = NULL;
 		started = netutil_monotonic_us();
 		result = run_command_until(arguments,
 		    work->policy.dhcp_timeout + 5U, deadline, diagnostic);
@@ -2969,7 +2982,7 @@ lease4_start(
 		return;
 	}
 
-	/* dhcpc -R | -B | -V | -X [-k] -t SECONDS IF. */
+	/* dhcpc -R | -B | -V | -X [-k] [-n] -t SECONDS IF. */
 	count = 0;
 	arguments[count++] = "/sbin/dhcpc";
 	switch (step) {
@@ -2992,6 +3005,7 @@ lease4_start(
 	}
 	if (wifi && step != DHCP_STEP_EXPIRE)
 		arguments[count++] = "-k";
+	count = dhcpc_leave_resolver(arguments, count);
 	arguments[count++] = "-t";
 	arguments[count++] = LEASE4_TIMEOUT;
 	arguments[count++] = lease->interface;
@@ -3242,10 +3256,11 @@ lan_verify_lease(
 	if (lease == NULL && !recorded)
 		return 0;
 
-	/* dhcpc -V [-l LEFT] -t SECONDS IF. */
+	/* dhcpc -V [-n] [-l LEFT] -t SECONDS IF. */
 	count = 0;
 	arguments[count++] = (char *)"/sbin/dhcpc";
 	arguments[count++] = (char *)"-V";
+	count = dhcpc_leave_resolver(arguments, count);
 	if (lease != NULL && left != DHCP_INFINITE) {
 		(void)snprintf(left_text, sizeof(left_text), "%u", left);
 		arguments[count++] = (char *)"-l";
@@ -3352,6 +3367,7 @@ decide_network_preference(
 	int chosen;
 	int descriptor;
 	int differs;
+	int by_hand;
 
 	/* Describes each wired lease. */
 	count = 0U;
@@ -3404,18 +3420,21 @@ decide_network_preference(
 		(void)withdraw_route(descriptor, &records[index]->route);
 	}
 
+	/* Name servers named by hand are not a lease's to replace. */
+	by_hand = networkd_dns_named();
+
 	/* A wired lease is chosen: Wi-Fi gives up its default, and the lease's are put in effect. */
 	if ((size_t)chosen < count) {
 		if (wifi_route)
 			(void)withdraw_route(descriptor, &wifi->default_route);
 		(void)prefer_route(descriptor, &records[chosen]->route);
-		if (!resolvconf_part_empty(&records[chosen]->resolver)) {
+		if (!by_hand && !resolvconf_part_empty(&records[chosen]->resolver)) {
 			(void)prefer_resolver(records[chosen]->interface,
 					      &records[chosen]->resolver);
 		}
 	} else {
 		(void)prefer_route(descriptor, &wifi->default_route);
-		if (!resolvconf_part_empty(&wifi_resolver))
+		if (!by_hand && !resolvconf_part_empty(&wifi_resolver))
 			(void)prefer_resolver(managed_wlan.connection.interface, &wifi_resolver);
 	}
 	(void)close(descriptor);
@@ -3429,8 +3448,9 @@ decide_network_preference(
 		notify_state_changed();
 	}
 
-	/* Name servers a wired configuration named stay the resolver's (ws089-p022). */
-	lan_static_resolver();
+	/* Name servers named by hand stay the resolver's, over a dhcpc that ran before they were named. */
+	if (by_hand)
+		named_dns_keep();
 }
 
 /* Tells whether the Wi-Fi connection holds a default route of its own lease. */
@@ -3634,21 +3654,110 @@ preference_poll_timeout(
 	return (int)milliseconds;
 }
 
-/* Writes the name servers a wired configuration named, when there are any (ws089-p022). */
+/* Takes up the name servers net.conf names as networkd starts; the file itself is left as it is. */
 static void
-lan_static_resolver(void)
+named_dns_load(
+	void)
 {
-	char *servers[NETWORKD_LAN_CONFIGURE_DNS_MAX];
-	unsigned index;
+	char reason[160];
+	size_t index;
+	int error;
 
-	/* None named: the lease's stay. */
-	if (lan_static_dns_count == 0U)
+	/* Without net.conf none is named. */
+	error = netconf_load(NETCONF_PATH, &named_dns_configuration, reason, sizeof(reason));
+	if (error != 0)
 		return;
 
-	/* The ones named. */
-	for (index = 0U; index < lan_static_dns_count; index++)
-		servers[index] = lan_static_dns[index];
-	(void)write_resolver(servers, (int)lan_static_dns_count);
+	/* Succeeded: each server it names. */
+	for (index = 0; index < named_dns_configuration.dns_count; index++) {
+		(void)snprintf(named_dns[index], sizeof(named_dns[index]), "%s",
+			       named_dns_configuration.dns_servers[index]);
+	}
+	named_dns_count = (unsigned)named_dns_configuration.dns_count;
+}
+
+/*
+ * Makes the name servers named by hand those of ADDRESSES, or none with a
+ * COUNT of 0, and writes the resolver file with them alone.  Returns 0, or
+ * -1 with errno set and the servers named before kept.
+ */
+static int
+named_dns_set(
+	char *const addresses[],
+	unsigned count)
+{
+	unsigned index;
+	int error;
+
+	/* Refuses more than are kept. */
+	if (count > NETCONF_MAX_DNS) {
+		errno = E2BIG;
+		return -1;
+	}
+
+	/* The file first: servers that are not in effect are not held to. */
+	error = write_resolver(addresses, (int)count);
+	if (error != 0)
+		return -1;
+
+	/* Succeeded: kept over the leases' from now on. */
+	for (index = 0U; index < count; index++)
+		(void)snprintf(named_dns[index], sizeof(named_dns[index]), "%s", addresses[index]);
+	named_dns_count = count;
+	return 0;
+}
+
+/*
+ * Puts the name servers named by hand back when a lease's were put in
+ * their place, by a dhcpc that was already running when they were named or
+ * that was run by hand.  Any other file is left as it is, with what an
+ * administrator added to it.
+ */
+static void
+named_dns_keep(
+	void)
+{
+	char *servers[NETCONF_MAX_DNS];
+	char owner[IFNAMSIZ];
+	size_t length;
+	unsigned index;
+	int carried;
+	int error;
+
+	/* Reads the resolver file in effect. */
+	error = resolver_file_read(&length);
+	if (error != 0)
+		return;
+
+	/* Only a file whose first line names a lease is another's. */
+	carried = resolvconf_dhcp_owner(resolver_current, length, owner, sizeof(owner));
+	if (!carried)
+		return;
+
+	/* Writes the ones named. */
+	for (index = 0U; index < named_dns_count; index++)
+		servers[index] = named_dns[index];
+	error = write_resolver(servers, (int)named_dns_count);
+	if (error != 0)
+		resolver_write_failed("/etc/resolv.conf");
+}
+
+/* Adds to dhcpc's arguments that it leaves the resolver file alone, while the name servers are named by hand; gives their count. */
+static unsigned
+dhcpc_leave_resolver(
+	char *arguments[],
+	unsigned count)
+{
+	int by_hand;
+
+	/* A lease's name servers go in as usual. */
+	by_hand = networkd_dns_named();
+	if (!by_hand)
+		return count;
+
+	/* Succeeded: one argument more. */
+	arguments[count] = (char *)"-n";
+	return count + 1U;
 }
 
 /* Installs one recorded default route unless it is already in the table. */
@@ -5678,6 +5787,7 @@ execute_wired_request(
 	struct in_addr mask;
 	struct in_addr gateway;
 	unsigned prefix;
+	unsigned count;
 	char seconds[16];
 	char mtu_text[16];
 	char *arguments[16];
@@ -5753,11 +5863,13 @@ execute_wired_request(
 		*error = errno;
 	} else if (request->header.opcode == NETWORKD_OP_DHCP) {
 		(void)snprintf(seconds, sizeof(seconds), "%u", request->timeout);
-		arguments[0] = "/sbin/dhcpc";
-		arguments[1] = "-t";
-		arguments[2] = seconds;
-		arguments[3] = request->interface;
-		arguments[4] = NULL;
+		count = 0;
+		arguments[count++] = "/sbin/dhcpc";
+		count = dhcpc_leave_resolver(arguments, count);
+		arguments[count++] = "-t";
+		arguments[count++] = seconds;
+		arguments[count++] = request->interface;
+		arguments[count] = NULL;
 		started = netutil_monotonic_us();
 		if (interface_exists(request->interface) == 0) {
 			lease4_stop_children();
@@ -5805,10 +5917,10 @@ execute_wired_request(
 	} else if (request->header.opcode == NETWORKD_OP_DNS) {
 		for (index = 0U; index < request->dns_count; index++)
 			dns[index] = request->dns[index];
-		result = write_resolver(dns, (int)request->dns_count);
+		result = named_dns_set(dns, request->dns_count);
 		*error = errno;
 	} else if (request->header.opcode == NETWORKD_OP_DNS_CLEAR) {
-		result = write_resolver(NULL, 0);
+		result = named_dns_set(NULL, 0U);
 		*error = errno;
 	} else if (request->header.opcode == NETWORKD_OP_IPV6) {
 		/* IPv6 on or off at an interface (ws130-p005); off gives a DHCPv6 lease back first (ws177-p046). */
@@ -10667,11 +10779,12 @@ acquire_managed_l3(
 	struct networkd_managed_l3 after;
 	char diagnostic[CHILD_OUTPUT_MAX];
 	char seconds[16];
-	char *arguments[5];
+	char *arguments[6];
 	uint64_t now;
 	uint64_t started;
 	uint32_t ifindex;
 	unsigned timeout;
+	unsigned count;
 	int result;
 	int saved;
 
@@ -10696,11 +10809,13 @@ acquire_managed_l3(
 		if (timeout > NETWORKD_WLAN_DHCP_SECONDS)
 			timeout = NETWORKD_WLAN_DHCP_SECONDS;
 		(void)snprintf(seconds, sizeof(seconds), "%u", timeout);
-		arguments[0] = "/sbin/dhcpc";
-		arguments[1] = "-t";
-		arguments[2] = seconds;
-		arguments[3] = (char *)interface;
-		arguments[4] = NULL;
+		count = 0;
+		arguments[count++] = "/sbin/dhcpc";
+		count = dhcpc_leave_resolver(arguments, count);
+		arguments[count++] = "-t";
+		arguments[count++] = seconds;
+		arguments[count++] = (char *)interface;
+		arguments[count] = NULL;
 		fprintf(stderr, "networkd: %s: Wi-Fi authenticated; acquiring DHCP\n",
 		    interface);
 		lease4_stop_children();
@@ -11240,6 +11355,31 @@ release_dhcp6(
 	(void)run_command_until(arguments, 4, deadline, diagnostic);
 	diagnostic[0] = '\0';
 	networkd_ipv6_forget(interface);
+}
+
+/*
+ * Tells whether the name servers are named by hand, so that the resolver
+ * file holds them alone; net.conf's merge mode lets the network's join
+ * them.
+ */
+int
+networkd_dns_named(
+	void)
+{
+	char reason[160];
+	int error;
+
+	/* None is named: the leases' and the advertisements' are used. */
+	if (named_dns_count == 0U)
+		return 0;
+
+	/* The merge mode of net.conf takes both. */
+	error = netconf_load(NETCONF_PATH, &named_dns_configuration, reason, sizeof(reason));
+	if (error == 0 && named_dns_configuration.dns_mode == NETCONF_DNS_MERGE)
+		return 0;
+
+	/* Named, and alone. */
+	return 1;
 }
 
 /*
@@ -12018,11 +12158,24 @@ lan_configure_apply(
 	char diagnostic[CHILD_OUTPUT_MAX])
 {
 	char *arguments[8];
+	char *servers[NETWORKD_LAN_CONFIGURE_DNS_MAX];
 	char seconds[16];
 	uint64_t started;
+	unsigned count;
 	unsigned index;
 	int result;
 	int fixed;
+	int named;
+
+	/*
+	 * The name servers named, before a lease could bring its own; none
+	 * named gives the resolver back to the leases.
+	 */
+	named = 0;
+	for (index = 0U; index < request->dns_count && index < NETWORKD_LAN_CONFIGURE_DNS_MAX; index++)
+		servers[index] = request->dns[index];
+	if (index != 0U || named_dns_count != 0U)
+		named = named_dns_set(servers, index);
 
 	/* The address: the policy's worker, or now. */
 	result = 0;
@@ -12041,11 +12194,13 @@ lan_configure_apply(
 		lease4_forget(request->interface);
 	} else {
 		(void)snprintf(seconds, sizeof(seconds), "%u", 10U);
-		arguments[0] = "/sbin/dhcpc";
-		arguments[1] = "-t";
-		arguments[2] = seconds;
-		arguments[3] = request->interface;
-		arguments[4] = NULL;
+		count = 0;
+		arguments[count++] = "/sbin/dhcpc";
+		count = dhcpc_leave_resolver(arguments, count);
+		arguments[count++] = "-t";
+		arguments[count++] = seconds;
+		arguments[count++] = request->interface;
+		arguments[count] = NULL;
 		lease4_stop_children();
 		started = netutil_monotonic_us();
 		result = run_command_until(arguments, 15, 0U, diagnostic);
@@ -12076,23 +12231,9 @@ lan_configure_apply(
 			return EIO;
 	}
 
-	/* The name servers named, kept over the leases' from now on (none named: the leases' again). */
-	lan_static_dns_count = 0U;
-	for (index = 0U; index < request->dns_count && index < NETWORKD_LAN_CONFIGURE_DNS_MAX; index++) {
-		(void)snprintf(lan_static_dns[index], sizeof(lan_static_dns[index]), "%s", request->dns[index]);
-		lan_static_dns_count++;
-	}
-
-	/* Written now. */
-	if (lan_static_dns_count != 0U) {
-		arguments[0] = lan_static_dns[0];
-		arguments[1] = NULL;
-		if (lan_static_dns_count > 1U)
-			arguments[1] = lan_static_dns[1];
-		result = write_resolver(arguments, (int)lan_static_dns_count);
-		if (result != 0)
-			return EIO;
-	}
+	/* Name servers that could not be written fail the request, with the address in effect. */
+	if (named != 0)
+		return EIO;
 
 	/* Succeeded: the configuration is in effect (or on its way, through the policy). */
 	return 0;

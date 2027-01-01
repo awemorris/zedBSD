@@ -1610,13 +1610,12 @@ ipv6_dns_forget(
 /*
  * Gives the RDNSS servers and DNSSL search list, then DHCPv6's, that
  * networkd wants in resolv.conf (the preferred interface's first, each
- * server once, three at most), none when net.conf names the servers (dns static).
+ * server once, three at most), none when the servers are named by hand.
  */
 static void
 ipv6_dns_wanted(
 	struct resolvconf_part *wanted)
 {
-	struct netconf_interface item;
 	char name[IF_NAMESIZE];
 	unsigned ranks[IPV6_DNS_ENTRIES];
 	int taken[IPV6_DNS_ENTRIES];
@@ -1624,14 +1623,14 @@ ipv6_dns_wanted(
 	unsigned index;
 	unsigned prior;
 	int best;
-	int dns_dynamic;
+	int by_hand;
 	int same;
 	int fresh;
 
-	/* None yet; none at all when the servers are net.conf's. */
+	/* None yet; none at all when the servers are named by hand. */
 	memset(wanted, 0, sizeof(*wanted));
-	ipv6_config("", &item, &dns_dynamic);
-	if (!dns_dynamic)
+	by_hand = networkd_dns_named();
+	if (by_hand)
 		return;
 
 	/* Each server's interface's rank. */

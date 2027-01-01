@@ -98,6 +98,9 @@ static volatile sig_atomic_t timed_out;
 static char resolver_input[RESOLVCONF_FILE_MAX];
 static char resolver_output[RESOLVCONF_FILE_MAX + 1024U];
 
+/* Whether /etc/resolv.conf is left alone (-n); set while the options are read. */
+static int resolver_untouched;
+
 static void report_event(const char *format, ...);
 static void report_failure(const char *format, ...);
 static void report_message(int descriptor, const char *format, va_list arguments);
@@ -186,7 +189,7 @@ main(
 			verbose = 1;
 			arg++;
 		} else if (strcmp(argv[arg], "-6") == 0) {
-			/* DHCPv6: -i only the information, -n not the resolver. */
+			/* DHCPv6: -i only the information. */
 			inet6 = 1;
 			arg++;
 		} else if (strcmp(argv[arg], "-i") == 0) {
@@ -203,7 +206,9 @@ main(
 			inet6_mode = DHCPC_INET6_DECLINE;
 			arg++;
 		} else if (strcmp(argv[arg], "-n") == 0) {
+			/* Either protocol: what the server gives the resolver is recorded but not put in. */
 			resolver = 0;
+			resolver_untouched = 1;
 			arg++;
 		} else if (strcmp(argv[arg], "-R") == 0) {
 			/* IPv4: the recorded lease renewed with its server. */
@@ -256,7 +261,7 @@ main(
 	}
 
 	/* Refuses DHCPv6's options without -6, and IPv4's modes with it. */
-	if (arg + 1 < argc || (!inet6 && (inet6_only || !resolver))) {
+	if (arg + 1 < argc || (!inet6 && inet6_only)) {
 		status = usage();
 		return status;
 	}
@@ -1314,9 +1319,9 @@ static int
 usage(
 	void)
 {
-	puts("usage: dhcpc [-v] [-t seconds] [interface]\n"
-	     "       dhcpc -R | -B | -V [-l seconds] [-k] [-v] [-t seconds] [interface]\n"
-	     "       dhcpc -X [-v] [interface]\n"
+	puts("usage: dhcpc [-n] [-v] [-t seconds] [interface]\n"
+	     "       dhcpc -R | -B | -V [-l seconds] [-k] [-n] [-v] [-t seconds] [interface]\n"
+	     "       dhcpc -X [-n] [-v] [interface]\n"
 	     "       dhcpc -6 [-i | -r | -D] [-n] [-v] [-t seconds] [interface]");
 
 	/* Reports operation failure. */
@@ -1899,6 +1904,10 @@ write_resolver(
 	int head_length;
 	int status;
 	int failed;
+
+	/* The file is its owner's to write (-n). */
+	if (resolver_untouched)
+		return 0;
 
 	/* Reads the current resolver file without modifying an oversized file. */
 	failed = resolver_read(resolver_input, sizeof(resolver_input), &input_length);
