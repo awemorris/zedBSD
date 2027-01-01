@@ -26,7 +26,9 @@
 
 /*
  * Writes the one line that tells what a whole disk is: its name, its size,
- * its model and its partitions, without a newline.
+ * its model and its partitions, without a newline at its end.  More than a
+ * row of the console holds goes on in indented lines, each after a newline
+ * and each beginning with a whole item.
  *
  * table is the kind of partition table the scan recorded ("" for none);
  * count is what partition_scan() returned, and entries the entries it filled

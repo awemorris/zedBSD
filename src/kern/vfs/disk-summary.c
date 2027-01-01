@@ -7,8 +7,10 @@
 
 /*
  * The summary of a whole disk: one line with its name, its size, its model
- * and its partitions, for the person at the console.  The places of the
- * partitions on the disk are diagnostic records and are not part of it.
+ * and its partitions, for the person at the console.  A disk with more to
+ * tell than a row of the console holds goes on in indented lines, which begin
+ * with a whole partition.  The places of the partitions on the disk are
+ * diagnostic records and are not part of it.
  */
 
 #include "disk-summary.h"
@@ -25,7 +27,17 @@
 /* The longest model: the vendor, a space, the model and the NUL. */
 #define SUMMARY_MODEL_MAX 64U
 
+/* The longest item: the kind of table, a partition's number and its size. */
+#define SUMMARY_ITEM_MAX 80U
+
+/*
+ * The most characters of a line.  The console has 80 columns, and a character
+ * in the last one already moves the cursor to the next row.
+ */
+#define SUMMARY_LINE_MAX 79U
+
 static void summary_append(char *text, size_t capacity, size_t *used, const char *format, ...) __attribute__((format(printf, 4, 5)));
+static void summary_item(char *text, size_t capacity, size_t *used, const char *item);
 static void summary_size(char *out, size_t size, uint64_t blocks, uint32_t block_size);
 static void summary_name(char *out, size_t size, size_t *used, const char *field, size_t length);
 static void summary_model(char *out, size_t size, const struct disk *disk);
@@ -47,8 +59,10 @@ vfs_disk_summary(
 {
 	char size[SUMMARY_SIZE_MAX];
 	char model[SUMMARY_MODEL_MAX];
-	const char *separator;
+	char item[SUMMARY_ITEM_MAX];
+	const char *comma;
 	size_t used;
+	size_t kind_length;
 	unsigned listed;
 	unsigned named;
 	int slot;
@@ -75,7 +89,7 @@ vfs_disk_summary(
 	summary_append(text, capacity, &used, "%s: %s", disk->d_name, size);
 	if (model[0] != '\0')
 		summary_append(text, capacity, &used, " (%s)", model);
-	summary_append(text, capacity, &used, ", ");
+	summary_append(text, capacity, &used, ",");
 
 	/* A scan that failed says why nothing is listed. */
 	if (count < 0) {
@@ -95,35 +109,46 @@ vfs_disk_summary(
 	/* A table without a partition, or neither of the two. */
 	if (listed == 0U) {
 		if (table[0] == '\0')
-			summary_append(text, capacity, &used, "no partitions");
+			(void)kern_snprintf(item, sizeof(item), "no partitions");
 		else
-			summary_append(text, capacity, &used, "%s: no partitions", summary_table(table));
+			(void)kern_snprintf(item, sizeof(item), "%s: no partitions", summary_table(table));
+		summary_item(text, capacity, &used, item);
 		return;
 	}
 
-	/* Names the kind of table; some readers record none. */
+	/* The first item begins with the kind of table; some readers record none. */
 	if (table[0] == '\0')
-		summary_append(text, capacity, &used, "partitions: ");
+		(void)kern_snprintf(item, sizeof(item), "partitions: ");
 	else
-		summary_append(text, capacity, &used, "%s: ", summary_table(table));
+		(void)kern_snprintf(item, sizeof(item), "%s: ", summary_table(table));
+	kind_length = kern_strlen(item);
 
 	/* Names the first partitions with their sizes. */
 	named = 0U;
-	separator = "";
 	for (slot = 0; slot < count; slot++) {
 		if (!summary_listed(&entries[slot]))
 			continue;
 		if (named == VFS_DISK_SUMMARY_PARTITIONS)
 			break;
 		summary_size(size, sizeof(size), entries[slot].p_block_count, disk->d_block_size);
-		summary_append(text, capacity, &used, "%sp%u %s", separator, entries[slot].p_index + 1U, size);
-		separator = ", ";
 		named++;
+
+		/* A comma follows every partition but the last that is named. */
+		comma = ",";
+		if (named == listed || named == VFS_DISK_SUMMARY_PARTITIONS)
+			comma = "";
+
+		/* Adds the partition, after the kind of table when it is the first. */
+		(void)kern_snprintf(item + kind_length, sizeof(item) - kind_length, "p%u %s%s", entries[slot].p_index + 1U, size, comma);
+		summary_item(text, capacity, &used, item);
+		kind_length = 0U;
 	}
 
 	/* Counts the partitions that were not named. */
-	if (listed > named)
-		summary_append(text, capacity, &used, " and %u more", listed - named);
+	if (listed > named) {
+		(void)kern_snprintf(item, sizeof(item), "and %u more", listed - named);
+		summary_item(text, capacity, &used, item);
+	}
 }
 
 /* Appends to the text; a piece that does not fit is cut and ends the text. */
@@ -157,6 +182,37 @@ summary_append(
 
 	/* Succeeded: the whole piece is in the text. */
 	*used += (size_t)length;
+}
+
+/*
+ * Appends an item after a space, or on a new indented line when the line it
+ * would end on is longer than a row of the console holds.
+ */
+static void
+summary_item(
+	char *text,
+	size_t capacity,
+	size_t *used,
+	const char *item)
+{
+	size_t start;
+	size_t length;
+
+	/* Finds the beginning of the line that the text ends in. */
+	start = *used;
+	while (start > 0U && text[start - 1U] != '\n')
+		start--;
+
+	/* The length of the line with a space and the item at its end. */
+	length = *used - start;
+	length += 1U;
+	length += kern_strlen(item);
+
+	/* Goes on in the line while the item fits whole. */
+	if (length <= SUMMARY_LINE_MAX)
+		summary_append(text, capacity, used, " %s", item);
+	else
+		summary_append(text, capacity, used, "\n    %s", item);
 }
 
 /*
@@ -318,18 +374,21 @@ summary_failure(
 	size_t *used,
 	int count)
 {
+	char item[SUMMARY_ITEM_MAX];
+
 	/* A disk that did not give its table. */
 	if (count == -EIO) {
-		summary_append(text, capacity, used, "partition table not read (I/O error)");
+		summary_item(text, capacity, used, "partition table not read (I/O error)");
 		return;
 	}
 
 	/* A blank disk and a damaged table: the readers do not tell them apart. */
 	if (count == -1 || count == -EINVAL) {
-		summary_append(text, capacity, used, "no usable partition table");
+		summary_item(text, capacity, used, "no usable partition table");
 		return;
 	}
 
 	/* Any other failure keeps its number. */
-	summary_append(text, capacity, used, "partition table not read (error %d)", -count);
+	(void)kern_snprintf(item, sizeof(item), "partition table not read (error %d)", -count);
+	summary_item(text, capacity, used, item);
 }

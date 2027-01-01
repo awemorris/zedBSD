@@ -45,6 +45,7 @@ static void tables(void);
 static void failed_scans(void);
 static void models(void);
 static void counts(void);
+static void folds(void);
 static void cuts(void);
 
 /*
@@ -60,6 +61,7 @@ main(
 	failed_scans();
 	models();
 	counts();
+	folds();
 	cuts();
 
 	/* Says how the run ended. */
@@ -302,7 +304,7 @@ models(
 
 	/* The longest names both fit: 11 and 47 bytes. */
 	start("sda", 2880U, 512U, "VVVVVVVVVVV", "MMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMM");
-	expect("", 0, "sda: 1.4 MiB (VVVVVVVVVVV MMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMM), no partitions");
+	expect("", 0, "sda: 1.4 MiB (VVVVVVVVVVV MMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMM),\n    no partitions");
 }
 
 /* How many partitions are named. */
@@ -321,22 +323,60 @@ counts(
 	for (slot = 0; slot < 8; slot++)
 		entry(slot, (unsigned)slot, 2048U);
 	expect("gpt", 8,
-	    "sda: 1.4 MiB, GPT: p1 1 MiB, p2 1 MiB, p3 1 MiB, p4 1 MiB, p5 1 MiB, p6 1 MiB, p7 1 MiB, p8 1 MiB");
+	    "sda: 1.4 MiB, GPT: p1 1 MiB, p2 1 MiB, p3 1 MiB, p4 1 MiB, p5 1 MiB, p6 1 MiB,\n"
+	    "    p7 1 MiB, p8 1 MiB");
 
 	/* The ninth is only counted. */
 	entry(8, 8U, 2048U);
 	expect("gpt", 9,
-	    "sda: 1.4 MiB, GPT: p1 1 MiB, p2 1 MiB, p3 1 MiB, p4 1 MiB, p5 1 MiB, p6 1 MiB, p7 1 MiB, p8 1 MiB and 1 more");
+	    "sda: 1.4 MiB, GPT: p1 1 MiB, p2 1 MiB, p3 1 MiB, p4 1 MiB, p5 1 MiB, p6 1 MiB,\n"
+	    "    p7 1 MiB, p8 1 MiB and 1 more");
 
 	/* Sixteen. */
 	for (slot = 0; slot < ENTRIES; slot++)
 		entry(slot, (unsigned)slot, 2048U);
 	expect("gpt", ENTRIES,
-	    "sda: 1.4 MiB, GPT: p1 1 MiB, p2 1 MiB, p3 1 MiB, p4 1 MiB, p5 1 MiB, p6 1 MiB, p7 1 MiB, p8 1 MiB and 8 more");
+	    "sda: 1.4 MiB, GPT: p1 1 MiB, p2 1 MiB, p3 1 MiB, p4 1 MiB, p5 1 MiB, p6 1 MiB,\n"
+	    "    p7 1 MiB, p8 1 MiB and 8 more");
 
 	/* A count past the table is not followed. */
 	expect("gpt", 100,
-	    "sda: 1.4 MiB, GPT: p1 1 MiB, p2 1 MiB, p3 1 MiB, p4 1 MiB, p5 1 MiB, p6 1 MiB, p7 1 MiB, p8 1 MiB and 8 more");
+	    "sda: 1.4 MiB, GPT: p1 1 MiB, p2 1 MiB, p3 1 MiB, p4 1 MiB, p5 1 MiB, p6 1 MiB,\n"
+	    "    p7 1 MiB, p8 1 MiB and 8 more");
+}
+
+/* A line longer than a row of the console goes on at a whole item. */
+static void
+folds(
+	void)
+{
+	/* The last partition does not fit, and goes to the next line whole. */
+	start("nvme0n1", 11114905U, 512U, "", "QEMU NVMe Ctrl");
+	entry(0, 0U, 131072U);
+	entry(1, 1U, 524288U);
+	entry(2, 2U, 8388608U);
+	entry(3, 3U, 2097152U);
+	expect("gpt", 4,
+	    "nvme0n1: 5.3 GiB (QEMU NVMe Ctrl), GPT: p1 64 MiB, p2 256 MiB, p3 4 GiB,\n"
+	    "    p4 1 GiB");
+
+	/* A line of 79 characters stays one, and one of 80 does not: the 80th would move the cursor on. */
+	start("sda", 2880U, 512U, "", "MMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMM");
+	entry(0, 0U, 2048U);
+	entry(1, 1U, 2048U);
+	expect("gpt", 2, "sda: 1.4 MiB (MMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMM), GPT: p1 1 MiB, p2 1 MiB");
+	entry(1, 99999U, 2048U);
+	entry(0, 9U, 2048U);
+	expect("gpt", 2, "sda: 1.4 MiB (MMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMM), GPT: p10 1 MiB, p100000 1 MiB");
+	entry(0, 99U, 2048U);
+	expect("gpt", 2, "sda: 1.4 MiB (MMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMM), GPT: p100 1 MiB,\n    p100000 1 MiB");
+
+	/* The kind of table goes with the first partition, and the reason of a failed scan stays whole. */
+	start("nvme0n1", 3907029168U, 512U, "VVVVVVVVVVV", "MMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMM");
+	entry(0, 0U, 2048U);
+	expect("gpt", 1, "nvme0n1: 1.8 TiB (VVVVVVVVVVV MMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMM),\n    GPT: p1 1 MiB");
+	expect("", -1, "nvme0n1: 1.8 TiB (VVVVVVVVVVV MMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMM),\n    no usable partition table");
+	expect("", -ENOMEM, "nvme0n1: 1.8 TiB (VVVVVVVVVVV MMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMM),\n    partition table not read (error 4)");
 }
 
 /* A buffer too small for the line cuts it. */
