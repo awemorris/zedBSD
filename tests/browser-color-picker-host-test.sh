@@ -4,6 +4,8 @@
 # pointer choose one, with input and change; the color it has already tells the
 # page nothing; Escape and a press outside close the list; readonly does not
 # apply, and a disabled input opens nothing; a datalist's own colors come first.
+# A label, click() and showPicker() open it too, without the focus; click()
+# without the person's action, or of an input that is not shown, does not.
 # Last line: browser-color-picker-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-color-picker-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -58,6 +60,13 @@ page readonly '<input id="i" type="color" readonly>'
 page disabled '<input id="i" type="color" disabled>'
 page empty '<input id="i" type="color" list="d"><datalist id="d"><option value="red"></datalist>'
 page list '<input id="i" type="color" list="d"><datalist id="d"><option value="#123456"></datalist>'
+page label '<input id="i" type="color"><label for="i" style="position:absolute;left:100px;top:10px">label</label>'
+page click '<input id="i" type="color"><button style="position:absolute;left:100px;top:10px" onclick="i.click()">click</button>'
+page show '<input id="i" type="color"><button style="position:absolute;left:100px;top:10px" onclick="i.showPicker()">show</button>'
+page used '<input id="i" type="color"><button style="position:absolute;left:100px;top:10px" onclick="i.click(); console.log(&quot;TT active &quot; + navigator.userActivation.isActive);">click</button>'
+page moved '<input id="i" type="color"><button id="b" style="position:absolute;left:100px;top:10px" onclick="i.click(); setTimeout(function () { c.focus(); }, 0);">click</button><button id="c">c</button>'
+page hidden '<input id="i" type="color" style="display:none"><button style="position:absolute;left:100px;top:10px" onclick="i.click()">click</button>'
+page alone '<input id="i" type="color"><script>setTimeout(function () { document.getElementById("i").click(); }, 50);</script>'
 
 # The list starts at the input's color: black is the first row, #ff0000 the eighth.
 check keys plain "click:30,20;key:ArrowDown;key:Enter" <<'EOF'
@@ -101,6 +110,40 @@ EOF
 check own-list list "click:30,20;key:ArrowDown;key:ArrowDown;key:Enter" <<'EOF'
 TT input [#123456]
 TT change [#123456]
+EOF
+check label label "click:115,20;key:ArrowDown;key:Enter" <<'EOF'
+TT input [#333333]
+TT change [#333333]
+EOF
+check click click "click:115,20;key:ArrowDown;key:Enter" <<'EOF'
+TT input [#333333]
+TT change [#333333]
+EOF
+check show show "click:115,20;key:ArrowDown;key:Enter" <<'EOF'
+TT input [#333333]
+TT change [#333333]
+EOF
+check click-row click "click:115,20;click:60,60" <<'EOF'
+TT input [#333333]
+TT change [#333333]
+EOF
+check click-escape click "click:115,20;key:Escape;key:ArrowDown" <<'EOF'
+TT keydown [ArrowDown]
+EOF
+check click-outside click "click:115,20;click:600,500;key:ArrowDown" <<'EOF'
+TT keydown [ArrowDown]
+EOF
+check action-used used "click:115,20" <<'EOF'
+TT active false
+EOF
+check focus-moved moved "click:115,20;move:400,400;key:ArrowDown" <<'EOF'
+TT keydown [ArrowDown]
+EOF
+check hidden hidden "click:115,20;key:ArrowDown" <<'EOF'
+TT keydown [ArrowDown]
+EOF
+check no-action alone "key:ArrowDown" <<'EOF'
+TT keydown [ArrowDown]
 EOF
 
 if [ "$failed" -eq 0 ]; then
