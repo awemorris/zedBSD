@@ -88,12 +88,23 @@ After a fatal error of the firmware the driver tries to restart the adapter.
 .B /lib/firmware/intel/iwlwifi/iwlwifi-so-a0-gf-a0.pnvm
 The firmware files.
 .SH DIAGNOSTICS
-The messages begin with
+When the interface is made, the console says its name and the adapter, as in
+.BR "wlan0: Intel Wi-Fi 6E AX211 (Ma, GF)" .
+The messages of the driver begin with
 .BR intel-wifi: .
-The main ones are:
+The identity of the board that was read at the start, and that the
+controller is kept until the interface is made, are diagnostic records: they
+are in the kernel log
+.RB ( dmesg )
+and are drawn on the console only with the boot parameter
+.BR kmsg.debug=net .
+The main messages are:
 .TP
 .B attach failed stage=%s error=%d hw-rev=%08x rf-id=%08x
 The controller could not be set up at the named stage.
+.TP
+.B %02x:%02x.%x no firmware variant for this board (%04x:%04x, ...); not attached
+The registers name a board the driver has no firmware for.
 .TP
 .B fatal firmware interrupt fh=%08x hw=%08x raw-fh=%08x raw-hw=%08x
 The firmware reported a fatal error.

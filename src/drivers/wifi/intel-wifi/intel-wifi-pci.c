@@ -1487,7 +1487,8 @@ iwifi_pci_attach(
 	if (error == 0) {
 		controller->ready = 1U;
 		iwifi_pci_list_add(controller);
-		kern_logf("intel-wifi: controller retained; WLAN publication "
+		kern_logf_debug(KERN_LOG_CLASS_NET,
+			   "intel-wifi: controller retained; WLAN publication "
 			   "deferred\n");
 
 		/* Succeeded. */
@@ -2299,7 +2300,8 @@ iwifi_pci_identify(
 	revision = drv_pci_device_revision(controller->device);
 
 	/* Logs the identity, whether or not a variant was found. */
-	kern_logf("intel-wifi: %02x:%02x.%x id %04x:%04x sub %04x:%04x "
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+		   "intel-wifi: %02x:%02x.%x id %04x:%04x sub %04x:%04x "
 		   "rev %02x hw_rev %08x rf_id %08x cnv %08x crf %08x "
 		   "wfpm %08x resource %s firmware %s variant %s\n",
 		   (unsigned)address.bus, (unsigned)address.device,
@@ -2314,9 +2316,13 @@ iwifi_pci_identify(
 	/* Refuses a board no variant takes; the station is not published. */
 	if (variant == NULL) {
 		kern_logf("intel-wifi: %02x:%02x.%x no firmware variant for "
-			   "this board; not attached\n",
+			   "this board (%04x:%04x, hw_rev %08x, rf_id %08x); "
+			   "not attached\n",
 			   (unsigned)address.bus, (unsigned)address.device,
-			   (unsigned)address.function);
+			   (unsigned)address.function, (unsigned)vendor,
+			   (unsigned)product,
+			   (unsigned)identity.hardware_revision,
+			   (unsigned)identity.radio_identity);
 		return ENODEV;
 	}
 
@@ -2428,6 +2434,7 @@ iwifi_pci_publish(
 	struct wlan_scan_profile profile;
 	struct net_device *device;
 	struct wlan_station *station;
+	const char *adapter;
 	unsigned index;
 	int error;
 	int gone_error;
@@ -2497,9 +2504,17 @@ iwifi_pci_publish(
 		return error;
 	}
 
-	/* Succeeded: the station is published. */
+	/* Records the published station. */
 	controller->station = station;
 	controller->station_attached = 1U;
+
+	/* Says which adapter the interface is; a row without variants names itself. */
+	adapter = controller->model->name;
+	if (controller->variant != NULL)
+		adapter = controller->variant->name;
+	kern_logf("%s: %s\n", device->name, adapter);
+
+	/* Succeeded: the station is published. */
 	return 0;
 }
 
