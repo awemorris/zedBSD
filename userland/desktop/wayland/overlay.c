@@ -204,6 +204,7 @@ static void overlay_caps_publish(struct kwl_server *server, unsigned available);
 static uint64_t overlay_vblank_ms(const struct kwl_server *server);
 static void overlay_retry_arm(struct kwl_server *server, uint64_t delay_ms);
 static void overlay_retry_not_ready(struct kwl_server *server);
+static uint64_t overlay_windows_wait(struct kwl_server *server);
 static void overlay_answered_advance(struct kwl_server *server, uint64_t number);
 static void overlay_answer_read(struct kwl_server *server, uint64_t number, unsigned judged);
 static void overlay_retry_fired(void *context, struct kwl_timer *timer);
@@ -605,6 +606,49 @@ overlay_retry_not_ready(
 
 	/* The pass that asks again. */
 	overlay_retry_arm(server, delay);
+}
+
+/*
+ * Tells how long a picture of the video alone waits for the windows the last
+ * frame told, in milliseconds (0: not at all).
+ *
+ * The output takes one change a refresh, whichever of its planes change: a
+ * picture given alone just before a window's answer would take the blank the
+ * answer's frame is for, and a page that moves over a video would come out at
+ * two blanks of three.  The picture goes with that frame instead.  While the
+ * last frame is not shown yet the notice of its showing makes the next pass.
+ * Once it is shown the wait is the frame pacing's, and half a refresh at the
+ * most, so that the picture alone still makes the next blank.
+ */
+static uint64_t
+overlay_windows_wait(
+	struct kwl_server *server)
+{
+	uint64_t refresh;
+	uint64_t wait;
+	uint64_t elapsed;
+	int showing;
+
+	/* No window is awaited. */
+	if (server->awaiting == 0U)
+		return 0U;
+
+	/* The frame that tells them is still to be shown. */
+	refresh = overlay_vblank_ms(server);
+	showing = kwl_compose_showing(server);
+	if (showing)
+		return refresh;
+
+	/* The pacing's wait, which the time since the frame was shown uses up. */
+	wait = server->frame_wait_ms;
+	if (wait > refresh / 2U)
+		wait = refresh / 2U;
+	elapsed = kwl_milliseconds() - server->frame_done_ms;
+	if (elapsed >= wait)
+		return 0U;
+
+	/* What is left of it. */
+	return wait - elapsed;
 }
 
 /*
@@ -2396,6 +2440,7 @@ overlay_hole_present(
 	int held_back;
 	int covers;
 	int room;
+	uint64_t wait;
 	uint64_t started;
 	uint64_t spent;
 
@@ -2466,6 +2511,16 @@ overlay_hole_present(
 		server->perf.overlay_held++;
 		overlay_retry_not_ready(server);
 		return 1;
+	}
+
+	/* A new picture alone lets the windows the last frame told answer first: it goes with their frame. */
+	if (video_only && buf->overlay_handle != server->overlay_last_handle) {
+		wait = overlay_windows_wait(server);
+		if (wait != 0U) {
+			server->perf.overlay_held++;
+			overlay_retry_arm(server, wait);
+			return 1;
+		}
 	}
 
 	/* The new buffer is not taken while the list is full: the video alone is tried later, a frame shows the held one. */

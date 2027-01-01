@@ -85,6 +85,9 @@ static unsigned bad_puts;
 static int menu_open;
 static int shot_waiting;
 
+/* Whether a frame given is still to be shown (kwl_compose_showing). */
+static int frame_showing;
+
 /* The compositor's UI that has a box over the desktop, by the order of the overlay's list. */
 enum test_ui {
 	TEST_UI_MENU,
@@ -165,6 +168,7 @@ static void case_block_reasons(void);
 static void case_opaque_window_above(void);
 static void case_buffers_way_back_measured(void);
 static void case_unpresented_state_waited_for(void);
+static void case_awaited_windows_first(void);
 static void case_other_video_refusal(void);
 static void case_full_waiting_list(void);
 static void case_quiesce_waits_for_hide(void);
@@ -215,6 +219,7 @@ main(
 	case_opaque_window_above();
 	case_buffers_way_back_measured();
 	case_unpresented_state_waited_for();
+	case_awaited_windows_first();
 	case_other_video_refusal();
 	case_full_waiting_list();
 	case_quiesce_waits_for_hide();
@@ -1024,6 +1029,84 @@ case_unpresented_state_waited_for(
 }
 
 /*
+ * A new picture alone lets the windows the last frame told answer first, for
+ * the output takes one change a refresh: it waits while that frame is not
+ * shown yet and then for the frame pacing's time, half a refresh at the most.
+ * It goes with the frame of a window that answers, and alone once the time is
+ * over, or at once when no window is awaited.
+ */
+static void
+case_awaited_windows_first(
+	void)
+{
+	unsigned before;
+	int fast;
+
+	/* The video on the plane; the last frame, with a window's callbacks, is not shown yet. */
+	test_reset();
+	test_shown_video();
+	server->dirty = 0U;
+	server->awaiting = 1U;
+	server->frame_wait_ms = 9U;
+	frame_showing = 1;
+	surface.current = &buffer_b;
+	test_picture();
+	before = commits;
+	server->overlay_retry_timer.place = 0U;
+	fast = kwl_overlay_pass(server, &surface, 0U);
+	check(fast == 1 && commits == before, "awaited: waits for the frame to be shown");
+	check(server->perf.overlay_held == 1U, "awaited: the wait counted");
+	check(server->overlay_retry_timer.place != 0U && server->overlay_retry_timer.due_ms == clock_ms + 16U, "awaited: asked again a refresh later");
+
+	/* Shown: the window has half a refresh to answer, less than the pacing's wait. */
+	frame_showing = 0;
+	server->frame_done_ms = clock_ms;
+	clock_ms += 2U;
+	server->overlay_retry_timer.place = 0U;
+	fast = kwl_overlay_pass(server, &surface, 0U);
+	check(fast == 1 && commits == before, "awaited: waits for the window");
+	check(server->overlay_retry_timer.due_ms == clock_ms + 6U, "awaited: until half a refresh after the showing");
+
+	/* The window answers: the picture goes with its frame. */
+	server->awaiting = 0U;
+	server->damaged = 1;
+	fast = kwl_overlay_pass(server, &surface, 1U);
+	check(fast == 0 && commits == before, "awaited: no commit alone");
+	check(compose->overlay_pending_valid && compose->overlay_pending.handle == 12U, "awaited: the picture goes with the window's frame");
+	(void)test_frame(VK_SUCCESS);
+	server->damaged = 0;
+
+	/* A window that does not answer: the picture goes alone once the time is over. */
+	server->awaiting = 1U;
+	server->frame_done_ms = clock_ms;
+	surface.current = &buffer_c;
+	test_picture();
+	server->overlay_retry_timer.place = 0U;
+	fast = kwl_overlay_pass(server, &surface, 0U);
+	check(fast == 1 && commits == before, "awaited: the next one waits too");
+	test_fire();
+	(void)kwl_overlay_pass(server, &surface, 0U);
+	check(commits == before + 1U && commit_handle == 13U, "awaited: alone once the time is over");
+
+	/* A shorter wait of the pacing's ends sooner. */
+	server->frame_wait_ms = 3U;
+	server->frame_done_ms = clock_ms;
+	surface.current = &buffer_d;
+	test_picture();
+	clock_ms += 3U;
+	(void)kwl_overlay_pass(server, &surface, 0U);
+	check(commits == before + 2U && commit_handle == 14U, "awaited: the pacing's wait over");
+
+	/* No window awaited: at once. */
+	server->awaiting = 0U;
+	server->frame_done_ms = clock_ms;
+	surface.current = &buffer_a;
+	test_picture();
+	(void)kwl_overlay_pass(server, &surface, 0U);
+	check(commits == before + 3U && commit_handle == 11U, "awaited: at once with none awaited");
+}
+
+/*
  * The output tells a refusal once and with no job number: one read with an
  * earlier job's notice is the watched video's, one read while the last states
  * were another video's is left out.
@@ -1376,6 +1459,7 @@ test_reset(
 	job_number = 0U;
 	menu_open = 0;
 	shot_waiting = 0;
+	frame_showing = 0;
 	memset(ui_boxes, 0, sizeof(ui_boxes));
 	glass_solid = 0;
 	video_width = 1920U;
@@ -1592,6 +1676,15 @@ kwl_object_destroy(
 	struct kwl_object *object)
 {
 	(void)object;
+}
+
+/* Whether the case's last frame is still to be shown. */
+int
+kwl_compose_showing(
+	const struct kwl_server *owner)
+{
+	(void)owner;
+	return frame_showing;
 }
 
 /* The case's clock. */
