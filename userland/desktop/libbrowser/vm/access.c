@@ -1741,7 +1741,7 @@ vm_ordinary_has_instance(
 	vm_pin_local(realm->heap, &prototype);
 
 	/* A chain of bound callables recurses natively: a native nested too deep for the C stack is a stack overflow for the script. */
-	status = vm_stack_check(realm);
+	status = vm_stack_step(realm);
 	if (status != 0)
 		goto cleanup;
 

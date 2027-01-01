@@ -98,19 +98,36 @@ vm_heap_stack_base(
 }
 
 /*
- * Tells whether the C stack has room for one more nested native step.
+ * Tells whether the C stack has room for one more nested native step, for
+ * the code outside the vm directory (vm_stack_step).
+ */
+int
+vm_stack_check(
+	struct vm_realm *realm)
+{
+	int status;
+
+	/* The same look, from this function's frame. */
+	status = vm_stack_step(realm);
+	return status;
+}
+
+/*
+ * Looks at the C stack's room for one more nested native step where the quick
+ * look (vm_stack_step) could not say that there is some.
  *
- * Returns 0 when it has (or when no stack base is known), and VM_THROWN
+ * Returns 0 when there is (or when no stack base is known), and VM_THROWN
  * with a RangeError when the distance from the heap's stack base is past
  * the budget, or when the pins of the running functions have no more room.
  */
 PORTABLE_NOINLINE int
-vm_stack_check(
+vm_stack_look(
 	struct vm_realm *realm)
 {
 	uintptr_t here;
 	uintptr_t base;
 	size_t used;
+	int status;
 
 	/* Without a base nothing can be measured. */
 	if (realm->heap->stack_base == NULL)
@@ -132,7 +149,8 @@ vm_stack_check(
 		return 0;
 
 	/* The headroom, the pins or the heap's first check: 0, or what is thrown. */
-	return heap_stack_look(realm, used);
+	status = heap_stack_look(realm, used);
+	return status;
 }
 
 /*

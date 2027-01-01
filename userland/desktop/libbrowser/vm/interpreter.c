@@ -380,7 +380,7 @@ vm_raw_call(
 	if (interpreter_depth_full(realm))
 		status = vm_throw_stack_overflow(realm);
 	else
-		status = vm_stack_check(realm);
+		status = vm_stack_step(realm);
 
 	/* A stub is compiled by its first call, by the host of its instance; the function may move meanwhile. */
 	if (status == 0) {
@@ -672,7 +672,7 @@ vm_interpret_resume(
 	}
 
 	/* Nor may the C stack be nearly used up. */
-	status = vm_stack_check(realm);
+	status = vm_stack_step(realm);
 	if (status != 0)
 		goto cleanup;
 
@@ -1058,7 +1058,7 @@ interpreter_enter(
 	}
 
 	/* Nor may the C stack be nearly used up. */
-	status = vm_stack_check(realm);
+	status = vm_stack_step(realm);
 	if (status != 0)
 		return status;
 
@@ -1332,7 +1332,7 @@ interpreter_materialize(
 		return EINVAL;
 
 	/* The compile runs wherever the call is: native work must not be nearly out of its room (the parser and the compiler use the half that is left). */
-	status = vm_stack_check(realm);
+	status = vm_stack_step(realm);
 	if (status != 0)
 		return status;
 
