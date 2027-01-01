@@ -513,6 +513,8 @@ This API retrieves an element from an array without type checking.
 The element at the given index is returned as a NoctValue,
 regardless of its actual type.
 
+Fails if the index is not less than the size of the array.
+
 ```
 bool
 noct_get_array_elem(

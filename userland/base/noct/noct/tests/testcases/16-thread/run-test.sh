@@ -10,6 +10,21 @@ trap 'rm -rf -- "$tmp"' EXIT HUP INT TERM
 
 cd "$suite_dir"
 
+# A single-threaded build has no Thread API.
+threads=1
+build_dir=$(dirname -- "$NOCT")
+if [ -f "$build_dir/CMakeCache.txt" ]; then
+    for option in NOCT_ENABLE_MULTITHREAD NOCT_ENABLE_API_THREAD; do
+        if ! grep -q "^$option:BOOL=ON\$" "$build_dir/CMakeCache.txt"; then
+            threads=0
+        fi
+    done
+fi
+if [ "$threads" -eq 0 ]; then
+    echo 'NoctLang Thread Tests (skipped: the build has no Thread API)'
+    exit 0
+fi
+
 echo 'NoctLang Thread Tests'
 echo
 
