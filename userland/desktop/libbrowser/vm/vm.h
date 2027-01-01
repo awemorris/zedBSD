@@ -1763,8 +1763,8 @@ typedef uint32_t (*vm_attribute_map)(void *context, vm_value key, uint32_t attri
  * called once for each, and the shape is made again only when one changes.
  * The values stay in their slots.  Elements (indices) are not covered; the
  * accessor bit must not change, which says what the slot holds; map makes no
- * cell and runs no script.  The caller holds the object (a root or a reference that the
- * collector scans).  0, or ENOMEM with the object as it was.
+ * cell and runs no script.  The caller holds the object (a root or a reference
+ * that the collector scans).  0, or ENOMEM with the object as it was.
  */
 int vm_object_map_attributes(struct vm_heap *heap, struct vm_object *object, vm_attribute_map map, void *context);
 /* Gives the key of an accessor of a table by its index, or VM_VALUE_EMPTY for an index that names none.  0 or an error number. */
