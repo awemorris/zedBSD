@@ -50,11 +50,13 @@ struct wb_arena_block {
  *
  * Parsers keep their temporary trees in an arena and release it when the
  * tree has been turned into something longer-lived.  An arena whose head
- * is NULL owns nothing.
+ * is NULL owns nothing.  growing says that its blocks become larger as it
+ * holds more (wb_arena_init_growing).
  */
 struct wb_arena {
 	struct wb_arena_block *head;
 	size_t block_size;
+	int growing;
 };
 
 /*
@@ -103,6 +105,7 @@ struct wb_arena_mark {
 
 /* The arena (arena.c). */
 void wb_arena_init(struct wb_arena *arena, size_t block_size);
+void wb_arena_init_growing(struct wb_arena *arena, size_t block_size);
 void *wb_arena_alloc(struct wb_arena *arena, size_t size);
 void *wb_arena_zalloc(struct wb_arena *arena, size_t size);
 char *wb_arena_strndup(struct wb_arena *arena, const char *string, size_t length);

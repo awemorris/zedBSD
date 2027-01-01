@@ -84,17 +84,17 @@ struct xe_gfx_session {
 	 */
 	uint32_t occlusion_queries;
 
-	/* The next free instruction window of the kernel object. */
+	/* Where the next instruction window goes: the bytes of the kernel object taken. */
 	uint32_t window_next;
 
 	/*
-	 * The generation of the windows, from 1.  Running out of windows runs
-	 * the batch and starts a new generation, and a kernel placed in an
-	 * older generation is placed again.
+	 * The generation of the windows, from 1.  Running out of room for a
+	 * window runs the batch and starts a new generation, and a kernel
+	 * placed in an older generation is placed again.
 	 */
 	uint32_t window_generation;
 
-	/* The windows of the fill, copy, resolve and sample fetch kernels of the rectangles, and their generations. */
+	/* The windows (offsets in the kernel object) of the rectangles' fill, copy, resolve and sample fetch kernels, and their generations. */
 	uint32_t fill_window;
 	uint32_t fill_generation;
 	uint32_t copy_window;

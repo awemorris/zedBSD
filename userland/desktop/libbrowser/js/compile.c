@@ -308,6 +308,9 @@ js_program_prepare(
 	program->compiler = compiler;
 	wb_stats_add(WB_STAT_JS_COMPILE_US, wb_stats_now_us() - started);
 
+	/* What the pass added to the arena. */
+	js_program_count(program);
+
 	/* Succeeded: the program waits for its code pass. */
 	return 0;
 }

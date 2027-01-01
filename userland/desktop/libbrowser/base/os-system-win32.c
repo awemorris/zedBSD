@@ -1249,14 +1249,16 @@ wb_os_process_id(void)
  */
 int
 wb_os_heap_in_use(
-	size_t *bytes)
+	size_t *bytes,
+	size_t *mapped)
 {
-	/* Refuses a call that names no place for the answer. */
-	if (bytes == NULL)
+	/* Refuses a call that names no place for the answers. */
+	if (bytes == NULL || mapped == NULL)
 		return EINVAL;
 
 	/* This system's C library does not tell it. */
 	*bytes = 0;
+	*mapped = 0;
 
 	/* Reports that the system cannot tell. */
 	return ENOTSUP;

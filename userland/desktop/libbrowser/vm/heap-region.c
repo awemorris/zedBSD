@@ -49,6 +49,7 @@
 
 #include "vm/heap-space.h"
 #include "base/os-system.h"
+#include "base/stats.h"
 
 #include <assert.h>
 #include <errno.h>
@@ -198,6 +199,7 @@ heap_region_destroy(
 
 	/* The system has it. */
 	wb_os_release(space->young, space->young_bytes);
+	wb_stats_add(WB_STAT_JS_HEAP_MAPPED_BYTES, -(int64_t)space->young_bytes);
 	space->young = NULL;
 	space->young_bytes = 0;
 	space->nursery_limit = NULL;
@@ -793,6 +795,7 @@ region_map(
 
 	/* Succeeded: the caller has the block, and gives it back with wb_os_release. */
 	*memory = block;
+	wb_stats_add(WB_STAT_JS_HEAP_MAPPED_BYTES, (int64_t)bytes);
 	return 0;
 }
 
@@ -920,6 +923,7 @@ region_chunk_release(
 
 	/* The system has it. */
 	wb_os_release(chunk, bytes);
+	wb_stats_add(WB_STAT_JS_HEAP_MAPPED_BYTES, -(int64_t)bytes);
 }
 
 /* Gives back a chunk and every one after it. */
