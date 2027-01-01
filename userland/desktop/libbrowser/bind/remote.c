@@ -1185,8 +1185,9 @@ bind_opener_ask(
  * the source and the message ports it carries is dispatched at the window.  The source is the proxy of
  * the sender as the window sees it (struct bind_remote_source): its parent's
  * or its top's, the frame an iframe element of its agent shows, a window of
- * another agent its number names, a window of another view, or null.  Reports 0 (a message that may not go there, or whose
- * value could not be read, is dropped), or a fatal error.
+ * another agent its number names, a window of another view, or null.  A value that cannot be read is told as a
+ * messageerror event with a null value and no port.  Reports 0 (a message that may not go there is dropped), or a
+ * fatal error.
  */
 int
 bind_remote_deliver(
@@ -1209,6 +1210,7 @@ bind_remote_deliver(
 	unsigned registered;
 	unsigned index;
 	int canceled;
+	int unreadable;
 	size_t mark;
 	int status;
 
@@ -1255,10 +1257,20 @@ bind_remote_deliver(
 		registered++;
 	}
 
-	/* The value and the ports, read in the window's heap (one it cannot read is dropped, the console told). */
+	/* The value and the ports, read in the window's heap (the console is told of one that cannot be). */
 	status = bind_remote_read(window, tape, &roots[0], &value, &ports);
-	if (status != 0 || roots[0] == NULL)
+	if (status != 0)
 		goto done;
+
+	/* A window that went while the value was read hears nothing; one still here is told that it could not be read. */
+	unreadable = 0;
+	if (roots[0] == NULL) {
+		if (window->detached)
+			goto done;
+		value = VM_VALUE_NULL;
+		ports = VM_VALUE_NULL;
+		unreadable = 1;
+	}
 
 	/* The source as the window sees it. */
 	source = VM_VALUE_NULL;
@@ -1288,7 +1300,7 @@ bind_remote_deliver(
 		goto done;
 
 	/* The event: its data, its origin, its source, its ports. */
-	type = vm_atom_from_ascii(realm->heap, "message");
+	type = vm_atom_from_ascii(realm->heap, unreadable ? "messageerror" : "message");
 	if (type == NULL) {
 		status = ENOMEM;
 		goto done;
