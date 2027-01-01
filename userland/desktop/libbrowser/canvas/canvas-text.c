@@ -32,6 +32,7 @@
 
 #include "canvas/canvas.h"
 #include "css/css.h"
+#include "layout/layout.h"
 
 #include <errno.h>
 #include <math.h>
@@ -65,6 +66,9 @@ struct canvas_placed {
 	uint32_t code_point;
 	struct text_glyph glyph;
 	double pen;
+	/* The first UTF-16 unit of the characters it draws, and where the pen stands with the text in the order it is written. */
+	size_t offset;
+	double written;
 };
 
 static int canvas_text_run(struct canvas_surface *surface, int rtl, struct text_system *system, const struct text_font *font, const uint32_t *code_points, size_t count, double x, double y, double max_width, int stroke, int *note);
@@ -77,7 +81,9 @@ static int canvas_invisible(uint32_t code_point);
 static void canvas_text_baselines(struct text_system *system, const struct text_font *font, double ascent, double descent, double *hanging, double *ideographic);
 static void canvas_text_anchor(const struct canvas_state *state, int rtl, double ascent, double descent, double hanging, double ideographic, double width, double *shift, double *offset);
 static double canvas_text_baseline(const struct vec_matrix *matrix, double baseline);
-static int canvas_text_place(struct canvas_spacer *spacer, struct text_system *system, const struct text_font *font, const uint32_t *code_points, size_t count, struct canvas_placed *placed, size_t *glyphs, double *width);
+static void canvas_text_mirror(uint16_t *units, const struct layout_bidi_run *runs, size_t run_count);
+static void canvas_text_order(struct canvas_placed *placed, size_t glyphs, double width, const struct layout_bidi_run *runs, size_t run_count);
+static int canvas_text_place(struct canvas_spacer *spacer, int rtl, struct text_system *system, const struct text_font *font, const uint32_t *code_points, size_t count, struct canvas_placed *placed, size_t *glyphs, double *width);
 static int canvas_text_glyphs(struct canvas_surface *surface, struct text_system *system, const struct text_font *font, const struct canvas_placed *placed, size_t count, double start, double baseline, int *handled, int *note);
 static size_t canvas_text_cut(struct canvas_quad *quads, size_t count, const int box[4]);
 static void canvas_text_paint(struct canvas_surface *surface, const struct canvas_quad *quads, size_t count, struct canvas_mask *const *masks, size_t mask_count, int *note);
@@ -502,7 +508,7 @@ canvas_measure(
 	placed = malloc((canvas_text_room(code_points, count) + 1U) * sizeof(*placed));
 	if (placed == NULL)
 		return ENOMEM;
-	error = canvas_text_place(&spacer, system, font, code_points, count, placed, &glyphs, &width);
+	error = canvas_text_place(&spacer, rtl, system, font, code_points, count, placed, &glyphs, &width);
 	if (error != 0) {
 		free(placed);
 		return error;
@@ -790,7 +796,7 @@ canvas_text_run(
 	placed = malloc(canvas_text_room(code_points, count) * sizeof(*placed));
 	if (placed == NULL)
 		return ENOMEM;
-	error = canvas_text_place(&spacer, system, font, code_points, count, placed, &glyphs, &pen);
+	error = canvas_text_place(&spacer, rtl, system, font, code_points, count, placed, &glyphs, &pen);
 	if (error != 0) {
 		free(placed);
 		return error == ENOMEM ? ENOMEM : 0;
@@ -867,12 +873,14 @@ canvas_text_baseline(
  * as one glyph and a ligature of the font's as one glyph for the characters
  * it covers, except that no ligature is formed while a letterSpacing keeps
  * the letters apart.  placed has room for canvas_text_room glyphs; *glyphs is
- * how many were used and *width the text's advance.  Returns 0, ENOMEM, or an error of
- * the font.
+ * how many were used and *width the text's advance.  A text with right-to-left
+ * characters, or whose direction is that (rtl), stands in the bidirectional
+ * order.  Returns 0, ENOMEM, or an error of the font.
  */
 static int
 canvas_text_place(
 	struct canvas_spacer *spacer,
+	int rtl,
 	struct text_system *system,
 	const struct text_font *font,
 	const uint32_t *code_points,
@@ -883,8 +891,10 @@ canvas_text_place(
 {
 	struct text_shape_walk walk;
 	struct text_shaped shaped;
+	struct layout_bidi_run *runs;
 	uint16_t *units;
 	double pen;
+	size_t run_count;
 	size_t length;
 	size_t index;
 	size_t offset;
@@ -903,6 +913,14 @@ canvas_text_place(
 	length = 0;
 	for (index = 0; index < count; index++)
 		length += wb_utf16_encode(code_points[index], units + length);
+
+	/* The runs of one direction, in the order they show (none for a text from the left all through), with their brackets mirrored. */
+	error = layout_bidi_runs(units, length, 0, length, rtl, &runs, &run_count);
+	if (error != 0) {
+		free(units);
+		return error;
+	}
+	canvas_text_mirror(units, runs, run_count);
 
 	/* Letters a spacing keeps apart are not joined by a ligature. */
 	joins = 0U;
@@ -930,6 +948,8 @@ canvas_text_place(
 				break;
 			placed[used].code_point = shaped.code_point;
 			placed[used].pen = pen;
+			placed[used].offset = shaped.offset;
+			placed[used].written = pen;
 			pen += (double)placed[used].glyph.advance_units / 64.0;
 			used++;
 			if (!shaped.tail)
@@ -951,13 +971,92 @@ canvas_text_place(
 		}
 	}
 	free(units);
-	if (error != 0)
+	if (error != 0) {
+		free(runs);
 		return error;
+	}
 	*glyphs = used;
 	*width = pen;
 
+	/* Each run moves to where it shows. */
+	canvas_text_order(placed, used, pen, runs, run_count);
+	free(runs);
+
 	/* Succeeded: the text is placed. */
 	return 0;
+}
+
+/* Gives the characters of the right-to-left runs of a text their mirror images (one unit each, as the characters are). */
+static void
+canvas_text_mirror(
+	uint16_t *units,
+	const struct layout_bidi_run *runs,
+	size_t run_count)
+{
+	size_t run;
+	size_t index;
+
+	/* A half of a surrogate pair is no character with a mirror image, and stays. */
+	for (run = 0; run < run_count; run++) {
+		if ((runs[run].level & 1U) == 0U)
+			continue;
+		for (index = runs[run].start; index < runs[run].end; index++)
+			units[index] = (uint16_t)text_mirrored(units[index]);
+	}
+}
+
+/*
+ * Moves the glyphs of a text, placed one after another from the left over
+ * width, to where its runs show: each run after the one before it, its
+ * glyphs turned when it reads from the right.  A mark without an advance
+ * comes to the left edge of its letter.
+ */
+static void
+canvas_text_order(
+	struct canvas_placed *placed,
+	size_t glyphs,
+	double width,
+	const struct layout_bidi_run *runs,
+	size_t run_count)
+{
+	double left;
+	double from;
+	double to;
+	double next;
+	size_t run;
+	size_t first;
+	size_t last;
+	size_t index;
+
+	/* The runs from the left. */
+	left = 0.0;
+	for (run = 0; run < run_count; run++) {
+		/* Its glyphs, which stand in the order of the text, and the room they take. */
+		first = 0;
+		while (first < glyphs && placed[first].offset < runs[run].start)
+			first++;
+		last = first;
+		while (last < glyphs && placed[last].offset < runs[run].end)
+			last++;
+		if (first == last)
+			continue;
+		from = placed[first].written;
+		to = width;
+		if (last < glyphs)
+			to = placed[last].written;
+
+		/* A glyph's room ends where the next one's starts; a turned run's starts are counted from its end. */
+		for (index = first; index < last; index++) {
+			next = to;
+			if (index + 1U < last)
+				next = placed[index + 1U].written;
+			if ((runs[run].level & 1U) != 0U)
+				placed[index].pen = left + (to - next);
+			else
+				placed[index].pen = left + (placed[index].written - from);
+		}
+		left += to - from;
+	}
 }
 
 /*
