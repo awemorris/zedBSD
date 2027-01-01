@@ -336,18 +336,9 @@ layout_replaced_size(
 		if (ratio_override && svg && !own.has_width && own.has_height) {
 			/* The one side an svg's attributes give stays, and the width follows it through the ratio. */
 			width = replaced_units((float)(height + frame_y) * box->style->aspect_ratio) - frame_x;
-		} else if (ratio_override && svg) {
-			/* Its width stays, and the height follows it. */
-			height = replaced_units((float)(width + frame_x) / box->style->aspect_ratio) - frame_y;
 		} else if (ratio_override) {
-			/* The natural height (or the default one) stays and the width follows it; an explicit ratio with a bare image keeps the image's width instead. */
-			if (natural_height <= 0)
-				height = layout_from_px(150.0f * box->style->zoom_eff);
-			width = replaced_units((float)(height + frame_y) * box->style->aspect_ratio) - frame_x;
-			if (picture != NULL && !box->style->aspect_auto && frame_x == 0 && frame_y == 0) {
-				width = natural_width;
-				height = (layout_unit)((float)width / box->style->aspect_ratio);
-			}
+			/* The natural width stays, and the height follows it. */
+			height = replaced_units((float)(width + frame_x) / box->style->aspect_ratio) - frame_y;
 		}
 
 		/* An svg with only a viewBox or an explicit aspect-ratio and no explicit size has a ratio only: it fills its containing block's width, and measures as zero. */
@@ -376,6 +367,8 @@ layout_replaced_size(
 		min_width = 0;
 	if (!replaced_length(&box->style->max_width, containing_width, &max_width))
 		max_width = -1;
+	else if (max_width < 0)
+		max_width = 0;
 
 	/* A percentage width limit has no basis while the content is measured in a very wide room: it is no limit. */
 	if (containing_width >= LAYOUT_MEASURE_ROOM) {
@@ -393,6 +386,8 @@ layout_replaced_size(
 	    (css_length_relative(&box->style->max_height) && height_definite)) {
 		if (!replaced_length(&box->style->max_height, containing_height, &max_height))
 			max_height = -1;
+		else if (max_height < 0)
+			max_height = 0;
 	}
 
 	/* A border-box height limit includes the frame that the content height does not. */
@@ -1007,6 +1002,8 @@ layout_replaced_fills(
 	const struct layout_box *box)
 {
 	struct layout_natural natural;
+	unsigned contained;
+	int along;
 	int svg;
 	const struct img_bitmap *picture;
 
@@ -1019,8 +1016,15 @@ layout_replaced_fills(
 	if (svg)
 		return !natural.has_width && !natural.has_height && (natural.ratio > 0.0f || box->style->aspect_ratio > 0.0f);
 
-	/* The ratio of a picture's viewBox. */
+	/* A frame or a video without a picture has only a default size, which the ratio of its style takes the place of. */
 	picture = layout_replaced_picture(box);
+	contained = replaced_contained(box, &along);
+	if (picture == NULL && contained == 0U && box->style->aspect_ratio > 0.0f && dom_element_is(box->node, DOM_NS_HTML, DOM_TAG_IFRAME))
+		return 1;
+	if (picture == NULL && contained == 0U && box->style->aspect_ratio > 0.0f && replaced_is_video(box))
+		return 1;
+
+	/* The ratio of a picture's viewBox. */
 	return picture != NULL && picture->view_ratio > 0.0f;
 }
 
