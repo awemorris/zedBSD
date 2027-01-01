@@ -29,6 +29,7 @@
 #include <drivers/kapi/klog.h>
 #include <drivers/kapi/kmem.h>
 #include <drivers/kapi/lock.h>
+#include <drivers/kapi/thread.h>
 
 #include <uapi/errno.h>
 #include <stddef.h>
@@ -107,6 +108,7 @@ i915_open(
 	struct i915_session *session;
 	uint32_t sw_id;
 	unsigned index;
+	int client;
 	int error;
 
 	/* A failed open transfers nothing to the caller. */
@@ -162,6 +164,9 @@ i915_open(
 	session->next_slot = 1U;
 	session->vm->owner = session->identifier;
 
+	/* The process that opens the node, which the session's render hangs are counted against. */
+	client = (int)kern_thread_pid(curthread);
+
 	/* Creates one context per engine record, so either record can run the session's work. */
 	sw_id = (session->identifier % (I915_CONTEXT_ID_MODULUS - 1U)) + 1U;
 	for (index = 0U; index < I915_ENGINE_COUNT; index++) {
@@ -171,6 +176,7 @@ i915_open(
 			&device->engines[index],
 			session->vm,
 			sw_id,
+			client,
 			&session->contexts[index]);
 		if (error != 0) {
 			i915_session_contexts_destroy(device, session);

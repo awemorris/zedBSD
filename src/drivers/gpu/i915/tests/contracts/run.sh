@@ -29,7 +29,7 @@ sanitized="-O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined -
 host_headers="-DKERN_USER_ABI_LP64 -I$repo/include -I$repo/src -I$repo -idirafter $repo/include/libc"
 
 # kern/thread.h reaches the zedBSD <sys/types.h>, which clashes with the
-# host's; the two files that need the kernel's struct thread are built
+# host's; the files that need the kernel's struct thread are built
 # against the zedBSD C library headers instead.
 kernel_headers="-DKERN_USER_ABI_LP64 -I$repo/include -I$repo/src -I$repo -I$repo/include/libc -DKERN_UAPI_NATIVE"
 
@@ -84,7 +84,7 @@ build() {
 	for source in $sources "$here/contract.c" $unreached; do
 		base=$(basename "$source" .c)
 		case $base in
-		workqueue|host_thread)
+		workqueue|host_thread|session)
 			headers=$kernel_headers ;;
 		*)
 			headers=$host_headers ;;

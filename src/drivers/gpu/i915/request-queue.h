@@ -77,6 +77,9 @@ struct i915_context {
 	/* The software context id the descriptor carries. */
 	uint32_t sw_id;
 
+	/* The process that opened the session, which its render hangs are counted against. */
+	int client;
+
 	/* Nonzero between a successful create and the destroy. */
 	unsigned created;
 };
