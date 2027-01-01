@@ -1719,6 +1719,7 @@ static int zero_new_block(struct mount *mountp, struct ufs_mount_state *ms, uint
 static int zero_block(struct mount *mountp, struct ufs_mount_state *ms, uint64_t fragment);
 static int zeroes_go_through(struct mount *mountp, const struct ufs_mount_state *ms);
 static void zeroes_give_up(struct mount *mountp, struct ufs_mount_state *ms, uint64_t fragment);
+static void sectors_give_up(struct mount *mountp, uint64_t sector, uint32_t count);
 static int block_unwritable(const struct ufs_mount_state *ms, uint64_t fragment);
 static void block_unwritable_add(struct ufs_mount_state *ms, uint64_t fragment);
 static int allocate_block_compat(struct mount *mountp, uid_t uid, gid_t gid, uint64_t *result);
@@ -6648,21 +6649,28 @@ zeroes_give_up(
 	struct ufs_mount_state *ms,
 	uint64_t fragment)
 {
-	struct buf_left left;
-	uint64_t block;
-	uint32_t blocks;
-
 	/* Leaves them where the disk was not asked yet. */
 	if (!zeroes_go_through(mountp, ms))
 		return;
 
-	/* A line in use keeps them, and a later write of the line tries them again. */
+	/* Drops the whole block. */
+	sectors_give_up(mountp, fragment << ms->super.fsbtodb, ms->super.bsize / UFS_SECTOR_SIZE);
+}
+
+/* Drops from the cache what a run of sectors, which nothing names, still has to write. */
+static void
+sectors_give_up(
+	struct mount *mountp,
+	uint64_t sector,
+	uint32_t count)
+{
+	struct buf_left left;
+	uint64_t block;
+	uint32_t blocks;
+
+	/* A line in use keeps its bytes, and a later write of the line tries them again. */
 	kern_memset(&left, 0, sizeof(left));
-	ufs_sector_blocks(mountp->m_disk,
-			  fragment << ms->super.fsbtodb,
-			  ms->super.bsize / UFS_SECTOR_SIZE,
-			  &block,
-			  &blocks);
+	ufs_sector_blocks(mountp->m_disk, sector, count, &block, &blocks);
 	(void)buf_discard_range(mountp->m_disk, block, blocks, &left);
 }
 
@@ -6983,6 +6991,8 @@ allocate_indirect_block(
 {
 	struct ufs_mount_state *ms;
 	uint64_t fragment;
+	uint64_t sector;
+	uint32_t sectors;
 	int rollback;
 	int error;
 
@@ -6994,10 +7004,21 @@ allocate_indirect_block(
 	if (error != 0)
 		return error;
 
-	/* Zeroes it when the allocator, filling the journal, left it as it was. */
+	/*
+	 * Zeroes it when the allocator, filling the journal, left it as it was.
+	 * The zeroes go to the disk before anything names the block: left in
+	 * the cache, ones the disk refuses would be found out only once the
+	 * file's inode names the block.
+	 */
 	if (ms->j3.creating) {
+		sector = fragment << ms->super.fsbtodb;
+		sectors = ms->super.bsize / UFS_SECTOR_SIZE;
 		error = zero_block(inode->i_mount, ms, fragment);
+		if (error == 0)
+			error = ufs_buf_writeback_cached(inode->i_mount->m_disk, sector, sectors);
 		if (error != 0) {
+			sectors_give_up(inode->i_mount, sector, sectors);
+
 			/* Nothing names the block yet, so it is given straight back. */
 			rollback = free_block(inode->i_mount, fragment, inode->i_uid, inode->i_gid);
 			if (rollback != 0)
@@ -32692,6 +32713,11 @@ j3_allocate(
 /*
  * Makes a fresh journal of the wanted size: a new file layout, a new
  * identity, empty slots, and a locator naming it.
+ *
+ * When the disk refuses the header or a commit record, the bytes are given
+ * up: no locator names the journal, and left in the cache they would fail
+ * every sync and unmount of a volume that goes on without one.  The file
+ * keeps its blocks, so that no other file is given the bad one.
  */
 static int
 j3_make(
@@ -32704,6 +32730,7 @@ j3_make(
 	uint8_t sector[SECTOR_SIZE];
 	uint64_t ticks;
 	uint64_t record;
+	uint32_t run;
 	unsigned slot;
 	int error;
 
@@ -32742,16 +32769,20 @@ j3_make(
 	j3->applied = 0;
 	j3->sequence = 1;
 	error = j3_write_header(mountp, j3);
-	if (error != 0)
+	if (error != 0) {
+		sectors_give_up(mountp, j3_sector(j3, 0, &run), j3->header_sectors);
 		return error;
+	}
 
 	/* Clears both slots' commit records, so that neither seals anything. */
 	kern_memset(sector, 0, sizeof(sector));
 	for (slot = 0; slot < 2U; slot++) {
 		record = j3->header_sectors + (uint64_t)(slot + 1U) * j3->slot_sectors - 1U;
 		error = j3_io(mountp, j3, record, 1, sector, 1);
-		if (error != 0)
+		if (error != 0) {
+			sectors_give_up(mountp, j3_sector(j3, record, &run), 1);
 			return error;
+		}
 	}
 
 	/* Makes the empty journal durable before anything names it. */

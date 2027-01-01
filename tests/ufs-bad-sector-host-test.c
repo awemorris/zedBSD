@@ -87,6 +87,9 @@
  *   through-bad       the same on a volume that writes through, without a journal
  *   through-free-bad  a new block there whose zeroes cannot be written is passed over
  *   through-free-bad-all  when none of the next ones takes them, the change fails alone
+ *   journal-header-bad  a journal whose header the disk refuses is not made, and nothing of it is left to write
+ *   journal-record-bad  the same when the disk refuses a commit record
+ *   journal-indirect-bad  the same when the disk refuses an indirect block of the journal's file
  *   through-slow      a barrier cut short by slow bad content fails its change
  *   edge-home         bad content beside directories on a volume off its lines
  *   edge-home-aligned the same on a volume that starts on a line
@@ -323,6 +326,10 @@ static void scenario_tail_bad(void);
 static void scenario_through_bad(void);
 static void scenario_through_free_bad(void);
 static void scenario_through_free_bad_all(void);
+static void journal_refused(uint64_t offset);
+static void scenario_journal_header_bad(void);
+static void scenario_journal_record_bad(void);
+static void scenario_journal_indirect_bad(void);
 static void scenario_through_slow(void);
 static void scenario_edge_home(void);
 static void scenario_edge_home_aligned(void);
@@ -587,6 +594,9 @@ static const struct scenario scenarios[] = {
 	{ "through-bad", scenario_through_bad },
 	{ "through-free-bad", scenario_through_free_bad },
 	{ "through-free-bad-all", scenario_through_free_bad_all },
+	{ "journal-header-bad", scenario_journal_header_bad },
+	{ "journal-record-bad", scenario_journal_record_bad },
+	{ "journal-indirect-bad", scenario_journal_indirect_bad },
 	{ "through-slow", scenario_through_slow },
 	{ "edge-home", scenario_edge_home },
 	{ "edge-home-aligned", scenario_edge_home_aligned },
@@ -2963,6 +2973,78 @@ scenario_through_free_bad_all(void)
 	volume_mount(0);
 	CHECK(have_directory("d"));
 	ANSWER(unmount("/vol", 0), 0);
+}
+
+/*
+ * A mount that cannot make the journal, for one bad sector a number of
+ * sectors past the first free block, goes on without it: the changes, the
+ * syncs and the unmount succeed, each time it is mounted, and the journal is
+ * made once the sector is good.
+ */
+static void
+journal_refused(
+	uint64_t offset)
+{
+	static const char *const directories[] = { "d", "e" };
+	static const char *const files[] = { "b", "c" };
+	struct inode *a;
+	uint64_t sa;
+	unsigned n;
+
+	/* Finds the block the journal's file takes first, and leaves it free. */
+	volume_mount(MOUNT_NO_JOURNAL | MOUNT_WRITE_THROUGH);
+	a = small_file("a", 3000, 7);
+	ANSWER(mount_sync_all(), 0);
+	sa = find_value(7);
+	ANSWER(a->i_op->truncate(a, 0), 0);
+	inode_release(a);
+	ANSWER(unmount("/vol", 0), 0);
+	bad(sa + offset, 1);
+
+	/* Two mounts in a row go on without the journal, writing through. */
+	for (n = 0; n < 2; n++) {
+		volume_mount(0);
+		CHECK((volume_disk->d_flags & DISK_WRITE_CACHED) == 0);
+		make_directory(volume->m_root, directories[n], NULL);
+		a = small_file(files[n], 3000, (uint8_t)(9 + n));
+		ANSWER(mount_sync_all(), 0);
+		inode_release(a);
+		ANSWER(unmount("/vol", 0), 0);
+		CHECK(stops_said == 0);
+	}
+
+	/* The journal is made on the good disk, and the changes are there. */
+	bad(sa + offset, 0);
+	volume_mount(0);
+	CHECK((volume_disk->d_flags & DISK_WRITE_CACHED) != 0);
+	CHECK(have_directory("d") && have_directory("e"));
+	(void)find_value(9);
+	(void)find_value(10);
+	ANSWER(unmount("/vol", 0), 0);
+}
+
+/* The header is the first block. */
+static void
+scenario_journal_header_bad(void)
+{
+	journal_refused(1);
+}
+
+/*
+ * The first commit record is the last sector of the first slot: 4088 sectors
+ * after the header's 16, past the file's one indirect block.
+ */
+static void
+scenario_journal_record_bad(void)
+{
+	journal_refused(16 + 4088 - 1 + 16);
+}
+
+/* The indirect block follows the twelve blocks an inode names itself. */
+static void
+scenario_journal_indirect_bad(void)
+{
+	journal_refused(12 * 16 + 1);
 }
 
 /*
