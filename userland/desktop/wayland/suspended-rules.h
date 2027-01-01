@@ -21,6 +21,9 @@
 /* How long a window is out of sight before it is told (ms). */
 #define KWL_SUSPENDED_MS	500U
 
+/* The least time between two answers of the frame callbacks of windows out of sight (ms). */
+#define KWL_SUSPENDED_ANSWER_MS	1000U
+
 /* Why a window is not seen; KWL_SUSPENDED_SEEN says that it is. */
 enum kwl_suspended_reason {
 	KWL_SUSPENDED_SEEN,

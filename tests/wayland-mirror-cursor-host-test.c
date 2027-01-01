@@ -21,6 +21,9 @@
 
 #include "userland/desktop/wayland/cursor-plane.c"
 
+/* No window is out of sight here (suspended.c). */
+int kwl_suspended_surface(struct kwl_object *surface) { (void)surface; return 0; }
+
 /* The checks that failed, and the checks made. */
 static unsigned failures;
 static unsigned checks;

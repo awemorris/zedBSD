@@ -36,6 +36,9 @@
 
 #include <stdlib.h>
 
+/* No window is out of sight here (suspended.c). */
+int kwl_suspended_surface(struct kwl_object *surface) { (void)surface; return 0; }
+
 /* The size of the picture drawn into, and of the image. */
 #define TARGET_SIZE	16U
 #define IMAGE_SIZE	4U

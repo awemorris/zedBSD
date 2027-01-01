@@ -643,6 +643,31 @@ needed together.  `enter` counts how often the early pace began, and `early` the
 images shown by frames drawn at it; `app_ms` of those may hold the wait for the
 compositor's work.
 
+### A window out of sight
+
+A window that the compositor holds suspended (out of sight, see
+[keiland.md](keiland.md#application-lifecycle-messages)) is paced apart from
+the frames, together with its popups and sub-surfaces, whether or not its
+client is told of the state:
+
+- No frame takes its frame callbacks, and the pacing does not wait for it to
+  commit (`compose_tell()` in `compose.c`).
+- The callbacks are answered once a second (`suspended.c`), and a pass is
+  woken for that only while one is waiting.  They are not held back for good:
+  the wait of a FIFO swapchain in `libvulkan` ends after a second, so a client
+  that does not know the state would pile callbacks up and look stopped.
+- Its commits take the new image and give the old buffer back, and draw no
+  frame.  A first image and an image taken away still draw the screen.
+- As it is about to be seen, it is told first, its waiting callbacks are
+  answered at once, and then the screen is drawn again.
+
+A program that draws on each callback, a FIFO swapchain among them, therefore
+runs at about one image a second while out of sight, whatever it knows of the
+state.  A program that does not wait for the callbacks (a MAILBOX or IMMEDIATE
+swapchain) goes on drawing; only the screen is not drawn for it.  While a
+fullscreen window is scanned out directly, the callbacks of the windows under
+it are still answered with each image shown (`scanout.c`).
+
 ---
 
 ## 7. Which GPU shows the desktop when there are several

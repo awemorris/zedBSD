@@ -34,6 +34,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* No window is out of sight here (suspended.c). */
+int kwl_suspended_surface(struct kwl_object *surface) { (void)surface; return 0; }
+
 /* The size of the picture the shapes are drawn into (wayland-glass-gaps-host-test.c, which includes this file, has its own). */
 #if !defined(TEST_WIDTH)
 #define TEST_WIDTH	512U

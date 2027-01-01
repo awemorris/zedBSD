@@ -105,6 +105,10 @@ told it is not as soon as it is about to be seen, each with one configure; a
 change of the reason alone sends nothing. A window covered by ordinary windows
 is not suspended. A client bound below version 6 is told nothing.
 
+Whatever its client knows, the frame callbacks of a suspended window are
+answered once a second and its commits draw no frame; see
+[A window out of sight](graphics-and-wayland.md#a-window-out-of-sight).
+
 ## Layers
 
 | Layer | What it is | Who uses it | Stability |

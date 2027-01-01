@@ -3208,6 +3208,7 @@ int kwl_glass_still(struct kwl_server *server);
 int kwl_glass_window_drawn(struct kwl_server *server, struct kwl_object *surface);
 struct kwl_object *kwl_glass_alone(struct kwl_server *server);
 void kwl_suspended_sync(struct kwl_server *server);
+int kwl_suspended_surface(struct kwl_object *surface);
 int kwl_glass_hover_still(struct kwl_server *server);
 int kwl_glass_body_damage(struct kwl_server *server, struct kwl_object *surface, int32_t *rect);
 int kwl_glass_pointer_calm(struct kwl_server *server, int32_t x, int32_t y);

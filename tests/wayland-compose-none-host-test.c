@@ -26,6 +26,9 @@
 
 #include <stdlib.h>
 
+/* No window is out of sight here (suspended.c). */
+int kwl_suspended_surface(struct kwl_object *surface) { (void)surface; return 0; }
+
 /* What the stubbed Vulkan reports: the instance's result and the devices listed. */
 static VkResult stub_instance_result;
 static uint32_t stub_devices;

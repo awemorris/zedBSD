@@ -38,6 +38,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* No window is out of sight here (suspended.c). */
+int kwl_suspended_surface(struct kwl_object *surface) { (void)surface; return 0; }
+
 /* The libm functions viewport.c needs; weak so that an unlinked one reads as NULL. */
 extern double floor(double) __attribute__((weak));
 extern double ceil(double) __attribute__((weak));

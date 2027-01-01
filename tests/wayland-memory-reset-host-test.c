@@ -29,6 +29,9 @@
 #include <stdarg.h>
 #include <time.h>
 
+/* No window is out of sight here (suspended.c). */
+int kwl_suspended_surface(struct kwl_object *surface) { (void)surface; return 0; }
+
 /* The server and the compositor's state under test. */
 static struct kwl_server test_server;
 static struct kwl_compose test_compose;

@@ -33,6 +33,9 @@
 #include <string.h>
 #include <unistd.h>
 
+/* No window is out of sight here (suspended.c). */
+int kwl_suspended_surface(struct kwl_object *surface) { (void)surface; return 0; }
+
 /* One step of the clock, the interval at 60 Hz, the run and where its counting starts, in microseconds. */
 #define STEP		100U
 #define INTERVAL	16667U

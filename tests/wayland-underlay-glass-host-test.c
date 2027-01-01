@@ -29,6 +29,9 @@
 
 #include <stdlib.h>
 
+/* No window is out of sight here (suspended.c). */
+int kwl_suspended_surface(struct kwl_object *surface) { (void)surface; return 0; }
+
 /* The size of the picture drawn into, and of the wallpaper's and atlas's images. */
 #define TARGET_SIZE	64U
 #define IMAGE_SIZE	4U

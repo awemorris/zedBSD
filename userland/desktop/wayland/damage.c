@@ -186,6 +186,7 @@ kwl_damage_commit(
 	uint32_t width;
 	uint32_t height;
 	int alone;
+	int resting;
 
 	/* Client pixels changed even when their measured damage is only a window body. */
 	if (server->compose != NULL)
@@ -194,6 +195,17 @@ kwl_damage_commit(
 	/* A cursor's new image is the cursor plane's alone while the plane shows it (cursor-plane.c). */
 	if (surface->cursor_role && kwl_cursor_plane_takes(server))
 		return;
+
+	/*
+	 * A window out of sight takes its new image and nothing is drawn again
+	 * for it (suspended.c).  Its first image and an image taken away still
+	 * change the screen.
+	 */
+	if (previous != NULL && surface->current != NULL) {
+		resting = kwl_suspended_surface(surface);
+		if (resting)
+			return;
+	}
 
 	/* Steady-state hardware overlay frames update plane 1 without forcing primary composition. */
 	if (server->overlay_active &&

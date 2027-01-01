@@ -22,6 +22,9 @@
  * At the early pace a frame's callbacks go as it is given, and none when it is
  * shown, whatever the pace has become by then; a window whose image still waits
  * keeps its callbacks for the frame that shows it.
+ *
+ * A window out of sight (kwl_suspended_surface, faked from its mark) is not
+ * told by a frame and is not awaited.
  */
 
 #include "userland/desktop/wayland/compose.c"
@@ -77,11 +80,13 @@ static void case_early_image_waits(void);
 static void case_early_ends_on_the_way(void);
 static void case_early_begins_on_the_way(void);
 static void case_early_client_gone(void);
+static void case_resting(void);
 
 /* The functions compose.c calls on these paths, faked. */
 uint64_t kwl_microseconds(void) { return test_now; }
 uint64_t kwl_milliseconds(void) { return test_now / 1000U; }
 uint64_t kwl_cycles(void) { return test_now; }
+int kwl_suspended_surface(struct kwl_object *surface) { return surface->suspended != 0U; }
 struct kwl_object *kwl_desktop_surface(struct kwl_server *server) { (void)server; return NULL; }
 int kwl_log_frames(struct kwl_server *server) { (void)server; return 0; }
 void kwl_overlay_frame_shown(struct kwl_server *server, uint64_t number, unsigned judged) { (void)server; (void)number; (void)judged; }
@@ -123,6 +128,7 @@ main(void)
 	case_early_ends_on_the_way();
 	case_early_begins_on_the_way();
 	case_early_client_gone();
+	case_resting();
 
 	if (failures != 0U) {
 		printf("wayland-frame-pace-told-host-test: FAIL (%u of %u)\n", failures, checks);
@@ -560,4 +566,44 @@ case_early_client_gone(void)
 	shown(1U);
 	check(test_sent[0], 0U, "gone: not sent");
 	check(test_retired[0], 1U, "gone: retired");
+}
+
+/* A window out of sight is not in the frame: its callbacks stay and the pacing does not wait for it. */
+static void
+case_resting(void)
+{
+	/* The slow window was awaited before it rested. */
+	start();
+	commit(&test_slow);
+	adopt(&test_slow);
+	test_slow.suspended = 1U;
+	test_slow.awaited = 1U;
+	test_server.awaiting = 1U;
+	draw(1U);
+	check(test_server.awaiting, 0U, "resting: no window awaited");
+	check(test_slow.awaited, 0U, "resting: not awaited");
+	check(test_slow.committed_callbacks != NULL, 1U, "resting: callback kept");
+	check(test_slow.pace_number, 0U, "resting: not told");
+	test_now += COST;
+	done(1U);
+	test_now = 1000000U + INTERVAL;
+	shown(1U);
+	check(test_sent[0], 0U, "resting: not sent by the frame");
+
+	/* A seen window beside it is told as before. */
+	start();
+	test_slow.suspended = 1U;
+	commit(&test_slow);
+	commit(&test_fast);
+	adopt(&test_slow);
+	adopt(&test_fast);
+	draw(1U);
+	check(test_server.awaiting, 1U, "resting: the seen window awaited");
+	check(test_fast.awaited, 1U, "resting: seen one");
+	test_now += COST;
+	done(1U);
+	test_now = 1000000U + INTERVAL;
+	shown(1U);
+	check(test_sent[0], 0U, "resting: beside: not sent");
+	check(test_sent[1], 1U, "resting: beside: the seen one's sent");
 }

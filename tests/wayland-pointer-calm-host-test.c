@@ -29,6 +29,9 @@
 #include <stdio.h>
 #include <string.h>
 
+/* No window is out of sight here (suspended.c). */
+int kwl_suspended_surface(struct kwl_object *surface) { (void)surface; return 0; }
+
 /* The output's size. */
 #define TEST_WIDTH	1920
 #define TEST_HEIGHT	1080

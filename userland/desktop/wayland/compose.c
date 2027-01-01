@@ -6490,6 +6490,7 @@ compose_tell(
 	struct kwl_object *surface;
 	struct kwl_object **tail;
 	unsigned index;
+	int resting;
 
 	/* Each window's frame callbacks, in request order, and its place in the frame pacing. */
 	compose = server->compose;
@@ -6506,6 +6507,21 @@ compose_tell(
 		if (windows[index]->awaited && windows[index]->committed_callbacks == NULL) {
 			windows[index]->awaited = 0;
 			server->awaiting--;
+		}
+
+		/*
+		 * A window out of sight is not told by a frame: its callbacks
+		 * are answered once a second (suspended.c), and no frame waits
+		 * for its commit.
+		 */
+		resting = kwl_suspended_surface(windows[index]);
+		if (resting) {
+			if (windows[index]->awaited) {
+				windows[index]->awaited = 0;
+				server->awaiting--;
+			}
+
+			continue;
 		}
 
 		/* A window with frame callbacks is awaited after the frame (frame pacing). */
