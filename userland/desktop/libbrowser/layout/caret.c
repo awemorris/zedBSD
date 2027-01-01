@@ -59,6 +59,7 @@ static void caret_fragment_rect(const struct layout_box *block, const struct lay
 static void caret_place(const struct layout_box *block, const struct layout_line *line, const struct layout_fragment *fragment, layout_unit advance, struct layout_rect *rect);
 static void caret_upright(const struct layout_box *block, const struct layout_line *line, struct layout_rect *rect);
 static void caret_strut_rect(const struct layout_tree *tree, const struct layout_box *block, const struct layout_line *line, layout_unit advance, struct layout_rect *rect);
+static const struct layout_fragment *caret_line_edge(const struct layout_line *line, int last);
 static void caret_line_end(const struct layout_tree *tree, const struct layout_box *block, const struct layout_line *line, struct layout_rect *rect);
 static void caret_line_start(const struct layout_tree *tree, const struct layout_box *block, const struct layout_line *line, struct layout_rect *rect);
 static int caret_text_rect(const struct layout_tree *tree, const struct layout_finder *find, const struct dom_node *node, size_t offset, struct layout_rect *rect);
@@ -502,6 +503,61 @@ caret_strut_rect(
 	caret_upright(block, line, rect);
 }
 
+/*
+ * Finds the piece of text or the atom a line begins with, or ends with, in
+ * the order of the text, or NULL when it has none.  The fragments are in the
+ * order they are shown from the left: from each level down, the ones of the
+ * levels above it stand there as one, the other way round at an odd level.
+ */
+static const struct layout_fragment *
+caret_line_edge(
+	const struct layout_line *line,
+	int last)
+{
+	const struct layout_fragment *fragment;
+	const struct layout_fragment *edge;
+	size_t from;
+	size_t to;
+	size_t index;
+	size_t item;
+	unsigned level;
+	int at_left;
+	int content;
+
+	/* One level more each time, in the run that stands at the edge of the one before. */
+	from = 0;
+	to = line->fragment_count;
+	for (level = 0;; level++) {
+		at_left = !last;
+		if ((level & 1U) != 0)
+			at_left = last;
+
+		/* From the edge, past a piece that is no content: the first one there, and how far its run above this level goes. */
+		edge = NULL;
+		for (item = from; item < to; item++) {
+			index = item;
+			if (!at_left)
+				index = from + to - 1U - item;
+			fragment = &line->fragments[index];
+			content = caret_is_text(fragment) || caret_is_atom(fragment);
+			if (!content)
+				continue;
+			if (edge == NULL)
+				edge = fragment;
+			if (fragment->level <= level)
+				break;
+		}
+		if (edge == NULL || edge->level <= level)
+			return edge;
+
+		/* That run is the part looked in at the next level. */
+		if (at_left)
+			to = item;
+		else
+			from = from + to - item;
+	}
+}
+
 /* Makes the caret's rectangle at the end of a line's content (where a forced break ends the line). */
 static void
 caret_line_end(
@@ -511,16 +567,14 @@ caret_line_end(
 	struct layout_rect *rect)
 {
 	const struct layout_fragment *fragment;
-	size_t item;
 
-	for (item = line->fragment_count; item > 0; item--) {
-		fragment = &line->fragments[item - 1U];
-		if (caret_is_text(fragment) || caret_is_atom(fragment)) {
-			caret_place(block, line, fragment, fragment->width, rect);
-			return;
-		}
+	/* After the last of its content, in the order of the text, or where its text would begin. */
+	fragment = caret_line_edge(line, 1);
+	if (fragment == NULL) {
+		caret_strut_rect(tree, block, line, 0, rect);
+		return;
 	}
-	caret_strut_rect(tree, block, line, 0, rect);
+	caret_place(block, line, fragment, caret_turn(fragment, fragment->width), rect);
 }
 
 /* Makes the caret's rectangle at the start of a line's content. */
@@ -532,16 +586,14 @@ caret_line_start(
 	struct layout_rect *rect)
 {
 	const struct layout_fragment *fragment;
-	size_t item;
 
-	for (item = 0; item < line->fragment_count; item++) {
-		fragment = &line->fragments[item];
-		if (caret_is_text(fragment) || caret_is_atom(fragment)) {
-			caret_place(block, line, fragment, 0, rect);
-			return;
-		}
+	/* Before the first of its content, in the order of the text, or where its text would begin. */
+	fragment = caret_line_edge(line, 0);
+	if (fragment == NULL) {
+		caret_strut_rect(tree, block, line, 0, rect);
+		return;
 	}
-	caret_strut_rect(tree, block, line, 0, rect);
+	caret_place(block, line, fragment, caret_turn(fragment, 0), rect);
 }
 
 /*
