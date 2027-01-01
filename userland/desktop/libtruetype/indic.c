@@ -24,6 +24,10 @@
  * sides), IndicSyllabicCategory.txt (the consonants and the nuktas) and
  * UnicodeData.txt (the canonical decompositions of the two signs on both
  * sides).  The signs of other scripts are left alone.
+ *
+ * Thai and Lao write a tone mark after the vowel mark it stands over.  A font
+ * draws both at one height and leaves the stacking to its layout tables; this
+ * file says which tone marks have to be raised, from the text alone.
  */
 
 #include <truetype/truetype.h>
@@ -77,6 +81,7 @@ static const struct indic_range indic_signs[] = {
 	{ 0x09feU, 0x09feU }
 };
 
+static int indic_above(uint32_t code_point);
 static int indic_sign(uint32_t code_point);
 static int indic_consonant(uint32_t code_point);
 static int indic_vowel(uint32_t code_point, uint32_t *before, uint32_t *after);
@@ -192,6 +197,71 @@ truetype_indic_signs(
 		offset += 3U;
 	}
 	return offset;
+}
+
+/*
+ * Tells whether a tone mark of Thai or Lao is drawn raised over another mark:
+ * the code points before and after it in its text decide (0 at an end of the
+ * text).  The vowel written after the tone and drawn with a ring over the
+ * consonant (U+0E33, U+0EB3) puts its ring under the tone.
+ */
+int
+truetype_tone_raised(
+	uint32_t before,
+	uint32_t mark,
+	uint32_t after)
+{
+	int above;
+
+	/* The tone marks and the cancellation marks of the two scripts, which have one layout 0x80 apart. */
+	if (mark < 0x0e48U || mark > 0x0eccU)
+		return 0;
+	if ((mark & 0x7fU) < 0x48U || (mark & 0x7fU) > 0x4cU)
+		return 0;
+
+	/* Over a mark above the consonant, or over the ring of the vowel after it. */
+	above = indic_above(before);
+	if (above)
+		return 1;
+	if (after == 0x0e33U || after == 0x0eb3U)
+		return 1;
+
+	/* The mark stands over the consonant alone. */
+	return 0;
+}
+
+/* Gives the vowel mark a raised tone mark has to clear: the tallest of its script. */
+uint32_t
+truetype_tone_vowel(
+	uint32_t mark)
+{
+	/* The long i of Thai, or of Lao. */
+	if (mark < 0x0e80U)
+		return 0x0e35U;
+	return 0x0eb5U;
+}
+
+/* Reports whether a code point is a mark Thai or Lao draws above its consonant, under a tone mark. */
+static int
+indic_above(
+	uint32_t code_point)
+{
+	/* Mai han-akat and the vowels i to uee, and their Lao fellows. */
+	if (code_point == 0x0e31U || code_point == 0x0eb1U)
+		return 1;
+	if (code_point >= 0x0e34U && code_point <= 0x0e37U)
+		return 1;
+	if (code_point >= 0x0eb4U && code_point <= 0x0eb7U)
+		return 1;
+
+	/* The short o sign of Lao, maitaikhu, and the two rings. */
+	if (code_point == 0x0ebbU || code_point == 0x0e47U)
+		return 1;
+	if (code_point == 0x0e4dU || code_point == 0x0ecdU)
+		return 1;
+
+	/* No mark above. */
+	return 0;
 }
 
 /* Reports whether a code point is a sign of the two scripts that stays with the character before it. */

@@ -8406,8 +8406,8 @@ list_vertical_glyph(
 		return code_point + (TEXT_GLYPH_EMOJI_UPRIGHT - TEXT_GLYPH_EMOJI);
 	}
 
-	/* A character asked for in its text form stands as it would by its code point. */
-	if (TEXT_GLYPH_IS_PLAIN(code_point)) {
+	/* A character asked for in its text form, or a raised tone mark, stands as it would by its code point. */
+	if (TEXT_GLYPH_IS_PLAIN(code_point) || TRUETYPE_IS_RAISED(code_point)) {
 		upright = list_upright(walk, fragment, shaped->character);
 		if (upright)
 			return TEXT_GLYPH_UPRIGHT + shaped->character;

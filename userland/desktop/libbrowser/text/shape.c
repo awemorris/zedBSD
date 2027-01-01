@@ -67,6 +67,7 @@ static void shape_proportional(struct text_shape_walk *walk, struct text_shaped 
 static void shape_order_begin(struct text_shape_walk *walk, uint32_t code_point);
 static void shape_order_glyph(struct text_shape_walk *walk, struct text_shaped *shaped);
 static int shape_arabic(struct text_shape_walk *walk, struct text_shaped *shaped, uint32_t code_point);
+static void shape_tone(struct text_shape_walk *walk, struct text_shaped *shaped, size_t used);
 static int shape_emoji_begin(struct text_shape_walk *walk, struct text_shaped *shaped, uint32_t code_point, size_t used);
 static void shape_emoji_glyph(struct text_shape_walk *walk, struct text_shaped *shaped, size_t used);
 
@@ -218,6 +219,10 @@ text_shape_next(
 		/* A character with no form of its own is drawn as its small capital, when the font asks for one. */
 		if (drawn != code_point && shaped->code_point == code_point)
 			shaped->code_point = drawn;
+
+		/* A tone mark over a vowel mark is drawn higher. */
+		if (shaped->code_point >= 0x0e48U && shaped->code_point <= 0x0eccU)
+			shape_tone(walk, shaped, used);
 	}
 
 	/* The walk over the clusters goes over the characters the glyph covers too. */
@@ -341,7 +346,7 @@ text_glyph_small(
 	return character;
 }
 
-/* Gives the character a small capital's code point stands for; another code point is given back as it is. */
+/* Gives the character a small capital's or a raised tone mark's code point stands for; another code point is given back as it is. */
 uint32_t
 text_glyph_unsmall(
 	uint32_t code_point)
@@ -350,7 +355,11 @@ text_glyph_unsmall(
 	if (TEXT_GLYPH_IS_SMALL(code_point))
 		return code_point - TEXT_GLYPH_SMALL;
 
-	/* Succeeded: it is no small capital. */
+	/* So does a raised tone mark. */
+	if (TRUETYPE_IS_RAISED(code_point))
+		return code_point - TRUETYPE_RAISED;
+
+	/* Succeeded: it is neither. */
 	return code_point;
 }
 
@@ -964,6 +973,34 @@ shape_arabic(
 	shaped->code_point = form;
 	shaped->units = units;
 	return 1;
+}
+
+/*
+ * Has a tone mark of Thai or Lao, used units long at the walk's place, drawn
+ * raised (TRUETYPE_RAISED) where a mark above its consonant would meet it.
+ */
+static void
+shape_tone(
+	struct text_shape_walk *walk,
+	struct text_shaped *shaped,
+	size_t used)
+{
+	uint32_t before;
+	uint32_t after;
+	int raised;
+
+	/* The marks that decide are one unit each; an end of the text counts as none. */
+	before = 0;
+	if (walk->position > 0)
+		before = walk->text[walk->position - 1U];
+	after = 0;
+	if (walk->position + used < walk->length)
+		after = walk->text[walk->position + used];
+
+	/* A raised mark is known by its own code point to the painting. */
+	raised = truetype_tone_raised(before, shaped->code_point, after);
+	if (raised)
+		shaped->code_point += TRUETYPE_RAISED;
 }
 
 /*
