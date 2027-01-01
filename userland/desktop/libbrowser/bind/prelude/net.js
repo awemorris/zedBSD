@@ -144,42 +144,10 @@
     502: 'Bad Gateway', 503: 'Service Unavailable', 504: 'Gateway Timeout' };
 
   // ---- TextEncoder and TextDecoder (UTF-8)
-  function utf8Encode(str) {
-    var out = [], i, c, d;
-    str = String(str);
-    for (i = 0; i < str.length; i++) {
-      c = str.charCodeAt(i);
-      if (c >= 0xd800 && c < 0xdc00 && i + 1 < str.length) {
-        d = str.charCodeAt(i + 1);
-        if (d >= 0xdc00 && d < 0xe000) { c = 0x10000 + ((c - 0xd800) << 10) + (d - 0xdc00); i++; }
-      }
-      if (c >= 0xd800 && c < 0xe000) c = 0xfffd;
-      if (c < 0x80) out.push(c);
-      else if (c < 0x800) out.push(0xc0 | (c >> 6), 0x80 | (c & 63));
-      else if (c < 0x10000) out.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
-      else out.push(0xf0 | (c >> 18), 0x80 | ((c >> 12) & 63), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
-    }
-    return new Uint8Array(out);
-  }
-  function utf8Decode(bytes) {
-    var out = '', i = 0, n = bytes.length, c, e, parts = [];
-    while (i < n) {
-      c = bytes[i++];
-      if (c < 0x80) { out += String.fromCharCode(c); }
-      else if (c >= 0xc2 && c < 0xe0 && i < n && (bytes[i] & 0xc0) === 0x80) { out += String.fromCharCode(((c & 31) << 6) | (bytes[i++] & 63)); }
-      else if (c >= 0xe0 && c < 0xf0 && i + 1 < n && (bytes[i] & 0xc0) === 0x80 && (bytes[i + 1] & 0xc0) === 0x80) {
-        e = ((c & 15) << 12) | ((bytes[i] & 63) << 6) | (bytes[i + 1] & 63); i += 2;
-        out += (e >= 0x800 && (e < 0xd800 || e > 0xdfff)) ? String.fromCharCode(e) : '�';
-      } else if (c >= 0xf0 && c < 0xf5 && i + 2 < n && (bytes[i] & 0xc0) === 0x80 && (bytes[i + 1] & 0xc0) === 0x80 && (bytes[i + 2] & 0xc0) === 0x80) {
-        e = ((c & 7) << 18) | ((bytes[i] & 63) << 12) | ((bytes[i + 1] & 63) << 6) | (bytes[i + 2] & 63); i += 3;
-        if (e >= 0x10000 && e < 0x110000) { e -= 0x10000; out += String.fromCharCode(0xd800 + (e >> 10), 0xdc00 + (e & 1023)); }
-        else out += '�';
-      } else { out += '�'; }
-      if (out.length > 8192) { parts.push(out); out = ''; }
-    }
-    parts.push(out);
-    return parts.join('');
-  }
+  // A value as a string in UTF-8, a lone surrogate as U+FFFD; and UTF-8 bytes as text, a byte order mark at the start dropped and
+  // each broken sequence as U+FFFD.  The native does both at once: a text here may be megabytes long.
+  function utf8Encode(str) { return native.encode(`${str}`); }
+  function utf8Decode(bytes) { return native.decode(bytes); }
   // The body of a Request or a Response is its "source": null (none), a string, or a Uint8Array nobody writes to.
   function bodyText(src) { return src === null ? '' : typeof src === 'string' ? src : native.decode(src); }
   // The charset parameter of a media type, in lower case, or null when there is none.
@@ -230,7 +198,6 @@
         var b;
         if (input === undefined) return '';
         b = input instanceof ArrayBuffer ? new Uint8Array(input) : new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
-        if (b.length >= 3 && b[0] === 0xef && b[1] === 0xbb && b[2] === 0xbf) b = b.subarray(3);
         return utf8Decode(b);
       }
     }
@@ -431,7 +398,8 @@
   function blobRead(self, read) {
     var record = BLOB_SLOT.get(self);
     if (record === undefined) return PROMISE_REJECT(new SAFE_TYPE_ERROR('Illegal invocation'));
-    return PROMISE_RESOLVE(read(record.bytes));
+    // Bytes of more characters than a string may have are the script's error, which the promise gives.
+    try { return PROMISE_RESOLVE(read(record.bytes)); } catch (e) { return PROMISE_REJECT(e); }
   }
   // The record of a Blob or a File, null for another value: createImageBitmap (image-bitmap.js), the clipboard and
   // URL.createObjectURL read a Blob through this.

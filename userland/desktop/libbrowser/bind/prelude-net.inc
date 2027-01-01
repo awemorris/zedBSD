@@ -142,42 +142,10 @@ static const char prelude_net_source_0[] =
 	"    502: 'Bad Gateway', 503: 'Service Unavailable', 504: 'Gateway Timeout' };\n"
 	"\n"
 	"  // ---- TextEncoder and TextDecoder (UTF-8)\n"
-	"  function utf8Encode(str) {\n"
-	"    var out = [], i, c, d;\n"
-	"    str = String(str);\n"
-	"    for (i = 0; i < str.length; i++) {\n"
-	"      c = str.charCodeAt(i);\n"
-	"      if (c >= 0xd800 && c < 0xdc00 && i + 1 < str.length) {\n"
-	"        d = str.charCodeAt(i + 1);\n"
-	"        if (d >= 0xdc00 && d < 0xe000) { c = 0x10000 + ((c - 0xd800) << 10) + (d - 0xdc00); i++; }\n"
-	"      }\n"
-	"      if (c >= 0xd800 && c < 0xe000) c = 0xfffd;\n"
-	"      if (c < 0x80) out.push(c);\n"
-	"      else if (c < 0x800) out.push(0xc0 | (c >> 6), 0x80 | (c & 63));\n"
-	"      else if (c < 0x10000) out.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));\n"
-	"      else out.push(0xf0 | (c >> 18), 0x80 | ((c >> 12) & 63), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));\n"
-	"    }\n"
-	"    return new Uint8Array(out);\n"
-	"  }\n"
-	"  function utf8Decode(bytes) {\n"
-	"    var out = '', i = 0, n = bytes.length, c, e, parts = [];\n"
-	"    while (i < n) {\n"
-	"      c = bytes[i++];\n"
-	"      if (c < 0x80) { out += String.fromCharCode(c); }\n"
-	"      else if (c >= 0xc2 && c < 0xe0 && i < n && (bytes[i] & 0xc0) === 0x80) { out += String.fromCharCode(((c & 31) << 6) | (bytes[i++] & 63)); }\n"
-	"      else if (c >= 0xe0 && c < 0xf0 && i + 1 < n && (bytes[i] & 0xc0) === 0x80 && (bytes[i + 1] & 0xc0) === 0x80) {\n"
-	"        e = ((c & 15) << 12) | ((bytes[i] & 63) << 6) | (bytes[i + 1] & 63); i += 2;\n"
-	"        out += (e >= 0x800 && (e < 0xd800 || e > 0xdfff)) ? String.fromCharCode(e) : '�';\n"
-	"      } else if (c >= 0xf0 && c < 0xf5 && i + 2 < n && (bytes[i] & 0xc0) === 0x80 && (bytes[i + 1] & 0xc0) === 0x80 && (bytes[i + 2] & 0xc0) === 0x80) {\n"
-	"        e = ((c & 7) << 18) | ((bytes[i] & 63) << 12) | ((bytes[i + 1] & 63) << 6) | (bytes[i + 2] & 63); i += 3;\n"
-	"        if (e >= 0x10000 && e < 0x110000) { e -= 0x10000; out += String.fromCharCode(0xd800 + (e >> 10), 0xdc00 + (e & 1023)); }\n"
-	"        else out += '�';\n"
-	"      } else { out += '�'; }\n"
-	"      if (out.length > 8192) { parts.push(out); out = ''; }\n"
-	"    }\n"
-	"    parts.push(out);\n"
-	"    return parts.join('');\n"
-	"  }\n"
+	"  // A value as a string in UTF-8, a lone surrogate as U+FFFD; and UTF-8 bytes as text, a byte order mark at the start dropped and\n"
+	"  // each broken sequence as U+FFFD.  The native does both at once: a text here may be megabytes long.\n"
+	"  function utf8Encode(str) { return native.encode(`${str}`); }\n"
+	"  function utf8Decode(bytes) { return native.decode(bytes); }\n"
 	"  // The body of a Request or a Response is its \"source\": null (none), a string, or a Uint8Array nobody writes to.\n"
 	"  function bodyText(src) { return src === null ? '' : typeof src === 'string' ? src : native.decode(src); }\n"
 	"  // The charset parameter of a media type, in lower case, or null when there is none.\n"
@@ -224,12 +192,10 @@ static const char prelude_net_source_0[] =
 	"      get encoding() { return this._label === 'utf8' ? 'utf-8' : this._label; }\n"
 	"      get fatal() { return false; }\n"
 	"      get ignoreBOM() { return false; }\n"
-	"      decode(input) {\n";
-static const char prelude_net_source_1[] =
+	"      decode(input) {\n"
 	"        var b;\n"
 	"        if (input === undefined) return '';\n"
 	"        b = input instanceof ArrayBuffer ? new Uint8Array(input) : new Uint8Array(input.buffer, input.byteOffset, input.byteLength);\n"
-	"        if (b.length >= 3 && b[0] === 0xef && b[1] === 0xbb && b[2] === 0xbf) b = b.subarray(3);\n"
 	"        return utf8Decode(b);\n"
 	"      }\n"
 	"    }\n"
@@ -256,7 +222,8 @@ static const char prelude_net_source_1[] =
 	"  }\n"
 	"  // A forbidden request-header (Fetch) is never sent for a script: the headers of a Request ignore it.\n"
 	"  var FORBIDDEN = ['accept-charset', 'accept-encoding', 'access-control-request-headers', 'access-control-request-method', 'connection',\n"
-	"    'content-length', 'cookie', 'cookie2', 'date', 'dnt', 'expect', 'host', 'keep-alive', 'origin', 'referer', 'set-cookie', 'te', 'trailer',\n"
+	"    'content-length', 'cookie', 'cookie2', 'date', 'dnt', 'expect', 'host', 'keep-alive', 'origin', 'referer', 'set-cookie', 'te', 'trailer',\n";
+static const char prelude_net_source_1[] =
 	"    'transfer-encoding', 'upgrade', 'via'];\n"
 	"  function forbiddenHeader(n, v) {\n"
 	"    var rest, at;\n"
@@ -430,7 +397,8 @@ static const char prelude_net_source_1[] =
 	"  function blobRead(self, read) {\n"
 	"    var record = BLOB_SLOT.get(self);\n"
 	"    if (record === undefined) return PROMISE_REJECT(new SAFE_TYPE_ERROR('Illegal invocation'));\n"
-	"    return PROMISE_RESOLVE(read(record.bytes));\n"
+	"    // Bytes of more characters than a string may have are the script's error, which the promise gives.\n"
+	"    try { return PROMISE_RESOLVE(read(record.bytes)); } catch (e) { return PROMISE_REJECT(e); }\n"
 	"  }\n"
 	"  // The record of a Blob or a File, null for another value: createImageBitmap (image-bitmap.js), the clipboard and\n"
 	"  // URL.createObjectURL read a Blob through this.\n"
@@ -531,8 +499,7 @@ static const char prelude_net_source_1[] =
 	"    record.bytes = cloneBytes(bytes); record.type = blobType(type);\n"
 	"    return b;\n"
 	"  };\n"
-	"  CLONE_HELPERS.makeFile = function (bytes, name, type, modified, path) {\n";
-static const char prelude_net_source_2[] =
+	"  CLONE_HELPERS.makeFile = function (bytes, name, type, modified, path) {\n"
 	"    var f = new File(undefined, name, { __proto__: null, lastModified: modified }), record = blobOf(f);\n"
 	"    record.bytes = cloneBytes(bytes); record.type = blobType(type);\n"
 	"    // Only a file of a chosen folder has a path.\n"
@@ -558,7 +525,8 @@ static const char prelude_net_source_2[] =
 	"  WEAK_SET_HAS = UNCURRY(WeakSet.prototype.has);\n"
 	"  WEAK_SET_ADD = UNCURRY(WeakSet.prototype.add);\n"
 	"  var FORM_ELEMENTS = getterOf(g.HTMLFormElement, 'elements'), COLLECTION_LENGTH = getterOf(g.HTMLCollection, 'length');\n"
-	"  var NAMESPACE_URI = getterOf(g.Element, 'namespaceURI'), LOCAL_NAME = getterOf(g.Element, 'localName');\n"
+	"  var NAMESPACE_URI = getterOf(g.Element, 'namespaceURI'), LOCAL_NAME = getterOf(g.Element, 'localName');\n";
+static const char prelude_net_source_2[] =
 	"  var GET_ATTRIBUTE = methodOf(g.Element, 'getAttribute'), HAS_ATTRIBUTE = methodOf(g.Element, 'hasAttribute');\n"
 	"  var ELEMENT_MATCHES = methodOf(g.Element, 'matches');\n"
 	"  var PARENT_ELEMENT = getterOf(g.Node, 'parentElement'), COMPARE_POSITION = methodOf(g.Node, 'compareDocumentPosition');\n"
@@ -796,8 +764,7 @@ static const char prelude_net_source_2[] =
 	"        throw new TypeError(\"Failed to construct 'FormDataEvent': required member formData is undefined.\");\n"
 	"      super(type, init);\n"
 	"      hidden(this, '_formData', init.formData);\n"
-	"    }\n";
-static const char prelude_net_source_3[] =
+	"    }\n"
 	"    get formData() { return this._formData; }\n"
 	"  }\n"
 	"  tag(FormDataEvent, 'FormDataEvent');\n"
@@ -823,7 +790,8 @@ static const char prelude_net_source_3[] =
 	"          'Content-Type: ' + (e[1].type || 'application/octet-stream') + '\\r\\n\\r\\n'));\n"
 	"        parts.push(blobOf(e[1]).bytes);\n"
 	"        parts.push(utf8Encode('\\r\\n'));\n"
-	"      }\n"
+	"      }\n";
+static const char prelude_net_source_3[] =
 	"    });\n"
 	"    parts.push(utf8Encode('--' + boundary + '--\\r\\n'));\n"
 	"    return concatBytes(parts);\n"
@@ -1096,8 +1064,7 @@ static const char prelude_net_source_3[] =
 	"  def(g, 'Headers', Headers);\n"
 	"\n"
 	"  // The bytes of the response a script gives to WebAssembly.compileStreaming or instantiateStreaming: done(bytes, or null for no\n"
-	"  // body) or failed(reason) is called once.  The response is read through its own fields, whatever a page put over its members.\n";
-static const char prelude_net_source_4[] =
+	"  // body) or failed(reason) is called once.  The response is read through its own fields, whatever a page put over its members.\n"
 	"  native.setWasmSource(function (source, done, failed) {\n"
 	"    var WHERE = \"Failed to execute 'compile' on 'WebAssembly': \";\n"
 	"    var bytes = PROMISE_THEN(PROMISE_RESOLVE(source), function (response) {\n"
@@ -1120,7 +1087,8 @@ static const char prelude_net_source_4[] =
 	"  var CREDENTIALS = ['omit', 'same-origin', 'include'];\n"
 	"  var MODES = ['same-origin', 'no-cors', 'cors', 'navigate'];\n"
 	"  var REDIRECTS = ['follow', 'error', 'manual'];\n"
-	"  var CACHES = ['default', 'no-store', 'reload', 'no-cache', 'force-cache', 'only-if-cached'];\n"
+	"  var CACHES = ['default', 'no-store', 'reload', 'no-cache', 'force-cache', 'only-if-cached'];\n";
+static const char prelude_net_source_4[] =
 	"  // The referrer policies a Request may name, and its referrer: \"\" (none), or a URL that stands for the document\n"
 	"  // (\"about:client\" for the document itself, and for a URL of another origin).\n"
 	"  var REFERRER_POLICIES = ['', 'no-referrer', 'no-referrer-when-downgrade', 'same-origin', 'origin', 'strict-origin',\n"
@@ -1327,8 +1295,7 @@ static const char prelude_net_source_4[] =
 	"  // A <track>'s file for the text tracks of the main prelude: a GET no connect-src is asked about (the media-src is asked of its URL\n"
 	"  // first, and of its redirects by the page), whose text is given; null for anything but a response that may be read and succeeded.\n"
 	"  native.shared.trackFetch = function (url, mode, credentials, done) {\n"
-	"    var blob = REGEXP_TEST(/^blob:/i, url) ? native.objectUrlRecord(url) : null;\n";
-static const char prelude_net_source_5[] =
+	"    var blob = REGEXP_TEST(/^blob:/i, url) ? native.objectUrlRecord(url) : null;\n"
 	"    startRequest('GET', url, '', null, function (error, status, finalUrl, lines, buffer, type) {\n"
 	"      if (error !== 0 || type === 2 || type === 3 || (status !== 0 && (status < 200 || status > 299))) done(null);\n"
 	"      else done(native.decode(buffer));\n"
@@ -1350,7 +1317,8 @@ static const char prelude_net_source_5[] =
 	"      if (signal && signal.aborted) { reject(abortReason()); return; }\n"
 	"      headers = new Headers(asked.headers);\n"
 	"      body = asked.body;\n"
-	"      if (REGEXP_TEST(/^(data|file):/i, asked.url)) headers = new Headers();\n"
+	"      if (REGEXP_TEST(/^(data|file):/i, asked.url)) headers = new Headers();\n";
+static const char prelude_net_source_5[] =
 	"      // A request kept alive whose body does not fit under the limit with the others fails.\n"
 	"      if (asked.keepalive && isWebURL(asked.url)) {\n"
 	"        kept = body === null ? 0 : sentLength(body);\n"
@@ -1645,8 +1613,7 @@ static const char prelude_net_source_5[] =
 	"      }\n"
 	"      c.pieces = [];\n"
 	"      c.length = 0;\n"
-	"      if (length === 0) text = '';\n";
-static const char prelude_net_source_6[] =
+	"      if (length === 0) text = '';\n"
 	"      else if (!c.first && length >= 3 && whole[0] === 0xef && whole[1] === 0xbb && whole[2] === 0xbf) text = '﻿' + native.decode(SUBARRAY(whole, 3));\n"
 	"      else text = native.decode(whole);\n"
 	"      c.first = false;\n"
@@ -1682,7 +1649,8 @@ static const char prelude_net_source_6[] =
 	"        try { c.origin = URL_ORIGIN(new SAFE_URL(finalUrl)); } catch (e) { c.origin = ''; }\n"
 	"        queue(function () {\n"
 	"          if (s.state === CLOSED) return;\n"
-	"          s.state = OPEN;\n"
+	"          s.state = OPEN;\n";
+static const char prelude_net_source_6[] =
 	"          native.fire(s.source, new SAFE_EVENT('open'), 'open');\n"
 	"        });\n"
 	"        return true;\n"
@@ -1958,8 +1926,7 @@ static const char prelude_net_source_6[] =
 	"        var s = stateOf(this), type = SAFE_STRING(value);\n"
 	"        if (type === 'blob' || type === 'arraybuffer') s.binaryType = type;\n"
 	"        else if (CONSOLE_WARN !== null) CONSOLE_WARN(SAFE_CONSOLE, \"The provided value '\" + type + \"' is not a valid enum value of type BinaryType.\");\n"
-	"      },\n";
-static const char prelude_net_source_7[] =
+	"      },\n"
 	"      enumerable: true, configurable: true });\n"
 	"    ['CONNECTING', 'OPEN', 'CLOSING', 'CLOSED'].forEach(function (name, i) {\n"
 	"      OBJECT_DEFINE_PROPERTY(WebSocket, name, { __proto__: null, value: i, enumerable: true });\n"
@@ -1989,7 +1956,8 @@ static const char prelude_net_source_7[] =
 	"      }\n"
 	"    } }.close);\n"
 	"    def(proto, 'send', { send(data) {\n"
-	"      var s = stateOf(this), blob, size;\n"
+	"      var s = stateOf(this), blob, size;\n";
+static const char prelude_net_source_7[] =
 	"      if (arguments.length < 1) throw new SAFE_TYPE_ERROR(\"Failed to execute 'send' on 'WebSocket': 1 argument required, but only 0 present.\");\n"
 	"      if (s.state === CONNECTING) throw new SAFE_DOM_EXCEPTION(\"Failed to execute 'send' on 'WebSocket': Still in CONNECTING state.\", 'InvalidStateError');\n"
 	"      // A Blob's bytes, or an ArrayBuffer or view as it is, go as a binary message; anything else is text.\n"
@@ -2264,8 +2232,7 @@ static const char prelude_net_source_7[] =
 	"  }\n"
 	"  // The next part of the body of a response that is still coming: the first makes the state LOADING, and a progress event\n"
 	"  // follows each, at most every 50 milliseconds.  A readystatechange comes before each of those progress events, the state\n"
-	"  // staying LOADING after the first (sites read responseText in it as the body comes).\n";
-static const char prelude_net_source_8[] =
+	"  // staying LOADING after the first (sites read responseText in it as the body comes).\n"
 	"  function xhrOnChunk(s, id, bytes) {\n"
 	"    var now, loading = false;\n"
 	"    if (!s.headed || s.chunks === null) return;\n"
@@ -2307,7 +2274,8 @@ static const char prelude_net_source_8[] =
 	"      fire(s.self, 'loadend', 0, 0);\n"
 	"      return;\n"
 	"    }\n"
-	"    // A response whose head was heard has its status and headers already.  A synchronous request tells of no state\n"
+	"    // A response whose head was heard has its status and headers already.  A synchronous request tells of no state\n";
+static const char prelude_net_source_8[] =
 	"    // between OPENED and DONE, and of no progress.\n"
 	"    if (!s.headed) {\n"
 	"      xhrHead(s, status, finalUrl, lines);\n"
