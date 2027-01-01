@@ -365,6 +365,9 @@ const struct canvas_run *canvas_frame_run(const struct canvas_frame *frame, uint
 void canvas_frame_refuse(const struct canvas_frame *frame);
 int canvas_frame_refused(const struct canvas_frame *frame);
 
+/* The most pixels whose colors a gradient gives at once. */
+#define CANVAS_GRADIENT_SPAN	64
+
 /* The masks, the gradients' ramps and fills, and the quads (canvas-mask.c). */
 struct canvas_mask *canvas_mask_create(int width, int height);
 void canvas_mask_retain(struct canvas_mask *mask);
@@ -377,7 +380,8 @@ struct canvas_fill *canvas_fill_create(const struct vec_gradient *gradient, doub
 struct canvas_fill *canvas_fill_create_picture(const struct img_bitmap *picture, int source_width, int source_height, const struct canvas_sampling *sampling, double alpha);
 void canvas_fill_retain(struct canvas_fill *fill);
 void canvas_fill_release(struct canvas_fill *fill);
-uint32_t canvas_gradient_color(const struct vec_gradient *gradient, const struct canvas_ramp *ramp, int x, int y);
+/* The colors of count pixels of a row, 1 to CANVAS_GRADIENT_SPAN. */
+void canvas_gradient_colors(const struct vec_gradient *gradient, const struct canvas_ramp *ramp, int x, int y, int count, uint32_t *colors);
 /* pixels points at the part's first pixel, its rows stride apart. */
 uint32_t canvas_sampling_color(const struct canvas_sampling *sampling, const uint32_t *pixels, size_t stride, int x, int y);
 /* The point of the picture a held sampling reads for the pixel (x, y), and its color there (canvas-image.c). */
