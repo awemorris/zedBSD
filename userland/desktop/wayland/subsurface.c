@@ -66,6 +66,7 @@ static unsigned effective_sync(const struct kwl_object *surface);
 static void cache_commit(struct kwl_object *surface);
 static void flush_cached(struct kwl_object *surface);
 static void drop_cached(struct kwl_object *surface);
+static void release_cached_buffer(struct kwl_object *buffer);
 static void unlink_child(struct kwl_object *surface);
 static void insert_child(struct kwl_object *parent, struct kwl_object *surface, struct kwl_object *before, unsigned above);
 static void draw_tree(struct kwl_server *server, struct kwl_list *command, struct kwl_object *surface, float x, float y, float scale_x, float scale_y, unsigned depth);
@@ -686,7 +687,7 @@ cache_commit(
 		surface->sub_cached_attached = 1;
 		surface->pending = NULL;
 		surface->attached = 0;
-		kwl_buffer_put(previous);
+		release_cached_buffer(previous);
 	}
 
 	/* The frame callbacks follow those already cached. */
@@ -746,8 +747,8 @@ static void
 drop_cached(
 	struct kwl_object *surface)
 {
-	/* The cached buffer's hold. */
-	kwl_buffer_put(surface->sub_cached_buffer);
+	/* The cached buffer, which will never be shown. */
+	release_cached_buffer(surface->sub_cached_buffer);
 	surface->sub_cached_buffer = NULL;
 	surface->sub_cached_attached = 0;
 
@@ -757,6 +758,26 @@ drop_cached(
 
 	/* Its source and size. */
 	kwl_viewport_drop(surface);
+}
+
+/*
+ * Lets go of the buffer of a cached commit that is never shown.
+ *
+ * busy marks the buffer as committed, so that the put that lets go of its
+ * last hold gives it back to its client, as for an image a later commit
+ * replaced.  Without the mark the client would wait for its release for ever.
+ */
+static void
+release_cached_buffer(
+	struct kwl_object *buffer)
+{
+	/* The commit had no buffer. */
+	if (buffer == NULL)
+		return;
+
+	/* The release goes out now, or once what still shows the buffer lets go of it. */
+	buffer->busy = 1;
+	kwl_buffer_put(buffer);
 }
 
 /* Takes a sub-surface out of its parent's list of children. */
