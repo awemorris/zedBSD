@@ -83,6 +83,7 @@ static void test_modes(void);
 static void test_disabled(void);
 static void test_names(void);
 static void test_refusals(void);
+static void test_typed_over(void);
 static void test_make(void);
 static void test_close(void);
 
@@ -116,6 +117,7 @@ main(
 	test_disabled();
 	test_names();
 	test_refusals();
+	test_typed_over();
 	test_make();
 	test_close();
 	kl_text_close(&test_text);
@@ -538,6 +540,48 @@ test_refusals(void)
 	check(same == 0 && tester.chooser.naming_folder, "refusals: another failure");
 	same = strcmp(tester.chooser.folder, folder);
 	check(same == 0, "refusals: the folder shown stays");
+	finish(&tester);
+}
+
+/* The name the field starts with is selected: typing goes in its place, and a move of the caret keeps it. */
+static void
+test_typed_over(void)
+{
+	struct tester tester;
+	char folder[1100];
+	char made[1300];
+	int same;
+
+	/* Typed at once after the button, the name replaces the one shown. */
+	make_folder("typed", 0755, folder, sizeof(folder));
+	start(&tester, KL_FILE_CHOOSER_SAVE, folder);
+	press_new(&tester);
+	type(&tester, "Pictures");
+	same = strcmp(tester.chooser.new_name.text, "Pictures");
+	check(same == 0, "typed over: the plain name");
+	key(&tester, KL_KEY_ENTER, 0U);
+	snprintf(made, sizeof(made), "%s/Pictures", folder);
+	check(is_folder(made), "typed over: the folder is made under it");
+	keiui_chooser_go(&tester.chooser, folder);
+	frame(&tester);
+
+	/* So does one with a number, opened by the keys. */
+	snprintf(made, sizeof(made), "%s/New Folder", folder);
+	(void)mkdir(made, 0755);
+	key(&tester, KEY_N, KL_MOD_CTRL | KL_MOD_SHIFT);
+	same = strcmp(tester.chooser.new_name.text, "New Folder 2");
+	check(same == 0, "typed over: the second name is offered");
+	type(&tester, "b");
+	same = strcmp(tester.chooser.new_name.text, "b");
+	check(same == 0, "typed over: the second name");
+	key(&tester, KL_KEY_ESC, 0U);
+
+	/* End lets go of the selection, and what is typed follows the name. */
+	press_new(&tester);
+	key(&tester, KL_KEY_END, 0U);
+	type(&tester, "b");
+	same = strcmp(tester.chooser.new_name.text, "New Folder 2b");
+	check(same == 0, "typed over: the name is kept after End");
 	finish(&tester);
 }
 

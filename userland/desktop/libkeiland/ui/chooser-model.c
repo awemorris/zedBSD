@@ -782,9 +782,10 @@ keiui_chooser_open_new(
 	if (!free_name)
 		snprintf(text, sizeof(text), "%s", MODEL_FOLDER_NAME);
 
-	/* The field has the keyboard in the place of the location and of a path's field. */
+	/* The field has the keyboard in the place of the location and of a path's field, the name selected to be typed over. */
 	chooser->typing_path = 0;
 	kl_field_set(&chooser->new_name, text);
+	chooser->new_name.anchor = 0U;
 	chooser->naming_folder = 1;
 	chooser->want_focus = KEIUI_CHOOSER_ID_NEW_NAME;
 	chooser->message[0] = '\0';
