@@ -37,8 +37,8 @@
 #define TEXTURE_VERTEX	"a storage texture that can be written cannot be used by a vertex shader"
 #define SHARED_BINDING	"two resources of a shader have the same group and binding"
 #define TOO_LARGE	"the module is too large to check"
-#define FUNCTION_BYTES	"the variables of a function take more than 8192 bytes"
-#define PRIVATE_BYTES	"the private variables of a shader take more than 8192 bytes"
+#define FUNCTION_BYTES	"the variables of a function take more than 65536 bytes"
+#define PRIVATE_BYTES	"the private variables of a shader take more than 65536 bytes"
 
 /* The stages that are refused, as bits. */
 #define V	(1U << WGSL_SHADER_VERTEX)
@@ -616,39 +616,43 @@ check_bindings(void)
 
 /*
  * A function's variables, and the private variables one shader uses, may take
- * 8192 bytes: 2048 words of 4 bytes and not one more.
+ * 65536 bytes: 16384 words of 4 bytes and not one more.  The 8192 bytes every
+ * implementation supports are well within it.
  */
 static void
 check_variable_bytes(void)
 {
-	validate_good("a function variable of 8192 bytes",
-		      "@compute @workgroup_size(1) fn e() { var a: array<u32, 2048>; a[0] = 1u; }");
-	validate_bad("a function variable of 8196 bytes", "@compute @workgroup_size(1) fn e() { var ", "a",
-		     ": array<u32, 2049>; a[0] = 1u; }", FUNCTION_BYTES);
+	validate_good("a function variable of 8192 bytes and a loop's counter",
+		      "@compute @workgroup_size(1) fn e() { var a: array<u32, 2048>;"
+		      " for (var i = 0; i < 2048; i++) { a[i] = 1u; } }");
+	validate_good("a function variable of 65536 bytes",
+		      "@compute @workgroup_size(1) fn e() { var a: array<u32, 16384>; a[0] = 1u; }");
+	validate_bad("a function variable of 65540 bytes", "@compute @workgroup_size(1) fn e() { var ", "a",
+		     ": array<u32, 16385>; a[0] = 1u; }", FUNCTION_BYTES);
 	validate_bad("a function variable of 2000000000 bytes", "@compute @workgroup_size(1) fn e() { var ", "a",
 		     ": array<u32, 500000000>; a[0] = 1u; }", FUNCTION_BYTES);
 	validate_bad("two variables of a function",
-		     "@compute @workgroup_size(1) fn e() { var a: array<u32, 2000>; if a[0] == 0u { var ", "b",
-		     ": array<u32, 49>; b[0] = 1u; } }", FUNCTION_BYTES);
-	validate_bad("a function no entry point reaches", "fn helper() { var ", "a", ": array<vec4f, 513>; }",
+		     "@compute @workgroup_size(1) fn e() { var a: array<u32, 16000>; if a[0] == 0u { var ", "b",
+		     ": array<u32, 385>; b[0] = 1u; } }", FUNCTION_BYTES);
+	validate_bad("a function no entry point reaches", "fn helper() { var ", "a", ": array<vec4f, 4097>; }",
 		     FUNCTION_BYTES);
-	validate_good("two functions of 8192 bytes each",
-		      "fn helper() { var b: array<u32, 2048>; } fn other() { var c: array<u32, 2048>; }"
-		      " @compute @workgroup_size(1) fn e() { var a: array<u32, 2048>; helper(); other(); }");
+	validate_good("two functions of 65536 bytes each",
+		      "fn helper() { var b: array<u32, 16384>; } fn other() { var c: array<u32, 16384>; }"
+		      " @compute @workgroup_size(1) fn e() { var a: array<u32, 16384>; helper(); other(); }");
 
-	validate_good("a private variable of 8192 bytes",
-		      "var<private> a: array<u32, 2048>; @compute @workgroup_size(1) fn e() { a[0] = 1u; }");
-	validate_bad("a private variable of 8196 bytes", "var<private> ", "a",
-		     ": array<u32, 2049>; @compute @workgroup_size(1) fn e() { a[0] = 1u; }", PRIVATE_BYTES);
-	validate_bad("two private variables of one shader", "var<private> a: array<u32, 1025>; var<private> ", "b",
-		     ": array<u32, 1024>; fn helper() { b[0] = 1u; }"
+	validate_good("a private variable of 65536 bytes",
+		      "var<private> a: array<u32, 16384>; @compute @workgroup_size(1) fn e() { a[0] = 1u; }");
+	validate_bad("a private variable of 65540 bytes", "var<private> ", "a",
+		     ": array<u32, 16385>; @compute @workgroup_size(1) fn e() { a[0] = 1u; }", PRIVATE_BYTES);
+	validate_bad("two private variables of one shader", "var<private> a: array<u32, 8193>; var<private> ", "b",
+		     ": array<u32, 8192>; fn helper() { b[0] = 1u; }"
 		     " @compute @workgroup_size(1) fn e() { a[0] = 1u; helper(); }", PRIVATE_BYTES);
 	validate_bad("the second shader's private variables",
-		     "var<private> a: array<u32, 1025>; var<private> ", "b",
-		     ": array<u32, 1024>; @fragment fn f() { a[0] = 1u; }"
+		     "var<private> a: array<u32, 8193>; var<private> ", "b",
+		     ": array<u32, 8192>; @fragment fn f() { a[0] = 1u; }"
 		     " @compute @workgroup_size(1) fn e() { a[0] = 1u; b[0] = 1u; }", PRIVATE_BYTES);
 	validate_good("private variables of two shaders",
-		      "var<private> a: array<u32, 1025>; var<private> b: array<u32, 1024>;"
+		      "var<private> a: array<u32, 8193>; var<private> b: array<u32, 8192>;"
 		      " @fragment fn f() { a[0] = 1u; } @compute @workgroup_size(1) fn e() { b[0] = 1u; }");
 	validate_good("a private variable no shader uses",
 		      "var<private> a: array<u32, 500000000>; @compute @workgroup_size(1) fn e() { }");
@@ -656,7 +660,7 @@ check_variable_bytes(void)
 		      "var<workgroup> a: array<u32, 4096>; @compute @workgroup_size(1) fn e() { a[0] = 1u; }");
 
 	validate_allocations("private variables of two shaders",
-			     "var<private> a: array<u32, 1025>; var<private> b: array<u32, 1024>;"
+			     "var<private> a: array<u32, 8193>; var<private> b: array<u32, 8192>;"
 			     " @fragment fn f() { a[0] = 1u; } @compute @workgroup_size(1) fn e() { b[0] = 1u; }");
 }
 
