@@ -832,14 +832,14 @@ test_depth_textures(
 	texture = webgl_create_texture(context);
 	webgl_bind_texture(context, GL_TEXTURE_2D, texture);
 
-	/* 1024 by 1024 of each type. */
+	/* 1024 by 1024 of each type: the image and the copy OpenGL ES keeps of every level of depths. */
 	webgl_tex_image_2d(context, GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT, 1024, 1024, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_SHORT, &none);
 	expect(context, GL_NO_ERROR, "a depth level of shorts");
-	check(webgl_memory_held() == PLAIN_BUFFER + 2U * MIB, "a 1024 depth texture of shorts counts 2 MiB");
+	check(webgl_memory_held() == PLAIN_BUFFER + 4U * MIB, "a 1024 depth texture of shorts counts 4 MiB");
 	webgl_tex_image_2d(context, GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT, 1024, 1024, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, &none);
 	check(webgl_memory_held() == PLAIN_BUFFER + 8U * MIB, "of integers 8 MiB");
 	webgl_tex_image_2d(context, GL_TEXTURE_2D, 0, GL_DEPTH_STENCIL, 1024, 1024, 0, GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8, &none);
-	check(webgl_memory_held() == PLAIN_BUFFER + 8U * MIB, "with stencil 8 MiB");
+	check(webgl_memory_held() == PLAIN_BUFFER + 16U * MIB, "with stencil 16 MiB");
 
 	/* A small one. */
 	webgl_tex_image_2d(context, GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT, 4, 4, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_SHORT, &none);

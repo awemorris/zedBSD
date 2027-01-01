@@ -169,10 +169,10 @@ webgl_tex_sub_image_picture(
 }
 
 /*
- * The bytes OpenGL ES keeps of a texel of a type: four channels of floats or
- * of half floats, two bytes of depth of 16 bits, eight of the other depths
- * (which may be kept as 32 bits of depth and a stencil), else four bytes (the
- * packed shorts are kept as bytes).
+ * The bytes one copy of a texel of a type takes in OpenGL ES: four channels
+ * of floats or of half floats, two bytes of a depth of 16 bits, four of one of
+ * 32, eight of a depth with a stencil (which are kept as a word each), else
+ * four bytes (the packed shorts are kept as bytes).
  */
 uint64_t
 webgl_texel_kept(
@@ -187,7 +187,9 @@ webgl_texel_kept(
 	/* The depths, which only depth textures give. */
 	if (type == GL_UNSIGNED_SHORT)
 		return 2U;
-	if (type == GL_UNSIGNED_INT || type == GL_UNSIGNED_INT_24_8)
+	if (type == GL_UNSIGNED_INT)
+		return 4U;
+	if (type == GL_UNSIGNED_INT_24_8)
 		return 8U;
 
 	/* Succeeded: RGBA8. */

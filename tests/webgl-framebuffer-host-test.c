@@ -56,8 +56,8 @@ static const struct format formats[] = {
 	{ "RGB565", GL_RGB565, { 5, 6, 5, 0, 0, 0 }, 4U },
 	{ "RGB5_A1", GL_RGB5_A1, { 5, 5, 5, 1, 0, 0 }, 4U },
 	{ "DEPTH_COMPONENT16", GL_DEPTH_COMPONENT16, { 0, 0, 0, 0, 16, 0 }, 2U },
-	{ "STENCIL_INDEX8", GL_STENCIL_INDEX8, { 0, 0, 0, 0, 0, 8 }, 1U },
-	{ "DEPTH_STENCIL", GL_DEPTH_STENCIL, { 0, 0, 0, 0, 24, 8 }, 4U }
+	{ "STENCIL_INDEX8", GL_STENCIL_INDEX8, { 0, 0, 0, 0, 0, 8 }, 8U },
+	{ "DEPTH_STENCIL", GL_DEPTH_STENCIL, { 0, 0, 0, 0, 24, 8 }, 8U }
 };
 
 /* The checks that failed. */

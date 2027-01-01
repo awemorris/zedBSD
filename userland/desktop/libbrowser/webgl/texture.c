@@ -1200,8 +1200,8 @@ texture_power_of_two(
 
 /*
  * About how many bytes OpenGL ES keeps of a level: the device's image, and,
- * for a level too small to be let go, its own copy.  A texel takes what its
- * type keeps (webgl_texel_kept).
+ * for a level too small to be let go or of depths, which never are, its own
+ * copy.  A texel takes what its type keeps (webgl_texel_kept) in each.
  */
 static uint64_t
 texture_level_bytes(
@@ -1211,13 +1211,15 @@ texture_level_bytes(
 {
 	uint64_t bytes;
 	uint64_t texel;
+	int depths;
 
 	/* The image's. */
 	texel = webgl_texel_kept(type);
 	bytes = (uint64_t)width * (uint64_t)height * texel;
 
-	/* A small level's copy stays. */
-	if (bytes < TEXTURE_LEVEL_KEPT)
+	/* The copy of a small level, or of one of depths, stays. */
+	depths = type == GL_UNSIGNED_SHORT || type == GL_UNSIGNED_INT || type == GL_UNSIGNED_INT_24_8;
+	if (depths || bytes < TEXTURE_LEVEL_KEPT)
 		bytes *= 2U;
 
 	/* Succeeded: the count. */

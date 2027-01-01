@@ -790,7 +790,7 @@ void webgl_memory_refused(struct webgl_context *context, const char *function, c
 /* What a texture or renderbuffer of some bytes of texels counts: nothing for none, else at least WEBGL_IMAGE_LEAST (memory.c). */
 uint64_t webgl_memory_image(uint64_t bytes);
 
-/* The bytes OpenGL ES keeps of a texel of a type, 4, 8 or 16 (texture-pixels.c). */
+/* The bytes one copy of a texel of a type takes in OpenGL ES, 2, 4, 8 or 16 (texture-pixels.c). */
 uint64_t webgl_texel_kept(GLenum type);
 
 /*
