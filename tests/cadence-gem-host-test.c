@@ -1098,7 +1098,6 @@ check_32_bit(
 	packet = make_frame(60U, 11U);
 	error = net->ops->transmit(net, packet);
 	check(error == ENETDOWN, "no transmit after a DMA error");
-	packet_buf_free(packet);
 	net->ops->close(net);
 	(void)net->ops->poll_receive(net, 8U);
 	count = count_starts(mark);
