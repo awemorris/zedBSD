@@ -31,13 +31,13 @@ BOX = {"ltr": (0, 460), "rtl": (20, 480)}
 # The gray of a placeholder.
 GRAY = "#757575"
 # A control is made 90px tall below a margin, so that no letter of a fallback font is cut at its content box or the
-# picture's edge.
+# picture's edge.  A textarea has no resize grip, which a <div> does not draw.
 STYLE = ('body{margin:0;padding-top:20px;background:#fff}'
          '.c{height:90px;width:460px;border:0;padding:0;margin:0;font-size:40px;font-family:sans-serif;line-height:normal;'
          'display:block;background:#fff;color:#000}'
          '.d{width:460px;margin:0;font-size:40px;font-family:sans-serif;line-height:normal;white-space:pre;color:#000}'
          '.t{width:460px;height:120px;border:0;padding:0;margin:0;font-size:24px;font-family:sans-serif;'
-         'line-height:40px;display:block;background:#fff;color:#000}'
+         'line-height:40px;display:block;background:#fff;color:#000;resize:none}'
          '.u{width:460px;margin:0;font-size:24px;font-family:sans-serif;line-height:40px;white-space:pre-wrap;'
          'overflow-wrap:break-word;color:#000}')
 
