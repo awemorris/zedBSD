@@ -121,6 +121,13 @@ if [ "$optimizer_enabled" -eq 1 ]; then
     grep -q ':0: Error:' "$work/no-lineinfo"
 fi
 
+# A stray statement is named by its own keyword.
+for statement in break continue; do
+    printf 'func main() {\n    %s;\n}\n' "$statement" > "$work/stray.noct"
+    $NOCT "$work/stray.noct" > "$work/stray" 2>&1 || true
+    grep -q "stray.noct:2: Error: $statement appeared outside loop" "$work/stray"
+done
+
 for option in -O4 -O2foo --optimize-level= \
               --optimize-level=-1 --optimize-level=x \
               --optimize-level=999999999999999999999999; do

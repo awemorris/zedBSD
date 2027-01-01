@@ -54,12 +54,6 @@ static size_t body_alloc_size;
 static char *elback_file_name;
 
 /*
- * Source line number of the HIR block currently being translated.
- * Updated at entry to elback_visit_block() for error diagnostics.
- */
-static int elback_error_line;
-
-/*
  * Formatted error message buffer populated by elback_fatal().
  * Holds the most recent fatal backend diagnostic message.
  */
@@ -459,9 +453,6 @@ elback_visit_block(
 	bool visited;
 
 	assert(block != NULL);
-
-	/* Records the current source line for diagnostics. */
-	elback_error_line = block->line;
 
 	/* Visits the block according to its HIR control-flow kind. */
 	switch (block->type) {

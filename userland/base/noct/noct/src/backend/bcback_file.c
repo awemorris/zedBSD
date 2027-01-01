@@ -256,6 +256,7 @@ bcback_output_create_exclusive(
 {
 #if defined(NOCT_TARGET_WINDOWS)
 	int descriptor;
+	int error;
 	FILE *stream;
 
 	/* Open a new binary file exclusively via the CRT descriptor API. */
@@ -267,13 +268,18 @@ bcback_output_create_exclusive(
 
 	/* Wrap the descriptor in a stdio stream for buffered writing. */
 	stream = _fdopen(descriptor, "w+b");
-	if (stream == NULL)
+	if (stream == NULL) {
+		error = errno;
 		_close(descriptor);
+		_unlink(path);
+		errno = error;
+	}
 
 	/* Reports the opened stream, or NULL if wrapping failed. */
 	return stream;
 #elif defined(NOCT_TARGET_POSIX) || defined(NOCT_TARGET_MACOS)
 	int descriptor;
+	int error;
 	FILE *stream;
 
 	/* Open a new file exclusively with owner-only permissions. */
@@ -283,8 +289,12 @@ bcback_output_create_exclusive(
 
 	/* Wrap the file descriptor in a binary stdio stream. */
 	stream = fdopen(descriptor, "w+b");
-	if (stream == NULL)
+	if (stream == NULL) {
+		error = errno;
 		close(descriptor);
+		unlink(path);
+		errno = error;
+	}
 
 	/* Reports the opened stream, or NULL if wrapping failed. */
 	return stream;

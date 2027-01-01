@@ -825,6 +825,15 @@
 #include <stdio.h>
 #include <assert.h>
 
+#if defined(NOCT_TARGET_WINDOWS)
+#include <windows.h>
+#else
+#include <sched.h>
+#endif
+
+/* Steps that a STW wait spins before it gives the processor away. */
+#define STW_SPIN_MAX			(256)
+
 /* False Assertion */
 #define NO_SPACE_FOR_DICTIONARY		(0)
 
@@ -847,6 +856,29 @@
  *   - Therefore, stw_request_counter == 0 means that all raised STW
  *     requests have completed their executor sections.
  */
+
+/* Waits for one step: spins at first, and then gives the processor away. */
+static INLINE void
+stw_relax(
+	uint32_t *spin_count)
+{
+	uint64_t cpu_relax_base;
+
+	/* Spins while the other threads are likely to be running. */
+	if (*spin_count < STW_SPIN_MAX) {
+		cpu_relax_base = CPU_RELAX_BASE_INITIALIZER;
+		cpu_relax(&cpu_relax_base);
+		(*spin_count)++;
+		return;
+	}
+
+	/* Lets a thread that has no processor reach its safepoint. */
+#if defined(NOCT_TARGET_WINDOWS)
+	SwitchToThread();
+#else
+	sched_yield();
+#endif
+}
 
 /* Raises a STW request for the current thread. */
 static INLINE void
@@ -893,7 +925,7 @@ static INLINE void
 ensure_all_stw_requests_completed(
 	struct rt_env *env)
 {
-	uint64_t cpu_relax_base;
+	uint32_t spin_count;
 	bool raised;
 
 	/*
@@ -905,10 +937,10 @@ ensure_all_stw_requests_completed(
 	assert(!env->is_stw_executor);
 
 	/* Spins until every raised STW request has been lowered. */
-	cpu_relax_base = CPU_RELAX_BASE_INITIALIZER;
+	spin_count = 0;
 	raised = check_if_stw_requests_raised(env);
 	while (raised) {
-		cpu_relax(&cpu_relax_base);
+		stw_relax(&spin_count);
 		raised = check_if_stw_requests_raised(env);
 	}
 }
@@ -959,17 +991,17 @@ static INLINE void
 ensure_all_threads_reach_safepoints(
 	struct rt_env *env)
 {
-	uint64_t cpu_relax_base;
+	uint32_t spin_count;
 	int in_flight;
 
 	assert(!env->is_in_flight);
 	assert(env->is_stw_executor);
 
 	/* Spins until no mutator thread remains in-flight. */
-	cpu_relax_base = CPU_RELAX_BASE_INITIALIZER;
+	spin_count = 0;
 	in_flight = atomic_load_acquire_int(&env->vm->in_flight_counter);
 	while (in_flight > 0) {
-		cpu_relax(&cpu_relax_base);
+		stw_relax(&spin_count);
 		in_flight = atomic_load_acquire_int(&env->vm->in_flight_counter);
 	}
 }
@@ -1040,16 +1072,16 @@ static INLINE void
 wait_for_stw_executor_demotion(
 	struct rt_env *env)
 {
-	uint64_t cpu_relax_base;
+	uint32_t spin_count;
 	int lock_val;
 
 	assert(!env->is_stw_executor);
 
 	/* Spins until the active STW executor demotes. */
-	cpu_relax_base = CPU_RELAX_BASE_INITIALIZER;
+	spin_count = 0;
 	lock_val = atomic_load_acquire_int(&env->vm->stw_executor_lock);
 	while (lock_val > 0) {
-		cpu_relax(&cpu_relax_base);
+		stw_relax(&spin_count);
 		lock_val = atomic_load_acquire_int(&env->vm->stw_executor_lock);
 	}
 }
@@ -2724,11 +2756,12 @@ in_place_write_phase:
 		}
 	}
 
-	/* Unlocks and reports failure if the key was not present. */
+	/* Unlocks and reports an error if the key was not present. */
 	if (is_not_found) {
 		if (locked)
 			sub_dict_write_unlock(env, dict);
 
+		rt_error(env, N_TR("Dictionary key \"%s\" not found."), key->val.str->data);
 		return false;
 	}
 

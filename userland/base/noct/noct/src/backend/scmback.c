@@ -55,9 +55,6 @@ static int loop_nest;
 /* Duplicated source file name for the function currently being translated. */
 static char *scmback_file_name;
 
-/* Current HIR source line number recorded for diagnostic reporting. */
-static int scmback_error_line;
-
 /* Formatted fatal error message buffer populated by scmback_fatal(). */
 static char scmback_error_message[65536];
 
@@ -619,9 +616,6 @@ scmback_visit_block(
 	bool ok;
 
 	assert(block != NULL);
-
-	/* Record the block's line number for error reporting. */
-	scmback_error_line = block->line;
 
 	/* Emit Scheme code according to the HIR block kind. */
 	switch (block->type) {

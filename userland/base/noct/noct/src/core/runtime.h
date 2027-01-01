@@ -374,6 +374,12 @@ struct rt_env {
 	char error_message[1024];
 
 	/*
+	 * File name of the error. Set by "rt_error()" from file_name, which
+	 * "rt_call()" gives back to the caller before the error is reported.
+	 */
+	char error_file_name[256];
+
+	/*
 	 * Env linked list.
 	 */
 	struct rt_env *next;

@@ -765,7 +765,7 @@ om_erase_dict_entry(
 
 	/* Reports an error if the key was not found. */
 	if (is_not_found) {
-		rt_error(env, N_TR("Dictionary key \"%s\" not found."), key);
+		rt_error(env, N_TR("Dictionary key \"%s\" not found."), key->val.str->data);
 		return false;
 	}
 
