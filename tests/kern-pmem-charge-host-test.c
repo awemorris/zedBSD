@@ -35,7 +35,11 @@
  *  - a run is counted in the kernel books when it is taken and leaves them
  *    when kern_pmem_free() gives it back; a refusal of the kernel floor is
  *    ENOMEM without a HAL call, a HAL failure cancels the count, and a VM
- *    frame is only noted freed.
+ *    frame is only noted freed;
+ *  - kern_pmem_alloc_limited_wait() tries again after each wait for memory,
+ *    gives up after the caller's time, when a wait is refused and when a
+ *    signal cuts one, waits for nothing else than memory and not at all for
+ *    a caller without time, and logs what could not be had once in a while.
  *
  * Build and run through tests/kern-pmem-charge-host-test.sh.  The last line
  * is "kern-pmem-charge-host-test: PASS".
@@ -252,7 +256,48 @@ hal_get_memstat(struct hal_memstat *statistics)
 void *hal_get_arch_handoff(const char *name) { (void)name; return NULL; }
 bool hal_rtc_read_counter(uint64_t *counter, uint64_t *frequency) { (void)counter; (void)frequency; return false; }
 void kern_log_console_putc(int character) { (void)character; }
-void kern_logf(const char *format, ...) { (void)format; }
+/* How many lines were logged. */
+static unsigned log_lines;
+void kern_logf(const char *format, ...) { (void)format; log_lines++; }
+
+/* The clock, in ticks of a millisecond. */
+static uint64_t stub_clock = 1000;
+uint64_t clock_ticks(void) { return stub_clock; }
+uint64_t kern_ms_to_ticks(uint64_t milliseconds) { return milliseconds; }
+uint64_t kern_ticks_to_ms(uint64_t ticks) { return ticks; }
+
+/*
+ * The wait for memory: each takes 10 ms, or none when it is refused.  After
+ * waits_until_memory of them the HAL has memory again; wait_answer is what
+ * one reports.
+ */
+#define NO_MEMORY_COMES		1000000U
+static unsigned waits_made;
+static unsigned waits_until_memory;
+static int wait_answer;
+static uint64_t *wait_started;
+
+int
+vm_reclaim_wait_retry(uint64_t *started, enum vm_stall_site site, unsigned flags)
+{
+	/* Every wait of one call names the same start, and a signal may cut it. */
+	CHECK(site == VM_STALL_RETRY_MEMORY);
+	CHECK(flags == WAITQ_INTERRUPTIBLE);
+	if (waits_made == 0) {
+		CHECK(*started == 0);
+		wait_started = started;
+		*started = stub_clock;
+	}
+	CHECK(started == wait_started);
+	CHECK(*started != 0);
+	waits_made++;
+	if (wait_answer != 0)
+		return wait_answer;
+	stub_clock += 10U;
+	if (waits_made == waits_until_memory)
+		hal_refuse = 0;
+	return 0;
+}
 
 unsigned long spin_lock_irqsave(struct spinlock *lock)
 { (void)lock; return 0; }
@@ -723,12 +768,96 @@ test_window_calls(void)
 	stub_map_status = HAL_ERR_UNSUPPORTED;
 }
 
+/* Asks for a run that waits, with memory short, and reports the error. */
+static int
+ask(unsigned until_memory, int answer, uint32_t wait_ms, struct kern_pmem *run)
+{
+	int error;
+
+	waits_made = 0;
+	waits_until_memory = until_memory;
+	wait_answer = answer;
+	hal_refuse = 1;
+	error = kern_pmem_alloc_limited_wait(3U * KERN_PAGE_SIZE, KERN_PAGE_SIZE, 0xffffffffU, 0, wait_ms, run);
+	hal_refuse = 0;
+	return error;
+}
+
+/* The allocation that waits for memory. */
+static void
+test_wait(void)
+{
+	struct kern_pmem run;
+	uint64_t before;
+	long pinned;
+
+	pinned = books_pinned;
+
+	/* Memory that is there is not waited for. */
+	waits_made = 0;
+	log_lines = 0;
+	CHECK(kern_pmem_alloc_limited_wait(3U * KERN_PAGE_SIZE, KERN_PAGE_SIZE, 0xffffffffU, 0, 100U, &run) == 0);
+	CHECK(waits_made == 0);
+	CHECK(books_pinned == pinned + 3);
+	CHECK(kern_pmem_free(&run) == 0);
+
+	/* Memory that comes after three waits is taken. */
+	CHECK(ask(3U, 0, 100U, &run) == 0);
+	CHECK(waits_made == 3U);
+	CHECK(run.size == 3U * KERN_PAGE_SIZE);
+	CHECK(books_pinned == pinned + 3);
+	CHECK(kern_pmem_free(&run) == 0);
+	CHECK(log_lines == 0);
+
+	/* Without memory it gives up after the caller's time, with a line. */
+	before = stub_clock;
+	CHECK(ask(NO_MEMORY_COMES, 0, 100U, &run) == ENOMEM);
+	CHECK(stub_clock - before == 100U);
+	CHECK(waits_made == 10U);
+	CHECK(log_lines == 1U);
+
+	/* Another soon after has no line; a later one has. */
+	CHECK(ask(NO_MEMORY_COMES, 0, 100U, &run) == ENOMEM);
+	CHECK(log_lines == 1U);
+	stub_clock += 20000U;
+	CHECK(ask(NO_MEMORY_COMES, 0, 100U, &run) == ENOMEM);
+	CHECK(log_lines == 2U);
+
+	/* A caller that may not wait is told at once. */
+	before = stub_clock;
+	CHECK(ask(NO_MEMORY_COMES, ENOMEM, 100U, &run) == ENOMEM);
+	CHECK(waits_made == 1U);
+	CHECK(stub_clock == before);
+
+	/* A signal ends the wait, and is no shortage to log. */
+	stub_clock += 20000U;
+	log_lines = 0;
+	CHECK(ask(NO_MEMORY_COMES, EINTR, 100U, &run) == EINTR);
+	CHECK(waits_made == 1U);
+	CHECK(log_lines == 0);
+
+	/* A caller without time tries once. */
+	CHECK(ask(1U, 0, 0U, &run) == ENOMEM);
+	CHECK(waits_made == 0);
+	CHECK(log_lines == 1U);
+
+	/* Another error than a shortage is not waited for. */
+	waits_made = 0;
+	CHECK(kern_pmem_alloc_limited_wait(KERN_PAGE_SIZE, KERN_PAGE_SIZE, 0xffffffffU, 0, 100U, NULL) == EINVAL);
+	CHECK(waits_made == 0);
+
+	/* Nothing that failed stays in the books. */
+	CHECK(books_pinned == pinned);
+	CHECK(books_inflight == 0);
+}
+
 int
 main(void)
 {
 	test_window_calls();
 	test_uncharged();
 	test_books();
+	test_wait();
 #ifdef CONFIG_VM_COMMIT_VERIFY
 	test_verify();
 	test_overflow();

@@ -102,6 +102,18 @@ mutate M25 include/kern/hal-window.h 's/\(KERN_HAL_WINDOW_ARM64_DIRECT_BASE \+ \
 mutate M26 src/kern/dev/pmem.c 's/\t\tlength = UINT64_MAX;/\t\tlength = 0;/'
 # M27: a device view goes on to the HAL when the ledger refused it.
 mutate M27 src/kern/dev/pmem.c 's/\tif \(error != 0\)\n\t\treturn error;\n\n(\t\/\* Maps the range; the platform)/\t(void)error;\n\n$1/'
+# M28: the waiting allocation gives up a second after the caller's time.
+mutate M28 src/kern/dev/pmem.c 's/waited >= kern_ms_to_ticks\(wait_ms\)/waited > kern_ms_to_ticks(wait_ms) + 1000U/'
+# M29: a signal during the wait is told as a shortage.
+mutate M29 src/kern/dev/pmem.c 's/\t\tif \(refused == EINTR\)\n\t\t\treturn EINTR;\n//'
+# M30: a refused wait is taken for one that was made, up to a limit of tries.
+mutate M30 src/kern/dev/pmem.c 's/\t\tif \(refused != 0\)\n\t\t\tbreak;\n/\t\tif (refused != 0 && ++size > 100000U)\n\t\t\tbreak;\n/'
+# M31: a signal cannot cut the wait.
+mutate M31 src/kern/dev/pmem.c 's/VM_STALL_RETRY_MEMORY, WAITQ_INTERRUPTIBLE\)/VM_STALL_RETRY_MEMORY, 0U)/'
+# M32: every run that could not be had is logged.
+mutate M32 src/kern/dev/pmem.c 's/(PMEM_REFUSAL_LOG_GAP_MS\)\)\n\t\tlog = )0;/${1}1;/'
+# M33: the waiting allocation waits for any error.
+mutate M33 src/kern/dev/pmem.c 's/\t\tif \(error != ENOMEM\)\n\t\t\treturn error;/\t\tif (error == 0)\n\t\t\treturn error;/'
 
 echo "$n mutations, $survived survived or failed"
 [ "$survived" = 0 ]

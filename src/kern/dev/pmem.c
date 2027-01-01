@@ -26,6 +26,8 @@
 #include "kern/platform.h"
 #include "kern/pmem.h"
 #include "kern/vm-phys.h"
+#include "kern/vm-reclaim.h"
+#include "kern/waitq.h"
 
 /* The longest name of one boot framebuffer value, terminator included. */
 #define BOOT_FRAMEBUFFER_NAME_MAX	64U
@@ -33,9 +35,24 @@
 /* The part of kern_device_map()'s attributes that names the cache policy. */
 #define DEVICE_CACHE_POLICY_MASK	0xffU
 
+/* How far apart two lines about a run that could not be had are, in milliseconds. */
+#define PMEM_REFUSAL_LOG_GAP_MS		10000U
+
 static int boot_framebuffer_value(const char *prefix, const char *value_name, uint64_t *value);
 static int pmem_release(struct kern_pmem *run, int counted);
 static size_t pmem_run_pages(size_t size);
+static void pmem_report_refusal(size_t size, uint64_t max_address, uint64_t waited_ms);
+
+/*
+ * When a run that could not be had was last logged, in clock ticks, zero
+ * before the first, and how many were not logged since.  The lock protects
+ * both; nothing is taken inside it.
+ */
+static struct spinlock pmem_refusal_lock = {
+	{ 0 }, LOCK_RANK_RANDOM, "pmem refusal", 0, 0
+};
+static uint64_t pmem_refusal_logged;
+static uint32_t pmem_refusal_unlogged;
 
 #ifdef CONFIG_VM_COMMIT_VERIFY
 /*
@@ -66,6 +83,56 @@ static unsigned pmem_verify_start(kern_physaddr_t paddr);
 static void pmem_verify_add(const struct kern_pmem *run);
 static int pmem_verify_remove(const struct kern_pmem *run);
 #endif
+
+/*
+ * Logs a run that could not be had, at most one in PMEM_REFUSAL_LOG_GAP_MS.
+ *
+ * Free memory well above the run's size says that no run of that length was
+ * left in one piece, or that the limit of the kernel's own memory was met.
+ */
+static void
+pmem_report_refusal(
+	size_t size,
+	uint64_t max_address,
+	uint64_t waited_ms)
+{
+	struct hal_memstat memory;
+	uint64_t now;
+	uint32_t unlogged;
+	unsigned long irq;
+	int log;
+
+	/* Decides whether this one gets a line, and counts it when it does not. */
+	now = clock_ticks();
+	unlogged = 0;
+	irq = spin_lock_irqsave(&pmem_refusal_lock);
+
+	log = 1;
+	if (pmem_refusal_logged != 0 && now - pmem_refusal_logged < kern_ms_to_ticks(PMEM_REFUSAL_LOG_GAP_MS))
+		log = 0;
+	if (log) {
+		unlogged = pmem_refusal_unlogged;
+		pmem_refusal_unlogged = 0;
+		pmem_refusal_logged = now;
+	} else {
+		pmem_refusal_unlogged++;
+	}
+
+	spin_unlock_irqrestore(&pmem_refusal_lock, irq);
+
+	/* A line too soon after the last one is left out. */
+	if (!log)
+		return;
+
+	/* Names the run, the wait and the free memory. */
+	hal_get_memstat(&memory);
+	kern_logf("pmem: no run of %llu KiB up to address 0x%llx after %llu ms, %llu KiB free (%u not logged)\n",
+		  (unsigned long long)(size / 1024U),
+		  (unsigned long long)max_address,
+		  (unsigned long long)waited_ms,
+		  (unsigned long long)(memory.physical_free / 1024U),
+		  (unsigned)unlogged);
+}
 
 /*
  * Reports an errno for one HAL status.
@@ -166,6 +233,59 @@ kern_pmem_alloc_limited(
 	pmem_verify_add(run);
 #endif
 	return 0;
+}
+
+/*
+ * Allocates one physical RAM run a device can reach, waiting for memory.
+ *
+ * The run is asked for again after each wait, until it is there, wait_ms
+ * milliseconds have passed or the wait is refused or cut by a signal
+ * (EINTR).  The waits are those of a page fault: the page-out worker, a
+ * caller inside the VM's metadata lock or inside a fault, and a thread being
+ * killed are refused one at once, so that none of them waits for memory that
+ * only it can free.  With a wait_ms of 0 nothing sleeps.
+ */
+int
+kern_pmem_alloc_limited_wait(
+	size_t size,
+	size_t alignment,
+	uint64_t max_address,
+	size_t boundary,
+	uint32_t wait_ms,
+	struct kern_pmem *run)
+{
+	uint64_t begun;
+	uint64_t waited;
+	uint64_t retry;
+	int error;
+	int refused;
+
+	/* Tries until the run is there or no further wait is allowed. */
+	begun = clock_ticks();
+	retry = 0;
+	for (;;) {
+		/* Asks for the run; only a shortage of memory is worth a wait. */
+		error = kern_pmem_alloc_limited(size, alignment, max_address, boundary, run);
+		if (error != ENOMEM)
+			return error;
+
+		/* Gives up after the caller's time. */
+		waited = clock_ticks() - begun;
+		if (waited >= kern_ms_to_ticks(wait_ms))
+			break;
+
+		/* Lets memory be freed, briefly, or stops where the thread may not wait. */
+		refused = vm_reclaim_wait_retry(&retry, VM_STALL_RETRY_MEMORY, WAITQ_INTERRUPTIBLE);
+		if (refused == EINTR)
+			return EINTR;
+		if (refused != 0)
+			break;
+	}
+
+	/* Says what could not be had: the callers report only that memory ran out. */
+	waited = clock_ticks() - begun;
+	pmem_report_refusal(size, max_address, kern_ticks_to_ms(waited));
+	return ENOMEM;
 }
 
 /*

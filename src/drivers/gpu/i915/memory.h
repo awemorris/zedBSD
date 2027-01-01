@@ -318,6 +318,9 @@ int drv_i915_gt_object_page_dma(const struct i915_gt_object *o, unsigned page, u
 void drv_i915_gt_clflush(const volatile void *address, size_t bytes);
 
 int drv_i915_gem_create(struct i915_gem_registry *registry, uint64_t bytes, struct i915_gem_object **result);
+int drv_i915_gem_make(uint64_t bytes, uint32_t wait_ms, struct i915_gem_object **result);
+void drv_i915_gem_register(struct i915_gem_registry *registry, struct i915_gem_object *object);
+void drv_i915_gem_discard(struct i915_gem_object *object);
 void drv_i915_gem_destroy(struct i915_gem_registry *registry, struct i915_gem_object *object);
 void drv_i915_gem_share_put(struct i915_gem_registry *registry, struct i915_gem_object *object);
 int drv_i915_gem_bind_vm(struct i915_ppgtt *vm, struct i915_gem_object *object);

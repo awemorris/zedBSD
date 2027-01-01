@@ -89,6 +89,10 @@ static unsigned pool_next;
 static uint64_t pool_large;
 static unsigned pool_fail_countdown;
 
+/* Whether memory is short, so that an allocation that may wait waits, and the error its wait ends with (0: none). */
+static int pool_short;
+static int pool_answer;
+
 /* The one lock behind every spinlock, how deeply this thread holds it, and the wake-ups. */
 static pthread_mutex_t world_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t world_changed;
@@ -451,6 +455,8 @@ lifetime_pool_reset(void)
 	/* Addresses are never handed out twice; only the faults are cleared. */
 	pool_fail_countdown = 0U;
 	pool_large = 0U;
+	pool_short = 0;
+	pool_answer = 0;
 	world_leave();
 }
 
@@ -499,6 +505,44 @@ kern_pmem_alloc_limited(
 
 	world_leave();
 	return 0;
+}
+
+/*
+ * The allocation that may wait: it sleeps while memory is short, until the
+ * test makes memory come or has the wait end with an error.  A caller that
+ * gives no time is told at once.
+ */
+int
+kern_pmem_alloc_limited_wait(
+	size_t size,
+	size_t alignment,
+	uint64_t max_address,
+	size_t boundary,
+	uint32_t wait_ms,
+	struct kern_pmem *run)
+{
+	int answer;
+	int error;
+
+	world_enter();
+
+	if (pool_short != 0 && wait_ms == 0U) {
+		world_leave();
+		return ENOMEM;
+	}
+
+	if (pool_short != 0)
+		probe_slept();
+	while (pool_short != 0 && pool_answer == 0)
+		world_wait();
+	answer = pool_answer;
+
+	world_leave();
+	if (answer != 0)
+		return answer;
+
+	error = kern_pmem_alloc_limited(size, alignment, max_address, boundary, run);
+	return error;
 }
 
 int
@@ -612,6 +656,29 @@ lifetime_fail_table_page(
 {
 	world_enter();
 	pool_fail_countdown = nth;
+	world_leave();
+}
+
+/* Makes memory short, or makes it come. */
+void
+lifetime_memory_short(
+	int short_of_memory)
+{
+	world_enter();
+	pool_short = short_of_memory;
+	pool_answer = 0;
+	pthread_cond_broadcast(&world_changed);
+	world_leave();
+}
+
+/* Ends the waits for memory with an error. */
+void
+lifetime_memory_answer(
+	int error)
+{
+	world_enter();
+	pool_answer = error;
+	pthread_cond_broadcast(&world_changed);
 	world_leave();
 }
 

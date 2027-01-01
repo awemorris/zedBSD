@@ -8,10 +8,11 @@
 /*
  * GPU resources (see resource.h).
  *
- * Creation allocates a contiguous object and binds it into the session's
- * address space under the device mutex; a quarantined session or a faulted
- * device adds nothing the hardware can see.  Destroy of a quarantined
- * session's object leaves it on the device registry until the checked reset.
+ * Creation allocates a contiguous object, which may wait for memory, outside
+ * the device mutex, and binds it into the session's address space under it; a
+ * quarantined session or a faulted device adds nothing the hardware can see.
+ * Destroy of a quarantined session's object leaves it on the device registry
+ * until the checked reset.
  *
  * Sharing is between the opens of this node only: an export is a counted
  * reference on the object, and an import is an alias object that borrows the
@@ -44,6 +45,9 @@
 #define I915_IMPORT_LOG_FIRST	16U
 #define I915_IMPORT_LOG_EVERY	256U
 
+/* How long the creation of a resource waits for memory, in milliseconds, before it fails. */
+#define I915_RESOURCE_WAIT_MS	1000U
+
 /*
  * How many imports the node has refused since boot, which limits their
  * log.  It only grows, by an atomic add, so that refusals on several CPUs
@@ -52,6 +56,7 @@
 static uint32_t i915_import_refusals;
 
 static int i915_resource_create(void *opaque, void *private_session, const struct gpu_resource_create *request, void **result);
+static int i915_resource_make(struct i915_device *device, struct i915_session *session, uint64_t bytes, uint64_t handle, struct i915_gem_object **result);
 static void i915_resource_destroy(void *opaque, void *private_session, void *private_object);
 static int i915_resource_read(void *opaque, void *private_session, void *private_object, uint64_t offset, void *buffer, uint32_t bytes);
 static int i915_resource_write(void *opaque, void *private_session, void *private_object, uint64_t offset, const void *buffer, uint32_t bytes);
@@ -136,39 +141,12 @@ i915_resource_create(
 	if (request->usage != GPU_RESOURCE_USAGE_STORAGE)
 		return EINVAL;
 
-	/* Allocates and binds under the device mutex, serialized with every other session operation. */
-	mutex_lock(&device->mutex);
-
-	/* A quarantined session or a faulted device may not add hardware-visible state. */
-	if (session->quarantined != 0U || device->failed != 0U) {
-		mutex_unlock(&device->mutex);
-		return ENODEV;
-	}
-
-	/* Allocates the zeroed contiguous object. */
-	error = drv_i915_gem_create(&device->gem, request->bytes, &object);
-	if (error != 0) {
-		mutex_unlock(&device->mutex);
+	/* Makes the object and binds it into the session's address space. */
+	error = i915_resource_make(device, session, request->bytes, request->handle, &object);
+	if (error != 0)
 		return error;
-	}
 
-	/* Makes the object addressable by this session's contexts only. */
-	error = drv_i915_gem_bind_vm(session->vm, object);
-	if (error != 0) {
-		drv_i915_gem_destroy(&device->gem, object);
-		mutex_unlock(&device->mutex);
-		return error;
-	}
-
-	/* The public handle lets a native stream name this object in a relocation. */
-	object->handle = request->handle;
-	object->session_next = session->objects;
-	session->objects = object;
-
-	/* Numbers the object per session for the log line the harness parses. */
-	object->slot = session->next_slot;
-	session->next_slot++;
-	session->resources++;
+	/* Notes it in the line the harness parses. */
 	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: resource session=%u slot=%u bytes=%llu phys=0x%llx va=0x%llx handle=%llu\n",
 	    session->identifier,
 	    object->slot,
@@ -176,6 +154,75 @@ i915_resource_create(
 	    (unsigned long long)object->run.paddr,
 	    (unsigned long long)object->va,
 	    (unsigned long long)object->handle);
+
+	*result = object;
+
+	/* Succeeded: the session owns zeroed storage the GPU can address. */
+	return 0;
+}
+
+/*
+ * Makes an object of a session: allocates it, binds it into the session's
+ * address space and enters it in the session's list.
+ *
+ * The allocation may wait for memory, so it is made without the device
+ * mutex: the other sessions, the worker and a reset go on meanwhile.  The
+ * session itself stays, since the core closes it only after the request
+ * that made this call.  What may have changed is looked at again under the
+ * mutex, and the object, which nothing else knows yet, is then freed.
+ */
+static int
+i915_resource_make(
+	struct i915_device *device,
+	struct i915_session *session,
+	uint64_t bytes,
+	uint64_t handle,
+	struct i915_gem_object **result)
+{
+	struct i915_gem_object *object;
+	unsigned refused;
+	int error;
+
+	/* A quarantined session or a faulted device may not add hardware-visible state, nor wait for it. */
+	mutex_lock(&device->mutex);
+
+	refused = session->quarantined | device->failed;
+
+	mutex_unlock(&device->mutex);
+	if (refused != 0U)
+		return ENODEV;
+
+	/* Allocates the zeroed contiguous object. */
+	error = drv_i915_gem_make(bytes, I915_RESOURCE_WAIT_MS, &object);
+	if (error != 0)
+		return error;
+
+	/* Enters and binds it under the device mutex, serialized with every other session operation. */
+	mutex_lock(&device->mutex);
+
+	/* The session or the device may have failed since. */
+	if (session->quarantined != 0U || device->failed != 0U) {
+		mutex_unlock(&device->mutex);
+		drv_i915_gem_discard(object);
+		return ENODEV;
+	}
+
+	/* Makes the object addressable by this session's contexts only. */
+	drv_i915_gem_register(&device->gem, object);
+	error = drv_i915_gem_bind_vm(session->vm, object);
+	if (error != 0) {
+		drv_i915_gem_destroy(&device->gem, object);
+		mutex_unlock(&device->mutex);
+		return error;
+	}
+
+	/* The public handle and the slot let the client name the object in its commands. */
+	object->handle = handle;
+	object->session_next = session->objects;
+	session->objects = object;
+	object->slot = session->next_slot;
+	session->next_slot++;
+	session->resources++;
 
 	mutex_unlock(&device->mutex);
 
@@ -344,39 +391,10 @@ i915_blob_create(
 	if ((request->flags & ~(GPU_BLOB_MAPPABLE | GPU_BLOB_SHAREABLE | GPU_BLOB_CROSS_DEVICE)) != 0U)
 		return EOPNOTSUPP;
 
-	/* Allocates and binds under the device mutex, serialized with every other session operation. */
-	mutex_lock(&device->mutex);
-
-	/* A quarantined session or a faulted device may not add hardware-visible state. */
-	if (session->quarantined != 0U || device->failed != 0U) {
-		mutex_unlock(&device->mutex);
-		return ENODEV;
-	}
-
-	/* Allocates the zeroed contiguous object. */
-	error = drv_i915_gem_create(&device->gem, request->bytes, &object);
-	if (error != 0) {
-		mutex_unlock(&device->mutex);
+	/* Makes the object and binds it into the session's address space. */
+	error = i915_resource_make(device, session, request->bytes, request->handle, &object);
+	if (error != 0)
 		return error;
-	}
-
-	/* Makes the blob addressable by this session's contexts only. */
-	error = drv_i915_gem_bind_vm(session->vm, object);
-	if (error != 0) {
-		drv_i915_gem_destroy(&device->gem, object);
-		mutex_unlock(&device->mutex);
-		return error;
-	}
-
-	/* The public handle and the slot let the client name this blob in its commands. */
-	object->handle = request->handle;
-	object->session_next = session->objects;
-	session->objects = object;
-	object->slot = session->next_slot;
-	session->next_slot++;
-	session->resources++;
-
-	mutex_unlock(&device->mutex);
 
 	/*
 	 * Makes a blob that names a device memory allocation that allocation's
