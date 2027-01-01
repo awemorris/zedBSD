@@ -22,8 +22,9 @@ else
 	work=$(mktemp -d "$root/build/tmp/browser-observer-transform.XXXXXX") || exit 1
 fi
 failures=0
+outer=0
 
-# Runs a page in both modes: its name, the target's and the intersection's rectangles (and the root's, when the options name one), the options, the body.
+# Runs a page in both modes, watched by the target's window or (outer 1) the page's: its name, the target's and the intersection's rectangles (and the root's, when the options name one), the options, the body.
 check() {
 	{
 		cat <<'HTML'
@@ -34,9 +35,9 @@ HTML
 		printf '%s\n<script>\n' "$4"
 		cat <<'JS'
 function text(r){return [r.x,r.y,r.width,r.height].map(function(v){return Math.round(v*10)/10;}).join(",");}
-function watch(target,options){new target.ownerDocument.defaultView.IntersectionObserver(function(list){var e=list[0];console.log("RESULT "+text(e.boundingClientRect)+" "+text(e.intersectionRect)+(options.root?" "+text(e.rootBounds):""));},options).observe(target);}
+function watch(target,options,outer){new (outer?window:target.ownerDocument.defaultView).IntersectionObserver(function(list){var e=list[0];console.log("RESULT "+text(e.boundingClientRect)+" "+text(e.intersectionRect)+(options.root?" "+text(e.rootBounds):""));},options).observe(target);}
 JS
-		printf 'addEventListener("load",function(){watch(window.f?f.contentDocument.getElementById("t"):t,%s);});\n</script></body></html>\n' "$3"
+		printf 'addEventListener("load",function(){watch(window.f?f.contentDocument.getElementById("t"):t,%s,%s);});\n</script></body></html>\n' "$3" "$outer"
 	} > "$work/$1.html"
 	for mode in "" --threads; do
 		timeout 60 "$browser" --run $mode ${BROWSER_FONT:+"--font=$BROWSER_FONT"} "$work/$1.html" > "$work/$1$mode.log" 2>&1
@@ -66,6 +67,22 @@ check scrolled '90,55,50,40 90,70,50,25' '{}' "<div class=a style='$half'><div i
 check root '77.5,75,50,40 77.5,75,50,20 77.5,45,75,50' '{root:r}' '<div id=r class=a style="left:40px;top:20px;width:150px;height:100px;overflow:hidden;transform:scale(.5)"><div style="height:60px"></div><div class=b id=t></div></div>'
 check below '2.5,-30,150,120 50,30,102.5,60 50,30,130,80' '{root:r,rootMargin:"-10px"}' '<div id=r class=a style="left:40px;top:20px;width:150px;height:100px;overflow:hidden"><div style="transform:scale(1.5);width:150px;height:200px"><div class=b id=t></div></div></div>'
 check frame '75,20,150,40 75,20,125,40' '{}' '<iframe id=f class=a style="border:0;left:-50px;top:20px;width:200px;height:200px" srcdoc="<body style=margin:0><div style=transform:scale(.5);width:300px><div id=t style=width:300px;height:80px></div></div>"></iframe>'
+
+# An iframe that transforms turn, shrink or enlarge, itself or around it: what is seen is told where the frame's document has it.
+inner='<body style=margin:0><div id=t style=width:300px;height:80px></div>'
+frame='id=f class=a style="border:0;top:20px;width:200px;height:200px;left:'
+check frame-shrunk '0,0,300,80 140,0,60,80' '{}' "<iframe ${frame}-120px;transform:scale(.5)\" srcdoc='$inner'></iframe>"
+check frame-grown '0,0,300,80 75,40,125,40' '{}' "<iframe ${frame}-50px;transform:scale(2)\" srcdoc='$inner'></iframe>"
+check frame-turned '0,0,300,80 0,0,200,50' '{}' "<iframe ${frame}-150px;transform:rotate(90deg)\" srcdoc='$inner'></iframe>"
+check frame-margin '0,0,300,80 120,0,80,80' '{rootMargin:"10px"}' "<iframe ${frame}-120px;transform:scale(.5)\" srcdoc='$inner'></iframe>"
+check frame-above '0,0,300,80 140,0,60,80' '{}' "<div class=a style='left:-120px;top:0;width:200px;height:220px;transform:scale(.5)'><iframe ${frame}0\" srcdoc='$inner'></iframe></div>"
+check frame-clip '0,0,300,80 0,0,120,80' '{}' "<div class=a style='left:40px;top:0;width:200px;height:220px;transform:scale(.5)'><div style='width:120px;height:220px;overflow:hidden;position:relative'><iframe ${frame}0\" srcdoc='$inner'></iframe></div></div>"
+
+# An element in a frame, looked at by an observer of the page, as by one of the frame.
+outer=1
+check outer '0,0,300,80 120,0,80,80' '{}' "<iframe ${frame}-120px\" srcdoc='$inner'></iframe>"
+check outer-shrunk '0,0,300,80 140,0,60,80' '{}' "<iframe ${frame}-120px;transform:scale(.5)\" srcdoc='$inner'></iframe>"
+check outer-margin '0,0,300,80 110,0,90,80' '{rootMargin:"10px"}' "<iframe ${frame}-120px\" srcdoc='$inner'></iframe>"
 
 if [ "$failures" -eq 0 ]; then
 	echo "browser-observer-transform-host-test: PASS"
