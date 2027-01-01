@@ -33,6 +33,9 @@
 /* How long an idle viewer waits for input before looking again, in milliseconds. */
 #define MAIN_IDLE_WAIT		16
 
+/* How long a viewer whose window is not seen waits for events, in milliseconds (the deadline is looked at after). */
+#define MAIN_SUSPENDED_WAIT	1000
+
 /* The turn of the spin demonstration, in degrees per second (one revolution in ten seconds). */
 #define MAIN_SPIN_RATE		36.0
 
@@ -227,6 +230,8 @@ static void main_frame_log(const char *token, uint32_t frame, const struct mview
 static double main_seconds(const struct timespec *from, const struct timespec *to);
 static void main_spin_turn(struct main_spin *spin, struct mview_camera *camera);
 static int main_spin_presented(struct main_spin *spin, const char *token, uint32_t duration);
+static void main_spin_resume(struct main_spin *spin, const struct timespec *suspended_at);
+static void main_time_add(struct timespec *time, const struct timespec *span);
 static void main_device_log(const char *token, const struct mview_renderer *renderer);
 static VkResult main_offscreen(const struct main_options *options, const struct mview_model *model, struct main_animation *animation, struct mview_camera *camera, struct mview_renderer *renderer, uint32_t *completed);
 static VkResult main_direct(const struct main_options *options, const struct mview_model *model, struct main_animation *animation, struct mview_camera *camera, struct mview_renderer *renderer, uint32_t *completed, const char **reason);
@@ -257,6 +262,7 @@ main(
 	struct timespec start;
 	struct timespec anim_last;
 	struct timespec now;
+	struct timespec suspended_at;
 	struct main_animation *active_animation;
 	const struct mview_bone_matrix *bones;
 	const char *operation;
@@ -275,6 +281,7 @@ main(
 	int animate;
 	int anim_started;
 	int redraw;
+	int resting;
 	int status;
 	VkResult result;
 	VkResult cleanup;
@@ -287,12 +294,14 @@ main(
 	memset(&window, 0, sizeof(window));
 	memset(&renderer, 0, sizeof(renderer));
 	memset(&anim_last, 0, sizeof(anim_last));
+	memset(&suspended_at, 0, sizeof(suspended_at));
 	active_animation = NULL;
 	clip_name = NULL;
 	want_rig = 0;
 	want_tour = 0;
 	animate = 0;
 	anim_started = 0;
+	resting = 0;
 
 	/* Argument failure starts no connection or GPU namespace. */
 	status = options_parse(argc, argv, &options);
@@ -542,7 +551,10 @@ main(
 	for (;;) {
 		/* An idle viewer sleeps on the connection instead of spinning. */
 		operation = "mview_window_dispatch";
-		if (redraw != 0 || options.frames != 0U || options.spin != 0U || animate != 0) {
+		if (window.suspended != 0) {
+			/* Nothing is drawn while the window is not seen, whatever the run asks for. */
+			status = mview_window_dispatch(&window, MAIN_SUSPENDED_WAIT);
+		} else if (redraw != 0 || options.frames != 0U || options.spin != 0U || animate != 0) {
 			status = mview_window_dispatch(&window, 0);
 		} else {
 			status = mview_window_dispatch(&window, MAIN_IDLE_WAIT);
@@ -593,6 +605,25 @@ main(
 		/* A changed view needs a new frame. */
 		if (input.changed != 0)
 			redraw = 1;
+
+		/* A window that is not seen draws nothing; when its rest began is noted once. */
+		if (window.suspended != 0) {
+			if (resting == 0) {
+				clock_gettime(CLOCK_MONOTONIC, &suspended_at);
+				resting = 1;
+			}
+
+			/* A frame is owed for when it is seen again. */
+			redraw = 1;
+			continue;
+		}
+
+		/* Seen again: the spin goes on from where it stopped, and the animation with no time passed. */
+		if (resting != 0) {
+			main_spin_resume(&spin, &suspended_at);
+			resting = 0;
+			anim_started = 0;
+		}
 
 		/* The spin demonstration turns the model by the time since it began and draws every frame. */
 		if (options.spin != 0U) {
@@ -1714,6 +1745,59 @@ main_spin_turn(
 	spin->applied = target;
 
 	/* Succeeded: the camera shows the spin's current angle. */
+	return;
+}
+
+/*
+ * Leaves the time the window was not seen out of the spin: both of its
+ * clocks move on by it, so the model turns on from where it stopped and
+ * the frame figures do not count the rest.
+ */
+static void
+main_spin_resume(
+	struct main_spin *spin,
+	const struct timespec *suspended_at)
+{
+	struct timespec now;
+	struct timespec rest;
+
+	/* A spin not begun has no clock to move. */
+	if (spin->started == 0)
+		return;
+
+	/* How long the rest was; its nanoseconds may be negative. */
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	rest.tv_sec = now.tv_sec - suspended_at->tv_sec;
+	rest.tv_nsec = now.tv_nsec - suspended_at->tv_nsec;
+
+	/* The turn's clock and the last frame's time go on by it. */
+	main_time_add(&spin->start, &rest);
+	main_time_add(&spin->last, &rest);
+
+	/* Succeeded: the spin has not moved while the window was not seen. */
+	return;
+}
+
+/* Adds a span to a time, keeping the nanoseconds within one second. */
+static void
+main_time_add(
+	struct timespec *time,
+	const struct timespec *span)
+{
+	/* Each field by its own. */
+	time->tv_sec += span->tv_sec;
+	time->tv_nsec += span->tv_nsec;
+
+	/* A second carried or borrowed. */
+	if (time->tv_nsec >= 1000000000L) {
+		time->tv_nsec -= 1000000000L;
+		time->tv_sec++;
+	} else if (time->tv_nsec < 0L) {
+		time->tv_nsec += 1000000000L;
+		time->tv_sec--;
+	}
+
+	/* Succeeded: the time is a well-formed one again. */
 	return;
 }
 

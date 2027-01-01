@@ -97,6 +97,7 @@ static void main_take_frames(struct sm_app *app, uint64_t now);
 static void main_processes(struct sm_app *app);
 static void main_event(struct sm_app *app, uint64_t time_ms, enum sm_level level, const char *text);
 static void main_input(struct sm_app *app);
+static void main_sight(struct sm_app *app);
 static int main_resize(struct sm_app *app);
 static int main_draw(struct sm_app *app, uint64_t now);
 static int main_timeout(const struct sm_app *app, uint64_t now);
@@ -153,6 +154,7 @@ main(
 
 		/* The window's input and the source's new frames. */
 		main_input(&app);
+		main_sight(&app);
 		now = main_now(&app);
 		main_take_frames(&app, now);
 
@@ -598,8 +600,8 @@ main_frame_done(
 	app->callback_us += kl_clock_us() - app->frame_asked_us;
 	app->callback_count++;
 
-	/* A hidden window that shows again says so. */
-	if (!app->visible) {
+	/* A hidden window that shows again says so; one the compositor says is out of sight stays hidden. */
+	if (!app->visible && !app->suspended) {
 		app->visible = 1;
 		app->dirty = 1;
 		printf("ZMON VISIBLE 1\n");
@@ -801,6 +803,43 @@ main_input(
 	}
 }
 
+/*
+ * Follows the compositor's word on whether the window is out of sight: it is
+ * hidden from the moment it is said to be, and a frame is drawn as soon as it
+ * is said to be seen again.  Without that word the window stays as the frame
+ * callbacks tell.
+ */
+static void
+main_sight(
+	struct sm_app *app)
+{
+	int suspended;
+
+	/* What the compositor last said. */
+	suspended = kl_window_suspended(app->window);
+
+	/* Out of sight: hidden, said once, whether or not a late callback had hidden it before. */
+	if (suspended) {
+		if (app->visible) {
+			app->visible = 0;
+			printf("ZMON VISIBLE 0\n");
+		}
+		app->suspended = 1;
+		return;
+	}
+
+	/* Seen again: visible, and drawn with what came meanwhile. */
+	if (app->suspended) {
+		app->suspended = 0;
+		app->visible = 1;
+		app->dirty = 1;
+
+		/* A callback asked before the rest has grown old: it must not mark the window hidden again. */
+		app->frame_asked_ms = main_now(app);
+		printf("ZMON VISIBLE 1\n");
+	}
+}
+
 /* Follows the window's new size: the swapchain, the layout and (at a new scale) the atlas. Returns 0 or -1. */
 static int
 main_resize(
@@ -859,6 +898,10 @@ main_draw(
 	int moving;
 	int error;
 	VkResult result;
+
+	/* Nothing of a window out of sight is seen: the frame waits until it is seen again. */
+	if (app->suspended)
+		return 0;
 
 	/* Not before the compositor showed the last frame. */
 	if (!app->frame_allowed)
@@ -949,8 +992,10 @@ main_timeout(
 	uint64_t now_us;
 	int wait;
 
-	/* A frame waiting to be drawn and allowed is due now. */
-	if (app->dirty && app->frame_allowed)
+	/* A frame waiting to be drawn and allowed is due now (none while the window is out of sight). */
+	if (app->dirty &&
+	    app->frame_allowed &&
+	    !app->suspended)
 		return 0;
 
 	/* The input keeps the clock while it moves or a finger is down. */

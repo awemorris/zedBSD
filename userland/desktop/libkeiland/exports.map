@@ -500,6 +500,7 @@
 		kl_window_paste_primary;
 		kl_window_set_fullscreen;
 		kl_window_fullscreen;
+		kl_window_suspended;
 		kl_window_set_content_type;
 		kl_window_set_opaque;
 		kl_window_set_cursor_hidden;

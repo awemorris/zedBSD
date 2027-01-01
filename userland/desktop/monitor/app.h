@@ -349,7 +349,11 @@ struct sm_app {
 	uint64_t clock_offset_ms;
 	const char *token;
 
-	/* The window, its titlebar, the watch of the desktop's appearance (NULL without one), and the frame callback that allows the next frame. */
+	/*
+	 * The window, its titlebar, the watch of the desktop's appearance (NULL
+	 * without one), the frame callback that allows the next frame, and
+	 * whether the compositor last said the window is out of sight.
+	 */
 	struct kl_window *window;
 	struct wl_display *display;
 	struct wl_surface *surface;
@@ -358,6 +362,7 @@ struct sm_app {
 	struct wl_callback *frame_callback;
 	int frame_allowed;
 	int visible;
+	int suspended;
 	uint64_t frame_asked_ms;
 	int quit;
 	int dirty;

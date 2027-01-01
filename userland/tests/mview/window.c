@@ -26,6 +26,7 @@ static void window_configure(void *data, struct xdg_surface *surface, uint32_t s
 static void window_toplevel_configure(void *data, struct xdg_toplevel *toplevel, int32_t width, int32_t height, struct wl_array *states);
 static void window_toplevel_close(void *data, struct xdg_toplevel *toplevel);
 static void window_toplevel_bounds(void *data, struct xdg_toplevel *toplevel, int32_t width, int32_t height);
+static void window_toplevel_capabilities(void *data, struct xdg_toplevel *toplevel, struct wl_array *capabilities);
 static void window_seat_capabilities(void *data, struct wl_seat *seat, uint32_t capabilities);
 static void window_seat_name(void *data, struct wl_seat *seat, const char *name);
 static void window_pointer_enter(void *data, struct wl_pointer *pointer, uint32_t serial, struct wl_surface *surface, wl_fixed_t x, wl_fixed_t y);
@@ -343,11 +344,11 @@ window_global(
 		return;
 	}
 
-	/* The shell gives the window its role; version 4 tells the largest size the window may choose. */
+	/* The shell gives the window its role; version 4 tells the largest size the window may choose, and 6 that it is not seen. */
 	match = strcmp(interface, "xdg_wm_base");
 	if (match == 0 && version >= 1U && window->shell == NULL) {
-		if (version > 4U)
-			version = 4U;
+		if (version > 6U)
+			version = 6U;
 		window->shell = wl_registry_bind(registry, name, &xdg_wm_base_interface, version);
 		if (window->shell == NULL)
 			return;
@@ -454,11 +455,22 @@ window_toplevel_configure(
 	struct wl_array *states)
 {
 	struct mview_window *window;
+	const uint32_t *state;
+	size_t count;
+	size_t index;
 
-	/* The viewer needs no decoration or interactive window-state handling. */
+	/* The viewer needs no decoration; of the window's states only whether it is seen matters. */
 	(void)toplevel;
-	(void)states;
 	window = data;
+
+	/* The suspended state among the window's states; a configure without it says the window is seen. */
+	window->suspended = 0;
+	state = states->data;
+	count = states->size / sizeof(uint32_t);
+	for (index = 0; index < count; index++) {
+		if (state[index] == XDG_TOPLEVEL_STATE_SUSPENDED)
+			window->suspended = 1;
+	}
 
 	/* A width left to the viewer is the one it asked for, within the compositor's bounds. */
 	if (width <= 0) {
@@ -515,6 +527,22 @@ window_toplevel_bounds(
 	window->bounds_height = 0U;
 	if (height > 0)
 		window->bounds_height = (uint32_t)height;
+}
+
+/* Takes the window operations the compositor offers (xdg-shell version 5); the viewer has no controls to follow them. */
+static void
+window_toplevel_capabilities(
+	void *data,
+	struct xdg_toplevel *toplevel,
+	struct wl_array *capabilities)
+{
+	/* The event needs a listener: a library with none would call a null pointer. */
+	(void)data;
+	(void)toplevel;
+	(void)capabilities;
+
+	/* Succeeded: nothing to record. */
+	return;
 }
 
 /* Requests graceful application termination using the compositor's standard close event. */
@@ -941,11 +969,12 @@ static void
 window_listeners_fill(
 	void)
 {
-	/* A toplevel hears its size and close, and from xdg-shell version 4 its bounds. */
+	/* A toplevel hears its size and close, from xdg-shell version 4 its bounds, and from 5 what the compositor can do. */
 	memset(&toplevel_listener, 0, sizeof(toplevel_listener));
 	toplevel_listener.configure = window_toplevel_configure;
 	toplevel_listener.close = window_toplevel_close;
 	toplevel_listener.configure_bounds = window_toplevel_bounds;
+	toplevel_listener.wm_capabilities = window_toplevel_capabilities;
 
 	/* The seat reports its devices and, from version 2, its name. */
 	memset(&seat_listener, 0, sizeof(seat_listener));

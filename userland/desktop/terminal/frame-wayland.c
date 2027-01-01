@@ -29,14 +29,26 @@ static const struct wl_callback_listener frame_pace_listener = {
 /*
  * Tells when the next frame may be drawn (pace.h), changing nothing: 0
  * now, or the milliseconds after which it is drawn without the
- * compositor's answer to the last frame (which wakes the wait sooner).
+ * compositor's answer to the last frame (which wakes the wait sooner).  A
+ * window out of sight is not drawn: the wait is then the watchdog's, after
+ * which the caller asks again.
  */
 int
 terminal_window_frame_wait(
 	const struct terminal_window *window,
 	uint64_t now)
 {
+	int suspended;
 	int wait;
+
+	/* Whether the compositor says the window is out of sight (a window not made yet is not). */
+	suspended = 0;
+	if (window->kui != NULL)
+		suspended = kl_window_suspended(window->kui);
+
+	/* Nothing of it would be seen: the loop looks again after the watchdog's time. */
+	if (suspended)
+		return (int)TERMINAL_PACE_WATCHDOG_MS;
 
 	/* As the pace stands now. */
 	wait = terminal_pace_wait(&window->pace, now);

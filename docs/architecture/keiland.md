@@ -349,7 +349,7 @@ glass belongs to the glass, and does not move.
 [libkeiland](../../include/libc/keiland/keiland.h) is the one interface an
 application uses to reach anything Keiland offers beyond standard Wayland and
 Vulkan. Its API is public and stable. `KL_VERSION`, in
-`<keiland/keiland_version.h>`, is 140 now. It goes up by one with each change
+`<keiland/keiland_version.h>`, is 146 now. It goes up by one with each change
 that adds to the API, and the comment above it says what each version added.
 `kl_version()` reports the version of the library actually loaded, so a
 program can detect an older library.
@@ -383,6 +383,25 @@ know which:
 How a system call is carried out differs per operating system (for example
 how Wi-Fi is controlled on zedBSD, Linux and FreeBSD). That difference stays
 below libkeiland; the call's meaning does not change.
+
+### A window out of sight
+
+A compositor that knows a window is not seen (App Home over it, the
+window minimized or on another desktop, the lock screen, the screen off) says
+so with the `suspended` state of `xdg_toplevel` (`xdg_wm_base` version 6).
+libkeiland reports it as `KL_WINDOW_SUSPENDED` (pressed 1 as it begins, 0 as
+the window is about to be seen) and `kl_window_suspended` (`KL_VERSION` 146).
+It is not the loss of focus: nothing looks different.
+
+- A window of `KL_PACING_FRAME` stops drawing and moving with no change of the
+  application: `kl_window_frame_wait` answers -1 until the window is seen,
+  and what changed meanwhile is then drawn once.
+- A program that draws by itself (its own Vulkan frames) asks
+  `kl_window_suspended` and does not draw while it is 1.
+- Inputs such as a new size, the theme and the language still come, and sound,
+  transfers, decoding and the program's own timers go on.
+- On Windows and Android the system's notice is not carried:
+  `kl_window_suspended` is always 0.
 
 ### Scrolling: a finger on the screen and on a touch pad
 
