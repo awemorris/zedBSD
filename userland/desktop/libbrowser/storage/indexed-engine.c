@@ -686,8 +686,9 @@ engine_wake(
 
 /*
  * A store's line for the console: passed to the caller's note when it gave one,
- * and as a NOTE answer to a client.  Without memory, or with no client to tell,
- * it is dropped.
+ * and as a NOTE answer to a client.  The answer names the storage key and the
+ * database only to a client of that storage key: a page must not learn of
+ * another site.  Without memory, or with no client to tell, it is dropped.
  */
 static void
 engine_note(
@@ -699,6 +700,7 @@ engine_note(
 	struct wb_idb_engine *engine;
 	struct wb_idb_client *client;
 	struct wb_idb_answer *answer;
+	int compared;
 	int error;
 
 	/* The caller's, as it came. */
@@ -711,11 +713,22 @@ engine_note(
 	if (client == NULL)
 		return;
 
-	/* The answer, with copies of the storage key and the name. */
+	/* The answer. */
 	answer = wb_idb_answer_new(WB_IDB_ANSWER_NOTE);
 	if (answer == NULL)
 		return;
 	answer->note = what;
+
+	/* Another site's client is told only what happened. */
+	compared = 1;
+	if (client->key.length == site->length)
+		compared = memcmp(client->key.data, site->data, site->length);
+	if (compared != 0) {
+		idb_engine_post(client, answer);
+		return;
+	}
+
+	/* Copies of the storage key and the name. */
 	error = wb_buffer_append(&answer->site, site->data, site->length);
 	if (error == 0 && name != NULL)
 		error = wb_units_append(&answer->name, name->data, name->length);

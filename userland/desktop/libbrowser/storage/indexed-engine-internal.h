@@ -45,7 +45,8 @@
  * the engine removes what no page can see.  A closing engine does neither.
  *
  * What a store tells of by its note goes as a NOTE answer to the client whose
- * request is carried out, otherwise to a client of the storage key it names.
+ * request is carried out, otherwise to a client of the storage key it names; a
+ * client of another storage key is told neither that key nor the database.
  */
 
 #ifndef KEILAND_BROWSER_STORAGE_INDEXED_ENGINE_INTERNAL_H
