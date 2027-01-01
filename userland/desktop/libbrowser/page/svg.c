@@ -100,7 +100,7 @@
  * is drawn smaller, keeping its ratio, and stretched where it is shown.  Drawing takes sixteen bytes a pixel, the bitmap four.
  */
 #define SVG_SHOWN_SIDE_MAX	16384.0f
-#define SVG_SHOWN_PIXELS_MAX	(2.0f * 1024.0f * 1024.0f)
+#define SVG_SHOWN_PIXELS_MAX	(4.0f * 1024.0f * 1024.0f)
 
 /* The size of an svg without width, height and viewBox (CSS's default object size). */
 #define SVG_DEFAULT_WIDTH	300.0f
