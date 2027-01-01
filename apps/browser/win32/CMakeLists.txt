@@ -526,7 +526,7 @@ set(MIKUSCAPE_SHARE
 	"fonts/keiland-fallback-mono.ttf=${MIKUSCAPE_ROOT}/userland/desktop/fonts/jetbrains-mono/JetBrainsMono-Regular.ttf"
 	"fonts/keiland-fallback.ttf=${MIKUSCAPE_ROOT}/userland/desktop/fonts/droid-sans-fallback/DroidSansFallbackFull.ttf"
 	"fonts/keiland-fallback-ja.ttf=${MIKUSCAPE_ROOT}/userland/desktop/fonts/vl-gothic/VL-Gothic-Regular.ttf"
-	"fonts/keiland-emoji.ttf=${MIKUSCAPE_ROOT}/userland/desktop/fonts/noto-color-emoji/NotoColorEmoji-2.047.ttf"
+	"fonts/keiland-emoji.ttf=${MIKUSCAPE_ROOT}/userland/desktop/fonts/noto-color-emoji/NotoColorEmoji-2.051.ttf"
 	"fonts/keiland-arabic.ttf=${MIKUSCAPE_ROOT}/userland/desktop/fonts/noto-sans-arabic/NotoSansArabic-Regular.ttf"
 	"fonts/keiland-hebrew.ttf=${MIKUSCAPE_ROOT}/userland/desktop/fonts/noto-sans-hebrew/NotoSansHebrew-Regular.ttf"
 	"fonts/keiland-thai.ttf=${MIKUSCAPE_ROOT}/userland/desktop/fonts/noto-sans-thai/NotoSansThai-Regular.ttf"

@@ -466,7 +466,7 @@ set(MIKUTERM_FOLDER_FILES
 	"fonts/README.txt=${MIKUTERM_DIR}/files/fonts/README.txt")
 
 # Noto Color Emoji and GNU Unifont, the files of their font directories.
-set(MIKUTERM_NOTO_FILE ${MIKUTERM_ROOT}/userland/desktop/fonts/noto-color-emoji/NotoColorEmoji-2.047.ttf)
+set(MIKUTERM_NOTO_FILE ${MIKUTERM_ROOT}/userland/desktop/fonts/noto-color-emoji/NotoColorEmoji-2.051.ttf)
 set(MIKUTERM_UNIFONT_FILE ${MIKUTERM_ROOT}/userland/desktop/fonts/unifont/unifont_jp-15.0.06.ttf)
 
 #
