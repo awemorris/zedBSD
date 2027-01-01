@@ -21,6 +21,7 @@
  * wl_buffer.release gives it to the client to draw into.  A client that
  * cannot draw into the images declines the lend.  withdraw ends a lend:
  * its buffers stay the client's ordinary buffers, composed as any other.
+ * A buffer named after its lend ended is released at once.
  *
  * The header is private: it is not installed, and libvulkan includes it by
  * its path in the tree.
