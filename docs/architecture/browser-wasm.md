@@ -17,10 +17,10 @@ WebAssembly 2.0 without SIMD: the integer and floating-point instructions,
 multiple results, sign extension, saturating truncation, bulk memory and
 reference types (`funcref` and `externref`, several tables). Of 3.0 it runs
 exception handling, both forms, and tail calls (`return_call` and
-`return_call_indirect`). A module may have at most one memory. An operation on floating-point values that gives a NaN
-(arithmetic, roundings, `min`, `max`, `promote`, `demote`) gives the canonical
-one with the sign clear, while `abs`, `neg`, `copysign`, reinterpretations,
-loads and stores keep a NaN's bits.
+`return_call_indirect`). A module may have at most one memory. An operation on
+floating-point values that gives a NaN (arithmetic, roundings, `min`, `max`,
+`promote`, `demote`) gives the canonical one with the sign clear, while `abs`,
+`neg`, `copysign`, reinterpretations, loads and stores keep a NaN's bits.
 
 There are no threads and shared memories, no SIMD, no 64-bit memories, no typed
 function references (`return_call_ref` with them) and no types of the
