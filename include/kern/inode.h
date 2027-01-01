@@ -255,6 +255,16 @@ struct inode_ops {
 	 * the file system, since a commit may be waiting for it.
 	 */
 	void (*data_written)(struct inode *, const struct inode_data_extent *, int error);
+
+	/*
+	 * Has the file system hold room for a page of the file, so that a later
+	 * write of it cannot fail for want of room: for a file system that keeps
+	 * its data in memory and does not map it (no data_map).  offset is a
+	 * page boundary before the end of file and length the bytes of that page
+	 * that are the file's.  Only the holder of the inode's i_io_lock asks.
+	 * ENOSPC when there is no room, ENOMEM when asking again may succeed.
+	 */
+	int (*store_reserve)(struct inode *, off_t offset, size_t length);
 };
 
 /*

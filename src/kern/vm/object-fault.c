@@ -140,8 +140,8 @@ vm_object_busy_waiter_leave(
 
 /*
  * Reports whether a store into a page can be written back, under the
- * owner's lock.  Only a file whose file system maps its data to the disk
- * has pages without storage.
+ * owner's lock.  Only a file whose file system maps its data to the disk,
+ * or keeps room ahead of a write, has pages without storage.
  */
 static int
 page_storable_locked(
@@ -158,10 +158,11 @@ page_storable_locked(
 	if ((object->flags & VM_OBJECT_ANONYMOUS) != 0)
 		return 1;
 
-	/* A file system that maps no data takes what it needs in its own write. */
+	/* A file system that neither maps data nor keeps room ahead takes what it needs in its own write. */
 	if (object->inode == NULL ||
 	    object->inode->i_op == NULL ||
-	    object->inode->i_op->data_map == NULL)
+	    (object->inode->i_op->data_map == NULL &&
+	     object->inode->i_op->store_reserve == NULL))
 		return 1;
 
 	/* Refuses a page over a hole nothing holds storage for yet. */
@@ -1070,19 +1071,33 @@ vm_object_store_reserve(
 	}
 
 	/*
-	 * Allocates the blocks under the page and those that follow in the
-	 * window.  A stacked file, or a file system that maps no data, takes
-	 * none ahead of its write.
+	 * A file system that keeps room ahead takes it for the one page.  One
+	 * that maps its data allocates the blocks under the page and those that
+	 * follow in the window.  A stacked file, or a file system that does
+	 * neither, takes none ahead of its write.
 	 */
 	error = EOPNOTSUPP;
-	if (io.content_inode == inode &&
-	    inode->i_op != NULL &&
-	    inode->i_op->data_map != NULL) {
-		length = (uint64_t)(size - offset);
-		if (length > VM_OBJECT_STORE_WINDOW)
-			length = VM_OBJECT_STORE_WINDOW;
-		error = inode->i_op->data_map(inode, offset, length,
-		    INODE_DATA_ALLOCATE, &io.context, &extent);
+	if (io.content_inode == inode && inode->i_op != NULL) {
+		if (inode->i_op->store_reserve != NULL) {
+			/* Asks for the file's bytes of the page. */
+			length = (uint64_t)(size - offset);
+			if (length > PAGE_SIZE)
+				length = PAGE_SIZE;
+
+			/* The room kept is reported as a run over what was asked. */
+			error = inode->i_op->store_reserve(inode, offset, (size_t)length);
+			extent.offset = offset;
+			extent.length = length;
+		} else if (inode->i_op->data_map != NULL) {
+			/* Asks for the rest of the window within the file. */
+			length = (uint64_t)(size - offset);
+			if (length > VM_OBJECT_STORE_WINDOW)
+				length = VM_OBJECT_STORE_WINDOW;
+
+			/* Has the blocks under those bytes allocated. */
+			error = inode->i_op->data_map(inode, offset, length,
+			    INODE_DATA_ALLOCATE, &io.context, &extent);
+		}
 	}
 
 	/* Reports why the file system could not take the storage. */

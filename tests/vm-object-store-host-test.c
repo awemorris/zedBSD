@@ -14,6 +14,9 @@
  * data_map() with the holes and blocks a case lays out, and refuses with the
  * error a case chooses; the object and its pages are laid out by hand.
  *
+ * A second stub file system keeps its data in memory: it maps nothing and
+ * only keeps room for a page ahead of its write.
+ *
  * It checks that:
  *   - a read from the disk marks the pages over blocks and not those over
  *     holes, and a page read again is marked anew;
@@ -25,7 +28,9 @@
  *   - a reservation reports why no storage could be taken, and changes
  *     nothing under a resize or a content change;
  *   - a store target holds one reference of the object and one of its write
- *     handle until it is released.
+ *     handle until it is released;
+ *   - a page of a file system that keeps room ahead has no storage until the
+ *     room is taken, and its refusal is reported and marks nothing.
  *
  * Build and run from the top of the tree:
  *   sh tests/vm-object-store-host-test.sh
@@ -64,6 +69,7 @@ static struct inode inode;
 static struct inode lower;
 static struct inode_ops ops;
 static struct inode_ops no_map_ops;
+static struct inode_ops room_ops;
 static struct mount volume;
 static struct disk disk;
 static struct file file;
@@ -85,6 +91,12 @@ static unsigned allocations;
 static off_t asked_offset;
 static uint64_t asked_length;
 
+/* What keeping room ahead answers, and what it was asked. */
+static int room_error;
+static unsigned rooms;
+static off_t room_offset;
+static size_t room_length;
+
 /* The file_io stub: its refusal, whether the content is another inode, and the balance. */
 static int begin_error;
 static int stacked;
@@ -97,6 +109,7 @@ static int object_refs;
 static int file_refs;
 
 static int test_data_map(struct inode *target, off_t offset, uint64_t length, unsigned how, const struct io_context *context, struct inode_data_extent *extent);
+static int test_store_reserve(struct inode *target, off_t offset, size_t length);
 static void lay_out(const char *name);
 static void check_balance(void);
 static unsigned backed_pages(void);
@@ -117,6 +130,8 @@ static void test_reserve_past(void);
 static void test_reserve_resizing(unsigned flag);
 static void test_reserve_short(void);
 static void test_target(void);
+static void test_reserve_room(void);
+static void test_reserve_room_full(void);
 static ssize_t test_fallback(void *argument, off_t offset, void *buffer, size_t length);
 
 int
@@ -145,6 +160,8 @@ main(void)
 	test_reserve_resizing(VM_OBJECT_RESIZING);
 	test_reserve_resizing(VM_OBJECT_CONTENT);
 	test_reserve_short();
+	test_reserve_room();
+	test_reserve_room_full();
 
 	/* What a store target keeps. */
 	test_target();
@@ -167,6 +184,8 @@ lay_out(
 	kern_memset(&ops, 0, sizeof(ops));
 	kern_memset(&no_map_ops, 0, sizeof(no_map_ops));
 	ops.data_map = test_data_map;
+	kern_memset(&room_ops, 0, sizeof(room_ops));
+	room_ops.store_reserve = test_store_reserve;
 	kern_memset(&disk, 0, sizeof(disk));
 	disk.d_block_size = 512;
 	disk.d_max_transfer_blocks = 128;
@@ -207,6 +226,10 @@ lay_out(
 	allocations = 0;
 	asked_offset = 0;
 	asked_length = 0;
+	room_error = 0;
+	rooms = 0;
+	room_offset = 0;
+	room_length = 0;
 	begin_error = 0;
 	stacked = 0;
 	io_locked = 0;
@@ -577,6 +600,67 @@ test_target(void)
 	CHECK(object_refs == 0);
 	CHECK(file_refs == 0);
 	check_balance();
+}
+
+/* A file system that keeps room ahead is asked for the one page, and maps nothing. */
+static void
+test_reserve_room(void)
+{
+	int storable;
+
+	lay_out("reserve-room");
+	inode.i_op = &room_ops;
+	storable = 7;
+	CHECK(fault(0, &storable) == 0);
+	CHECK(storable == 0);
+	CHECK(reserve(0) == 0);
+	CHECK(rooms == 1);
+	CHECK(room_offset == 0);
+	CHECK(room_length == PAGE_SIZE);
+	CHECK(allocations == 0);
+	CHECK(ends == 1);
+	CHECK(backed_pages() == 0x1U);
+	CHECK(fault(0, &storable) == 0);
+	CHECK(storable == 1);
+
+	/* The page that holds the end of file asks for the file's bytes of it. */
+	lay_out("reserve-room-end");
+	inode.i_op = &room_ops;
+	object.logical_size = 2 * PAGE_SIZE + 100;
+	inode.i_size = object.logical_size;
+	CHECK(reserve(2 * PAGE_SIZE) == 0);
+	CHECK(room_offset == 2 * PAGE_SIZE);
+	CHECK(room_length == 100);
+	CHECK(backed_pages() == 0x4U);
+}
+
+/* A refusal to keep room is reported and marks nothing. */
+static void
+test_reserve_room_full(void)
+{
+	lay_out("reserve-room-full");
+	inode.i_op = &room_ops;
+	room_error = ENOSPC;
+	CHECK(reserve(0) == ENOSPC);
+	CHECK(rooms == 1);
+	CHECK(ends == 1);
+	CHECK(backed_pages() == 0);
+}
+
+/* Keeps room as a case says, noting what was asked. */
+static int
+test_store_reserve(
+	struct inode *target,
+	off_t offset,
+	size_t length)
+{
+	CHECK(target == &inode);
+	CHECK(io_locked == 1);
+	CHECK(locks_held == 0);
+	rooms++;
+	room_offset = offset;
+	room_length = length;
+	return room_error;
 }
 
 /* Reads a run as one of holes and blocks, and allocates as a case says. */
