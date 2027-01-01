@@ -573,7 +573,7 @@ struct xe_gfx_framebuffer {
  */
 struct xe_gfx_shader {
 	/* The SPIR-V words and how many there are. */
-	uint32_t *words;
+	const uint32_t *words;
 	uint32_t word_count;
 };
 

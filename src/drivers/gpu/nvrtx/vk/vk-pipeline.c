@@ -89,6 +89,9 @@ struct pipeline_build {
 	struct nvrtx_sm75_binary *kernel;
 };
 
+/* The fragment shader of a pipeline without one. */
+static const struct nvrtx_vk_shader pipeline_empty_fragment = { DRV_GPU_SHADER_EMPTY_FRAGMENT_WORDS, drv_gpu_shader_empty_fragment };
+
 static int pipeline_create(struct nvrtx_vk_session *session, struct i915_wire_reader *reader, struct i915_wire_writer *reply, bool compute);
 static int pipeline_decode_kernel(struct nvrtx_vk_session *session, struct i915_wire_reader *reader, struct nvrtx_vk_pipeline *pipeline, struct pipeline_build *build);
 static int pipeline_decode(struct nvrtx_vk_session *session, struct i915_wire_reader *reader, struct nvrtx_vk_pipeline *pipeline, struct pipeline_build *build);
@@ -544,9 +547,10 @@ pipeline_refuse(
 
 /*
  * Decodes the head and the stages: [sType][pNext][flags][stageCount]
- * [count]{VkPipelineShaderStageCreateInfo}.  A vertex and a fragment stage
- * and maybe a geometry stage, of known modules, without specialization,
- * are taken; anything else is ENOTSUP after the stages are read.
+ * [count]{VkPipelineShaderStageCreateInfo}.  A vertex stage and maybe a
+ * geometry and a fragment stage, of known modules, without specialization,
+ * are taken; a pipeline without a fragment stage gets one that does
+ * nothing.  Anything else is ENOTSUP after the stages are read.
  */
 static int
 pipeline_decode_stages(
@@ -558,6 +562,7 @@ pipeline_decode_stages(
 	const struct nvrtx_vk_shader *module;
 	uint64_t stages;
 	uint64_t index;
+	int fragment_given;
 	int refused;
 
 	/* How many stages follow, behind sType, pNext, flags and the count's first form. */
@@ -572,6 +577,7 @@ pipeline_decode_stages(
 		return EINVAL;
 
 	/* Each stage. */
+	fragment_given = 0;
 	refused = 0;
 	for (index = 0U; index < stages; index++) {
 		kern_memset(&stage, 0, sizeof(stage));
@@ -591,6 +597,7 @@ pipeline_decode_stages(
 			build->vertex_module = module;
 		} else if (stage.stage == VK_SHADER_STAGE_FRAGMENT_BIT) {
 			build->fragment_module = module;
+			fragment_given = 1;
 		} else if (stage.stage == VK_SHADER_STAGE_GEOMETRY_BIT && module != NULL) {
 			build->geometry_module = module;
 		} else {
@@ -598,6 +605,10 @@ pipeline_decode_stages(
 			refused = ENOTSUP;
 		}
 	}
+
+	/* A pipeline without a fragment stage runs one that does nothing: every draw sets a fragment program. */
+	if (!fragment_given)
+		build->fragment_module = &pipeline_empty_fragment;
 
 	/* Both programs, of known modules. */
 	if (build->vertex_module == NULL || build->fragment_module == NULL) {

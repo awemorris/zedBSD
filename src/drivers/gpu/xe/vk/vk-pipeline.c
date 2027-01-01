@@ -151,9 +151,9 @@ drv_xe_gfx_create_shader(
 
 	/* Copies the words out of the decoded create info. */
 	if (shader != NULL) {
-		shader->words = (uint32_t *)(shader + 1);
+		shader->words = (const uint32_t *)(shader + 1);
 		shader->word_count = words;
-		kern_memcpy(shader->words, info.pCode, (size_t)words * 4U);
+		kern_memcpy(shader + 1, info.pCode, (size_t)words * 4U);
 	}
 
 	/* The decoded words are not needed any more. */
@@ -649,6 +649,13 @@ xe_gfx_decode_stages(
 		i915_vkc_dec_VkPipelineShaderStageCreateInfo(reader, &session->arena, &stage);
 		module_id = (uint64_t)(uintptr_t)stage.module;
 		shader = drv_xe_vk_object_lookup(session, XE_VK_OBJ_SHADER_MODULE, module_id);
+
+		/* A stage whose module the session does not have refuses the pipeline: only a stage not given is left out. */
+		if (shader == NULL) {
+			kern_logf("xe: vk: pipeline refused: the module of stage 0x%x is not known\n", (unsigned)stage.stage);
+			pipeline->refused = EINVAL;
+			continue;
+		}
 
 		/*
 		 * Only the vertex, the geometry and the fragment stages are run;

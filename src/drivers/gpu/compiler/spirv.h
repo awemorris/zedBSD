@@ -224,6 +224,15 @@ struct drv_gpu_compile_diagnostic {
 #define DRV_GPU_SPIRV_FEATURES_GHCI 0x7FU
 
 /*
+ * The module of a fragment shader that does nothing, and its words: what a
+ * driver whose draws always run a pixel program compiles for a graphics
+ * pipeline without a fragment stage (one that rasterizes nothing, or that
+ * writes the depth alone).
+ */
+#define DRV_GPU_SHADER_EMPTY_FRAGMENT_WORDS 32U
+extern const uint32_t drv_gpu_shader_empty_fragment[DRV_GPU_SHADER_EMPTY_FRAGMENT_WORDS];
+
+/*
  * How a device gives a workgroup its shared memory
  * (drv_gpu_shader_ir_clear_shared()).
  *

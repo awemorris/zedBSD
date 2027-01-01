@@ -37,6 +37,9 @@
 /* The smallest shared local memory allocation a workgroup takes, in bytes (1 KiB). */
 #define XE_PIPELINE_SHARED_UNIT		1024U
 
+/* The fragment shader of a pipeline without one. */
+static const struct xe_gfx_shader xe_pipeline_empty_fragment = { drv_gpu_shader_empty_fragment, DRV_GPU_SHADER_EMPTY_FRAGMENT_WORDS };
+
 static int xe_pipeline_compile_stage(struct xe_vk_session *session, const struct xe_gfx_shader *shader, enum drv_gpu_shader_stage stage, const struct xe_shader_binary *producer, uint32_t features, uint32_t view, uint32_t *reads_view, struct xe_shader_binary **result);
 static int xe_pipeline_prepare_view(struct xe_vk_session *session, struct xe_gfx_pipeline *pipeline, uint32_t view, uint32_t *reads_view);
 static uint32_t xe_pipeline_first_view(uint32_t view_mask);
@@ -222,6 +225,7 @@ xe_pipeline_prepare_view(
 	uint32_t *reads_view)
 {
 	const struct xe_shader_binary *geometry;
+	const struct xe_gfx_shader *fragment;
 	uint32_t stage_reads;
 	int fits;
 	int error;
@@ -233,9 +237,14 @@ xe_pipeline_prepare_view(
 	if (pipeline->refused != 0)
 		return pipeline->refused;
 
-	/* Refuses a pipeline without both the vertex and the fragment stage. */
-	if (pipeline->vertex == NULL || pipeline->fragment == NULL)
+	/* Refuses a pipeline without the vertex stage. */
+	if (pipeline->vertex == NULL)
 		return EINVAL;
+
+	/* A pipeline without a fragment stage runs one that does nothing: every draw programs a pixel kernel. */
+	fragment = pipeline->fragment;
+	if (fragment == NULL)
+		fragment = &xe_pipeline_empty_fragment;
 
 	/* Compiles the vertex stage. */
 	error = xe_pipeline_compile_stage(session, pipeline->vertex, DRV_GPU_STAGE_VERTEX, NULL, DRV_GPU_SPIRV_FEATURE_VIEW_INDEX, view, &stage_reads, &pipeline->vs_binary);
@@ -256,7 +265,7 @@ xe_pipeline_prepare_view(
 	}
 
 	/* Compiles the fragment stage, after the geometry kernel when there is one. */
-	error = xe_pipeline_compile_stage(session, pipeline->fragment, DRV_GPU_STAGE_FRAGMENT, pipeline->gs_binary, DRV_GPU_SPIRV_FEATURE_VIEW_INDEX, view, &stage_reads, &pipeline->fs_binary);
+	error = xe_pipeline_compile_stage(session, fragment, DRV_GPU_STAGE_FRAGMENT, pipeline->gs_binary, DRV_GPU_SPIRV_FEATURE_VIEW_INDEX, view, &stage_reads, &pipeline->fs_binary);
 	if (error != 0) {
 		drv_xe_gfx_pipeline_release(pipeline);
 		return error;

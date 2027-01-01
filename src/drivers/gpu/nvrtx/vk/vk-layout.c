@@ -194,9 +194,9 @@ layout_create_shader(
 		words = (uint32_t)(info.codeSize / 4U);
 		shader = kern_calloc(1U, sizeof(*shader) + (size_t)words * 4U);
 		if (shader != NULL) {
-			shader->words = (uint32_t *)(shader + 1);
+			shader->words = (const uint32_t *)(shader + 1);
 			shader->word_count = words;
-			kern_memcpy(shader->words, info.pCode, (size_t)words * 4U);
+			kern_memcpy(shader + 1, info.pCode, (size_t)words * 4U);
 		}
 	}
 
