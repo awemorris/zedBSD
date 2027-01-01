@@ -247,8 +247,9 @@ storage](block-and-storage.md#2-diskpart):
   header at the last logical sector, consistent primary and backup copies, no
   hybrid MBR and at most 16 active entries. Other tables are refused
   (`EOPNOTSUPP`), and `diskpart show` marks them as degraded or unsupported.
-  A GPT made by Windows normally has the usual 128-byte entries. A disk
-  with more than 16 active partitions cannot be edited.
+  A GPT made by Windows normally has the usual 128-byte entries. On a disk
+  with more than 16 active partitions only `delete`, and a batch that leaves
+  at most 16, work; only the first 16 have devices.
 - **A table whose two copies disagree, or with one damaged copy,** is repaired
   with `diskpart repair` before it is edited (see [block and
   storage](block-and-storage.md#2-diskpart)).
