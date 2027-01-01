@@ -615,6 +615,9 @@ struct layout_subgrid {
 	const layout_unit *most[2];
 };
 
+/* The largest font and text stroke (layout pixels) whose glyphs stay near their lines (layout_box_paints_far). */
+#define LAYOUT_NEAR_FONT	64.0f
+
 /*
  * What a box and the boxes below it hold that a walk over the tree after its
  * layout looks for (layout_box.within).  A walk passes by a box whose bits have
@@ -626,6 +629,7 @@ struct layout_subgrid {
 #define LAYOUT_WITHIN_CONTENTS	0x02U	/* a node whose parent element is of display: contents */
 #define LAYOUT_WITHIN_CONTAINER	0x04U	/* a query container */
 #define LAYOUT_WITHIN_FRAME	0x08U	/* an iframe, object or embed element */
+#define LAYOUT_WITHIN_FAR	0x10U	/* a box whose painting may reach far out of it, or that shows a picture (layout_box_paints_far) */
 #define LAYOUT_WITHIN_UNKNOWN	0x80U	/* the bits may not tell what is within */
 
 struct layout_box {
@@ -2673,6 +2677,9 @@ void layout_release(struct layout_tree *tree);
 /* Combines again what every box of a tree holds for the walks (layout_box.within), and marks a box changed in place and those above it as not known. */
 void layout_within_refresh(struct css_engine *css, const struct layout_tree *tree);
 void layout_within_unknown(struct layout_box *box);
+
+/* Tells whether what a box paints by itself may reach far out of it, or shows a picture whose place the page keeps count of. */
+int layout_box_paints_far(const struct layout_box *box);
 size_t layout_box_count(const struct layout_tree *tree);
 
 /* Tells whether a box paints a background image or gradient in any layer (a background color is not asked). */
