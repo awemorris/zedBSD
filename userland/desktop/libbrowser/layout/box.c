@@ -5930,7 +5930,7 @@ box_details_content(
 	if (wrapper == NULL)
 		return ENOMEM;
 
-	/* Every box but the ::before box and the first summary's moves into it, the text before that summary too. */
+	/* Every box but the ::before box and the first summary's moves into it, the text before that summary too, and the ::before of a child of display: contents. */
 	seen_summary = 0;
 	child = box->first_child;
 	box->first_child = NULL;
@@ -5939,7 +5939,7 @@ box_details_content(
 		next = child->next;
 		child->next = NULL;
 		summary = child->node != NULL && child->node->type == DOM_ELEMENT ? (const struct dom_element *)child->node : NULL;
-		if (!seen_summary && (child->node == NULL || (summary != NULL && summary->ns == DOM_NS_HTML && summary->tag == DOM_TAG_SUMMARY))) {
+		if (!seen_summary && ((child->node == NULL && child->contents_of == NULL) || (summary != NULL && summary->ns == DOM_NS_HTML && summary->tag == DOM_TAG_SUMMARY))) {
 			if (summary != NULL || child == made)
 				seen_summary = 1;
 			box_append(box, child);
@@ -7262,8 +7262,10 @@ box_build_pseudo(
 	generated->pseudo = pseudo;
 
 	/* In the box of another element, it is not that element's ::before or ::after. */
-	if (box->node != &element->node)
+	if (box->node != &element->node) {
 		generated->pseudo = LAYOUT_PSEUDO_CONTENTS;
+		generated->contents_of = element;
+	}
 	box_append(box, generated);
 
 	/*

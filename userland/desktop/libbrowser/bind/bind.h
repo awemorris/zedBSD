@@ -2798,9 +2798,10 @@ int bind_control_check_value(struct dom_element *element, const struct wb_units 
 int bind_reset_form(struct bind_window *window, struct dom_element *form, int *canceled);
 int bind_element_disabled(struct dom_element *element);
 
-/* The events of the keyboard, the wheel and the focus (input.c). */
+/* The events of the keyboard, the wheel and the focus (input.c).  bind_event_input_time (event.c) tells when the input that runs on this thread was made. */
 int bind_fire_key_event(struct bind_window *window, struct dom_node *target, const char *type, const struct bind_key *key, int *canceled);
 int bind_fire_key_event_covered(struct vm_cover cover, struct bind_window *window, struct dom_node *target, const char *type, const struct bind_key *key, int *canceled);
+void bind_event_input_time(int64_t input_us);
 int bind_fire_wheel_event(struct bind_window *window, struct dom_node *target, const struct bind_mouse *mouse, int cancelable, int *canceled);
 int bind_fire_wheel_event_covered(struct vm_cover cover, struct bind_window *window, struct dom_node *target, const struct bind_mouse *mouse, int cancelable, int *canceled);
 /* Tells whether the page may cancel a wheel turned over a node (a listener that is not passive on the way up to the window). */

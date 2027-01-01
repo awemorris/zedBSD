@@ -1,16 +1,16 @@
-TT plain e:pointerdown e:keydown e:keypress
+TT plain e:pointerdown e:mouseup e:keydown e:keypress
 TT d16 e:pointerdown e:mouseup e:keydown e:keypress
 TT d0 e:pointerdown e:mouseup e:keydown e:keypress
 TT dneg e:pointerdown e:mouseup e:keydown e:keypress
 TT d400 
 TT dstr e:pointerdown e:mouseup e:keydown e:keypress
-TT list e:pointerdown f:pointerdown e:keydown e:keypress
+TT list e:pointerdown f:pointerdown e:mouseup e:keydown e:keypress
 TT first f:pointerdown
 TT two f:pointerdown
 TT gone 
-TT again e:pointerdown e:keydown e:keypress
-TT buf e:pointerdown e:keydown e:keypress
-TT buf16 e:pointerdown e:keydown e:keypress
+TT again e:pointerdown e:mouseup e:keydown e:keypress
+TT buf e:pointerdown e:mouseup e:keydown e:keypress
+TT buf16 e:pointerdown e:mouseup e:keydown e:keypress
 TT bufl 
 TT buff f:pointerdown
 TT types event,first-input
