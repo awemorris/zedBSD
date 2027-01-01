@@ -2554,6 +2554,11 @@ int bind_drag_add_file(struct bind_window *window, struct vm_cell *store, const 
 #define BIND_EDIT_ITALIC	16
 #define BIND_EDIT_UNDERLINE	17
 #define BIND_EDIT_STRIKE	18
+/*
+ * A paste as BIND_EDIT_PASTE_HTML of HTML that has no plain text beside it: what is selected is taken out when nothing
+ * of the HTML would be seen.  HTML refused for its size still changes nothing.
+ */
+#define BIND_EDIT_PASTE_HTML_ALONE	19
 
 #define BIND_CARET_LEFT		0
 #define BIND_CARET_RIGHT	1

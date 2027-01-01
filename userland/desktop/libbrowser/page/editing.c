@@ -3796,6 +3796,7 @@ editing_change(
 	struct bind_window *window;
 	const uint16_t *data;
 	size_t length;
+	int markup;
 	int changed;
 	int error;
 
@@ -3809,11 +3810,17 @@ editing_change(
 			data = editing_empty;
 	}
 
-	/* The DOM's side of it: the HTML of a paste first, and its text when nothing of the HTML goes in. */
+	/*
+	 * The DOM's side of it: the HTML of a paste first, and its text when nothing of the HTML goes in.  HTML with no
+	 * text beside it replaces what is selected even when nothing of it would be seen.
+	 */
 	window = page_input_window(page, &host->node);
 	changed = 0;
 	if (html != NULL) {
-		error = bind_editing_apply(window, &host->node, BIND_EDIT_PASTE_HTML, html->data, html->length, &changed);
+		markup = BIND_EDIT_PASTE_HTML;
+		if (length == 0U)
+			markup = BIND_EDIT_PASTE_HTML_ALONE;
+		error = bind_editing_apply(window, &host->node, markup, html->data, html->length, &changed);
 		if (error != 0)
 			return error;
 	}

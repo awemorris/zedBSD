@@ -16,7 +16,7 @@
         NAME = getter(g.Element.prototype, 'localName'), INPUT_TYPE = getter(g.HTMLInputElement.prototype, 'type');
     // The edits of the engine that can join the entry before (BIND_EDIT_*).
     var INSERT = 0, BACKWARD = 1, FORWARD = 2, PARAGRAPH = 3, LINE_BREAK = 4, CUT = 5, INSERT_HTML = 6, WORD_BACKWARD = 7, PASTE = 9,
-        COMPOSE = 10, AROUND = 11, PASTE_HTML = 12, BOLD = 15, STRIKE = 18;
+        COMPOSE = 10, AROUND = 11, PASTE_HTML = 12, BOLD = 15, STRIKE = 18, PASTE_HTML_ALONE = 19;
     // The changes of the DOM an entry of a host records: a text written in part, a node put in, a node taken out.
     var WRITE = 0, PUT = 1, PULL = 2;
     var TEXT_CONTENT = getter(g.Node.prototype, 'textContent');
@@ -184,7 +184,7 @@
       return false;
     }
     function closes(s, kind, over) {
-      if (kind === CUT || kind === PASTE || kind === PASTE_HTML || kind === INSERT_HTML || (kind >= BOLD && kind <= STRIKE)) return true;
+      if (kind === CUT || kind === PASTE || kind === PASTE_HTML || kind === PASTE_HTML_ALONE || kind === INSERT_HTML || (kind >= BOLD && kind <= STRIKE)) return true;
       if (kind === PARAGRAPH) return s.typed;
       return kind === COMPOSE && over;
     }
