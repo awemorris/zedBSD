@@ -6,21 +6,26 @@
  */
 
 /*
- * Starting and ending PDF Viewer's helper (pdfviewer/helper.h) on a Linux
- * host.  The same program is built three times, with PV_HELPER_PROGRAM
- * naming the real keiland-pdf, a file that is not there and /bin/false, and
- * the argument says which: real, missing or false.  Run by
- * pdfviewer-helper-host-test.sh.
+ * Starting and ending PDF Viewer's helper (pdfviewer/helper.h), and asking
+ * it one question (pdfviewer/talk.h), on a Linux host.  The same program is
+ * built four times, with PV_HELPER_PROGRAM naming the real keiland-pdf, a
+ * file that is not there, /bin/false and a helper that misbehaves
+ * (pdfviewer-fake-helper.c), and the argument says which: real, missing,
+ * false or talk.  Run by pdfviewer-helper-host-test.sh.
  */
 
 #include "helper.h"
+#include "talk.h"
 
 #include "base/os-child.h"
 #include "userland/desktop/pdfhelper/protocol.h"
+#include "userland/desktop/portable.h"
 
 #include <dirent.h>
 #include <errno.h>
+#include <pthread.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -34,6 +39,20 @@
 /* The starts and stops of the repeated case. */
 #define TEST_ROUNDS		20
 
+/*
+ * The limits given to the questions, in milliseconds: the usual one, the one
+ * of the header sent a byte at a time, and when the canceller gives up.
+ */
+#define TEST_LIMIT_MS		300U
+#define TEST_SLOW_LIMIT_MS	2000U
+#define TEST_CANCEL_MS		200
+
+/* A number of pages that holds the page every case asks about. */
+#define TEST_PAGES		100U
+
+/* A case whose time is not looked at. */
+#define TEST_ANY_MS		60000
+
 /* How many checks have failed in this run; the exit status follows it. */
 static int test_failures;
 
@@ -43,6 +62,10 @@ static void test_silent(void);
 static void test_rounds(void);
 static void test_missing(void);
 static void test_false(void);
+static void test_talk(void);
+static void test_ask(uint32_t number, uint32_t page_count, unsigned limit_ms, int expected, long long least_ms, long long most_ms);
+static void test_answer(const struct pdfp_message *reply, const unsigned char *payload);
+static void *test_cancel_later(void *argument);
 static void test_stopped(const struct pv_helper *helper);
 static long test_descriptors(void);
 static long long test_now_ms(void);
@@ -61,6 +84,7 @@ main(
 	int real;
 	int missing;
 	int failing;
+	int talking;
 
 	/* A hung case ends the program rather than the run. */
 	(void)alarm(60U);
@@ -72,6 +96,7 @@ main(
 	real = strcmp(mode, "real");
 	missing = strcmp(mode, "missing");
 	failing = strcmp(mode, "false");
+	talking = strcmp(mode, "talk");
 
 	/* The cases of that program. */
 	if (real == 0) {
@@ -82,8 +107,10 @@ main(
 		test_missing();
 	} else if (failing == 0) {
 		test_false();
+	} else if (talking == 0) {
+		test_talk();
 	} else {
-		test_check(0, "the argument is real, missing or false");
+		test_check(0, "the argument is real, missing, false or talk");
 	}
 
 	/* A failed check fails the program. */
@@ -256,6 +283,165 @@ test_false(void)
 	test_check(after == before, "no descriptor is left after the failed program");
 	waited = waitpid(-1, NULL, WNOHANG);
 	test_check(waited == -1 && errno == ECHILD, "the failed program is collected");
+}
+
+/* One question to a helper that answers it, keeps silent, ends or lies. */
+static void
+test_talk(void)
+{
+	/* The right answer. */
+	test_ask(1U, TEST_PAGES, TEST_LIMIT_MS, 0, 0, TEST_ANY_MS);
+
+	/* Silence, and the end without a byte. */
+	test_ask(2U, TEST_PAGES, TEST_LIMIT_MS, ETIMEDOUT, 300, 700);
+	test_ask(3U, TEST_PAGES, TEST_LIMIT_MS, EPIPE, 0, TEST_ANY_MS);
+
+	/* Another sequence number, a header trickled, and a header of nothing. */
+	test_ask(4U, TEST_PAGES, TEST_LIMIT_MS, EPROTO, 0, TEST_ANY_MS);
+	test_ask(5U, TEST_PAGES, TEST_SLOW_LIMIT_MS, ETIMEDOUT, 2000, 2500);
+	test_ask(6U, TEST_PAGES, TEST_LIMIT_MS, EPROTO, 0, TEST_ANY_MS);
+
+	/* A payload that stops short, and one that ends short. */
+	test_ask(7U, TEST_PAGES, TEST_LIMIT_MS, ETIMEDOUT, 0, TEST_ANY_MS);
+	test_ask(8U, TEST_PAGES, TEST_LIMIT_MS, EPIPE, 0, TEST_ANY_MS);
+
+	/* Another page than asked. */
+	test_ask(9U, TEST_PAGES, TEST_LIMIT_MS, EPROTO, 0, TEST_ANY_MS);
+
+	/* Given up by another thread while the helper is silent. */
+	test_ask(10U, TEST_PAGES, TEST_SLOW_LIMIT_MS, ECANCELED, TEST_CANCEL_MS, 400);
+
+	/* A page asked of a document that has none. */
+	test_ask(11U, 0U, TEST_LIMIT_MS, EPROTO, 0, TEST_ANY_MS);
+}
+
+/*
+ * Starts the misbehaving helper, asks it for the size of page number (which
+ * says how it behaves; 10 is also cancelled from another thread), checks what
+ * came back and when, and that stopping it leaves nothing.
+ */
+static void
+test_ask(
+	uint32_t number,
+	uint32_t page_count,
+	unsigned limit_ms,
+	int expected,
+	long long least_ms,
+	long long most_ms)
+{
+	struct pv_helper helper;
+	struct pdfp_message request;
+	struct pdfp_message reply;
+	unsigned char *payload;
+	unsigned char unread;
+	pthread_t canceller;
+	char what[128];
+	long long start;
+	long long passed;
+	long before;
+	long after;
+	pid_t waited;
+	int cancel;
+	int cancelling;
+	int created;
+	int error;
+
+	/* Starts it, counting the descriptors before. */
+	cancel = 0;
+	before = test_descriptors();
+	error = pv_helper_start(&helper, &cancel);
+	test_check(error == 0, "the misbehaving helper starts");
+	if (error != 0)
+		return;
+
+	/* The size of one page, whose number is the case. */
+	memset(&request, 0, sizeof(request));
+	request.kind = PDFP_SIZES;
+	request.sequence = 7U;
+	request.first = number;
+	request.count = 1U;
+
+	/* The canceller of the tenth case starts with the clock. */
+	cancelling = 0;
+	start = test_now_ms();
+	if (number == 10U) {
+		created = pthread_create(&canceller, NULL, test_cancel_later, &cancel);
+		test_check(created == 0, "the canceller starts");
+		if (created == 0)
+			cancelling = 1;
+	}
+
+	/* Asks, with a payload pointer that has to be set. */
+	payload = &unread;
+	error = pv_talk_ask(&helper, &request, page_count, limit_ms, &reply, &payload);
+	passed = test_now_ms() - start;
+	if (cancelling)
+		(void)pthread_join(canceller, NULL);
+
+	/* The result, and when it came. */
+	(void)snprintf(what, sizeof(what), "case %u: result %d, expected %d", (unsigned)number, error, expected);
+	test_check(error == expected, what);
+	(void)snprintf(what, sizeof(what), "case %u: after %lld ms, expected %lld to %lld", (unsigned)number, passed, least_ms, most_ms);
+	test_check(passed >= least_ms && passed <= most_ms, what);
+
+	/* A payload only with an answer. */
+	if (error == 0) {
+		test_answer(&reply, payload);
+		free(payload);
+	} else {
+		(void)snprintf(what, sizeof(what), "case %u: no payload", (unsigned)number);
+		test_check(payload == NULL, what);
+	}
+
+	/* Stopped: no descriptor and no child is left. */
+	pv_helper_stop(&helper);
+	test_stopped(&helper);
+	after = test_descriptors();
+	(void)snprintf(what, sizeof(what), "case %u: no descriptor is left", (unsigned)number);
+	test_check(after == before, what);
+	waited = waitpid(-1, NULL, WNOHANG);
+	(void)snprintf(what, sizeof(what), "case %u: no child is left", (unsigned)number);
+	test_check(waited == -1 && errno == ECHILD, what);
+}
+
+/* The right answer carries one page's size. */
+static void
+test_answer(
+	const struct pdfp_message *reply,
+	const unsigned char *payload)
+{
+	float width;
+	float height;
+
+	/* The header of the answer. */
+	test_check(reply->kind == PDFP_SIZES_REPLY, "the answer is SIZES_REPLY");
+	test_check(reply->payload_length == PDFP_SIZES_ENTRY, "the payload is one entry");
+	test_check(payload != NULL, "the payload is there");
+	if (payload == NULL || reply->payload_length != PDFP_SIZES_ENTRY)
+		return;
+
+	/* The values as the helper sent them. */
+	pdfp_size_decode(payload, &width, &height);
+	test_check(width == 612.0f && height == 792.0f, "the page is 612 by 792");
+}
+
+/* Sets the cancel word, a moment after it is started. */
+static void *
+test_cancel_later(
+	void *argument)
+{
+	struct timespec pause_time;
+	int *cancel;
+
+	/* Waits while the question waits for its answer. */
+	pause_time.tv_sec = 0;
+	pause_time.tv_nsec = TEST_CANCEL_MS * 1000000L;
+	(void)nanosleep(&pause_time, NULL);
+
+	/* The document is no longer wanted. */
+	cancel = argument;
+	portable_atomic_store(cancel, 1, PORTABLE_RELEASE);
+	return NULL;
 }
 
 /* A stopped helper names no descriptor, no child and no cancel word. */
