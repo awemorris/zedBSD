@@ -206,10 +206,13 @@ var n = 0, big = document.getElementById('big'), s = '', i, far, near, M = 500;
 for (i = 0; i < 20000; i++) s += '<b id=n' + i + '></b>';
 big.innerHTML = s;
 function best(f) { var k, t, b = 1e9; for (k = 0; k < 5; k++) { t = performance.now(); f(); b = Math.min(b, performance.now() - t); } return b; }
-var b = big.children[10000];
+var b = big.children[10000], lb = document.createElement('label');
+lb.htmlFor = 'n19999'; document.body.append(lb);
 function at(name, f) { var t = best(function () { for (var k = 0; k < M; k++) f(k); }); console.log('TIME ' + name + ' ' + (t * 1e6 / M).toFixed(0)); }
 at('last', function () { if (document.getElementById('n19999')) n++; });
 at('none', function () { if (!document.getElementById('nope')) n++; });
+at('selector', function () { if (document.querySelector('#n19999')) n++; });
+at('control', function () { if (!lb.control) n++; });
 at('renamed', function (k) { b.id = 'r' + k; if (document.getElementById('r' + k)) n++; });
 at('added', function (k) { var a = document.createElement('a'); a.id = 'a' + k; document.body.append(a); if (document.getElementById('a' + k)) n++; a.remove(); });
 console.log('LINE end');
@@ -230,7 +233,7 @@ done
 # A walk of the large page is some hundreds of thousands of nanoseconds; the table's answer a few thousand at most.
 timeout 300 "$browser" --run --threads --settle-ms=60000 "file://$work/large.html" > "$work/large.out" 2>&1
 grep -o 'TIME .*' "$work/large.out" > "$work/large.times"
-[ "$(wc -l < "$work/large.times")" -eq 4 ] || { echo "large: not finished"; fail=1; }
+[ "$(wc -l < "$work/large.times")" -eq 6 ] || { echo "large: not finished"; fail=1; }
 awk '$3 > 100000 { print "large: " $2 " takes " $3 " ns"; slow = 1 } END { exit slow }' "$work/large.times" || fail=1
 
 if [ "$fail" -ne 0 ]; then

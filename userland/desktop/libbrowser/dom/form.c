@@ -163,10 +163,8 @@ dom_form_owner(
 	struct dom_node *root;
 	struct dom_element *candidate;
 	struct vm_string *reference;
-	struct vm_string *id;
 	int listed;
 	int associated;
-	int same;
 	int actual;
 	int connected;
 
@@ -199,34 +197,16 @@ dom_form_owner(
 		if (reference->length == 0)
 			return NULL;
 
-		/* The first matching ID wins even when it belongs to a non-form or foreign node. */
-		node = root;
-		while (node != NULL) {
-			/* Only elements can supply the first matching ID in tree order. */
-			if (node->type == DOM_ELEMENT) {
-				candidate = (struct dom_element *)node;
-				id = dom_attribute_ascii(candidate, "id");
+		/* The first matching ID wins even when it belongs to a non-form or foreign node; a miss never delegates to ancestry. */
+		candidate = dom_tree_element_by_id(root, reference, 0, reference->length);
+		if (candidate == NULL)
+			return NULL;
+		actual = form_html(candidate, DOM_TAG_FORM);
+		if (!actual)
+			return NULL;
 
-				/* Empty or absent IDs cannot match the nonempty explicit reference. */
-				if (id != NULL && id->length != 0) {
-					same = vm_string_equal(id, reference);
-					if (same) {
-						actual = form_html(candidate, DOM_TAG_FORM);
-						if (!actual)
-							return NULL;
-
-						/* Succeeded: this first matching ID denotes an actual HTML form. */
-						return candidate;
-					}
-				}
-			}
-
-			/* Tree order ignores template content because it is not a descendant subtree. */
-			node = form_next(node, root);
-		}
-
-		/* A connected explicit attribute that misses never delegates to ancestry. */
-		return NULL;
+		/* Succeeded: this first matching ID denotes an actual HTML form. */
+		return candidate;
 	}
 
 	/* Detached explicit references and nonlisted images use ordinary live ancestry. */
@@ -395,7 +375,6 @@ dom_label_control(
 	struct dom_node *node;
 	struct dom_element *candidate;
 	struct vm_string *reference;
-	struct vm_string *id;
 	int connected;
 
 	/* Without a for attribute, the first labelable descendant. */
@@ -416,20 +395,12 @@ dom_label_control(
 		return NULL;
 
 	/* The first element in tree order with the ID decides, labelable or not. */
-	for (node = root; node != NULL; node = form_next(node, root)) {
-		if (node->type != DOM_ELEMENT)
-			continue;
-		candidate = (struct dom_element *)node;
-		id = dom_attribute_ascii(candidate, "id");
-		if (id != NULL && vm_string_equal(id, reference)) {
-			if (!dom_form_labelable(candidate))
-				return NULL;
-			return candidate;
-		}
-	}
+	candidate = dom_tree_element_by_id(root, reference, 0, reference->length);
+	if (candidate == NULL || !dom_form_labelable(candidate))
+		return NULL;
 
-	/* No element has the ID. */
-	return NULL;
+	/* Succeeded: the labelable element the ID names. */
+	return candidate;
 }
 
 /*
