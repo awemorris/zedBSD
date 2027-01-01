@@ -1083,32 +1083,35 @@ wb_os_process_id(void)
 }
 
 /*
- * Reports the bytes the C library's allocator has handed out and not taken back.
+ * Reports the bytes the C library's allocator has handed out and not taken back, and those it has from the system.
  */
 int
 wb_os_heap_in_use(
-	size_t *bytes)
+	size_t *bytes,
+	size_t *mapped)
 {
 #if defined(__ZEDBSD__) || (defined(__GLIBC__) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 33)))
 	struct mallinfo2 info;
 
-	/* Refuses a call that names no place for the answer. */
-	if (bytes == NULL)
+	/* Refuses a call that names no place for the answers. */
+	if (bytes == NULL || mapped == NULL)
 		return EINVAL;
 
 	/* The allocator's own account: the arenas' blocks in use and the blocks it mapped for large requests. */
 	info = mallinfo2();
 	*bytes = info.uordblks + info.hblkhd;
+	*mapped = info.arena + info.hblkhd;
 
-	/* Succeeded: the bytes in use. */
+	/* Succeeded: both figures. */
 	return 0;
 #else
-	/* Refuses a call that names no place for the answer. */
-	if (bytes == NULL)
+	/* Refuses a call that names no place for the answers. */
+	if (bytes == NULL || mapped == NULL)
 		return EINVAL;
 
 	/* This system's C library does not tell it. */
 	*bytes = 0;
+	*mapped = 0;
 
 	/* Reports that the system cannot tell. */
 	return ENOTSUP;
