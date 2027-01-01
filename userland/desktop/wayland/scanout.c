@@ -57,6 +57,12 @@
  * are let go when it is destroyed, or when their client goes.  The input
  * goes to the compositor all along.
  *
+ * The output's scale does not matter: the window fills the logical output
+ * (its size, a viewport's destination or its buffer scale), and its image
+ * has the output's pixels, which the display shows as they are.  The input
+ * stays in the window's units.  An image of another size, of the logical
+ * size at a scale among them, is composed.
+ *
  * A game that fills the output shows no cursor on any platform, whether
  * it is shown straight or composed (kwl_scanout_cursor_hidden), so its
  * pointer moving does not leave the game mode.  A pointer on another
@@ -615,20 +621,19 @@ scanout_facts(
 		facts->turn_rotation = server->compose->turn_rotation;
 	}
 
-	/* Its image: a client's GPU buffer (not shared memory) of the output's size, shown whole. */
+	/* Its image: a client's GPU buffer (not shared memory). */
 	if (top->current != NULL && top->current->shm == NULL)
 		facts->gpu_buffer = 1U;
-	kwl_surface_size(top, &width, &height);
-	if (server->scale120 == 0U || server->scale120 == KWL_SCALE_ONE) {
-		/* At 100 %: the buffer itself the output's size, without a viewport. */
-		if (width == server->width && height == server->height && top->source[2] <= 0 && top->destination[0] <= 0)
-			facts->size_matches = 1U;
-	} else if (top->current != NULL) {
-		/*
-		 * At another scale: a buffer of the output's pixels shown a texel a
-		 * pixel, its viewport's destination the whole logical output and its
-		 * source the whole buffer.
-		 */
+
+	/*
+	 * Of the output's size, at any scale: the window fills the logical
+	 * output, and its whole image (no viewport source) has the output's
+	 * pixels, so that composing would copy it a texel to a pixel.  The
+	 * viewport's destination or the buffer scale may make the one of the
+	 * other.
+	 */
+	if (top->current != NULL) {
+		kwl_surface_size(top, &width, &height);
 		kwl_buffer_size(top->current, &buffer_width, &buffer_height);
 		if (width == server->width &&
 		    height == server->height &&
@@ -690,9 +695,6 @@ scanout_lendable(
 		why = "display";
 	} else if (game->game_count == 0U || game->game_count + 2U > KWL_GAME_IMAGES) {
 		why = "count";
-	} else if (server->scale120 != 0U && server->scale120 != KWL_SCALE_ONE) {
-		/* The game's chain does not know the output's scale: the compositor draws it scaled. */
-		why = "scale";
 	} else if (game->game_width != server->compose->mode_width || game->game_height != server->compose->mode_height) {
 		why = "size";
 	} else if ((game->game_usage & ~(uint32_t)SCANOUT_USAGE) != 0U) {

@@ -238,6 +238,12 @@ zedBSD's Vulkan implementation integrates natively with Wayland through
      fullscreen game or video is therefore composed, and every display keeps
      its picture. Direct scanout starts once the output is the only display
      shown. A display connected during direct scanout lights when it ends.
+   - The display's scale (125 %, 200 %) does not prevent it. The window fills
+     the logical screen, and its image has the display's own pixels: a program
+     draws at the display mode's size and gives the logical size as its
+     viewport's destination (`wp_viewporter`), or sets the buffer scale. An
+     image of any other size, or one shown in part (a viewport source), is
+     composed.
    - A fullscreen game hides the cursor on its own display only.
 5. **Video Overlays (Underlay)**:
    - A decoded NV12 picture can be shown by a hardware overlay plane instead of
