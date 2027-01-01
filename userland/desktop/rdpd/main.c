@@ -30,6 +30,7 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <syslog.h>
+#include <time.h>
 #include <unistd.h>
 
 /* The error info sent when a user is refused: the server denied the connection (MS-RDPBCGR 2.2.5.1.1). */
@@ -40,6 +41,17 @@
 
 /* The longest password --add-user takes, in bytes. */
 #define RDPD_PASSWORD_MAX	255U
+
+/* The most connections that have not signed in; one more is closed at once. */
+#define RDPD_STARTUPS_MAX	10U
+
+/* The least time from a password to its refusal, in milliseconds. */
+#define RDPD_REFUSAL_MS		1000LL
+
+/* How long a connection may take to sign in, in seconds (a test sets its own). */
+#ifndef RDPD_LOGIN_GRACE
+#define RDPD_LOGIN_GRACE	120U
+#endif
 
 /* Marks a parameter a callback's shape gives and this server has no use for. */
 #define UNUSED_PARAMETER(name)	((void)(name))
@@ -52,6 +64,8 @@
  */
 struct rdpd_client_ctx {
 	int sock;
+	/* The write end of this connection's pipe in rdpd_startups; -1 once the client has signed in. */
+	int startup_fd;
 	SSL *ssl;
 	int tls_active;
 	int running;
@@ -79,6 +93,22 @@ struct rdpd_client_ctx {
  */
 static volatile sig_atomic_t rdpd_stop;
 
+/*
+ * The read ends of the pipes of the connections that have not signed in, -1
+ * for a free place.
+ *
+ * The child that serves a connection holds the write end and closes it when
+ * its client signs in, and the kernel closes it when the child ends, so a
+ * pipe that has hung up gives its place back.  Only the accept loop uses the
+ * table; main frees every place before the first connection.
+ */
+static int rdpd_startups[RDPD_STARTUPS_MAX];
+
+static int startup_take(int *write_end);
+static void startup_close_all(void);
+static void signed_in(struct rdpd_client_ctx *ctx);
+static long long monotonic_ms(void);
+static void refusal_wait(long long asked_ms);
 static int accept_client(int listen_fd);
 static void on_sig(int sig);
 static int cb_send_bytes(void *user, const uint8_t *data, size_t len);
@@ -98,7 +128,7 @@ static void cb_on_clip_request(void *user);
 static int take_clip_frame(struct rdpd_client_ctx *ctx, uint32_t size);
 static void forget_clip(struct rdpd_client_ctx *ctx);
 static int read_exact_fd(int fd, uint8_t *buf, size_t len);
-static void handle_client(int client_sock, SSL_CTX *ssl_ctx);
+static void handle_client(int client_sock, int startup_fd, SSL_CTX *ssl_ctx);
 static void ensure_parent_dir(const char *path, mode_t mode);
 static int write_file_exact(const char *path, const void *data, size_t len, mode_t mode);
 static void save_tls_pem(SSL_CTX *ssl_ctx, const char *cert_path, const char *key_path);
@@ -138,8 +168,11 @@ main(
 	int b_ok;
 	int l_ok;
 	int client_fd;
+	int startup_fd;
 	int asked;
 	int status;
+	int error;
+	unsigned place;
 	pid_t pid;
 	pid_t wp;
 
@@ -254,6 +287,10 @@ main(
 		return 1;
 	}
 
+	/* No connection is waiting to sign in yet. */
+	for (place = 0U; place < RDPD_STARTUPS_MAX; place++)
+		rdpd_startups[place] = -1;
+
 	/* Accepts incoming RDP client connections and forks per-session workers. */
 	while (!rdpd_stop) {
 		/* Reaps any child that has ended. */
@@ -273,17 +310,32 @@ main(
 			break;
 		}
 
+		/* Takes a place among the connections that have not signed in, or lets the client go. */
+		error = startup_take(&startup_fd);
+		if (error != 0) {
+			syslog(LOG_NOTICE, "a connection was closed before sign-in: %s",
+			       strerror(error));
+			close(client_fd);
+			continue;
+		}
+
 		/* Forks a worker child for the accepted client. */
 		pid = fork();
 		if (pid == 0) {
 			signal(SIGCHLD, SIG_DFL);
 			close(listen_fd);
-			handle_client(client_fd, ssl_ctx);
+			startup_close_all();
+
+			/* SIGALRM ends a child whose client does not sign in in time. */
+			signal(SIGALRM, SIG_DFL);
+			(void)alarm(RDPD_LOGIN_GRACE);
+			handle_client(client_fd, startup_fd, ssl_ctx);
 			SSL_CTX_free(ssl_ctx);
 			_exit(0);
 		}
 
-		/* Parent closes its copy of the client socket. */
+		/* Parent closes its copies; without a child the place is free again. */
+		close(startup_fd);
 		close(client_fd);
 	}
 
@@ -312,6 +364,128 @@ accept_client(
 
 	/* Succeeded: the caller closes the socket. */
 	return client_fd;
+}
+
+/*
+ * Takes a place in rdpd_startups and gives the write end of its pipe.
+ * Returns 0, EAGAIN when no place is free, or the errno value of pipe.
+ */
+static int
+startup_take(
+	int *write_end)
+{
+	struct pollfd waiting;
+	unsigned index;
+	unsigned place;
+	int ends[2];
+	int ready;
+	int status;
+
+	/* Frees the places of the connections that signed in or ended, and finds a free one. */
+	place = RDPD_STARTUPS_MAX;
+	for (index = 0U; index < RDPD_STARTUPS_MAX; index++) {
+		/* A pipe whose write end is closed has hung up. */
+		if (rdpd_startups[index] >= 0) {
+			waiting.fd = rdpd_startups[index];
+			waiting.events = POLLIN;
+			waiting.revents = 0;
+			ready = poll(&waiting, 1, 0);
+			if (ready > 0) {
+				close(rdpd_startups[index]);
+				rdpd_startups[index] = -1;
+			}
+		}
+
+		/* The last free place is taken. */
+		if (rdpd_startups[index] < 0)
+			place = index;
+	}
+
+	/* Every place is a connection that has not signed in. */
+	if (place == RDPD_STARTUPS_MAX)
+		return EAGAIN;
+
+	/* Makes the pipe that tells when this one has. */
+	status = pipe(ends);
+	if (status != 0)
+		return errno;
+
+	/* The programs a connection starts must not hold the place. */
+	(void)fcntl(ends[0], F_SETFD, FD_CLOEXEC);
+	(void)fcntl(ends[1], F_SETFD, FD_CLOEXEC);
+
+	/* Succeeded: the place is taken until the write end is closed. */
+	rdpd_startups[place] = ends[0];
+	*write_end = ends[1];
+	return 0;
+}
+
+/* Closes the accept loop's pipes, which a child has no use for. */
+static void
+startup_close_all(
+	void)
+{
+	unsigned index;
+
+	/* Closes the read end of every place that is taken. */
+	for (index = 0U; index < RDPD_STARTUPS_MAX; index++) {
+		if (rdpd_startups[index] >= 0)
+			close(rdpd_startups[index]);
+		rdpd_startups[index] = -1;
+	}
+}
+
+/* Notes that the client has signed in: its time limit ends, and its place is free. */
+static void
+signed_in(
+	struct rdpd_client_ctx *ctx)
+{
+	/* The callbacks let the session start. */
+	ctx->authed = 1;
+
+	/* The session lasts as long as the client likes. */
+	(void)alarm(0U);
+
+	/* The accept loop sees the pipe hang up. */
+	if (ctx->startup_fd >= 0)
+		close(ctx->startup_fd);
+	ctx->startup_fd = -1;
+}
+
+/* Returns the monotonic clock's time in milliseconds. */
+static long long
+monotonic_ms(
+	void)
+{
+	struct timespec now;
+
+	/* A clock that does not go back. */
+	memset(&now, 0, sizeof(now));
+	(void)clock_gettime(CLOCK_MONOTONIC, &now);
+
+	/* The time in milliseconds. */
+	return (long long)now.tv_sec * 1000LL + (long long)(now.tv_nsec / 1000000L);
+}
+
+/* Waits until RDPD_REFUSAL_MS after a password came; the connection keeps its place meanwhile. */
+static void
+refusal_wait(
+	long long asked_ms)
+{
+	long long now_ms;
+	long long left_ms;
+
+	/* A signal only cuts one wait short, unless it stops the server. */
+	while (!rdpd_stop) {
+		/* How much of the time is left. */
+		now_ms = monotonic_ms();
+		left_ms = asked_ms + RDPD_REFUSAL_MS - now_ms;
+		if (left_ms <= 0)
+			break;
+
+		/* Sleeps for the rest. */
+		(void)poll(NULL, 0, (int)left_ms);
+	}
 }
 
 /* Records shutdown signal receipt for the accept/client loops. */
@@ -600,12 +774,16 @@ cb_on_auth_request(
 	uint8_t got_hash[16];
 	uint8_t diff;
 	char *extend;
+	long long asked_ms;
 	size_t i;
 	int looked_up;
 	int rc;
 
 	UNUSED_PARAMETER(domain);
 	ctx = (struct rdpd_client_ctx *)user;
+
+	/* When the password came, which a refusal is timed from. */
+	asked_ms = monotonic_ms();
 
 	/* An extended display's one-time user is checked against sessiond's hash. */
 	extend = NULL;
@@ -638,7 +816,7 @@ cb_on_auth_request(
 				(void)snprintf(ctx->user, sizeof(ctx->user),
 					       "%s", user_name);
 				ctx->is_extend = 1;
-				ctx->authed = 1;
+				signed_in(ctx);
 				fprintf(stderr, "RDPD: extend auth ok user=%s\n",
 					user_name);
 				(void)rdp_server_accept_auth(ctx->srv);
@@ -646,8 +824,9 @@ cb_on_auth_request(
 			}
 		}
 
-		/* Refuses the client and ends its loop. */
+		/* Refuses the client, not too soon, and ends its loop. */
 		fprintf(stderr, "RDPD: extend auth failed user=%s\n", user_name);
+		refusal_wait(asked_ms);
 		(void)rdp_server_reject_auth(ctx->srv, RDPD_ERRINFO_DENIED);
 		ctx->running = 0;
 		return;
@@ -659,10 +838,11 @@ cb_on_auth_request(
 			    ctx->shell, sizeof(ctx->shell));
 	if (rc == 0) {
 		(void)snprintf(ctx->user, sizeof(ctx->user), "%s", user_name);
-		ctx->authed = 1;
+		signed_in(ctx);
 		(void)rdp_server_accept_auth(ctx->srv);
 	} else {
-		/* Refuses the client and ends its loop. */
+		/* Refuses the client, not too soon, and ends its loop. */
+		refusal_wait(asked_ms);
 		(void)rdp_server_reject_auth(ctx->srv, RDPD_ERRINFO_DENIED);
 		ctx->running = 0;
 	}
@@ -1037,6 +1217,7 @@ read_exact_fd(
 static void
 handle_client(
 	int client_sock,
+	int startup_fd,
 	SSL_CTX *ssl_ctx)
 {
 	struct rdpd_client_ctx ctx;
@@ -1071,6 +1252,7 @@ handle_client(
 	/* Starts the connection's context, with no input device or session yet. */
 	memset(&ctx, 0, sizeof(ctx));
 	ctx.sock = client_sock;
+	ctx.startup_fd = startup_fd;
 
 	/* Small messages such as input echoes are sent at once. */
 	nodelay = 1;
@@ -1220,6 +1402,12 @@ handle_client(
 				OPENSSL_cleanse(io_buf, (size_t)n);
 				if (rc != 0) {
 					fprintf(stderr, "RDPD: rdp_server_feed rc=%d\n", rc);
+
+					/* The library has refused a password; the next try waits for this place. */
+					if (rc == RDP_ERR_AUTH)
+						refusal_wait(monotonic_ms());
+
+					/* The connection is over. */
 					ctx.running = 0;
 					break;
 				}
