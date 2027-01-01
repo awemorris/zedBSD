@@ -457,6 +457,7 @@ one_step(void)
 	static struct step step;
 	static struct step other;
 	unsigned stops;
+	unsigned lost;
 	int crash_now;
 	int with_behind;
 
@@ -521,7 +522,10 @@ one_step(void)
 	clear_shortage();
 	during_write = NULL;
 	printf("step %u: answered %ld\n", step_number, step.answer);
-	stopped = stops_said != stops;
+
+	/* A disk that lost writes stops the volume at its next write, if it did not yet. */
+	lost = disk_flush_lost(volume_disk);
+	stopped = stops_said != stops || lost != 0;
 
 	/* The copy is looked at before anything else changes the disk. */
 	if (crash_taken) {
