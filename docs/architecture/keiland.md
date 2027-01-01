@@ -2425,8 +2425,8 @@ Home.
 
 **On a touch pad these two swipes begin with a rest.** A scroll often begins at
 the bottom or the top edge and goes the same way as the swipe, so the fingers
-say which they mean: two fingers laid on the edge and held there for half a
-second (counted from the second one; they may shake by 2 mm) swipe from then
+say which they mean: two fingers laid on the edge and held there for a fifth of
+a second (counted from the second one; they may shake by 2 mm) swipe from then
 on, at any speed. Fingers that move further before that scroll at once, by the
 travel held back so far too, with the time it took. Fingers are at the edge when
 both landed within 10 mm of it, or one of them within 6 mm, as beside the left

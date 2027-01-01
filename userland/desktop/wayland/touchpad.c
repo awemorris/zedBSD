@@ -183,7 +183,7 @@
  * is that edge's gesture, and how far (micrometres) resting fingers may
  * shake.
  */
-#define EDGE_REST_MS			500U
+#define EDGE_REST_MS			200U
 #define EDGE_REST_UM			2000
 
 /*
