@@ -138,9 +138,11 @@ vm_page_track(
 	else if (swapped)
 		vm_reclaim_swapped_insert(backing);
 
-	/* Counts a resident page towards what reclaim can free. */
-	if (resident)
+	/* Counts a resident page towards what reclaim can free, and in its space. */
+	if (resident) {
 		stats.resident++;
+		(void)atomic_fetch_add_relaxed(&page->vm->resident_private, 1U);
+	}
 
 	mutex_unlock(&reclaim_lock);
 	vm_metadata_leave();
@@ -226,6 +228,10 @@ vm_page_untrack(
 		vm_reclaim_queue_remove(backing);
 		vm_reclaim_queue_insert(backing);
 	}
+
+	/* Takes the page off its space's count, which has it since it was tracked. */
+	if (tracked && resident)
+		(void)atomic_fetch_add_relaxed(&page->vm->resident_private, (unsigned)-1);
 
 	/* Discharges the untracked backing from the reclaim counters. */
 	if (last_mapping && tracked) {
@@ -348,6 +354,7 @@ vm_page_replace_private(
 	unsigned long old_irq;
 	unsigned long fresh_irq;
 	int old_last;
+	int old_counted;
 	int old_resident;
 	int old_swapped;
 	int fresh_resident;
@@ -399,6 +406,7 @@ vm_page_replace_private(
 	old_last = old->mapping_count == 0;
 	old_resident = (old->flags & VM_PAGE_RESIDENT) != 0;
 	old_swapped = (old->flags & VM_PAGE_SWAPPED) != 0;
+	old_counted = old_resident && (old->flags & VM_PAGE_TRACKED) != 0;
 	if (old_last)
 		old->flags &= ~VM_PAGE_TRACKED;
 
@@ -454,6 +462,12 @@ vm_page_replace_private(
 	if (fresh_resident)
 		stats.resident++;
 
+	/* The space's count follows the page from the one backing to the other. */
+	if (old_counted)
+		(void)atomic_fetch_add_relaxed(&page->vm->resident_private, (unsigned)-1);
+	if (fresh_resident)
+		(void)atomic_fetch_add_relaxed(&page->vm->resident_private, 1U);
+
 	/* An old backing without mappings leaves the queue. */
 	if (old_last) {
 		vm_reclaim_queue_remove(old);
@@ -487,6 +501,7 @@ vm_page_share_private(
 {
 	struct vm_private_page *backing;
 	unsigned long irq;
+	int counted;
 	int error;
 
 	error = 0;
@@ -520,6 +535,12 @@ vm_page_share_private(
 	if (backing->mapping_count == 0)
 		HAL_FATAL("VM private backing mapping counter overflow");
 
+	/* Notes whether the copy's space counts the page, as the source's does. */
+	counted = 0;
+	if ((backing->flags & (VM_PAGE_TRACKED | VM_PAGE_RESIDENT)) ==
+	    (VM_PAGE_TRACKED | VM_PAGE_RESIDENT))
+		counted = 1;
+
 	spin_unlock_irqrestore(&backing->state_lock, irq);
 
 	/*
@@ -531,6 +552,10 @@ vm_page_share_private(
 	backing->mappings = copy;
 	source->flags |= VM_MAPPING_COW;
 	copy->flags |= VM_MAPPING_COW;
+
+	/* Counts the page in the copy's space too. */
+	if (counted)
+		(void)atomic_fetch_add_relaxed(&copy->vm->resident_private, 1U);
 
 	/* Undoes the mapping on a failure recorded above. */
 	if (error != 0) {

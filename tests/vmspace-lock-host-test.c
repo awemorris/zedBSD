@@ -180,9 +180,15 @@ static void expect_marks(unsigned first, unsigned past);
 static void expect_marks_but_hole(unsigned past, unsigned hole, unsigned hole_past);
 static void map_shared_file(struct vmspace *vm, unsigned at, unsigned pages, unsigned first);
 static void map_private_file(struct vmspace *vm, unsigned at, unsigned pages, unsigned first);
+static void expect_memory(struct vmspace *vm, unsigned private_pages, unsigned object_pages, int line);
+static void count_memory(struct vmspace *vm, unsigned *private_pages, unsigned *object_pages);
+static void check_memory(struct vmspace *vm);
 
 #define EXPECT_RANGE(vm, index, first, past) \
 	expect_range(vm, index, AT(first), AT(past), __LINE__)
+
+#define EXPECT_MEMORY(vm, private_pages, object_pages) \
+	expect_memory(vm, private_pages, object_pages, __LINE__)
 #define CHECK_BOOKS(pages, anon) \
 	do { \
 		CHECK(locked_pages == (uint64_t)(pages)); \
@@ -2684,10 +2690,12 @@ run_random(
 		default:
 			child = tail_fork(vm);
 			CHECK(wired_count(child) == 0);
+			check_memory(child);
 			vmspace_put(child);
 			break;
 		}
 		random_check(vm, step);
+		check_memory(vm);
 	}
 	vmspace_put(vm);
 	CHECK_BOOKS(0, 0);
@@ -3250,12 +3258,101 @@ run_short_ending_floor(
 	phys_modelled = 0;
 }
 
+/* The counts of a space follow its private pages through a fork, a copy, swap and an unmap. */
+static void
+run_memory_counts(
+	void)
+{
+	struct vmspace *vm;
+	struct vmspace *child;
+
+	vm = setup(4);
+	EXPECT_MEMORY(vm, 0, 0);
+	fault_pages(vm, 0, 3);
+	EXPECT_MEMORY(vm, 3, 0);
+
+	/* A shared page counts in both spaces, and a copy leaves the number as it was. */
+	child = tail_fork(vm);
+	EXPECT_MEMORY(vm, 3, 0);
+	EXPECT_MEMORY(child, 3, 0);
+	fault(child, AT(0), HAL_SPACE_WRITE);
+	EXPECT_MEMORY(vm, 3, 0);
+	EXPECT_MEMORY(child, 3, 0);
+
+	/* Pages on swap leave every count, and one read back by one space is in both again. */
+	reclaim_all();
+	EXPECT_MEMORY(vm, 0, 0);
+	EXPECT_MEMORY(child, 0, 0);
+	fault(vm, AT(1), HAL_SPACE_READ);
+	EXPECT_MEMORY(vm, 1, 0);
+	EXPECT_MEMORY(child, 1, 0);
+
+	/* A fork of pages on swap has the one page that is in memory. */
+	vmspace_put(child);
+	child = tail_fork(vm);
+	EXPECT_MEMORY(child, 1, 0);
+
+	/* A store to a page on swap that the two share is a page of one space. */
+	fault(child, AT(2), HAL_SPACE_WRITE);
+	EXPECT_MEMORY(child, 2, 0);
+	check_memory(vm);
+
+	/* An unmap takes the pages of its own space only. */
+	CHECK(unmap_pages(vm, 0, 4) == 0);
+	EXPECT_MEMORY(vm, 0, 0);
+	EXPECT_MEMORY(child, 2, 0);
+	vmspace_put(child);
+	EXPECT_MEMORY(vm, 0, 0);
+}
+
+/* The pages of a file count apart, until a store copies one or the page is dropped. */
+static void
+run_memory_counts_file(
+	void)
+{
+	struct vmspace *vm;
+	struct vm_region *region;
+	int error;
+
+	/* Two mappings of one page of the file are two pages of the space; nothing is locked. */
+	file_begin(1);
+	object_fault_hook = NULL;
+	vm = space_new();
+	error = vmspace_map_file(vm, AT(0), PAGE_SIZE,
+	    HAL_SPACE_READ | HAL_SPACE_WRITE, &fake_file, 0, AT(0), PAGE_SIZE,
+	    &region);
+	CHECK(error == 0);
+	map_shared_file(vm, 16, 1, 0);
+	CHECK(vmspace_fault(vm, AT(0), HAL_SPACE_READ) == 0);
+	CHECK(vmspace_fault(vm, AT(16), HAL_SPACE_READ) == 0);
+	EXPECT_MEMORY(vm, 0, 2);
+
+	/* A store to the private one makes it a page of the space's own. */
+	fault(vm, AT(0), HAL_SPACE_WRITE);
+	EXPECT_MEMORY(vm, 1, 1);
+	CHECK(unmap_pages(vm, 0, 17) == 0);
+	EXPECT_MEMORY(vm, 0, 0);
+
+	/* A clean page of a file that is not cached is dropped, not swapped. */
+	file_uncached = 1;
+	swap_absent = 1;
+	error = vmspace_map_file(vm, AT(32), PAGE_SIZE, HAL_SPACE_READ,
+	    &fake_file, 0, AT(32), PAGE_SIZE, &region);
+	CHECK(error == 0);
+	CHECK(vmspace_fault(vm, AT(32), HAL_SPACE_READ) == 0);
+	EXPECT_MEMORY(vm, 1, 0);
+	CHECK(vm_reclaim_private_one(NULL) == 0);
+	EXPECT_MEMORY(vm, 0, 0);
+}
+
 static const struct test_case lock_cases[] = {
 	{ "queue_skips_wired", run_queue_skips_wired },
 	{ "two_mappings", run_two_mappings },
 	{ "cow_moves_wire", run_cow_moves_wire },
 	{ "cow_unwired", run_cow_unwired },
 	{ "fork_child", run_fork_child },
+	{ "memory_counts", run_memory_counts },
+	{ "memory_counts_file", run_memory_counts_file },
 	{ "swapped_then_locked", run_swapped_then_locked },
 	{ "wire_swapped", run_wire_swapped },
 	{ "wire_backing_busy", run_wire_backing_busy },
@@ -3356,6 +3453,69 @@ main(
 
 	printf("FAIL: no case %s\n", argv[1]);
 	return 1;
+}
+
+/* The counts a space keeps, which must be the numbers given and the ones of its pages. */
+static void
+expect_memory(
+	struct vmspace *vm,
+	unsigned private_pages,
+	unsigned object_pages,
+	int line)
+{
+	struct vm_memory_usage usage;
+
+	check_memory(vm);
+	vmspace_memory_counts(vm, &usage);
+	if (usage.shared != (uint64_t)object_pages * PAGE_SIZE ||
+	    usage.resident != (uint64_t)(private_pages + object_pages) * PAGE_SIZE) {
+		printf("FAIL line %d: %lu bytes in memory, %lu of them shared\n",
+		    line, (unsigned long)usage.resident,
+		    (unsigned long)usage.shared);
+		fflush(NULL);
+		exit(1);
+	}
+}
+
+/* Counts the pages of a space that are in memory, one by one. */
+static void
+count_memory(
+	struct vmspace *vm,
+	unsigned *private_pages,
+	unsigned *object_pages)
+{
+	struct vm_region *region;
+	struct vm_page *page;
+	unsigned flags;
+
+	*private_pages = 0;
+	*object_pages = 0;
+	for (region = vm->regions; region != NULL; region = region->next) {
+		for (page = region->pages; page != NULL; page = page->next) {
+			if (page->object_link != NULL)
+				(*object_pages)++;
+			if (page->private_page == NULL)
+				continue;
+			flags = page->private_page->flags;
+			if ((flags & VM_PAGE_RESIDENT) != 0)
+				(*private_pages)++;
+		}
+	}
+}
+
+/* The counts a space keeps, which must be the ones of its pages. */
+static void
+check_memory(
+	struct vmspace *vm)
+{
+	struct vm_memory_usage usage;
+	unsigned private_pages;
+	unsigned object_pages;
+
+	count_memory(vm, &private_pages, &object_pages);
+	vmspace_memory_counts(vm, &usage);
+	CHECK(usage.shared == (uint64_t)object_pages * PAGE_SIZE);
+	CHECK(usage.resident == (uint64_t)(private_pages + object_pages) * PAGE_SIZE);
 }
 
 /* A new space with one private read-write mapping of the pages at AT(0). */

@@ -309,6 +309,16 @@ struct vmspace {
 	atomic_uint_t borrowers;
 
 	/*
+	 * How many pages in memory the space's mappings refer to: those of
+	 * tracked private backings, and those of memory objects (files and
+	 * shared memory).  Each mapping counts its page, so a page two spaces
+	 * share is in the count of both.  A device's pages are in neither.
+	 * They move with the metadata lock held and are read without a lock.
+	 */
+	atomic_uint_t resident_private;
+	atomic_uint_t resident_object;
+
+	/*
 	 * Serializes region/page metadata; generation changes on every commit.
 	 */
 	struct rwlock lock;
@@ -876,6 +886,25 @@ vm_object_set_retire_notify(
 
 unsigned
 vmspace_count(void);
+
+/*
+ * The memory a process uses, in bytes.  resident is every page in memory
+ * that the space maps, and shared is the part of it that memory objects
+ * (files and shared memory) hold.
+ */
+struct vm_memory_usage {
+	uint64_t resident;
+	uint64_t shared;
+};
+
+/*
+ * Reports the counts a space keeps, without a walk of its pages and
+ * without a lock.
+ */
+void
+vmspace_memory_counts(
+	const struct vmspace *vm,
+	struct vm_memory_usage *usage);
 
 int
 vmspace_set_address_limit(

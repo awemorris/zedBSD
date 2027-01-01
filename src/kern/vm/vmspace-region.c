@@ -134,6 +134,31 @@ vmspace_insert_region(
 }
 
 /*
+ * Reports the counts a space keeps, without a walk of its pages and
+ * without a lock.
+ *
+ * The two counts are read one after the other, so a page that moves from
+ * one to the other meanwhile (a store to a private file mapping) may be
+ * missing or be there twice; the next call has it right.
+ */
+void
+vmspace_memory_counts(
+	const struct vmspace *vm,
+	struct vm_memory_usage *usage)
+{
+	uint64_t private_pages;
+	uint64_t object_pages;
+
+	/* Reads the counts of pages. */
+	private_pages = atomic_load_acquire(&vm->resident_private);
+	object_pages = atomic_load_acquire(&vm->resident_object);
+
+	/* Gives them as bytes. */
+	usage->shared = object_pages * PAGE_SIZE;
+	usage->resident = private_pages * PAGE_SIZE + usage->shared;
+}
+
+/*
  * Finds the region that contains a whole range; the caller holds the VM lock.
  */
 struct vm_region *

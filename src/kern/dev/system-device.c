@@ -100,6 +100,7 @@ static int system_stop(unsigned long request);
 static int system_get_resources(uintptr_t argument);
 static int system_get_process(uintptr_t argument);
 static int system_get_process_arguments(uintptr_t argument);
+static int system_get_process_memory(uintptr_t argument);
 static int system_get_file_usage(uintptr_t argument);
 int system_get_process_file(uintptr_t argument);
 int system_get_process_lock(uintptr_t argument);
@@ -811,6 +812,9 @@ system_ioctl(
 		break;
 	case KERN_SYSTEM_GET_PROCESS_ARGUMENTS:
 		error = system_get_process_arguments(argument);
+		break;
+	case KERN_SYSTEM_GET_PROCESS_MEMORY:
+		error = system_get_process_memory(argument);
 		break;
 	case KERN_SYSTEM_GET_FILE_USAGE:
 		error = system_get_file_usage(argument);
@@ -1761,6 +1765,59 @@ system_get_process_arguments(
 		return error;
 
 	/* Succeeded: the caller has the process's command line. */
+	return 0;
+}
+
+/* Gives the memory one process uses. */
+static int
+system_get_process_memory(
+	uintptr_t argument)
+{
+	struct system_process_memory query;
+	struct system_process_memory output;
+	struct vm_memory_usage usage;
+	struct process *process;
+	struct vmspace *vmspace;
+	int error;
+
+	/* Reads and validates the query. */
+	error = copyin(argument, &query, sizeof(query));
+	if (error != 0)
+		return error;
+	if (query.version != KERN_SYSTEM_PROCESS_MEMORY_VERSION ||
+	    query.struct_size != sizeof(query) ||
+	    query.flags != 0)
+		return EINVAL;
+
+	/* Finds the process. */
+	process = process_find_ref(query.pid);
+	if (process == NULL)
+		return ENOENT;
+
+	/* Reads the counts its address space keeps; one without a space has none. */
+	kern_memset(&usage, 0, sizeof(usage));
+	vmspace = process_vmspace_ref(process);
+	if (vmspace != NULL) {
+		vmspace_memory_counts(vmspace, &usage);
+		vmspace_put(vmspace);
+	}
+	process_release(process);
+
+	/* Fills the answer. */
+	kern_memset(&output, 0, sizeof(output));
+	output.pid = query.pid;
+	output.version = KERN_SYSTEM_PROCESS_MEMORY_VERSION;
+	output.struct_size = sizeof(output);
+	output.valid = KERN_SYSTEM_PROCESS_MEMORY_HAS_RESIDENT;
+	output.resident = usage.resident;
+	output.shared = usage.shared;
+
+	/* Gives the caller the answer. */
+	error = copyout(&output, argument, sizeof(output));
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the caller has the process's memory. */
 	return 0;
 }
 

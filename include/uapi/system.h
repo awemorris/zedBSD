@@ -892,6 +892,54 @@ _Static_assert(offsetof(struct system_mqueue_info, name) == 56U,
 #define KERN_SYSTEM_CONSOLE_LOG                                             \
 	_IOW(KERN_SYSTEM_IOC_GROUP, 31, uint32_t)
 
+/*
+ * The memory one process uses.  Set pid, version
+ * (KERN_SYSTEM_PROCESS_MEMORY_VERSION) and struct_size, with every other
+ * field zero.  All sizes are in bytes, and every field has a fixed width so
+ * one layout serves ILP32 and LP64 processes.
+ *
+ * resident is every page in memory that the process maps, and shared the
+ * part of it that files and shared memory hold.  A page that several
+ * processes map counts whole in each of them.  Memory of the kernel (page
+ * tables), a device's memory that the process maps, and pages on swap are
+ * not in it.  A process without an address space has zeros.
+ *
+ * valid names the groups of fields that are filled in; a reader shows the
+ * others as not known.  The fields after shared are zero for now.
+ *
+ * Errors: EINVAL for another version, size or flag, ENOENT for a pid no
+ * process has, and ENOTTY from a kernel without this request.
+ */
+#define KERN_SYSTEM_PROCESS_MEMORY_VERSION	1U
+
+#define KERN_SYSTEM_PROCESS_MEMORY_HAS_RESIDENT	0x1U	/* resident and shared */
+
+struct system_process_memory {
+	int32_t pid;
+	uint32_t version;
+	uint32_t struct_size;
+	uint32_t flags;
+	uint32_t valid;
+	uint32_t reserved0;
+	uint64_t resident;
+	uint64_t shared;
+	uint64_t proportional;
+	uint64_t unique;
+	uint64_t swapped;
+	uint64_t gpu_system;
+	uint64_t gpu_local;
+	uint64_t gpu_imported;
+	uint64_t reserved[4];
+};
+
+_Static_assert(sizeof(struct system_process_memory) == 120U,
+    "process memory ABI must be identical on ILP32 and LP64");
+_Static_assert(offsetof(struct system_process_memory, resident) == 24U,
+    "process memory sizes offset is an ABI contract");
+
+#define KERN_SYSTEM_GET_PROCESS_MEMORY                                      \
+	_IOWR(KERN_SYSTEM_IOC_GROUP, 32, struct system_process_memory)
+
 #ifdef __cplusplus
 }
 #endif
