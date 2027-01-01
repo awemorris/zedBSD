@@ -11022,11 +11022,11 @@ box_marker_picture(
 		return 1;
 	}
 
-	/* The image, once its pixels are there. */
+	/* The image, once its size is known (its pixels may come later, as a background's do). */
 	if (tree->url_lookup == NULL)
 		return 0;
 	bitmap = tree->url_lookup(tree->image_context, tree->document, url);
-	if (bitmap == NULL || bitmap->waiting || bitmap->width <= 0 || bitmap->height <= 0)
+	if (bitmap == NULL || bitmap->width <= 0 || bitmap->height <= 0)
 		return 0;
 	*image = bitmap;
 
