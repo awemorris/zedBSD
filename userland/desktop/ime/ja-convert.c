@@ -13,7 +13,8 @@
  * segmenter (without the user dictionary) and the table's lattice, then
  * chooses per aligned range between them so that everyday words stay with
  * the dictionary while other text uses the table, unless the table splits a
- * range of everyday words much more cheaply.  Any other clause typed on
+ * range of everyday words much more cheaply, or reads the の after one as the
+ * end of a name (中野です, not 中のです).  Any other clause typed on
  * its own uses the table when the table also reads it as one clause that
  * begins with a word it knows, because the dictionary does not order its
  * words by how often they are used; otherwise it stays with the dictionary.
@@ -2785,7 +2786,8 @@ convert_append_body(
  * spans are all everyday but cut otherwise than the table's, and drops the
  * everyday flag of those spans when the table's split is cheaper by more
  * than CONVERT_SPLIT_MARGIN, so that ja_convert_choose_spans() takes the
- * table's (似合って, not に会って).  Uses the scratch segment.
+ * table's (似合って, not に会って).  The flag also goes where the table reads
+ * a name that ends with 野.  Uses the scratch segment.
  */
 static void
 convert_weigh_splits(
@@ -2811,6 +2813,7 @@ convert_weigh_splits(
 	int32_t table_cost;
 	bool everyday;
 	bool marks;
+	bool name_no;
 	bool priced;
 
 	/* Walks both splits together, one aligned range at a time. */
@@ -2837,6 +2840,24 @@ convert_weigh_splits(
 
 				table_to++;
 			}
+		}
+
+		/*
+		 * The の the dictionary reads as the particle after an everyday word
+		 * (中の) the table reads as the end of a name (中野): only the table
+		 * knows which of the two the words around it take.
+		 */
+		name_no = false;
+		for (i = table_from; i < table_to; i++) {
+			if (table[i].name_no)
+				name_no = true;
+		}
+
+		/* A longer word of the dictionary (母の日) keeps its の. */
+		if (name_no && dict_to - dict_from >= table_to - table_from) {
+			for (i = dict_from; i < dict_to; i++)
+				dict[i].everyday = false;
+			continue;
 		}
 
 		/* The same single span is no other split. */

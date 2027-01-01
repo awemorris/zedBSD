@@ -1,0 +1,39 @@
+class	0	edge	edge
+class	1	independent	unknown
+class	2	number	number
+class	3	symbol	symbol
+class	4	independent	noun
+class	5	dependent	no
+class	6	dependent	copula
+class	7	suffix	suffix
+noun-end	5
+lexeme	16	4	0	中
+lexeme	17	4	0	中野
+lexeme	18	5	0	=
+lexeme	19	6	0	=
+lexeme	20	7	0	=
+lexeme	21	4	0	方
+lexeme	22	4	0	母
+lexeme	23	4	0	日野
+lexeme	24	4	0	母の日
+pair	なか	16	1280
+pair	なかの	17	2400
+pair	の	18	160
+pair	です	19	160
+pair	さん	20	160
+pair	ほう	21	1280
+pair	はは	22	1280
+pair	ひの	23	1280
+pair	ははのひ	24	2880
+connect	default	1600
+connect	0	4	160
+connect	4	5	1200
+connect	5	4	160
+connect	5	6	400
+connect	5	7	400
+connect	4	6	160
+connect	4	7	160
+connect	6	0	160
+connect	7	0	160
+connect	4	0	160
+connect	5	0	160

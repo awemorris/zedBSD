@@ -12,6 +12,7 @@ function finish(s) { if (done) return; done = true; log(s); log('close: ' + t(fu
 addEventListener('message', function (e) {
   if (e.source !== w) return;
   log('message from ' + e.origin.replace(/:\d+$/, '') + ' source===w ' + (e.source === w) + ' data=' + JSON.stringify(e.data) + ' ports=' + e.ports.length);
+  if (e.data && e.data.type === 'ready') { var ch = new MessageChannel(); ch.port1.onmessage = function (m) { finish('port: ' + JSON.stringify(m.data)); }; e.source.postMessage({ type: 'connect', nonce: 'n1' }, e.origin, [ch.port2]); return; }
   finish('done by message');
 });
 function poll(ms) { var id = setInterval(function () { var h = ''; if (done) return clearInterval(id); if (w.closed) { clearInterval(id); return log('poll: closed'); } try { h = w.location.href; } catch (e) { n++; } if (h && h !== 'about:blank') { clearInterval(id); log('threw before: ' + (n > 0)); finish('poll: ' + state()); } }, ms); }
@@ -24,6 +25,8 @@ var CASES = {
   replace: function () { w = open(undefined, '_blank', 'popup=yes,width=500'); w.location.replace(idp('samepost')); },
   // The address at once; the account's page posts a string and closes itself.
   string: function () { w = open(idp('string'), 'token_window_1', 'toolbar=no,width=500,height=600'); w.focus(); },
+  // The account's page asks for a port and answers through it.
+  button: function () { w = open(idp('port'), 'account_picker_1', 'toolbar=no,width=500,height=600'); w.focus(); },
   // A form of this page sent to the window it opened.
   form: function () { w = open('about:blank', 'pay'); var f = document.createElement('form'); f.method = 'post'; f.action = idp('post'); f.target = 'pay'; var i = document.createElement('input'); i.type = 'hidden'; i.name = 'code'; i.value = '1'; f.appendChild(i); document.body.appendChild(f); f.submit(); },
   // The person closes nothing, the popup closes itself with no answer.

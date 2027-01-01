@@ -59,18 +59,21 @@
       };
     }
     var NO_TIMING = { delay: 0, endDelay: 0, fill: 'auto', iterationStart: 0, iterations: 1, duration: 'auto', direction: 'normal', easing: 'linear' };
-    // The number of the iteration an animation in force is in, one of no duration in its last from its start.
-    function timingIteration(delay, duration, iterations, local) {
-      var last = MATH_MAX(0, Math.ceil(iterations) - 1);
-      if (local < delay) return 0;
-      return duration > 0 ? Math.min(Math.floor((local - delay) / duration), last) : last;
+    // The number of the iteration an animation in force is in, one of no duration in its last from its start; start is where in the
+    // iterations it begins (iterationStart).
+    function timingIteration(delay, duration, iterations, local, start) {
+      var done = local < delay ? 0 : duration > 0 ? Math.min((local - delay) / duration, iterations) : iterations, at = start + done;
+      return done > 0 && done >= iterations && at % 1 === 0 ? at - 1 : Math.floor(at);
     }
     // The timing of an effect with the members of options (a number is the duration) put over base; a wrong duration or count throws.
     function timingFrom(options, base) {
       var o = typeof options === 'number' ? { duration: options } : (options || {}), t = copyTiming(base);
       if (o.delay !== undefined) t.delay = +o.delay || 0;
       if (o.endDelay !== undefined) t.endDelay = +o.endDelay || 0;
-      if (o.iterationStart !== undefined) t.iterationStart = +o.iterationStart || 0;
+      if (o.iterationStart !== undefined) {
+        t.iterationStart = +o.iterationStart;
+        if (!(t.iterationStart >= 0 && t.iterationStart < Infinity)) throw new SAFE_TYPE_ERROR('iterationStart must be non-negative');
+      }
       if (o.duration !== undefined) {
         if (o.duration !== 'auto' && !(+o.duration >= 0 && typeof o.duration !== 'string')) throw new SAFE_TYPE_ERROR('duration must be non-negative or auto');
         t.duration = o.duration === 'auto' ? 'auto' : +o.duration;
@@ -244,8 +247,8 @@
       getComputedTiming() {
         var a = this._anim, t = a ? effectiveTiming(a) : this._timing, d = t.duration === 'auto' ? 0 : t.duration, active = d > 0 ? d * t.iterations : 0,
             local = a ? currentOf(a) : null, p = null, it = null, r;
-        if (local !== null) p = a ? scriptProgress(a, t, d, local) : timingProgress(t.delay, d, t.iterations, t.direction, t.fill, local);
-        if (p !== null) { it = timingIteration(t.delay, d, t.iterations, local); p = ease(t.easing, p); }
+        if (local !== null) p = a ? scriptProgress(a, t, d, local) : timingProgress(t.delay, d, t.iterations, t.direction, t.fill, local, t.iterationStart);
+        if (p !== null) { it = timingIteration(t.delay, d, t.iterations, local, t.iterationStart); p = ease(t.easing, p); }
         r = copyTiming(t);
         r.duration = d;
         if (t.fill === 'auto') r.fill = 'none';
@@ -738,9 +741,9 @@
     }
     // The progress of a script's animation at a local time; at a progress timeline's end the very end of it still counts.
     function scriptProgress(anim, t, d, local) {
-      var p = timingProgress(t.delay, d, t.iterations, t.direction, t.fill, local), end = t.delay + d * t.iterations;
+      var p = timingProgress(t.delay, d, t.iterations, t.direction, t.fill, local, t.iterationStart), end = t.delay + d * t.iterations;
       if (p === null && isProgress(anim) && local >= end - EDGE_SLACK && local <= end + EDGE_SLACK && atEdge(anim))
-        p = timingProgress(t.delay, d, t.iterations, t.direction, 'forwards', local);
+        p = timingProgress(t.delay, d, t.iterations, t.direction, 'forwards', local, t.iterationStart);
       return p;
     }
     // A progress timeline keeps the animations that are not idle, and samples them.
@@ -1057,6 +1060,7 @@
         hidden(this, '_told', null);
         hidden(this, '_queued', false);
         hidden(this, '_timer', 0);
+        hidden(this, '_cross', 0);
         hidden(this, '_start', 0);
         hidden(this, '_hold', null);
         hidden(this, '_rate', 1);
@@ -1652,7 +1656,9 @@
     // Tells the page's styles what an animation shows now: its keyframes, timing and time on its target while it is relevant (and not
     // replaced), else nothing.  The animations of a view transition's pseudo-elements show through their own way.
     function nativeSync(anim) {
-      var shown = anim._shownOn, target = targetOf(anim), progress = isProgress(anim), current, t, d;
+      var shown = anim._shownOn, target = targetOf(anim), progress = isProgress(anim), current, t, d, first, over, before, left;
+      if (anim._cross) CLEAR_TIMEOUT(anim._cross);
+      anim._cross = 0;
       if (typeof native.scriptAnimation !== 'function') return;
       if (shown !== null && shown !== target) native.scriptAnimation(shown, anim._nid);
       anim._shownOn = null;
@@ -1669,9 +1675,19 @@
       }
       t = effectiveTiming(anim);
       d = t.duration === 'auto' ? 0 : +t.duration;
-      native.scriptAnimation(target, anim._nid, nativeKeyframes(anim), d, +t.delay || 0, +t.iterations, NATIVE_DIRECTIONS[t.direction] || 0,
-        NATIVE_FILLS[t.fill] || 0, String(t.easing), NATIVE_COMPOSITES[compositeOf(anim)] || 0, current,
-        anim._hold === null && anim._rate !== 0 && !progress ? 1 : 2, anim._rate);
+      // One that begins later in its iterations is one whose first ones are over by its start; until then it is held there, or shows
+      // nothing, and is told again when it gets there.
+      first = t.iterationStart;
+      over = first > 0 ? first * d : 0;
+      before = first > 0 && d > 0 && current < t.delay;
+      native.scriptAnimation(target, anim._nid, nativeKeyframes(anim), d, (+t.delay || 0) - over, t.iterations + first, NATIVE_DIRECTIONS[t.direction] || 0,
+        NATIVE_FILLS[t.fill] || 0, String(t.easing), NATIVE_COMPOSITES[compositeOf(anim)] || 0,
+        !before ? current : t.fill === 'both' || t.fill === 'backwards' ? t.delay : current - over,
+        anim._hold === null && anim._rate !== 0 && !progress && !before ? 1 : 2, anim._rate);
+      if (first > 0 && anim._hold === null && !progress) {
+        left = (t.delay - current) / anim._rate;
+        if (left > 0 && left < Infinity) anim._cross = SET_PAGE_TIMEOUT(function () { nativeSync(anim); }, left);
+      }
       if (anim._effect !== null && anim._effect._named) anim._offsetsKey = offsetsKey(anim);
       anim._shownOn = target;
       written = true;
@@ -1688,7 +1704,7 @@
       var target = targetOf(anim), current, edge;
       // A keyframe of a range name moved with the subject or the scroller: the styles take the keyframes again.
       if (anim._effect !== null && anim._effect._named && offsetsKey(anim) !== anim._offsetsKey) anim._retimed = true;
-      if (!sampling || anim._shownOn === null || anim._shownOn !== target || anim._parked !== null || anim._retimed || (current = currentOf(anim)) === null) {
+      if (!sampling || anim._shownOn === null || anim._shownOn !== target || anim._parked !== null || anim._retimed || timingOf(anim).iterationStart > 0 || (current = currentOf(anim)) === null) {
         nativeSync(anim);
         return;
       }
@@ -1817,13 +1833,13 @@
         d = t.duration === 'auto' ? 0 : t.duration;
         active = d > 0 ? d * t.iterations : 0;
         local = progress ? cssAnimCurrentTime(a) : a.currentTime;
-        if (local !== null) p = timingProgress(t.delay, d, t.iterations === Infinity ? -1 : t.iterations, t.direction, t.fill, local);
+        if (local !== null) p = timingProgress(t.delay, d, t.iterations === Infinity ? -1 : t.iterations, t.direction, t.fill, local, 0);
         // At a boundary of a progress timeline the very end still counts.
         if (progress && p === null && local !== null && run[5] && local >= t.delay + active - 0.5 && local <= t.delay + active + 0.5) {
-          p = timingProgress(t.delay, d, t.iterations, t.direction, 'forwards', local);
+          p = timingProgress(t.delay, d, t.iterations, t.direction, 'forwards', local, 0);
         }
         if (p !== null) {
-          it = timingIteration(t.delay, d, t.iterations, local);
+          it = timingIteration(t.delay, d, t.iterations, local, 0);
           p = ease(t.easing, p);
         }
         r = copyTiming(t);
@@ -3013,19 +3029,11 @@
     }
     // The progress an animation is at now (0 to 1 over one iteration, eased), or null when its effect is not in force.
     function effectProgress(anim) {
-      var t = effectiveTiming(anim), d = t.duration === 'auto' ? 0 : +t.duration, time = currentOf(anim), local, iteration, p;
+      var t = effectiveTiming(anim), d = t.duration === 'auto' ? 0 : +t.duration, time = currentOf(anim), p;
       if (time === null || anim._state === 'idle') return null;
-      local = time - t.delay;
-      if (local < 0) { if (t.fill !== 'backwards' && t.fill !== 'both') return null; local = 0; }
       if (d <= 0) return null;
-      iteration = local / d;
-      if (iteration >= t.iterations) {
-        if (t.fill !== 'forwards' && t.fill !== 'both') return null;
-        iteration = t.iterations;
-      }
-      p = iteration - Math.floor(iteration);
-      if (iteration > 0 && p === 0) p = 1;
-      return ease(t.easing, p);
+      p = timingProgress(t.delay, d, t.iterations, t.direction, t.fill, time, t.iterationStart);
+      return p === null ? null : ease(t.easing, p);
     }
     // A blend of two values of a property: numbers blend, equal values stay, others change at the halfway point.
     function blendValue(a, b, p) {
@@ -3502,8 +3510,9 @@
       return st;
     }
     function nowSeconds() { return PERFORMANCE_NOW() / 1000; }
-    // The progress an animation's timing gives: the iteration's progress (before the easing) and whether the effect is in force.
-    function timingProgress(delay, duration, iterations, direction, fill, elapsed) {
+    // The progress an animation's timing gives: the iteration's progress (before the easing), or null when the effect is not in force; start is where in the
+    // iterations it begins (iterationStart).
+    function timingProgress(delay, duration, iterations, direction, fill, elapsed, start) {
       var local = elapsed - delay, iteration, p, current, forwards;
       if (local < 0) {
         if (fill !== 'backwards' && fill !== 'both') return null;
@@ -3518,9 +3527,9 @@
         if (fill !== 'forwards' && fill !== 'both') return null;
         iteration = iterations;
       }
-      current = Math.floor(iteration);
-      p = iteration - current;
-      if (iteration > 0 && p === 0 && current === iteration && iterations >= 0 && iteration >= iterations) { p = 1; current--; }
+      current = Math.floor(start + iteration);
+      p = start + iteration - current;
+      if (iteration > 0 && p === 0 && iterations >= 0 && iteration >= iterations) { p = 1; current--; }
       forwards = direction === 'normal' || (direction === 'alternate' && current % 2 === 0) || (direction === 'alternate-reverse' && current % 2 === 1);
       return forwards ? p : 1 - p;
     }
@@ -3731,7 +3740,7 @@
         timing = nth(cs.getPropertyValue('animation-timing-function'), i);
         v = nth(cs.getPropertyValue('animation-iteration-count'), i);
         p = timingProgress(seconds(nth(cs.getPropertyValue('animation-delay'), i)), seconds(nth(cs.getPropertyValue('animation-duration'), i)),
-          v === 'infinite' ? -1 : +v, nth(cs.getPropertyValue('animation-direction'), i), nth(cs.getPropertyValue('animation-fill-mode'), i), elapsed);
+          v === 'infinite' ? -1 : +v, nth(cs.getPropertyValue('animation-direction'), i), nth(cs.getPropertyValue('animation-fill-mode'), i), elapsed, 0);
         if (p === null) continue;
         v = framesValue(el, prop, frames, p, value, function (x) { return easeText(timing, x); }, nth(cs.getPropertyValue('animation-composition'), i) || 'replace');
         value = v;

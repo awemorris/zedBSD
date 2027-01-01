@@ -161,6 +161,8 @@ static void test_held_down(void);
 static void test_disk_full(void);
 static void test_unread_after_write(void);
 static void test_thirty_days(void);
+static void test_clock_doubted(void);
+static void clock_round(uint64_t day, int removed);
 static void test_idle_site(void);
 static void test_estimate(void);
 static void run_change(unsigned mode, size_t at, size_t *changes);
@@ -238,6 +240,7 @@ main(void)
 	test_disk_full();
 	test_unread_after_write();
 	test_thirty_days();
+	test_clock_doubted();
 	test_idle_site();
 	test_estimate();
 #endif
@@ -1626,6 +1629,64 @@ build_expiry(
 	bench->now_ms = start + 131U * DAY;
 	wb_crash_store_reset_controls(bench->disk);
 	bench_engine_start(bench);
+}
+
+/*
+ * A clock 366 days or more past the last day any site was used is not believed:
+ * the 30 days remove nothing in that run.  A day less is believed, and so is
+ * the same far day on the next run, once a site was used on it.
+ */
+static void
+test_clock_doubted(void)
+{
+	/* The last day of the sites build_expiry makes is 140. */
+	clock_round(140U + 365U, 1);
+	clock_round(140U + 366U, 0);
+}
+
+/* One start on a day, with A's set-aside old; removed tells whether it is to go. */
+static void
+clock_round(
+	uint64_t day,
+	int removed)
+{
+	struct bench bench;
+	struct wb_idb_site *site;
+	struct ident old_a;
+	struct ident old_b;
+	struct ident old_c;
+	uint64_t usage;
+	uint64_t quota;
+	uint64_t start;
+
+	/* build_expiry leaves the clock at day 131. */
+	build_expiry(&bench, &old_a, &old_b, &old_c);
+	start = bench.now_ms - 131U * DAY;
+	bench_engine_stop(&bench);
+	bench.now_ms = start + day * DAY;
+	wb_crash_store_reset_controls(bench.disk);
+	bench_engine_start(&bench);
+	snapshot(&bench, &names_before);
+
+	/* The ledger's sweep, then A read (its own sweep), then writes. */
+	CHECK(wb_idb_store_estimate(bench.store, (const unsigned char *)SITE_E, strlen(SITE_E), &usage, &quota) == WB_IDB_OK);
+	site = open_site(&bench, SITE_A);
+	(void)make_database(&bench, site, "y");
+	advance(&bench, 10000);
+	snapshot(&bench, &names_after);
+	CHECK(count_of(&names_before, &old_a) > 0);
+	CHECK(count_of(&names_after, &old_a) == (removed != 0 ? 0U : count_of(&names_before, &old_a)));
+
+	/* A site was used on that day: the next start believes the clock. */
+	bench_restart(&bench);
+	CHECK(wb_idb_store_estimate(bench.store, (const unsigned char *)SITE_E, strlen(SITE_E), &usage, &quota) == WB_IDB_OK);
+	site = open_site(&bench, SITE_E);
+	(void)make_database(&bench, site, "z");
+	advance(&bench, 10000);
+	snapshot(&bench, &names_after);
+	CHECK(count_of(&names_after, &old_a) == 0);
+	CHECK(count_of(&names_after, &old_b) == 0);
+	bench_stop(&bench);
 }
 
 /*

@@ -34,15 +34,16 @@
 #define PAINT_GPU_ATLAS_MAX	4096U
 
 /*
- * The most groups drawn as pictures in one frame, nested or not (more are drawn flat, unturned).  The memory of the
- * pictures is bounded by their budget, not by this: an icon's picture takes 16 KB, and a page may turn one in every row.
+ * The most groups drawn as pictures in one frame, nested or not (more are drawn by the CPU renderer, or flat when they
+ * only fade).  The memory of the pictures is bounded by their budget, not by this: an icon's picture takes 16 KB, and a
+ * page may turn one in every row.
  */
 #define PAINT_GPU_LAYERS_FRAME	128U
 
 /* The most keys of backdrops kept from one frame to the next. */
 #define PAINT_GPU_BACKDROP_SEEN	8U
 
-/* The deepest nesting of groups drawn as pictures (deeper ones are drawn flat inside theirs). */
+/* The deepest nesting of groups drawn as pictures (deeper ones are drawn as those past PAINT_GPU_LAYERS_FRAME are). */
 #define PAINT_GPU_LAYER_DEPTH	8U
 
 /* The largest side of a group's picture in texels (a larger group is cut by its parent's clip). */

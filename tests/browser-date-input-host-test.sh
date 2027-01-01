@@ -5,6 +5,7 @@
 # digits of a year add, and the values by the calendar.
 # Last line: browser-date-input-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-date-input-host-test.sh [WORK_DIR]
+#   BROWSER_FONT=path/to/font.ttf names the font for a browser built without the fonts beside it.
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 set -u
 cd "$(dirname -- "$0")/.."
@@ -20,6 +21,7 @@ work=$(cd "$work" && pwd)
 import os, subprocess, sys
 
 work, browser = sys.argv[1], sys.argv[2]
+font = os.environ.get("BROWSER_FONT")
 failures = 0
 
 def expect(what, got, wanted):
@@ -38,6 +40,8 @@ def run(body, script, keys=None, language="en_US.UTF-8", click=None):
                   '["input","change"].forEach(function(t){document.addEventListener(t,function(v){'
                   'L(t+" "+v.target.id+" "+v.target.value)})});%s</script></body></html>' % (body, script))
     command = [browser, "--run", "--width=480", "--height=360"]
+    if font:
+        command.append("--font=" + font)
     if click:
         command.append("--click=" + click)
     if keys:
@@ -54,6 +58,12 @@ def events(lines):
 
 def values(lines, name):
     return [line[len(name) + 1:] for line in lines if line.startswith(name + " ")]
+
+# A browser that finds no font lays nothing out: every size is 0 and nothing below would tell about the fields.
+lines = run('<p id=p>text</p>', 'L("laid out "+($("p").getBoundingClientRect().height>0))')
+if lines != ["laid out true"]:
+    print("browser-date-input-host-test: FAIL (the browser lays nothing out; without fonts beside it, set BROWSER_FONT)")
+    sys.exit(1)
 
 # The box: the indicator takes 1em and 2px on each side, and a year of six digits is two digits wider than four.
 lines = run('<input type=date id=a><input type=date id=b class=none><input type=date id=c max="2026-12-31">'

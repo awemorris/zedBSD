@@ -36,7 +36,9 @@ of the script thread leaves the animation up to one frame behind it.
 Boxes whose transform alone changed keep the page's display list: the scene is made again with new maps for their groups
 (`page_paint_reframe`), for up to `PAGE_MOVED_MAX` of them. A box that changed otherwise (an opacity, a color) has the run
 of the list around its stacking context painted again, for up to `PAGE_REPAINT_MAX` of them. Past either the page is
-painted whole at each step, as it is when boxes that stay with the viewport move and `BROWSER_PAINT_FOLLOW` is not on.
+painted whole at each step. Boxes that stay with the viewport are moved by the drawing and keep the list too, but for the
+pages whose list says its pins cannot move it (`page_paint_follows`); `BROWSER_PAINT_FOLLOW=off` paints the page whole
+at each scroll that moves such a box, for comparing.
 
 ## A page that uses none of it
 
