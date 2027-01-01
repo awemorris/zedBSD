@@ -11228,14 +11228,15 @@ release_dhcp6(
 	if (missing != 0)
 		return;
 
-	/* dhcpc -6 -r -t 2 IF, its outcome not the request's. */
+	/* dhcpc -6 -r -n -t 2 IF, its outcome not the request's; networkd_ipv6_forget clears resolv.conf. */
 	arguments[0] = "/sbin/dhcpc";
 	arguments[1] = "-6";
 	arguments[2] = "-r";
-	arguments[3] = "-t";
-	arguments[4] = "2";
-	arguments[5] = (char *)interface;
-	arguments[6] = NULL;
+	arguments[3] = "-n";
+	arguments[4] = "-t";
+	arguments[5] = "2";
+	arguments[6] = (char *)interface;
+	arguments[7] = NULL;
 	(void)run_command_until(arguments, 4, deadline, diagnostic);
 	diagnostic[0] = '\0';
 	networkd_ipv6_forget(interface);

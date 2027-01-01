@@ -149,7 +149,7 @@ enum ipv6_dhcp_mode {
 };
 
 /*
- * An interface's DHCPv6: its mode, whether dhcpc writes the resolver,
+ * An interface's DHCPv6: its mode, what its last Reply gave the resolver,
  * when it runs again (monotonic microseconds; 0: not again), and the wait
  * after the last failure; and the dhcpc that runs (its process, when it
  * started, when it was told to stop, and whether to run again when it
@@ -159,7 +159,7 @@ struct ipv6_dhcp {
 	int used;
 	char name[IF_NAMESIZE];
 	enum ipv6_dhcp_mode mode;
-	int resolver;
+	struct resolvconf_part dns;
 	uint64_t due;
 	unsigned retry;
 	pid_t child;
@@ -213,13 +213,14 @@ static void ipv6_dns_wanted(struct resolvconf_part *wanted);
 static void ipv6_resolver_sync(int changed);
 static int ipv6_resolver_write(const char *text);
 static void ipv6_resolver_look(struct ipv6_file_identity *identity);
-static void ipv6_dhcp_advertised(const char *name, const struct netconf_interface *item, const struct slaac_ra *ra, int dns_dynamic);
+static void ipv6_dhcp_advertised(const char *name, const struct netconf_interface *item, const struct slaac_ra *ra);
 static struct ipv6_dhcp *ipv6_dhcp_find(const char *name, int make);
 static void ipv6_dhcp_forget(struct ipv6_dhcp *entry);
 static void ipv6_dhcp_run(struct ipv6_dhcp *entry);
 static void ipv6_dhcp_wait(struct ipv6_dhcp *entry, uint64_t now);
 static void ipv6_dhcp_done(struct ipv6_dhcp *entry, int succeeded);
-static unsigned ipv6_dhcp_renew(const char *name);
+static void ipv6_dns_wanted_dhcp(struct resolvconf_part *wanted);
+static unsigned ipv6_dhcp_recorded(const char *name, struct resolvconf_part *dns);
 static void ipv6_soonest(uint64_t *soonest, uint64_t when);
 
 /*
@@ -985,7 +986,7 @@ ipv6_advertisement(
 	ipv6_router(record->rtm_ifindex, &record->rtm_source, ra.router_lifetime);
 	if (dns_dynamic)
 		ipv6_dns_advertised(record->rtm_ifindex, name, &ra);
-	ipv6_dhcp_advertised(name, &item, &ra, dns_dynamic);
+	ipv6_dhcp_advertised(name, &item, &ra);
 
 	/*
 	 * Each advertisement is not logged: routers send them every few
@@ -1610,9 +1611,9 @@ ipv6_dns_forget(
 }
 
 /*
- * Gives the RDNSS servers and DNSSL search list networkd wants in
- * resolv.conf (the preferred interface's first, each server once, three
- * at most), none when net.conf names the servers (dns static).
+ * Gives the RDNSS servers and DNSSL search list, then DHCPv6's, that
+ * networkd wants in resolv.conf (the preferred interface's first, each
+ * server once, three at most), none when net.conf names the servers (dns static).
  */
 static void
 ipv6_dns_wanted(
@@ -1686,12 +1687,51 @@ ipv6_dns_wanted(
 			       sizeof(wanted->search),
 			       "%s",
 			       ipv6_searches[index].text);
-		return;
+		break;
+	}
+
+	/* DHCPv6's after them. */
+	ipv6_dns_wanted_dhcp(wanted);
+}
+
+/* Adds what each interface's DHCPv6 gave the resolver after the advertisements', the preferred interface's first. */
+static void
+ipv6_dns_wanted_dhcp(
+	struct resolvconf_part *wanted)
+{
+	unsigned ranks[IPV6_DHCP_INTERFACES];
+	int taken[IPV6_DHCP_INTERFACES];
+	unsigned index;
+	int best;
+
+	/* Each interface's rank. */
+	for (index = 0; index < IPV6_DHCP_INTERFACES; index++) {
+		taken[index] = !ipv6_dhcps[index].used;
+		ranks[index] = 0;
+		if (!taken[index])
+			ranks[index] = networkd_interface_rank(ipv6_dhcps[index].name);
+	}
+
+	/* The best ranked left, until none is. */
+	for (;;) {
+		best = -1;
+		for (index = 0; index < IPV6_DHCP_INTERFACES; index++) {
+			if (!taken[index] && (best < 0 || ranks[index] < ranks[best]))
+				best = (int)index;
+		}
+
+		/* None left. */
+		if (best < 0)
+			break;
+
+		/* Its servers and domains, after those listed. */
+		taken[best] = 1;
+		resolvconf_part_add(wanted, &ipv6_dhcps[best].dns);
 	}
 }
 
 /*
- * Puts the RDNSS servers and DNSSL search domains networkd wants into
+ * Puts the name servers and search domains networkd wants into
  * resolv.conf when they changed or another writer rewrote the file since
  * networkd last looked at it.
  */
@@ -1886,8 +1926,7 @@ static void
 ipv6_dhcp_advertised(
 	const char *name,
 	const struct netconf_interface *item,
-	const struct slaac_ra *ra,
-	int dns_dynamic)
+	const struct slaac_ra *ra)
 {
 	struct ipv6_dhcp *entry;
 	enum ipv6_dhcp_mode mode;
@@ -1926,7 +1965,6 @@ ipv6_dhcp_advertised(
 
 	/* Succeeded: run now. */
 	entry->mode = mode;
-	entry->resolver = dns_dynamic;
 	entry->retry = 0;
 	ipv6_dhcp_run(entry);
 }
@@ -1971,14 +2009,23 @@ ipv6_dhcp_find(
 }
 
 /*
- * Forgets an interface's DHCPv6 (the next advertisement starts it again).
- * One whose dhcpc still runs keeps its entry, without a mode or a
- * schedule, until the child is waited for.
+ * Forgets an interface's DHCPv6 (the next advertisement starts it again),
+ * and takes what it gave the resolver out of resolv.conf.  One whose dhcpc
+ * still runs keeps its entry, without a mode or a schedule, until the child
+ * is waited for.
  */
 static void
 ipv6_dhcp_forget(
 	struct ipv6_dhcp *entry)
 {
+	int nothing;
+
+	/* What its last Reply gave the resolver goes. */
+	nothing = resolvconf_part_empty(&entry->dns);
+	memset(&entry->dns, 0, sizeof(entry->dns));
+	if (!nothing)
+		ipv6_resolver_sync(1);
+
 	/* No dhcpc running: the entry is free. */
 	if (entry->child <= 0) {
 		entry->used = 0;
@@ -2011,7 +2058,7 @@ ipv6_dhcp_run(
 		return;
 	}
 
-	/* dhcpc -6 [-i | -D] [-n] -t SECONDS IF. */
+	/* dhcpc -6 [-i | -D] -n -t SECONDS IF: resolv.conf is written here, from the record. */
 	count = 0;
 	arguments[count++] = "/sbin/dhcpc";
 	arguments[count++] = "-6";
@@ -2019,8 +2066,7 @@ ipv6_dhcp_run(
 		arguments[count++] = "-i";
 	else if (entry->decline)
 		arguments[count++] = "-D";
-	if (!entry->resolver)
-		arguments[count++] = "-n";
+	arguments[count++] = "-n";
 	arguments[count++] = "-t";
 	arguments[count++] = IPV6_DHCP_TIMEOUT;
 	arguments[count++] = entry->name;
@@ -2115,7 +2161,8 @@ ipv6_dhcp_wait(
 /*
  * Schedules an interface's next DHCPv6 run after one ended: at T1 (or the
  * information refresh time) as dhcpc recorded, or after a wait that
- * doubles while it fails.
+ * doubles while it fails.  What the Reply gave the resolver is taken up;
+ * after a failure the last one's stays.
  */
 static void
 ipv6_dhcp_done(
@@ -2140,7 +2187,8 @@ ipv6_dhcp_done(
 
 	/* Succeeded: again when dhcpc said (not again for 0). */
 	entry->retry = 0;
-	renew = ipv6_dhcp_renew(entry->name);
+	renew = ipv6_dhcp_recorded(entry->name, &entry->dns);
+	ipv6_resolver_sync(1);
 	entry->due = 0;
 	if (renew != 0U)
 		entry->due = netutil_monotonic_us() + (uint64_t)renew * IPV6_US_PER_SECOND;
@@ -2151,13 +2199,18 @@ ipv6_dhcp_done(
 	fflush(stdout);
 }
 
-/* Reads when dhcpc said to run again ("renew SECONDS" in its record); 0 when not again or not said. */
+/*
+ * Reads an interface's DHCPv6 record: when dhcpc said to run again ("renew
+ * SECONDS"), 0 when not again or not said, and what the Reply gave the
+ * resolver.
+ */
 static unsigned
-ipv6_dhcp_renew(
-	const char *name)
+ipv6_dhcp_recorded(
+	const char *name,
+	struct resolvconf_part *dns)
 {
 	char path[64];
-	char line[64];
+	char line[RESOLVCONF_PART_LINE];
 	unsigned long value;
 	unsigned renew;
 	FILE *input;
@@ -2166,22 +2219,32 @@ ipv6_dhcp_renew(
 	int same;
 
 	/* The record. */
+	memset(dns, 0, sizeof(*dns));
 	(void)snprintf(path, sizeof(path), IPV6_DHCP_RECORD, name);
 	input = fopen(path, "r");
 	if (input == NULL)
 		return 0;
 
-	/* Its renew line. */
+	/* Its renew line, and the resolver's. */
 	renew = 0;
 	for (;;) {
 		got = fgets(line, sizeof(line), input);
 		if (got == NULL)
 			break;
+		end = strchr(line, '\n');
+		if (end != NULL)
+			*end = '\0';
+
+		/* A name server, or the search list. */
 		same = strncmp(line, "renew ", 6);
-		if (same != 0)
+		if (same != 0) {
+			resolvconf_part_line(dns, line);
 			continue;
+		}
+
+		/* When to run again. */
 		value = strtoul(line + 6, &end, 10);
-		if ((*end == '\n' || *end == '\0') && value <= 0xffffffffUL)
+		if (*end == '\0' && value <= 0xffffffffUL)
 			renew = (unsigned)value;
 	}
 

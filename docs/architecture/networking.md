@@ -1904,6 +1904,11 @@ network configuration without manual user intervention.
   `networkd` logs that line as a warning (`networkd: <interface>: DHCP: ...`)
   in `/var/log/messages`.  Name resolution then uses whatever the file already
   holds.
+  For DHCPv6, `networkd` runs `dhcpc -6` with `-n`, reads the name servers and
+  search domains from the record `dhcpc` leaves, and puts them in after those of
+  the Router Advertisements; so they go when the link goes down, and come back
+  when another writer drops them.  `dhcpc -6` run by hand writes the file
+  itself.
 
 ### 2.2 The Default Route Between Interfaces
 

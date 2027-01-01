@@ -98,6 +98,7 @@ int resolvconf_dhcp_owner(const char *current, size_t length, char *interface, s
 void resolvconf_part_ipv4(struct resolvconf_part *part, const uint32_t *servers, unsigned count,
     const char *search);
 int resolvconf_part_empty(const struct resolvconf_part *part);
+void resolvconf_part_add(struct resolvconf_part *part, const struct resolvconf_part *more);
 int resolvconf_part_format(const struct resolvconf_part *part, char *text, size_t capacity);
 void resolvconf_part_line(struct resolvconf_part *part, const char *line);
 

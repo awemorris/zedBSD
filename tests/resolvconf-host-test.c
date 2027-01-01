@@ -52,6 +52,7 @@ static void test_dhcp_control_chars(void);
 static void test_resolvconf_merge(void);
 static void test_resolvconf_withdraw(void);
 static void test_resolvconf_part_record(void);
+static void test_resolvconf_part_add(void);
 
 /* Tests options that the server moved into the file and sname fields (option 52). */
 static void
@@ -103,6 +104,7 @@ main(void)
 	test_resolvconf_merge();
 	test_resolvconf_withdraw();
 	test_resolvconf_part_record();
+	test_resolvconf_part_add();
 
 	printf("resolvconf-host-test: %u checks, %u failures\n", checks, failures);
 	if (failures != 0U) {
@@ -905,4 +907,31 @@ test_resolvconf_part_record(void)
 	memset(&part, 0, sizeof(part));
 	status = resolvconf_part_format(&part, text, sizeof(text));
 	CHECK(status == 0 && text[0] == '\0');
+}
+
+/* Tests one source's servers and domains added after another's. */
+static void
+test_resolvconf_part_add(void)
+{
+	struct resolvconf_part part;
+	struct resolvconf_part more;
+
+	/* Added once, three servers at most. */
+	make_part(&part, "2001:db8::1", "2001:db8::2", NULL, "a.example");
+	make_part(&more, "2001:db8::2", "2001:db8::3", "2001:db8::4", "A.example b.example");
+	resolvconf_part_add(&part, &more);
+	CHECK(part.server_count == 3 && strcmp(part.servers[2], "2001:db8::3") == 0);
+	CHECK(strcmp(part.search, "a.example b.example") == 0);
+
+	/* To an empty part. */
+	memset(&part, 0, sizeof(part));
+	resolvconf_part_add(&part, &more);
+	CHECK(part.server_count == 3 && strcmp(part.search, "A.example b.example") == 0);
+
+	/* A domain that does not fit is left out, and a shorter one after it is taken. */
+	memset(&part, 0, sizeof(part));
+	memset(part.search, 'x', 240);
+	make_part(&more, NULL, NULL, NULL, "long-domain.example.net b.ex");
+	resolvconf_part_add(&part, &more);
+	CHECK(strcmp(part.search + 240, " b.ex") == 0);
 }
