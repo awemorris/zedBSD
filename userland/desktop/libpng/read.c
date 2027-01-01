@@ -7,7 +7,8 @@
 
 /*
  * Reading PNG with libpng's simplified API.  The file's chunks are
- * checked (their CRCs) and read at the start; the pixels are
+ * checked (their CRCs) and read at the start, where damage after the pixels
+ * began is only noted, for the caller that wants what there is; the pixels are
  * decompressed (libz), unfiltered and turned into the caller's
  * 8-bit format when the image is finished.
  *
@@ -63,6 +64,8 @@ struct png_control {
 	int has_transparent;
 	unsigned char *compressed;
 	size_t compressed_length;
+	/* Set when the file was damaged or cut short after the first IDAT. */
+	int damaged;
 };
 
 static int png_begin(png_imagep image, const unsigned char *data, size_t size, unsigned char *owned);
@@ -74,7 +77,7 @@ static int png_chunks(png_imagep image, struct png_control *control, const unsig
 static int png_header(png_imagep image, struct png_control *control, const unsigned char *data, uint32_t length);
 static int png_append(struct png_control *control, const unsigned char *data, uint32_t length);
 static unsigned png_channels(unsigned type);
-static int png_unfilter(unsigned char *raw, size_t row_bytes, png_uint_32 height, size_t pixel_bytes);
+static png_uint_32 png_unfilter(unsigned char *raw, size_t row_bytes, png_uint_32 height, size_t pixel_bytes);
 static unsigned char png_paeth(unsigned char left, unsigned char up, unsigned char corner);
 static void png_pixel(const struct png_control *control, const unsigned char *row, png_uint_32 x, unsigned char *rgba);
 static unsigned png_sample(const unsigned char *row, png_uint_32 index, unsigned depth);
@@ -182,6 +185,7 @@ png_image_finish_read(
 	size_t pixel_bytes;
 	size_t stride;
 	size_t raw_at;
+	size_t row_count;
 	unsigned channels;
 	unsigned bits;
 	unsigned pass;
@@ -193,10 +197,12 @@ png_image_finish_read(
 	png_uint_32 step_y;
 	png_uint_32 pass_width;
 	png_uint_32 pass_height;
+	png_uint_32 rows;
 	png_uint_32 image_x;
 	png_uint_32 image_y;
 	png_uint_32 x;
 	png_uint_32 y;
+	int partial;
 	int result;
 
 	/* An image begun, and a format of 8-bit components without a colour map. */
@@ -258,9 +264,19 @@ png_image_finish_read(
 		return png_fail(image, "out of memory");
 	}
 
-	/* The pixels, exactly as many bytes as the rows take. */
+	/* The pixels, exactly as many bytes as the rows take; fewer, or a stream or a file that is not whole, are damaged ones. */
 	result = uncompress(raw, &raw_length, control->compressed, (uLong)control->compressed_length);
-	if (result != Z_OK || raw_length != (uLongf)expected_length) {
+	if (result == Z_MEM_ERROR) {
+		free(raw);
+		png_image_free(image);
+		return png_fail(image, "out of memory");
+	}
+	if (result != Z_OK || raw_length != (uLongf)expected_length)
+		control->damaged = 1;
+
+	/* Damaged pixels are read only for a caller that takes a part of them. */
+	partial = (image->flags & PNG_IMAGE_FLAG_PARTIAL) != 0U;
+	if (control->damaged && !partial) {
 		free(raw);
 		png_image_free(image);
 		return png_fail(image, "the pixel data is damaged");
@@ -307,15 +323,22 @@ png_image_finish_read(
 			continue;
 		row_bytes = ((size_t)pass_width * bits + 7U) / 8U;
 		pass_raw = raw + raw_at;
-		result = png_unfilter(pass_raw, row_bytes, pass_height, pixel_bytes);
-		if (result != 0) {
+
+		/* The whole rows there are, up to one of an unknown filter. */
+		row_count = (raw_length - raw_at) / (row_bytes + 1U);
+		if (row_count > pass_height)
+			row_count = pass_height;
+		rows = png_unfilter(pass_raw, row_bytes, (png_uint_32)row_count, pixel_bytes);
+		if (rows < pass_height)
+			control->damaged = 1;
+		if (rows < pass_height && !partial) {
 			free(raw);
 			png_image_free(image);
 			return png_fail(image, "unknown row filter");
 		}
 
 		/* The pass's pixels at their Adam7 coordinates. */
-		for (y = 0; y < pass_height; y++) {
+		for (y = 0; y < rows; y++) {
 			image_y = start_y + y * step_y;
 			out = (unsigned char *)buffer + (size_t)image_y * stride;
 			if (row_stride < 0)
@@ -344,8 +367,18 @@ png_image_finish_read(
 			}
 		}
 
+		/* Nothing is read past the damage. */
+		if (rows < pass_height)
+			break;
+
 		/* The next pass starts after these filtered rows. */
 		raw_at += (row_bytes + 1U) * pass_height;
+	}
+
+	/* A part is told from the whole. */
+	if (control->damaged) {
+		image->warning_or_error = PNG_IMAGE_WARNING;
+		snprintf(image->message, sizeof(image->message), "%s", "the pixel data is damaged");
 	}
 
 	/* The raw pixels and the image go. */
@@ -458,7 +491,9 @@ png_word(
 /*
  * Reads the chunks after the signature, each with its CRC checked: IHDR
  * first, PLTE, tRNS and the IDATs kept, IEND last; other critical chunks
- * refused, ancillary ones skipped.  Returns 1, or 0 with the image failed.
+ * refused, ancillary ones skipped, as damaged ones are.  Once the pixels have
+ * begun a damaged file is not refused but noted: its IDATs are kept as far as
+ * they go.  Returns 1, or 0 with the image failed.
  */
 static int
 png_chunks(
@@ -473,6 +508,8 @@ png_chunks(
 	uint32_t stored;
 	unsigned kind;
 	size_t at;
+	size_t left;
+	int ancillary;
 	int seen_header;
 	int seen_end;
 	int result;
@@ -482,24 +519,53 @@ png_chunks(
 	seen_header = 0;
 	seen_end = 0;
 	while (!seen_end) {
-		/* Its length and type, its body and its CRC must be there. */
-		if (size - at < 12U)
-			return png_fail(image, "the file ends inside a chunk");
+		/* Its length and type must be there; with the pixels begun, the file may end at any place. */
+		left = size - at;
+		if (left < 8U) {
+			if (control->compressed_length == 0U)
+				return png_fail(image, "the file ends inside a chunk");
+			control->damaged = 1;
+			break;
+		}
 		length = png_word(data + at);
-		if (length > size - at - 12U)
-			return png_fail(image, "the file ends inside a chunk");
+		kind = png_kind(data + at + 4U);
+		ancillary = (data[at + 4U] & 0x20U) != 0U;
 		body = data + at + 8U;
-
-		/* The CRC over the type and the body. */
-		crc = (uint32_t)crc32(crc32(0L, NULL, 0), data + at + 4U, length + 4U);
-		stored = png_word(body + length);
-		if (crc != stored)
-			return png_fail(image, "a chunk's CRC is wrong");
+		left -= 8U;
 
 		/* The header comes first. */
-		kind = png_kind(data + at + 4U);
 		if (!seen_header && kind != PNG_CHUNK_IHDR)
 			return png_fail(image, "the header chunk is not first");
+
+		/* Its body and its CRC must be there too, but for an IDAT, which is kept as far as it goes. */
+		if (left < 4U || length > left - 4U) {
+			if (kind == PNG_CHUNK_IDAT) {
+				if (left > length)
+					left = length;
+				result = png_append(control, body, (uint32_t)left);
+				if (result != 0)
+					return png_fail(image, "out of memory");
+			}
+			if (control->compressed_length == 0U)
+				return png_fail(image, "the file ends inside a chunk");
+			control->damaged = 1;
+			break;
+		}
+
+		/* The CRC over the type and the body: wrong, an ancillary chunk is skipped, and the pixels are kept but noted. */
+		crc = (uint32_t)crc32(crc32(0L, NULL, 0), data + at + 4U, length + 4U);
+		stored = png_word(body + length);
+		if (crc != stored) {
+			if (ancillary) {
+				at += (size_t)length + 12U;
+				continue;
+			}
+			if (kind != PNG_CHUNK_IDAT && control->compressed_length == 0U)
+				return png_fail(image, "a chunk's CRC is wrong");
+			control->damaged = 1;
+			if (kind != PNG_CHUNK_IDAT)
+				break;
+		}
 
 		/* Each chunk by its type. */
 		if (kind == PNG_CHUNK_IHDR) {
@@ -523,7 +589,7 @@ png_chunks(
 				return png_fail(image, "out of memory");
 		} else if (kind == PNG_CHUNK_IEND) {
 			seen_end = 1;
-		} else if ((data[at + 4U] & 0x20U) == 0U) {
+		} else if (!ancillary) {
 			return png_fail(image, "an unknown critical chunk");
 		}
 
@@ -687,10 +753,10 @@ png_channels(
 
 /*
  * Undoes each row's filter in place (None, Sub, Up, Average, Paeth), the
- * byte before a row's pixels being its filter.  Returns 0, or 1 for an
- * unknown filter.
+ * byte before a row's pixels being its filter.  Returns how many rows are
+ * done: fewer than there are when one has an unknown filter.
  */
-static int
+static png_uint_32
 png_unfilter(
 	unsigned char *raw,
 	size_t row_bytes,
@@ -754,12 +820,12 @@ png_unfilter(
 				    png_paeth(row[index - pixel_bytes], above[index], above[index - pixel_bytes]));
 			break;
 		default:
-			return 1;
+			return y;
 		}
 	}
 
-	/* Succeeded. */
-	return 0;
+	/* Succeeded: every row is done. */
+	return height;
 }
 
 /* The Paeth predictor: of the left, upper and upper-left bytes, the one nearest to left + up - corner. */

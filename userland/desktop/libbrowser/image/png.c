@@ -19,7 +19,9 @@
 #include <string.h>
 
 /*
- * Decodes a PNG file into a bitmap; EINVAL when libpng refuses it.
+ * Decodes a PNG file into a bitmap; EINVAL when libpng refuses it.  A file
+ * damaged or cut short after its pixels began gives the rows before that, the
+ * others transparent, and a bitmap marked partial.
  */
 int
 img_decode_png(
@@ -50,17 +52,18 @@ img_decode_png(
 		return status;
 	}
 
-	/* A buffer for the pixels as RGBA, 8 bits a component. */
+	/* A buffer for the pixels as RGBA, 8 bits a component, transparent where none come. */
 	count = (size_t)image.width * (size_t)image.height;
-	rgba = malloc(count * 4U);
+	rgba = calloc(count, 4U);
 	if (rgba == NULL) {
 		png_image_free(&image);
 		img_bitmap_release(bitmap);
 		return ENOMEM;
 	}
 
-	/* The pixels read as RGBA. */
+	/* The pixels read as RGBA, as far as they go. */
 	image.format = PNG_FORMAT_RGBA;
+	image.flags |= PNG_IMAGE_FLAG_PARTIAL;
 	read = png_image_finish_read(&image, NULL, rgba, 0, NULL);
 	if (!read) {
 		free(rgba);
@@ -76,6 +79,10 @@ img_decode_png(
 
 	/* The RGBA copy is done with. */
 	free(rgba);
+
+	/* What is missing was told as a warning. */
+	if ((image.warning_or_error & PNG_IMAGE_WARNING) != 0U)
+		bitmap->partial = 1;
 
 	/* Succeeded: the bitmap holds the image. */
 	return 0;

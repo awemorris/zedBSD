@@ -702,6 +702,10 @@ image_bitmap_read_bytes(
 		status = img_decode(bytes, length, &source->own);
 		if (status == ENOMEM)
 			return status;
+		if (status == 0 && source->own.partial) {
+			img_bitmap_release(&source->own);
+			status = EINVAL;
+		}
 		if (status != 0) {
 			status = image_bitmap_refuse(realm, "The source image could not be decoded.");
 			return status;
