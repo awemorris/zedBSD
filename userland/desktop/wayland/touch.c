@@ -2567,8 +2567,7 @@ touch_down(
 	send_touch(surface->client, TOUCH_DOWN, words, sizeof(words));
 	report_heard(report, surface->client);
 
-	/* A finger in the client's window is the person's press (admin-ask.c asks again after it). */
-	surface->client->pressed_ms = kwl_milliseconds();
+	/* A finger in the client's window is the person's press (admin-ask.c and key-ask.c ask again after it). */
 	kwl_key_ask_pressed(surface);
 
 	/* The finger is the surface's; down's serial is what a move or a menu the client asks for names. */

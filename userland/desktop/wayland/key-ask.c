@@ -535,8 +535,11 @@ kwl_key_ask_client_gone(
 
 /*
  * Notes the person's own press on a surface's window: a program refused after
- * an unsuccessful end asks again once the person has pressed there.  Input
- * that is not the person's hand here does not count.
+ * an unsuccessful end asks again once the person has pressed there, and the
+ * client's admin dialog after a no (admin-ask.c).  Input that is not the
+ * person's hand here does not count: this is the only place that sets the
+ * times, and the keys a program makes (input-method.c's virtual keyboard) do
+ * not come here.
  */
 void
 kwl_key_ask_pressed(
@@ -549,6 +552,9 @@ kwl_key_ask_pressed(
 	server = surface->client->server;
 	if (server->input_lent)
 		return;
+
+	/* The client was pressed in, whatever the surface is. */
+	surface->client->pressed_ms = kwl_milliseconds();
 
 	/* The window the surface belongs to. */
 	root = kwl_key_ask_root(surface);

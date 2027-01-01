@@ -716,6 +716,7 @@ static void keyboard_follow_field(struct kwl_server *server);
 static void keyboard_draw_qwerty(struct kwl_server *server, struct kwl_list *command);
 static void keyboard_draw_bubble(struct kwl_server *server, struct kwl_list *command);
 static void keyboard_band_button_rect(int32_t *rect);
+static int keyboard_width_shown(void);
 static void keyboard_width_toggle(struct kwl_server *server);
 static void keyboard_hand_area(int32_t *rect);
 static void keyboard_hand_key_rect(unsigned key, int32_t *rect);
@@ -2071,6 +2072,7 @@ keyboard_panel_button(
 	unsigned column;
 	int swiped;
 	int inside;
+	int shown;
 	int found;
 	char place[KWL_SECRET_PLACE];
 	const char *at;
@@ -2155,7 +2157,8 @@ keyboard_panel_button(
 		}
 
 		/* On the flick panel's number face's band button, full width or half (the input method on or off, ws102-p026). */
-		if (inside && keyboard.open == PANEL_FLICK && keyboard.face == KWL_FLICK_NUMBER) {
+		shown = keyboard_width_shown();
+		if (inside && shown) {
 			keyboard_width_toggle(server);
 			return 1;
 		}
@@ -2330,6 +2333,7 @@ keyboard_draw_panel(
 	const char *title;
 	const char *label;
 	int on;
+	int shown;
 
 	/* The glass, square against the screen's edges (the band of an edge, as the system bar). */
 	glass_shape_init(&shape, (float)rect[0], (float)rect[1], (float)rect[2], (float)rect[3]);
@@ -2406,7 +2410,8 @@ keyboard_draw_panel(
 
 	/* The flick panel's number face's band button: full width while the input method composes, else half (ws102-p026). */
 	on = kwl_ime_on(server);
-	if (keyboard.open == PANEL_FLICK && keyboard.face == KWL_FLICK_NUMBER && on >= 0) {
+	shown = keyboard_width_shown();
+	if (shown && on >= 0) {
 		keyboard_band_button_rect(button);
 		label = "半角";
 		if (on == 1)
@@ -3898,6 +3903,30 @@ keyboard_draw_bubble(
 	if (keyboard.shift != KEYBOARD_SHIFT_OFF)
 		label = key->shifted_label;
 	keyboard_draw_key(server, command, bubble, label, white, dark, SIZE_SEARCH);
+}
+
+/*
+ * Tells whether the flick panel's number face has its band button: not in a
+ * secret field, where what is typed is half width whatever the input
+ * method's language is, and the language is the next field's.
+ */
+static int
+keyboard_width_shown(
+	void)
+{
+	int secret;
+
+	/* Only the flick panel's number face. */
+	if (keyboard.open != PANEL_FLICK || keyboard.face != KWL_FLICK_NUMBER)
+		return 0;
+
+	/* A secret field is typed in half width and leaves the language alone. */
+	secret = keyboard_private();
+	if (secret)
+		return 0;
+
+	/* Succeeded: the button is there. */
+	return 1;
 }
 
 /*

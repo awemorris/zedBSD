@@ -1651,6 +1651,14 @@ dom_input_type_changed(
 	if (status != 0)
 		return status;
 
+	/* A password shown by changing its field's type is a password still, for as long as the field lives. */
+	if (old_type == DOM_INPUT_PASSWORD) {
+		control = dom_control_of(element);
+		if (control == NULL)
+			return ENOMEM;
+		control->was_password = 1;
+	}
+
 	/* A radio button that comes checked takes the check of the others of its group. */
 	control = element->control;
 	checked = 0;

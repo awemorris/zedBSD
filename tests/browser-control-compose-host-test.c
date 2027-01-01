@@ -1171,6 +1171,15 @@ test_script(void)
 	commit("H");
 	events("password-commit", "kd|bix:T[H](abkncd)4,4|ti[H](abkncd)4,4|in:T[H](abknHcd)5,5|ku");
 
+	/* A password field whose type was changed to show the password composes nothing either, and takes the commit. */
+	load("<input class=h type=password value=ab>", "h.type='text';");
+	ime("kn");
+	events("password-shown", "");
+	state("password-shown-value", "(ab)0,0");
+	commit("H");
+	state("password-shown-commit", "(Hab)1,1");
+	text_context("password-shown-context", "", 0);
+
 	/* A field taken out of the document hears change and blur first, but no end of the composition, keeps the text and hears no more. */
 	load("<input class=h value=abcd>", "h.setSelectionRange(2,2);steps=[function(){h.remove();console.log('rm'+st())}];");
 	ime("kn");

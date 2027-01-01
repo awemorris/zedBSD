@@ -1525,7 +1525,7 @@ key_view_space(
 	return 0U;
 }
 
-/* Tells whether an account or a button of the dialog, whose state is on screen, would be placed elsewhere. */
+/* Tells whether an account, the PIN's field, its arrow, the keypad or a button of the dialog, whose state is on screen, would be placed elsewhere. */
 static int
 key_view_moved(
 	const struct kwl_key_ask_layout *layout)
@@ -1546,6 +1546,27 @@ key_view_moved(
 		rows = layout->accounts;
 	for (row = 0U; row < rows; row++) {
 		differs = memcmp(seen->account[row], layout->account[row], sizeof(layout->account[row]));
+		if (differs != 0)
+			return 1;
+	}
+
+	/* The PIN's field, where both have one. */
+	if (seen->field[3] > 0 && layout->field[3] > 0) {
+		differs = memcmp(seen->field, layout->field, sizeof(layout->field));
+		if (differs != 0)
+			return 1;
+	}
+
+	/* The field's arrow. */
+	if (seen->confirm[3] > 0 && layout->confirm[3] > 0) {
+		differs = memcmp(seen->confirm, layout->confirm, sizeof(layout->confirm));
+		if (differs != 0)
+			return 1;
+	}
+
+	/* The keypad, whose keys act as they are pressed. */
+	if (seen->keypad[3] > 0 && layout->keypad[3] > 0) {
+		differs = memcmp(seen->keypad, layout->keypad, sizeof(layout->keypad));
 		if (differs != 0)
 			return 1;
 	}

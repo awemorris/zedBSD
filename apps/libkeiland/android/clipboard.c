@@ -18,8 +18,9 @@
  *
  * kl_window_paste_start answers from the same text, copied at the call, and
  * the next dispatch tells the end.  An empty copy is no text here (Java is
- * told to empty the clipboard), and Android is not asked to keep a secret
- * out of a history.
+ * told to empty the clipboard).  A KL_COPY_SECRET copy is marked as
+ * sensitive, which Android 13 and later keep from showing; an earlier one
+ * shows no copy.
  *
  * Android has no primary selection (the text last selected, pasted with the
  * middle button).  The program keeps its own, as the Windows backend does: what
@@ -72,7 +73,7 @@ kl_window_copy(
 	error = clipboard_keep(&clipboard_text, &clipboard_length, text, length);
 	if (error != 0)
 		return;
-	(void)keiland_java_clipboard_set(clipboard_text, clipboard_length);
+	(void)keiland_java_clipboard_set(clipboard_text, clipboard_length, 0);
 }
 
 /* Reads the clipboard's text into text (size bytes, NUL-terminated, whole characters).  Returns its length, 0 when there is none. */
@@ -108,7 +109,8 @@ kl_window_can_paste(
 
 /*
  * Puts items on the clipboard and tells whether it did (KL_VERSION 123):
- * the first "text/plain" item; the others are left out.  Returns 0, EINVAL,
+ * the first "text/plain" item; the others are left out.  KL_COPY_SECRET
+ * marks it as sensitive.  Returns 0, EINVAL,
  * ENOMEM, ENOTSUP without a text item, or what Java's call reports.
  */
 int
@@ -124,6 +126,7 @@ kl_window_copy_items(
 	size_t index;
 	int error;
 	int same;
+	int secret;
 
 	/* A window, some items, and only the flags known. */
 	if (window == NULL || items == NULL || count == 0U || (flags & ~KL_COPY_SECRET) != 0U)
@@ -147,13 +150,18 @@ kl_window_copy_items(
 	if (text == NULL)
 		return ENOTSUP;
 
+	/* Whether Android is asked not to show it. */
+	secret = 0;
+	if ((flags & KL_COPY_SECRET) != 0U)
+		secret = 1;
+
 	/* The new copy, given to Java; the last one stays where either fails. */
 	kept = NULL;
 	kept_length = 0U;
 	error = clipboard_keep(&kept, &kept_length, text->data, text->length);
 	if (error != 0)
 		return error;
-	error = keiland_java_clipboard_set(kept, kept_length);
+	error = keiland_java_clipboard_set(kept, kept_length, secret);
 	if (error != 0) {
 		(void)clipboard_keep(&kept, &kept_length, NULL, 0U);
 		return error;
