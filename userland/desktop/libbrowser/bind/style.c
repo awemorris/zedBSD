@@ -610,7 +610,9 @@ style_accessor_add(
 }
 
 /*
- * Makes the CSSStyleDeclaration of an element's style attribute (style).
+ * Gives the CSSStyleDeclaration of an element's style attribute (style), the
+ * same object each time: the element keeps it once made, and it keeps the
+ * element's object.
  */
 int
 bind_style(
@@ -622,6 +624,8 @@ bind_style(
 {
 	struct bind_window *window;
 	struct vm_object *declaration;
+	struct vm_object *prototype;
+	struct dom_element *element;
 	struct dom_node *node;
 	size_t mark;
 	int status;
@@ -630,24 +634,40 @@ bind_style(
 	UNUSED_PARAMETER(count);
 
 	/* The element. */
-	window = bind_window_of(realm);
 	node = bind_node_of(this_value);
 	if (node == NULL || node->type != DOM_ELEMENT) {
 		status = bind_throw_illegal(realm);
 		return status;
 	}
 
+	/* The element gives the same declaration every time. */
+	element = (struct dom_element *)node;
+	if (element->style_declaration != NULL) {
+		*result = vm_value_newest(vm_value_cell(element->style_declaration));
+		return 0;
+	}
+
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(realm->heap);
 	vm_pin_argument(realm->heap, &this_value);
 
+	/* The prototype of the realm of the element's document, whichever realm's getter reads first. */
+	window = bind_window_of(realm);
+	status = bind_interface_prototype(window, node->document, BIND_CSS_STYLE_DECLARATION, &prototype);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+
 	/* The declaration, which keeps the element's object. */
-	declaration = vm_object_create(realm->heap, window->prototypes[BIND_CSS_STYLE_DECLARATION]);
+	declaration = vm_object_create(realm->heap, prototype);
 	if (declaration == NULL)
 		return vm_pin_return(realm->heap, mark, ENOMEM);
 	declaration->kind = VM_KIND_PLATFORM;
 	declaration->internal = this_value;
 	declaration->native_operations = &style_native;
+
+	/* The element keeps it. */
+	element->style_declaration = declaration;
+	dom_node_barrier(node, declaration);
 
 	/* Succeeded: the declaration. */
 	*result = vm_value_cell(declaration);

@@ -2445,6 +2445,12 @@ element_trace(
 			VM_HEAP_TRACE_FIELD(visitor->heap, element->token_lists[index]);
 	}
 
+	/* The declaration of its style and the map of its data-* attributes a script asked for. */
+	if (element->style_declaration != NULL)
+		VM_HEAP_TRACE_FIELD(visitor->heap, element->style_declaration);
+	if (element->dataset_map != NULL)
+		VM_HEAP_TRACE_FIELD(visitor->heap, element->dataset_map);
+
 	/* A slot keeps the nodes assign() gave it, and an element the slot it was given to. */
 	for (index = 0; index < element->manual_count; index++)
 		vm_visit_fixed(visitor, &element->manual_nodes[index]->cell);

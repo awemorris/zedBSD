@@ -647,8 +647,9 @@ TOKEN_LIST_MEMBER(output_for_list, TOKEN_LIST_HTML_FOR)
 TOKEN_LIST_MEMBER(script_blocking, TOKEN_LIST_BLOCKING)
 
 /*
- * Makes the DOMStringMap of an element's data-* attributes (dataset), whose
- * names follow the element's attributes.
+ * Gives the DOMStringMap of an element's data-* attributes (dataset), whose
+ * names follow the element's attributes, the same object each time: the
+ * element keeps it once made, and it keeps the element's object.
  */
 int
 bind_dataset(
@@ -661,6 +662,7 @@ bind_dataset(
 	struct bind_window *window;
 	struct dom_element *element;
 	struct vm_object *map;
+	struct vm_object *prototype;
 	size_t mark;
 	int status;
 
@@ -672,18 +674,33 @@ bind_dataset(
 	vm_pin_argument(realm->heap, &this_value);
 
 	/* The element. */
-	window = bind_window_of(realm);
 	status = query_element_this(realm, this_value, &element);
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
 
+	/* The element gives the same map every time. */
+	if (element->dataset_map != NULL) {
+		*result = vm_value_newest(vm_value_cell(element->dataset_map));
+		return vm_pin_return(realm->heap, mark, 0);
+	}
+
+	/* The prototype of the realm of the element's document, whichever realm's getter reads first. */
+	window = bind_window_of(realm);
+	status = bind_interface_prototype(window, element->node.document, BIND_DOM_STRING_MAP, &prototype);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+
 	/* The map, which keeps the element's object. */
-	map = vm_object_create(realm->heap, window->prototypes[BIND_DOM_STRING_MAP]);
+	map = vm_object_create(realm->heap, prototype);
 	if (map == NULL)
 		return vm_pin_return(realm->heap, mark, ENOMEM);
 	map->kind = VM_KIND_PLATFORM;
 	map->internal = this_value;
 	map->native_operations = &string_map_native;
+
+	/* The element keeps it. */
+	element->dataset_map = map;
+	dom_node_barrier(&element->node, map);
 
 	/* Succeeded: the map. */
 	*result = vm_value_cell(map);
