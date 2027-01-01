@@ -72,6 +72,7 @@ enum shell_event_type {
 	SHELL_EVENT_MOTION,
 	SHELL_EVENT_LEAVE,
 	SHELL_EVENT_FOCUS,
+	SHELL_EVENT_SUSPENDED,
 	SHELL_EVENT_TEXT_COMMIT,
 	SHELL_EVENT_TEXT_PREEDIT,
 	SHELL_EVENT_TEXT_DELETE,
@@ -100,8 +101,10 @@ enum shell_event_type {
  * One input for the main loop: a key pressed, repeated or let go (its evdev
  * code), a scroll of some pixels (scroll down and scroll_x right are
  * positive), a pointer button pressed or let go (its evdev code), the pointer
- * moving or leaving, or the keyboard's focus gained or lost (pressed), with
- * the pointer's place in the window and the modifiers held.  A key pressed
+ * moving or leaving, the keyboard's focus gained or lost (pressed), or the
+ * window gone out of sight or back (SHELL_EVENT_SUSPENDED, which carries no
+ * value: kl_window_suspended tells it), with the pointer's place in the
+ * window and the modifiers held.  A key pressed
  * carries in text the character it types, in UTF-8, when the window's backend
  * knows it (empty otherwise).  An input method's text is the text it commits,
  * the text it composes with its cursor's byte offsets (begin and end, -1 when

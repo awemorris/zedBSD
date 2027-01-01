@@ -54,6 +54,8 @@
  * one of them; the view's callbacks are told the tab they come from.  Only the
  * tab in front is visible, has the GPU, the video, the fingers, the text
  * input and the titlebar; the others run their pages and commit no frame.
+ * While the window is out of sight (KL_WINDOW_SUSPENDED) the page of the
+ * front tab is hidden as the others are.
  * With two tabs or more a row of tabs (tabs.c) is shown above the page.
  *
  * The program writes lines to standard output that the guest tests read
@@ -576,6 +578,7 @@ static void shell_pages_close(struct shell_program *program);
 static void shell_tab_switch(struct shell_state *state, struct shell_tab *tab);
 static void shell_tab_leave(struct shell_state *state);
 static void shell_tab_enter(struct shell_state *state, struct shell_tab *tab);
+static void shell_sight(struct shell_state *state);
 static void shell_tab_end_fullscreen(struct shell_state *state);
 static void shell_page_release(struct shell_state *state);
 static void shell_held_forget(struct shell_state *state, unsigned what);
@@ -1602,8 +1605,9 @@ shell_tab_leave(
 /*
  * Puts a tab's view in the window in the front tab's place (which left):
  * the window's size, screen, colors and full screen, the GPU (or the CPU
- * when the GPU cannot), then visible, with the keyboard, the video, the
- * fingers and the drawing; the title and the titlebar become its.
+ * when the GPU cannot), then visible (hidden while the window is out of
+ * sight), with the keyboard, the video, the fingers and the drawing; the
+ * title and the titlebar become its.
  */
 static void
 shell_tab_enter(
@@ -1655,8 +1659,8 @@ shell_tab_enter(
 		}
 	}
 
-	/* Visible, it commits a frame at once; then the keyboard, the video, the fingers and the drawing. */
-	browser_view_set_visible(view, 1);
+	/* Visible (a window in sight), it commits a frame at once; then the keyboard, the video, the fingers and the drawing. */
+	shell_sight(state);
 	(void)browser_view_focus(view, state->focused);
 	if (!state->program->options.no_video_layer)
 		shell_video_open(&state->video, &state->window, view, state->use_cpu ? NULL : &state->present, &state->render, shell_wake,
@@ -1704,6 +1708,28 @@ shell_tab_enter(
 		error = shell_titlebar_edit_location(&state->titlebar);
 		if (error != 0 && error != ENOTSUP)
 			printf("ZBROWSER ERROR location-edit error=%d\n", error);
+	}
+}
+
+/*
+ * Shows the front tab's view, or hides it while the window is out of sight:
+ * a hidden page runs its scripts and sound and commits no frame.  The focus
+ * and the views behind are left as they are.
+ */
+static void
+shell_sight(
+	struct shell_state *state)
+{
+	int suspended;
+
+	/* The window's state of now, which holds also when the input that told a change was dropped. */
+	suspended = kl_window_suspended(state->window.kui);
+
+	/* A view seen again commits a frame at once. */
+	if (suspended) {
+		browser_view_set_visible(state->tab->view, 0);
+	} else {
+		browser_view_set_visible(state->tab->view, 1);
 	}
 }
 
@@ -5077,6 +5103,10 @@ shell_input(
 		state->location_blurred = 0;
 		if (!state->find.focused)
 			error = browser_view_focus(state->tab->view, event->pressed);
+		break;
+	case SHELL_EVENT_SUSPENDED:
+		/* The front page is hidden while its window is out of sight, and shown when it is seen again. */
+		shell_sight(state);
 		break;
 	case SHELL_EVENT_TEXT_COMMIT:
 	case SHELL_EVENT_TEXT_PREEDIT:

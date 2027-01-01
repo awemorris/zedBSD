@@ -2111,6 +2111,15 @@ refused (fullscreen, the clipboard, a security key); a sign-in code is offered
 to the front tab's page only, and the question about a page that does not
 respond is asked for the front one only.
 
+While the window is out of sight (`kl_window_suspended`: minimized, covered by
+the App Home, on a locked or dark screen) the front tab's view is hidden as a
+view behind is, and no other view is touched: the page hears `visibilitychange`,
+`requestAnimationFrame` and the drawing stop, and audible sound and its timers
+go on.  The focus is not changed.  A tab brought to the front meanwhile comes in
+hidden.  When the window is seen again the front view is shown and commits a
+frame at once.  Each window is on its own.  Where the system does not tell
+(Windows, an older compositor) the front view stays visible.
+
 A view whose first page has not come 0.2 seconds after the view was made commits
 the frame of an empty page (`front_commit_empty` in
 [view/front.c](../../userland/desktop/libbrowser/view/front.c)): the canvas
