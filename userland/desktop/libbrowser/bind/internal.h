@@ -2813,6 +2813,7 @@ int bind_array_push_node(struct bind_window *window, struct vm_object *array, st
 int bind_throw_dom(struct vm_realm *realm, const char *name, const char *message);
 /* Makes a DOMException of a name with a message, as new DOMException does, in a window that has the interface (exception.c). */
 int bind_dom_exception(struct bind_window *window, struct vm_string *name, struct vm_string *message, vm_value *exception);
+int bind_dom_refusal(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_navigation_entry(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_navigation_refusal(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 /* The directive to be put to a window's document (text-target.c): sets it (NULL: takes the marks away), and releases the record. */

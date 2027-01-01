@@ -2738,7 +2738,7 @@ environment_install_factory(
  * page's own language.  It is a function of a prototype-less table of natives
  * (detach, detached, held, transferKind, transferCopy, transferDetach, brand,
  * platform, readRect, makeRect, readException, readGeometry, makeGeometry,
- * clonePrelude, copyModule and keepStored) and the realm's captured built-ins.
+ * clonePrelude, copyModule, keepStored and refusal) and the realm's captured built-ins.
  * The maker hands the session history's copy to keepStored.  transferKind reports 0
  * for no such object, 1 for an ImageBitmap, 2 for an OffscreenCanvas, 3 for a
  * closed or transferred one, 4 for an OffscreenCanvas with a context, 5 for an
@@ -2751,7 +2751,7 @@ static const char environment_structured_clone[] =
 	"  var NONE = 0, ARRAY = 1, DATE = 2, REGEXP = 3, BOOLEAN = 4, NUMBER = 5,\n"
 	"    STRING = 6, BIGINT = 7, ERROR = 8, BUFFER = 9, TYPED = 10, DATA_VIEW = 11, MAP = 12, SET = 13, PLATFORM = 14, WEBASSEMBLY = 24;\n"
 	"  var pre = \"Failed to execute 'structuredClone' on 'Window': \";\n"
-	"  function fail(what) { return new B.DOMException(pre + what + ' could not be cloned.', 'DataCloneError'); }\n"
+	"  function fail(what) { return native.refusal(pre + what + ' could not be cloned.', 'DataCloneError'); }\n"
 	"  function own(o, k, v) { B.ObjectDefineProperty(o, k, { __proto__: null, value: v, writable: true, enumerable: true, configurable: true }); }\n"
 	"  // stored is set for a copy the session history keeps: it heads the refusal of a WebAssembly.Module.\n"
 	"  function clone(value, options, stored) {\n"
@@ -2780,7 +2780,7 @@ static const char environment_structured_clone[] =
 	"      if (is === STRING) { r = B.Object(B.strValue(x)); B.mapSet(seen, x, r); return r; }\n"
 	"      if (is === BIGINT) { r = B.Object(B.bigintValue(x)); B.mapSet(seen, x, r); return r; }\n"
 	"      if (is === BUFFER) {\n"
-	"        if (native.detached(x)) throw new B.DOMException(pre + 'An ArrayBuffer is detached and could not be cloned.', 'DataCloneError');\n"
+	"        if (native.detached(x)) throw native.refusal(pre + 'An ArrayBuffer is detached and could not be cloned.', 'DataCloneError');\n"
 	"        v = new B.Uint8Array(x);\n"
 	"        if (B.abResizable(x)) { r = new B.ArrayBuffer(B.taLength(v), { __proto__: null, maxByteLength: B.abMaxByteLength(x) }); B.taSet(new B.Uint8Array(r), v); }\n"
 	"        else r = B.taBuffer(new B.Uint8Array(v));\n"
@@ -2788,14 +2788,14 @@ static const char environment_structured_clone[] =
 	"      }\n"
 	"      if (is === DATA_VIEW) {\n"
 	"        b = B.dvBuffer(x);\n"
-	"        if (native.detached(b)) throw new B.DOMException(pre + 'An ArrayBuffer is detached and could not be cloned.', 'DataCloneError');\n"
+	"        if (native.detached(b)) throw native.refusal(pre + 'An ArrayBuffer is detached and could not be cloned.', 'DataCloneError');\n"
 	"        r = new B.DataView(copy(b), B.dvByteOffset(x), B.dvByteLength(x)); B.mapSet(seen, x, r); return r;\n"
 	"      }\n"
 	"      if (is === TYPED) {\n"
 	"        name = B.taTag(x); C = B.VIEWS[name];\n"
 	"        if (!C) throw fail('#<' + name + '>');\n"
 	"        b = B.taBuffer(x);\n"
-	"        if (native.detached(b)) throw new B.DOMException(pre + 'An ArrayBuffer is detached and could not be cloned.', 'DataCloneError');\n"
+	"        if (native.detached(b)) throw native.refusal(pre + 'An ArrayBuffer is detached and could not be cloned.', 'DataCloneError');\n"
 	"        if (native.detached(x)) throw fail('#<' + name + '>');\n"
 	"        r = new C(copy(b), B.taByteOffset(x), B.taLength(x)); B.mapSet(seen, x, r); return r;\n"
 	"      }\n"
@@ -2822,8 +2822,8 @@ static const char environment_structured_clone[] =
 	"        // An ImageBitmap is copied; an OffscreenCanvas only goes where it is transferred.\n"
 	"        kind = native.transferKind(x);\n"
 	"        if (kind !== 0) {\n"
-	"          if (kind === 3) throw new B.DOMException(pre + 'The object has been detached and could not be cloned.', 'DataCloneError');\n"
-	"          if (kind === 5) throw new B.DOMException(pre + 'The ImageBitmap is not origin-clean and could not be cloned.', 'DataCloneError');\n"
+	"          if (kind === 3) throw native.refusal(pre + 'The object has been detached and could not be cloned.', 'DataCloneError');\n"
+	"          if (kind === 5) throw native.refusal(pre + 'The ImageBitmap is not origin-clean and could not be cloned.', 'DataCloneError');\n"
 	"          if (kind !== 1 && indexOf(list, x) < 0) throw fail('#<OffscreenCanvas>');\n"
 	"          r = native.transferCopy(x); B.mapSet(seen, x, r); return r;\n"
 	"        }\n"
@@ -2877,7 +2877,7 @@ static const char environment_structured_clone[] =
 	"      if (is === WEBASSEMBLY) {\n"
 	"        name = native.platform(x);\n"
 	"        if (name !== 'Module') throw fail('#<' + name + '>');\n"
-	"        if (stored !== undefined) throw new B.DOMException(stored + 'A WebAssembly.Module can not be serialized for storage.', 'DataCloneError');\n"
+	"        if (stored !== undefined) throw native.refusal(stored + 'A WebAssembly.Module can not be serialized for storage.', 'DataCloneError');\n"
 	"        v = native.copyModule(x); B.mapSet(seen, x, v);\n"
 	"        return v;\n"
 	"      }\n"
@@ -2903,13 +2903,13 @@ static const char environment_structured_clone[] =
 	"      for (i = 0; i < list.length; i++) {\n"
 	"        item = list[i];\n"
 	"        kind = brand(item) === BUFFER ? -1 : native.transferKind(item);\n"
-	"        if (kind === 0) throw new B.DOMException(pre + 'Value at index ' + i + ' does not have a transferable type.', 'DataCloneError');\n"
-	"        if (indexOf(list, item) !== i) throw new B.DOMException(pre + (kind === -1 ? 'ArrayBuffer at index ' + i + ' is a duplicate of an earlier ArrayBuffer.' : 'Value at index ' + i + ' is a duplicate of an earlier one.'), 'DataCloneError');\n"
-	"        if (kind === -1 && native.detached(item)) throw new B.DOMException(pre + 'ArrayBuffer at index ' + i + ' is already detached.', 'DataCloneError');\n"
+	"        if (kind === 0) throw native.refusal(pre + 'Value at index ' + i + ' does not have a transferable type.', 'DataCloneError');\n"
+	"        if (indexOf(list, item) !== i) throw native.refusal(pre + (kind === -1 ? 'ArrayBuffer at index ' + i + ' is a duplicate of an earlier ArrayBuffer.' : 'Value at index ' + i + ' is a duplicate of an earlier one.'), 'DataCloneError');\n"
+	"        if (kind === -1 && native.detached(item)) throw native.refusal(pre + 'ArrayBuffer at index ' + i + ' is already detached.', 'DataCloneError');\n"
 	"        if (kind === -1 && native.held(item)) throw new B.TypeError(pre + 'ArrayBuffer at index ' + i + ' is not detachable and could not be transferred.');\n"
-	"        if (kind === 3) throw new B.DOMException(pre + 'Value at index ' + i + ' is already detached.', 'DataCloneError');\n"
-	"        if (kind === 4) throw new B.DOMException(pre + 'OffscreenCanvas at index ' + i + ' has a rendering context and cannot be transferred.', 'InvalidStateError');\n"
-	"        if (kind === 5) throw new B.DOMException(pre + 'ImageBitmap at index ' + i + ' is not origin-clean and cannot be transferred.', 'DataCloneError');\n"
+	"        if (kind === 3) throw native.refusal(pre + 'Value at index ' + i + ' is already detached.', 'DataCloneError');\n"
+	"        if (kind === 4) throw native.refusal(pre + 'OffscreenCanvas at index ' + i + ' has a rendering context and cannot be transferred.', 'InvalidStateError');\n"
+	"        if (kind === 5) throw native.refusal(pre + 'ImageBitmap at index ' + i + ' is not origin-clean and cannot be transferred.', 'DataCloneError');\n"
 	"      }\n"
 	"    }\n"
 	"    check();\n"
@@ -3244,6 +3244,7 @@ environment_install_structured_clone(
 		{ "clonePrelude", 0, bind_clone_prelude_get },
 		{ "copyModule", 1, bind_clone_module },
 		{ "keepStored", 1, environment_clone_keep_stored },
+		{ "refusal", 2, bind_dom_refusal },
 	};
 	struct vm_realm *realm;
 	struct vm_object *table;

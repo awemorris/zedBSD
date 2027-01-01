@@ -342,6 +342,11 @@ async function promises() {
 	});
 	const error = await rejected(failed);
 	check('async-fails', error instanceof GPUPipelineError && error.reason === 'validation', said(error));
+	check('async-stack', typeof error.stack === 'string' && error.stack.split('\n')[0] === 'GPUPipelineError: ' + error.message,
+	      String(error.stack));
+	const built = new GPUPipelineError('built', { reason: 'internal' });
+	check('pipeline-error-new', built instanceof Error && !Object.prototype.hasOwnProperty.call(built, 'stack'),
+	      String(built.stack));
 	const seen = await device.popErrorScope();
 	check('async-unscoped', seen === null, said(seen));
 

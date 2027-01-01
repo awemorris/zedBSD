@@ -74,6 +74,21 @@ T('new DOMException control', function () {
   return [e.name, e.message, e.hasOwnProperty('stack'), typeof e.stack].join('|');
 });
 
+T('clone refusals', function () {
+  var buffer = new ArrayBuffer(4);
+  var channel = new MessageChannel();
+  var refused = [];
+  structuredClone(buffer, { transfer: [buffer] });
+  [function () { channel.port1.postMessage(buffer, [buffer]); }, function () { structuredClone(function () {}); }].forEach(function (run) {
+    try {
+      run();
+    } catch (e) {
+      refused.push([e.name, e instanceof DOMException, e.stack.split('\n')[0] === e.name + ': ' + e.message].join(':'));
+    }
+  });
+  return refused.join('|');
+});
+
 function thrown() {
   try { document.createElement('1bad'); } catch (e) { return e; }
 }
@@ -148,6 +163,7 @@ cat > "$work/expected" <<'EXPECTED'
 @@ shared getter across throws = true
 @@ redefined on one = "mine|true|true|true|true"
 @@ new DOMException control = "n|m|false|undefined"
+@@ clone refusals = "DataCloneError:true:true|DataCloneError:true:true"
 @@ replaced constructors = [[],["m","string",2,7]]
 @@ post-render throw = "HierarchyRequestError|true|true"
 @@ removed frame = true

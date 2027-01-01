@@ -88,7 +88,7 @@ static int exception_message_get(struct vm_realm *realm, vm_value this_value, co
 static int exception_code_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int exception_stack_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int exception_stack_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int exception_define_stack(struct bind_window *window, struct vm_object *object);
+static int exception_define_stack(struct bind_window *window, vm_value *value);
 
 /* The state of a DOMException, which marks its strings. */
 static const struct vm_cell_type exception_state_type = { "dom-exception", exception_trace, NULL, VM_CELL_FIXED };
@@ -225,6 +225,51 @@ bind_throw_dom(
 	/* Succeeded: it is thrown. */
 	status = vm_throw(realm, exception);
 	return vm_pin_return(realm->heap, mark, status);
+}
+
+/*
+ * The refusal(message, name) native of the engine's clones: makes the
+ * DOMException they throw as the engine's own are, with its stack.
+ */
+int
+bind_dom_refusal(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct vm_string *message;
+	struct vm_string *name;
+	vm_value kept;
+	size_t mark;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The message is kept while the name is read. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &kept);
+	status = bind_to_string(realm, js_argument(args, count, 0), &message);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+	kept = vm_value_cell(message);
+
+	/* The name of the DOMException. */
+	status = bind_to_string(realm, js_argument(args, count, 1), &name);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+	message = (struct vm_string *)vm_value_as_cell(kept);
+
+	/* The exception, which the clone throws. */
+	window = bind_window_of(realm);
+	status = exception_create_named(window, name, message, result);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+
+	/* Succeeded: the exception is made. */
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /*
@@ -547,6 +592,11 @@ bind_gpu_pipeline_error(
 	state->is_pipeline = 1;
 	state->internal = internal != 0;
 
+	/* The engine rejects with it, so it has its own stack as an engine-thrown DOMException does. */
+	status = exception_define_stack(window, value);
+	if (status != 0)
+		return vm_pin_return(heap, mark, status);
+
 	/* Succeeded: the exception. */
 	return vm_pin_return(heap, mark, 0);
 }
@@ -748,7 +798,7 @@ exception_create_named(
 	}
 
 	/* Engine-thrown DOMExceptions receive an own non-enumerable stack property. */
-	status = exception_define_stack(window, made);
+	status = exception_define_stack(window, value);
 	if (status != 0)
 		return status;
 
@@ -766,7 +816,7 @@ exception_create_named(
 static int
 exception_define_stack(
 	struct bind_window *window,
-	struct vm_object *object)
+	vm_value *value)
 {
 	struct vm_realm *realm;
 	struct exception_state *state;
@@ -774,7 +824,6 @@ exception_define_stack(
 	struct vm_function *getter;
 	struct vm_function *setter;
 	struct vm_accessor *accessor;
-	vm_value kept;
 	vm_value getter_value;
 	vm_value setter_value;
 	vm_value acc_value;
@@ -789,10 +838,9 @@ exception_define_stack(
 	if (realm->intrinsics[VM_INTRINSIC_ERROR] == NULL)
 		return 0;
 
-	/* Keeps the exception, the accessor functions, and the shared accessor pinned across collections. */
+	/* Keeps the caller's exception slot, the accessor functions, and the shared accessor pinned across collections. */
 	mark = vm_pin_enter(realm->heap);
-	kept = vm_value_cell(vm_object_now(object));
-	vm_pin_argument(realm->heap, &kept);
+	vm_pin_argument(realm->heap, value);
 	vm_pin_local(realm->heap, &getter_value);
 	vm_pin_local(realm->heap, &setter_value);
 	vm_pin_local(realm->heap, &acc_value);
@@ -806,7 +854,7 @@ exception_define_stack(
 		status = vm_stack_capture(realm, limit, VM_VALUE_UNDEFINED, 0U, &trace);
 		if (status != 0)
 			return vm_pin_return(realm->heap, mark, status);
-		state = (struct exception_state *)vm_value_as_cell(vm_object_of(kept)->internal);
+		state = (struct exception_state *)vm_value_as_cell(vm_object_of(*value)->internal);
 		state->trace = trace;
 		if (trace != NULL)
 			vm_heap_barrier(realm->heap, &state->cell, &trace->cell);
@@ -833,7 +881,7 @@ exception_define_stack(
 	if (key == VM_VALUE_EMPTY)
 		return vm_pin_return(realm->heap, mark, ENOMEM);
 	acc_value = vm_value_cell(window->stack_accessor);
-	status = vm_property_put_own(realm->heap, &kept, key, &acc_value, VM_PROPERTY_ACCESSOR | VM_PROPERTY_CONFIGURABLE);
+	status = vm_property_put_own(realm->heap, value, key, &acc_value, VM_PROPERTY_ACCESSOR | VM_PROPERTY_CONFIGURABLE);
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
 
