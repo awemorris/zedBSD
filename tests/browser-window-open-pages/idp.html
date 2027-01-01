@@ -1,8 +1,9 @@
 <!doctype html><meta charset=utf-8><title>account</title><script>
 // The account's pages: two pages, a redirect, then the end that ?end= names.
 var q = new URLSearchParams(location.search), step = +q.get('step'), end = q.get('end'), APP = q.get('app');
+var delay = +q.get('delay') || 150;
 function back(rest) { location.replace('/go?u=' + encodeURIComponent(APP + '/back.html' + rest)); }
-if (step < 2) setTimeout(function () { location.href = 'idp.html?step=2&end=' + end + '&app=' + encodeURIComponent(APP); }, 150);
+if (step < 2) setTimeout(function () { location.href = 'idp.html?step=2&end=' + end + '&app=' + encodeURIComponent(APP) + '&delay=' + delay; }, delay);
 else setTimeout(function () {
   if (end === 'hash') back('?none#code=abc&state=s1');
   else if (end === 'samepost') back('?tell=post&code=abc');
@@ -10,5 +11,5 @@ else setTimeout(function () {
   else if (end === 'string') { opener.postMessage(JSON.stringify({ params: { type: 'authResult', authResult: { code: 'abc' } } }), APP); close(); }
   else if (end === 'close') close();
   else if (end === 'port') { addEventListener('message', function (e) { if (e.origin !== APP || e.source !== opener) return; e.ports[0].postMessage({ credential: 'abc', nonce: e.data.nonce, name: name }); close(); }); opener.postMessage({ type: 'ready' }, APP); }
-}, 150);
+}, delay);
 </script>

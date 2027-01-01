@@ -1,0 +1,6 @@
+<!doctype html><meta charset=utf-8><title>press</title><body style="margin:0"><button id=b style="position:absolute;left:0;top:0;width:200px;height:100px">sign in</button><script>
+// The account's button in a frame of the site's page: it tells the page that it is shown, then of a press.
+var APP = new URLSearchParams(location.search).get('app');
+document.getElementById('b').onclick = function () { parent.postMessage('press', APP); };
+parent.postMessage('shown', APP);
+</script>
