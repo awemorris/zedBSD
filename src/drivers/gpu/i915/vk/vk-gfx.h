@@ -751,7 +751,7 @@ struct i915_gfx_pipeline {
 	/*
 	 * Where the kernels were last placed: the session record (struct
 	 * i915_gfx_session) whose kernel object holds them, the instruction
-	 * window and the window generation.  Zero until the first draw; a
+	 * window's offset in it and the window generation.  Zero until the first draw; a
 	 * record, window or generation that no longer matches places them again.
 	 */
 	const void *kernel_owner;
