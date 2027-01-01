@@ -18,6 +18,8 @@ When the system is shut down, each service is stopped with \fBSIGTERM\fR, then, 
 .PP
 When the kernel reports with \fBSIGUSR2\fR that the machine overheats, the shutdown becomes a power\-off with a short grace of two seconds after \fBSIGTERM\fR and two after \fBSIGKILL\fR, and no later request changes that. \fBSIGHUP\fR makes \fBinit\fR read the configuration again, \fBSIGINT\fR restarts the system, \fBSIGTERM\fR halts it and \fBSIGUSR1\fR turns the power off. The timeline of the boot is written to \fB/var/log/init.log\fR.
 .PP
+A short press of the power button makes \fBinit\fR shut the system down and turn the power off when the text console has the display, or when a desktop ended and is not back yet. While the login screen or a desktop is on the display, it answers the button itself and \fBinit\fR does nothing. \fBinit\fR listens to the button once the boot has started every service.
+.PP
 When the disk that holds the programs is gone, \fBshutdown\fR and \fBpoweroff\fR cannot be started. A root shell that is already open can still ask \fBinit\fR with the \fBkill\fR built into the shell: \fBkill \-USR1 1\fR turns the power off, \fBkill \-INT 1\fR restarts the system and \fBkill \-TERM 1\fR halts it. Some other systems halt on \fBSIGUSR1\fR and power off on \fBSIGUSR2\fR; here \fBSIGUSR2\fR is the kernel's report that the machine overheats. This works only when process 1 is \fBinit\fR: a rescue shell started with \fBinit=/bin/sh\fR does not answer these signals. After \fBinit\fR has been upgraded, restart the system with \fBreboot\fR before relying on \fBSIGUSR1\fR; an older \fBinit\fR that is still running does not know it.
 .PP
 A signal that the first process does not handle cannot end it: the kernel drops one whose default action would end or stop the process, and also a \fBSIGKILL\fR or a \fBSIGSTOP\fR that a program sends, the superuser's included. The exception is what the first process sends to a thread of its own with \fBraise\fR(3) or \fBpthread_kill\fR(3): a \fBSIGKILL\fR or a \fBSIGSTOP\fR sent in that way takes effect. This holds for any program that the kernel starts as process 1, such as a rescue shell. Such a program is still ended by a fault of its own, by a limit on its resources and by a debugger.
@@ -36,6 +38,9 @@ The configuration of the boot: host name and enabled services.
 .TP
 /etc/service.d/
 The definitions of the services.
+.TP
+/run/login\-shown
+There while the login screen or a desktop is on the display.
 .TP
 /var/log/init.log
 The timeline of the boot.

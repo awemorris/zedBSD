@@ -42,10 +42,10 @@ Not supported:
 
 | Part | Decides and does |
 | --- | --- |
-| Keiland (the desktop) | **When** to sleep. It sleeps when the lid closes, when the power button is pressed briefly (no dialog), and after the idle time set in Settings > Power. It tells the user why a sleep could not start. It shows the processor's temperature in the System Monitor. |
+| Keiland (the desktop) | **When** to sleep. It sleeps when the lid closes, when the sleep button is pressed, and after the idle time set in Settings > Power. A short press of the power button opens its power dialog; on the login and lock screens it does nothing. It tells the user why a sleep could not start. It shows the processor's temperature in the System Monitor. |
 | `sessiond` | Asks the kernel to sleep on Keiland's behalf. It is the root process that holds the request. It takes no part in the thermal framework (its role there is only to authenticate the user who logs in). |
 | `/usr/sbin/thermal` | Shows the thermal state and lets root and the members of the `desktop` group choose the strategy, raise a fan or set the processors directly. It keeps the chosen strategy and gives it back to the kernel at boot. |
-| `init` | Brings the machine down when the kernel reports a thermal emergency. |
+| `init` | Brings the machine down when the kernel reports a thermal emergency, and when the power button is pressed briefly while no login screen or desktop is on the display (the text console, or a desktop that ended). |
 | Kernel | **How** to sleep, and the thermal framework: it keeps the copy of every sensor, fan and meter, hands the strategy to the parts that act on it, watches the temperatures, and stops the machine in an emergency. The kernel never decides on its own to sleep, and never picks a strategy other than the one it was given. |
 | Drivers | The hardware: they read the sensors, fans and meters and translate a strategy into their own settings (processor performance registers, a firmware's thermal mode, a fan's trip points). |
 | HAL | The processor and interrupt-controller mechanism. It picks the idle state, stops and restarts the local tick, quiets processor-local interrupt sources, masks system interrupt routing except the wake sources, and delivers cross-processor wake-ups. It holds no policy. |
