@@ -25,6 +25,11 @@ out="$(cd "$out" && pwd -P)"
 build_root="$(cd "$build_root" && pwd -P)" || { echo "$name: FAIL (no build directory)"; exit 1; }
 command -v qpdf > /dev/null || { echo "$name: FAIL (no qpdf)"; exit 1; }
 
+# The unreadable document an earlier run left is made writable again.
+if [ -f "$out/unreadable.pdf" ]; then
+	chmod 600 "$out/unreadable.pdf" || { echo "$name: FAIL (chmod)"; exit 1; }
+fi
+
 # The documents: one page as it is, the same padded to 20 MiB with comments,
 # and the ones whose first line tells the fake helper what to do.
 /usr/bin/python3 -I - "$out" <<'PY' || { echo "$name: FAIL (documents)"; exit 1; }
