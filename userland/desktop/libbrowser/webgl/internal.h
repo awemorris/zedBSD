@@ -793,6 +793,9 @@ uint64_t webgl_memory_image(uint64_t bytes);
 /* The bytes one copy of a texel of a type takes in OpenGL ES, 2, 4, 8 or 16 (texture-pixels.c). */
 uint64_t webgl_texel_kept(GLenum type);
 
+/* The most bytes one level may take in OpenGL ES (webgl_texel_kept a texel). */
+#define WEBGL_MOST_LEVEL_BYTES	(UINT64_C(1) << 30)
+
 /*
  * A texture's count of memory (texture.c): bytes_with is what it would hold
  * with a level of a size, reserve counts that many before OpenGL ES is given

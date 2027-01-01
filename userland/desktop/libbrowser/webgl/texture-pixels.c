@@ -25,9 +25,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* The most bytes one level may take in OpenGL ES (webgl_texel_kept a texel). */
-#define PIXELS_MOST_LEVEL_BYTES		(UINT64_C(1) << 30)
-
 static void pixels_image(struct webgl_context *context, GLenum target, GLint level, GLint internal_format, GLsizei width, GLsizei height, GLint border, GLenum format, GLenum type, const struct webgl_bytes *bytes, const struct webgl_picture *picture);
 static void pixels_sub_image(struct webgl_context *context, GLenum target, GLint level, GLint x, GLint y, GLsizei width, GLsizei height, GLenum format, GLenum type, const struct webgl_bytes *bytes, const struct webgl_picture *picture);
 static int pixels_source(const struct webgl_context *context, GLenum format, GLenum type, GLsizei width, GLsizei height, const struct webgl_bytes *bytes, const struct webgl_picture *picture, const void **source, unsigned char **copy);
@@ -268,7 +265,7 @@ pixels_image(
 
 	/* A level that OpenGL ES could keep. */
 	kept = (uint64_t)width * (uint64_t)height * webgl_texel_kept(type);
-	if (kept > PIXELS_MOST_LEVEL_BYTES) {
+	if (kept > WEBGL_MOST_LEVEL_BYTES) {
 		webgl_error(context, "texImage2D", GL_OUT_OF_MEMORY, "the level is too large");
 		return;
 	}

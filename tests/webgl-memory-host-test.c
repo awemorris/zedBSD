@@ -55,6 +55,7 @@ static int attached_colour(struct webgl_context *context, struct webgl_object *t
 static void test_drawbuffer(struct gpu_share *share);
 static void test_textures(struct gpu_share *share);
 static void test_float_textures(struct gpu_share *share);
+static void test_level_bound(struct gpu_share *share);
 static void test_buffers(struct gpu_share *share);
 static void test_renderbuffers(struct gpu_share *share);
 static void test_mipmap(struct gpu_share *share);
@@ -124,6 +125,7 @@ main(
 	test_drawbuffer(share);
 	test_textures(share);
 	test_float_textures(share);
+	test_level_bound(share);
 	test_buffers(share);
 	test_renderbuffers(share);
 	test_mipmap(share);
@@ -499,6 +501,65 @@ test_float_textures(
 	webgl_object_drop(texture);
 	page_close(session, context);
 	check(webgl_memory_held() == 0U, "float textures go with their context");
+}
+
+/* A level larger than OpenGL ES keeps is refused for good, from the page's bytes and from a copy alike. */
+static void
+test_level_bound(
+	struct gpu_share *share)
+{
+	struct webgl_session *session;
+	struct webgl_context *context;
+	struct webgl_object *framebuffer;
+	struct webgl_object *source;
+	struct webgl_object *texture;
+	struct webgl_bytes none;
+	uint64_t held;
+	GLint largest;
+	int refused;
+	int error;
+
+	error = page_open(share, 0, &session, &context);
+	if (error != 0)
+		return;
+	webgl_extension_enable(context, WEBGL_EXT_FLOAT);
+	memset(&none, 0, sizeof(none));
+
+	/* A framebuffer of floats to copy from, and a texture to copy into. */
+	source = webgl_create_texture(context);
+	webgl_bind_texture(context, GL_TEXTURE_2D, source);
+	webgl_tex_image_2d(context, GL_TEXTURE_2D, 0, GL_RGBA, 1, 1, 0, GL_RGBA, GL_FLOAT, &none);
+	framebuffer = webgl_create_framebuffer(context);
+	webgl_bind_framebuffer(context, GL_FRAMEBUFFER, framebuffer);
+	webgl_framebuffer_texture_2d(context, GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, source, 0);
+	texture = webgl_create_texture(context);
+	webgl_bind_texture(context, GL_TEXTURE_2D, texture);
+	expect(context, GL_NO_ERROR, "a framebuffer of floats");
+
+	/* The largest size of floats, where it is more than a level may take; no memory freed would make it fit. */
+	largest = context->limits.texture_size;
+	held = webgl_memory_held();
+	(void)webgl_context_short(context);
+	if ((uint64_t)largest * (uint64_t)largest * 16U > WEBGL_MOST_LEVEL_BYTES) {
+		webgl_tex_image_2d(context, GL_TEXTURE_2D, 0, GL_RGBA, largest, largest, 0, GL_RGBA, GL_FLOAT, &none);
+		expect(context, GL_OUT_OF_MEMORY, "a level of floats too large");
+		refused = webgl_context_short(context);
+		check(!refused, "it is not for want of room");
+		webgl_copy_tex_image_2d(context, GL_TEXTURE_2D, 0, GL_RGBA, 0, 0, largest, largest, 0);
+		expect(context, GL_OUT_OF_MEMORY, "a copy of floats too large");
+		refused = webgl_context_short(context);
+		check(!refused, "nor is that");
+	}
+	check(webgl_memory_held() == held, "the refused levels count nothing");
+
+	/* One that fits is made. */
+	webgl_copy_tex_image_2d(context, GL_TEXTURE_2D, 0, GL_RGBA, 0, 0, 1, 1, 0);
+	expect(context, GL_NO_ERROR, "a copy of floats that fits");
+
+	webgl_object_drop(texture);
+	webgl_object_drop(framebuffer);
+	webgl_object_drop(source);
+	page_close(session, context);
 }
 
 /* A buffer past the ceiling keeps the old store; indices count their copy. */
