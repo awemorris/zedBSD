@@ -8818,7 +8818,10 @@ frame_check_slot_pixels(
 	}
 }
 
-/* Paints the document an <iframe> shows as it is now and keeps it (the frame is then asked to hold it). */
+/*
+ * Paints the document an <iframe> shows as it is now and keeps it (the frame is then asked to hold it).  The iframe may
+ * be in the document of another iframe: its box is in the layout that document was last painted in.
+ */
 int
 page_frame_capture(
 	void *context,
@@ -8826,13 +8829,16 @@ page_frame_capture(
 {
 	struct page *page;
 	struct paint_frame *frame;
+	struct layout_tree *tree;
 	const struct layout_box *box;
+	layout_unit left;
+	layout_unit top;
 	int error;
 
 	page = context;
-	if (!page->laid_out)
+	if (!page_frame_tree(page, element->node.document, &tree, &left, &top))
 		return 0;
-	box = layout_box_of(&page->layout, &element->node);
+	box = layout_box_of(tree, &element->node);
 	if (box == NULL)
 		return 0;
 	error = frame_make(page, element, box->width, box->height, box->style->zoom_eff, &frame);
