@@ -843,6 +843,7 @@ the arithmetic helpers and of `memcpy` and `memset` are fixed per target, in
 | `__addtf3`, `__multf3`, `__fixtfdi` and the rest of the binary128 helpers | `long double` arithmetic, comparison and conversion on arm64 and riscv64. | `libzedbsd-compiler-rt.a` (static link) or `libc.so` (dynamic link) |
 | `__divdi3`, `__muldi3`, `__addsf3`, `__fixdfsi` and their kin | 64-bit integer operations of the 32-bit targets, and floating point where the CPU has none (soft float). The C library has the ten functions of 64-bit multiplication, division, remainder and shift as well (`src/libc/int64.c`), and they give the same values, also for a division by zero. | `libzedbsd-compiler-rt.a` |
 | `__divti3`, `__udivti3`, `__modti3`, `__umodti3`, `__floattidf`, `__fixdfti` and the other conversions of 128-bit integers | Division, remainder and floating conversions of `__int128` on the 64-bit targets. | `libzedbsd-builtins.a` |
+| `__cpu_indicator_init`, `__cpu_model`, `__cpu_features2` | `__builtin_cpu_init`, `__builtin_cpu_supports` and `__builtin_cpu_is` as LLVM's clang compiles them on x86_64 and i386. A feature is reported only if the kernel saves the registers it uses; `__builtin_cpu_is` knows the vendors `intel` and `amd` and no model. The system's `cc` folds the two queries to 0 and calls nothing. | `libzedbsd-builtins.a` |
 
 Otherwise x86_64 code calls no arithmetic helper: integer division of up to
 64 bits and every floating-point operation, `long double` included, are
