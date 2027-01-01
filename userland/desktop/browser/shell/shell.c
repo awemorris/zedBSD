@@ -7302,6 +7302,7 @@ shell_touch_round(
 	int ready;
 	int due;
 	int inner;
+	int told;
 	unsigned long commits;
 	uint64_t now;
 	int error;
@@ -7439,6 +7440,15 @@ shell_touch_round(
 	/* The page is told of the wheel it was scrolled for, and the view takes the turns it is to scroll itself. */
 	shell_wheel_hand(state);
 
+	/* And of what a touch pad's fingers moved its own scroll by: at the gesture's place, or the pointer's for one the view did not answer in time. */
+	told = shell_touch_pad_told(&state->touch, &gesture, &dy);
+	if (told && gesture != 0U) {
+		(void)browser_view_scroll_by(state->tab->view, gesture, 0.0f, (float)dy);
+	} else if (told) {
+		(void)browser_view_wheel_notify(state->tab->view, (float)state->window.pointer_x,
+		    (float)(state->window.pointer_y - (int)state->top), 0.0f, (float)dy, modifiers);
+	}
+
 	/* What the touch pad's fingers moved sideways over the page goes as a wheel's turn sideways does. */
 	pixels = shell_touch_across(&state->touch);
 	if (pixels != 0) {
@@ -7474,7 +7484,15 @@ shell_touch_round(
 			question.x = (float)state->window.pointer_x;
 			question.y = (float)(state->window.pointer_y - (int)state->top);
 		}
-		(void)browser_view_scroll_begin(state->tab->view, question.gesture, question.x, question.y, (float)question.dx, (float)question.dy);
+
+		/* The page hears of a touch pad's moves as of a wheel's. */
+		if (question.pad) {
+			(void)browser_view_scroll_begin_pad(state->tab->view, question.gesture, question.x, question.y, (float)question.dx,
+			    (float)question.dy);
+		} else {
+			(void)browser_view_scroll_begin(state->tab->view, question.gesture, question.x, question.y, (float)question.dx,
+			    (float)question.dy);
+		}
 	}
 
 	/* The events they made for the page, in order. */

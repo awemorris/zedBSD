@@ -809,6 +809,9 @@ static void
 touch_own_page(
 	struct shell_touch *touch)
 {
+	/* Nothing flies any more. */
+	touch->pad_flying = 0;
+
 	/* The page's range from its top, then its place in it. */
 	touch->origin = 0.0;
 	touch_bounds(touch);
@@ -837,6 +840,7 @@ touch_press(
 		touch_own_page(touch);
 
 	/* The press; the first press on a glide catches it. */
+	touch->pad_flying = 0;
 	caught = kl_scroller_press(touch->scroller, now);
 	if (!touch->pressed) {
 		touch->caught = caught;
@@ -912,6 +916,10 @@ touch_place(
 		touch->changed = 1;
 	if (stretched >= TOUCH_CHANGE_MIN)
 		touch->changed = 1;
+
+	/* A touch pad's glide is the page's to hear of. */
+	if (touch->pad_flying)
+		touch->pad_tell += scroll - touch->scroll;
 	touch->scroll = scroll;
 	touch->overscroll = overscroll;
 }
@@ -1548,7 +1556,10 @@ touch_pad_move(
 	double own;
 	int caught;
 
-	/* What the page was given for the time being is what an inner scroller gets, if the answer names one. */
+	/* Fingers on the pad hold what flew. */
+	touch->pad_flying = 0;
+
+	/* What the page was given for the time being is what an inner scroller gets, if the answer names one; the page hears of what is its own. */
 	own = dx;
 	if (touch->guessed) {
 		touch->guess_pad_x += dx;
@@ -1556,6 +1567,7 @@ touch_pad_move(
 		own = 0.0;
 	} else if (touch->target != SHELL_TOUCH_TARGET_INNER) {
 		touch->across += dx;
+		touch->pad_tell += dy;
 		own = 0.0;
 	}
 
@@ -1569,14 +1581,16 @@ touch_pad_move(
 	return caught;
 }
 
-/* What was moved sideways for the time being is the page's: it goes to the view. */
+/* What was moved for the time being is the page's: it hears of it, and what went sideways goes to the view. */
 static void
 touch_guess_across(
 	struct shell_touch *touch)
 {
 	if (touch->guessed && touch->question.pad) {
 		touch->across += touch->guess_pad_x;
+		touch->pad_tell += touch->guess_pad_y;
 		touch->guess_pad_x = 0.0;
+		touch->guess_pad_y = 0.0;
 	}
 }
 
@@ -1594,6 +1608,33 @@ shell_touch_across(
 	pixels = (int)touch->across;
 	touch->across -= (double)pixels;
 	return pixels;
+}
+
+/*
+ * Takes how far a touch pad's gesture moved the page's own scroll (down
+ * positive) since the last take, for the page to be told of, with the gesture
+ * (0: one the view did not answer in time).  Returns 1, or 0 when there is
+ * nothing to tell.
+ */
+int
+shell_touch_pad_told(
+	struct shell_touch *touch,
+	uint32_t *gesture,
+	double *dy)
+{
+	/* Nothing moved. */
+	if (touch->pad_tell == 0.0)
+		return 0;
+
+	/* The distance, and whose it is. */
+	*dy = touch->pad_tell;
+	touch->pad_tell = 0.0;
+	*gesture = 0U;
+	if (touch->target == SHELL_TOUCH_TARGET_PAGE)
+		*gesture = touch->scroll_gesture;
+
+	/* Succeeded: a distance to tell. */
+	return 1;
 }
 
 /* Takes how many of the window's pixels a logical one is (the window's scale): the scroller's feel follows it. */
@@ -1699,6 +1740,11 @@ touch_pad_throw(
 	/* A snapping one is put back there, at rest. */
 	if (snapping)
 		kl_scroller_set_position(touch->scroller, x, y);
+
+	/* The page hears of its own scroll's glide. */
+	touch->pad_flying = 0;
+	if (flung && touch->target != SHELL_TOUCH_TARGET_INNER)
+		touch->pad_flying = 1;
 
 	/* Succeeded: whether it flies. */
 	return flung;

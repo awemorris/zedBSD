@@ -386,6 +386,10 @@ struct shell_touch {
 
 	/* How far the touch pad's fingers moved sideways over the page, not taken by the main loop yet (pixels). */
 	double across;
+
+	/* How far they, or the glide after them (pad_flying), moved the page's own scroll down, which the page is not told of yet. */
+	double pad_tell;
+	int pad_flying;
 	uint64_t tick_us;
 	uint64_t ask_us;
 	uint32_t ended;
@@ -497,6 +501,7 @@ void shell_touch_target(struct shell_touch *touch, uint32_t gesture, int kind, d
 void shell_touch_snaps(struct shell_touch *touch, uint32_t gesture);
 int shell_touch_released(struct shell_touch *touch, uint32_t gesture, double *vx, double *vy);
 int shell_touch_inner(struct shell_touch *touch, uint32_t *gesture, double *dx, double *dy);
+int shell_touch_pad_told(struct shell_touch *touch, uint32_t *gesture, double *dy);
 uint32_t shell_touch_ended(struct shell_touch *touch);
 void shell_touch_wheel(struct shell_touch *touch, double dx, double dy, float x, float y, uint64_t now);
 int shell_touch_wheel_notify(struct shell_touch *touch, float *x, float *y, double *dx, double *dy);
