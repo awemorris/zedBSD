@@ -21,7 +21,9 @@
  * nothing it inherits has a return.  So is a typed array whose
  * Symbol.iterator is still %TypedArray%.prototype.values, under the same
  * condition on the array iterators: its own length read at each step, out
- * of bounds or detached a TypeError as the built-in iterator's.
+ * of bounds or detached a TypeError as the built-in iterator's.  An object
+ * of the browser's (a NodeList, an HTMLCollection) goes the arguments
+ * object's way: its length and members are read as properties at each step.
  */
 
 #include "vm/internal.h"
@@ -488,7 +490,7 @@ vm_iter_next(
 		goto cleanup;
 	}
 
-	/* An array or an arguments object: the element at the index, while it is below the length. */
+	/* An array, an arguments object or an object of the browser's: the element at the index, while it is below the length. */
 	status = spread_length(realm, spread_iterator_cast(state)->source, &length);
 	if (status != 0)
 		goto cleanup;
@@ -1106,7 +1108,7 @@ spread_iterator_trace(
 	vm_visit_value(visitor, &state->next);
 }
 
-/* Reads the length of an array or an arguments object. */
+/* Reads the length of an array, a typed array, an arguments object or an object of the browser's. */
 static int
 spread_length(
 	struct vm_realm *realm,
@@ -1138,7 +1140,7 @@ spread_length(
 	mark = vm_pin_enter(realm->heap);
 	vm_pin_local(realm->heap, &value);
 
-	/* An arguments object's is its length property. */
+	/* An arguments object's is its length property, as that of an object of the browser's. */
 	key = vm_key_from_ascii(realm->heap, "length");
 	if (key == VM_VALUE_EMPTY)
 		return vm_pin_return(realm->heap, mark, ENOMEM);
@@ -1158,7 +1160,7 @@ spread_length(
 	return vm_pin_return(realm->heap, mark, 0);
 }
 
-/* Tells whether a value has a built-in iteration: an array, an arguments object or a string. */
+/* Tells whether a value may have a built-in iteration: an array, an arguments object, a typed array, a string or an object of the browser's. */
 static int
 spread_iterable(
 	vm_value value)
@@ -1184,6 +1186,10 @@ spread_iterable(
 	if (object->kind == VM_KIND_ARGUMENTS)
 		return 1;
 	if (object->kind == VM_KIND_TYPED_ARRAY)
+		return 1;
+
+	/* An object of the browser's (a NodeList, an HTMLCollection and the like), whose length and members are its properties. */
+	if (object->kind == VM_KIND_PLATFORM)
 		return 1;
 
 	/* Nothing else in this pass. */
@@ -1402,8 +1408,8 @@ cleanup:
 
 /*
  * Tells whether a value is iterated by the built-in iteration: an array,
- * an arguments object or a string whose Symbol.iterator is still the
- * built-in one, while its iterators are still as built (any of them before
+ * an arguments object, an object of the browser's or a string whose
+ * Symbol.iterator is still the built-in one, while its iterators are still as built (any of them before
  * the built-ins exist).
  */
 static int
@@ -1440,7 +1446,7 @@ spread_is_builtin(
 	if (object->kind == VM_KIND_TYPED_ARRAY)
 		return spread_typed_is_builtin(realm, method);
 
-	/* An array or an arguments object: Array.prototype.values. */
+	/* An array, an arguments object or an object of the browser's: Array.prototype.values. */
 	builtin = realm->intrinsics[VM_INTRINSIC_ARRAY_VALUES];
 	if (builtin == NULL)
 		return 1;
