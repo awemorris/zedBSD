@@ -47,8 +47,7 @@
 #include <string.h>
 #include <time.h>
 
-/* The panel: its distance from the window's edges and its corner. */
-#define LIBRARY_MARGIN		8
+/* The panels' corner. */
 #define LIBRARY_PANEL_RADIUS	16
 
 /* The room the list keeps beside its rows for the scroll bar. */
@@ -487,7 +486,7 @@ library_view_draw(
 		shown = 0U;
 
 	/* Lays the panes out. */
-	pn_layout(&view->panes, width - 2 * LIBRARY_MARGIN, gap, &normal, shown);
+	pn_layout(&view->panes, width, gap, &normal, shown);
 
 	/* The keyboard goes where the last change asked. */
 	if (view->focus_wanted != 0U)
@@ -1154,7 +1153,7 @@ library_view_panels(
 	return count;
 }
 
-/* Places the left panel (none, of width 0, in a narrow window) and the right one beside it. */
+/* Places the left panel (none, of width 0, in a narrow window) and the right one beside it, out to the window's edges. */
 static void
 view_columns(
 	const struct library_view *view,
@@ -1175,19 +1174,19 @@ view_columns(
 	}
 
 	/* The left panel at the edge. */
-	side->x = LIBRARY_MARGIN;
-	side->y = LIBRARY_MARGIN;
+	side->x = 0;
+	side->y = 0;
 	side->width = share;
-	side->height = height - 2 * LIBRARY_MARGIN;
+	side->height = height;
 
 	/* The right one takes the rest. */
-	panel->x = LIBRARY_MARGIN;
+	panel->x = 0;
 	if (share > 0)
-		panel->x += share + gap;
+		panel->x = share + gap;
 
 	/* The list takes the rest of the window. */
-	panel->y = LIBRARY_MARGIN;
-	panel->width = width - LIBRARY_MARGIN - panel->x;
+	panel->y = 0;
+	panel->width = width - panel->x;
 	panel->height = side->height;
 }
 

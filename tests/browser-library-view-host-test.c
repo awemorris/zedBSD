@@ -367,7 +367,7 @@ static int
 row_y(
 	int row)
 {
-	return 8 + 12 + style.theme->control_height + 8 + style.theme->row_height * row + style.theme->row_height / 2;
+	return 12 + style.theme->control_height + 8 + style.theme->row_height * row + style.theme->row_height / 2;
 }
 
 /* The text drawn with these words in the last frame, or NULL. */
@@ -480,7 +480,7 @@ test_widths(void)
 	    "A title that is so long that it cannot ever fit inside of the row it is drawn in, not even by half, and it goes on");
 	library_view_take(&view, &list, 0, NOW_MS);
 	frames();
-	inner = width - 16 - 200 - 24;
+	inner = width - 200 - 24;
 	host = find("a-very-long-host-name-that-goes-on-and-on-without-end-and-then-some-more-of-it.example.org");
 	title = find("A title that is so long that it cannot ever fit inside of the row it is drawn in, not even by half, and it goes on");
 	check(host != NULL && host->width <= inner * 30 / 100, "4 a long host takes at most 30 %");
@@ -523,7 +523,7 @@ test_search(void)
 	frames();
 	click(MAIN_X, row_y(1));
 	check(view.list.selected == 1 && !view.typing, "a click on a row selects it");
-	click(MAIN_X, 8 + 12 + style.theme->control_height / 2);
+	click(MAIN_X, 12 + style.theme->control_height / 2);
 	check(view.typing, "a click on the search gives it the keyboard");
 	view.list.scroll.y = 30.0;
 	press(KEY_C, 0U);
@@ -535,14 +535,14 @@ test_search(void)
 	press(KEY_ENTER_CODE, 0U);
 	check(view.list.selected == 1 && !view.typing && chosen.kind == LIBRARY_ACT_NONE, "10 Enter in the search moves to the first page");
 
-	click(MAIN_X, 8 + 12 + style.theme->control_height / 2);
+	click(MAIN_X, 12 + style.theme->control_height / 2);
 	press(KEY_DOWN_CODE, 0U);
 	selected = view.list.selected;
 	check(selected == 1 && !view.typing, "10 the down arrow moves to the first page");
 	press(KEY_DOWN_CODE, 0U);
 	check(view.list.selected == 1 && view.rows.count == 2U, "the list takes the arrows itself");
 
-	click(MAIN_X, 8 + 12 + style.theme->control_height / 2);
+	click(MAIN_X, 12 + style.theme->control_height / 2);
 	press(KEY_ESC_CODE, 0U);
 	check(view.search.length == 0U && view.rows.count == 9U, "11 Esc takes the words out");
 	press(KEY_ESC_CODE, 0U);
@@ -709,7 +709,7 @@ test_remove(void)
 	frames();
 	check(find("The history could not be changed.") == NULL, "r9 the next action takes the word away");
 
-	click(MAIN_X, 8 + 12 + style.theme->control_height / 2);
+	click(MAIN_X, 12 + style.theme->control_height / 2);
 	press(KEY_C, 0U);
 	view.list.selected = 1;
 	press(KEY_DELETE_CODE, 0U);
@@ -930,9 +930,9 @@ test_pictures(void)
 	view_start();
 	frames();
 	count = library_view_panels(&view, 720, 480, panels, LIBRARY_PANELS);
-	check(count == 2U && panels[0].x == 8 && panels[0].y == 8 && panels[0].width == 200 && panels[0].height == 464 &&
+	check(count == 2U && panels[0].x == 0 && panels[0].y == 0 && panels[0].width == 200 && panels[0].height == 480 &&
 	    panels[0].radius == 16, "13 the left panel's glass");
-	check(count == 2U && panels[1].x == 216 && panels[1].y == 8 && panels[1].width == 496 && panels[1].height == 464,
+	check(count == 2U && panels[1].x == 208 && panels[1].y == 0 && panels[1].width == 512 && panels[1].height == 480,
 	    "13 the right panel's glass beside it, 8 apart");
 
 	width = 720;
@@ -1107,13 +1107,13 @@ test_bookmarks(void)
 
 	/* The search finds pages of every folder and folders by name. */
 	marks_start();
-	click(MAIN_X, 8 + 12 + style.theme->control_height / 2);
+	click(MAIN_X, 12 + style.theme->control_height / 2);
 	press(KEY_M, 0U);
 	press(KEY_A, 0U);
 	press(KEY_N, 0U);
 	check(rows_drawn == 1U && find_main("Manual") != NULL, "b7 a page deep in a folder is found by its title");
 	marks_start();
-	click(MAIN_X, 8 + 12 + style.theme->control_height / 2);
+	click(MAIN_X, 12 + style.theme->control_height / 2);
 	press(KEY_D, 0U);
 	press(KEY_O, 0U);
 	press(KEY_C, 0U);
@@ -1149,16 +1149,16 @@ test_bookmarks(void)
 	style.glass = 1;
 	frames();
 	count = library_view_panels(&view, width, height, panels, LIBRARY_PANELS);
-	check(count == 2U && panels[0].width == 156 && panels[1].width == 300, "b3 the right panel keeps 300");
+	check(count == 2U && panels[0].width == 172 && panels[1].width == 300, "b3 the right panel keeps 300");
 	style.glass = 0;
 	width = 400;
 	frames();
 	count = library_view_panels(&view, width, height, panels, LIBRARY_PANELS);
 	check(count == 1U && find("History") == NULL && find_main("Cats site") == NULL && find("Cats site") != NULL, "b3 a narrow window has no left panel");
 	write_picture("bookmarks-narrow", width, height);
-	click(8 + 12 + style.theme->control_height / 2, 8 + 12 + style.theme->control_height / 2);
+	click(12 + style.theme->control_height / 2, 12 + style.theme->control_height / 2);
 	check(view.place == LIBRARY_PLACE_HISTORY && find("Cats") != NULL, "b3 the button goes to the history");
-	click(8 + 12 + style.theme->control_height / 2, 8 + 12 + style.theme->control_height / 2);
+	click(12 + style.theme->control_height / 2, 12 + style.theme->control_height / 2);
 	check(view.place == (int)BOOKMARK_ROOT && find("Cats site") != NULL, "b3 and back to the bookmarks");
 	width = 900;
 
@@ -1302,7 +1302,7 @@ test_edit(void)
 
 	/* F2 is the list's alone. */
 	marks_start();
-	click(MAIN_X, 8 + 12 + style.theme->control_height / 2);
+	click(MAIN_X, 12 + style.theme->control_height / 2);
 	view.list.selected = 2;
 	press(KEY_F2_CODE, 0U);
 	check(view.sheet == LIBRARY_SHEET_NONE, "e1 F2 in the search edits nothing");
@@ -1337,7 +1337,7 @@ test_edit(void)
 
 	/* In the search's results too. */
 	marks_start();
-	click(MAIN_X, 8 + 12 + style.theme->control_height / 2);
+	click(MAIN_X, 12 + style.theme->control_height / 2);
 	press(KEY_M, 0U);
 	press(KEY_A, 0U);
 	press(KEY_N, 0U);
@@ -1524,7 +1524,7 @@ test_delete(void)
 	frames();
 	check(find("The bookmark is no longer there.") != NULL, "e10 one already gone is said");
 	marks_start();
-	click(MAIN_X, 8 + 12 + style.theme->control_height / 2);
+	click(MAIN_X, 12 + style.theme->control_height / 2);
 	press(KEY_M, 0U);
 	press(KEY_A, 0U);
 	press(KEY_N, 0U);
@@ -1621,7 +1621,7 @@ test_move(void)
 
 	/* Not among the results of a search. */
 	marks_start();
-	click(MAIN_X, 8 + 12 + style.theme->control_height / 2);
+	click(MAIN_X, 12 + style.theme->control_height / 2);
 	press(KEY_D, 0U);
 	press(KEY_O, 0U);
 	press(KEY_C, 0U);
@@ -1721,8 +1721,8 @@ test_file_menu(void)
 
 	/* The button at the right of the bookmarks' search asks for its menu. */
 	marks_start();
-	x = width - 8 - 12 - style.theme->control_height / 2;
-	y = 8 + 12 + style.theme->control_height / 2;
+	x = width - 12 - style.theme->control_height / 2;
+	y = 12 + style.theme->control_height / 2;
 	memset(&chosen, 0, sizeof(chosen));
 	click(x, y);
 	count = library_view_menu_rows(&view, rows, LIBRARY_MENU_ROWS);
