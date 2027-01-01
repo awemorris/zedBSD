@@ -331,6 +331,26 @@ struct view_part {
 	uint32_t entries;
 };
 
+/*
+ * A document not shown yet whose script started another load: it is kept
+ * while that load runs, for a response that brings no document, and nothing of
+ * it runs meanwhile.  url is its final URL, path the location its load was
+ * asked for, step and index how it joins the history, parsing whether its
+ * parse was not at its end, post what its own load posted, and the last two
+ * what view_navigate noted of that load.
+ */
+struct view_aside {
+	struct page *page;
+	char *url;
+	char *path;
+	struct view_post post;
+	size_t index;
+	int step;
+	int parsing;
+	int leaving_scripted;
+	int leaving_program;
+};
+
 struct view_prefetch_script {
 	struct browser_view *view;
 	char *location;
@@ -742,6 +762,10 @@ struct browser_view {
 	 * it waits.  pending_path stays the load's until it is shown.
 	 */
 	struct page *finishing;
+	/* The document not shown yet that the load in flight was started from (page NULL: none). */
+	struct view_aside aside;
+	/* Set while the navigation being started is one the document being made asked for, which is then kept aside. */
+	int navigation_aside;
 	/* The page published to the window registry and not yet shown (NULL: none); only compared by address. */
 	struct page *opener_page;
 	/* The published page whose first scripts run inside the call that loads it (NULL: none). */
@@ -947,6 +971,9 @@ static void view_document_arrived(void *context, struct net_request *request);
 static void view_document_progress(void *context, struct net_request *request);
 static void view_document_none(struct browser_view *view, int error, const char *reason);
 static void view_document_downloaded(struct browser_view *view);
+static void view_aside_take(struct browser_view *view, struct view_aside *aside);
+static void view_aside_return(struct browser_view *view);
+static void view_aside_drop(struct browser_view *view);
 static char *view_document_drop(struct browser_view *view);
 static void view_form_stopped(struct browser_view *view, const char *rules, const char *stopped);
 static void view_arrival_head(struct browser_view *view, struct net_request *request, const struct net_progress *progress);
@@ -8830,6 +8857,10 @@ view_opener_settle(
 	if (view->opener_page == view->parsing || view->opener_page == view->finishing)
 		return;
 
+	/* So may one be that waits for what the load it started brings. */
+	if (view->opener_page == view->aside.page)
+		return;
+
 	/* Clears the remembered address and notifies the registry. */
 	view->opener_page = NULL;
 	page_left = 0;
@@ -10615,6 +10646,7 @@ view_start_request(
 {
 	struct net_send send;
 	struct wb_buffer headers;
+	struct view_aside aside;
 	const char *origin;
 	char *copy;
 	int web;
@@ -10623,8 +10655,15 @@ view_start_request(
 	/* The document after the blank page a view begins with takes its place. */
 	view_blank_step(view, &step, &history_index);
 
+	/* A document being made whose script asks for the load is kept, for an answer that brings no document. */
+	memset(&aside, 0, sizeof(aside));
+	if (view->navigation_aside)
+		view_aside_take(view, &aside);
+	view->navigation_aside = 0;
+
 	/* One load at a time, which takes the place of one that was stopped. */
 	view_stop_load(view, 0);
+	view->aside = aside;
 	free(view->stopped_path);
 	view->stopped_path = NULL;
 
@@ -10770,6 +10809,7 @@ view_document_arrived(
 	if (view->parsing != NULL && (error == EILSEQ || error == ECONNRESET || error == ETIMEDOUT)) {
 		free(view->pending_rules);
 		view->pending_rules = NULL;
+		view_aside_drop(view);
 		view_arrival_cut_short(view);
 		return;
 	}
@@ -10792,7 +10832,8 @@ view_document_arrived(
 
 	/* A request that failed leaves the page shown. */
 	if (error != 0) {
-		/* What was parsed of it as it came goes too; the page shown stays. */
+		/* What was parsed of it as it came goes too, and the document that asked for it; the page shown stays. */
+		view_aside_drop(view);
 		if (view->parsing != NULL) {
 			view_prefetch_clear(view);
 			view_parse_discard(view);
@@ -10844,6 +10885,9 @@ view_document_arrived(
 		view_document_none(view, kept, reason);
 		return;
 	}
+
+	/* A document takes the place of the one that asked for it, which is not shown any more. */
+	view_aside_drop(view);
 	mime = wb_buffer_string(&response->content_type);
 	mime_length = response->content_type.length;
 	view->arrived_no_store = response->no_store;
@@ -10924,8 +10968,8 @@ view_document_none(
 	/* Nothing read of it as it came goes on. */
 	path = view_document_drop(view);
 
-	/* With no page to leave shown (a view's first), the load says why the view shows none. */
-	if (view->page == NULL)
+	/* With no page to leave shown (a view's first) nor one to show after all, the load says why the view shows none. */
+	if (view->page == NULL && view->parsing == NULL && view->finishing == NULL)
 		view_failed(view, path, error, reason);
 	else
 		view_tell_load(view, BROWSER_LOAD_STOPPED, path, 0, "");
@@ -10947,7 +10991,7 @@ view_document_downloaded(
 	free(path);
 }
 
-/* Lets go of what a load that brings no document kept, and gives its location, which the caller frees. */
+/* Lets go of what a load that brings no document kept, and gives its location, which the caller frees; the document that asked for it goes on. */
 static char *
 view_document_drop(
 	struct browser_view *view)
@@ -10962,8 +11006,109 @@ view_document_drop(
 	free(view->pending_referrer);
 	view->pending_referrer = NULL;
 
+	/* The document not shown yet whose script asked for the load is made on, to be shown. */
+	view_aside_return(view);
+
 	/* The location the load was of. */
 	return path;
+}
+
+/*
+ * Takes the document being made from the view, for a load its script asked
+ * for to be started (aside is left as it is when none is made).
+ */
+static void
+view_aside_take(
+	struct browser_view *view,
+	struct view_aside *aside)
+{
+	/* The one being parsed, whose step is still the load's.  What was fetched ahead for it goes: its page asks for it once its parse goes on. */
+	if (view->parsing != NULL) {
+		aside->page = view->parsing;
+		aside->url = view->parsing_url;
+		aside->step = view->pending_step;
+		aside->index = view->pending_index;
+		aside->parsing = 1;
+		view->parsing = NULL;
+		view->parsing_url = NULL;
+		view_prefetch_clear(view);
+	}
+
+	/* Else the one that waits for its sheets. */
+	if (view->finishing != NULL) {
+		aside->page = view->finishing;
+		aside->url = view->finishing_url;
+		aside->step = view->finishing_step;
+		aside->index = view->finishing_index;
+		view->finishing = NULL;
+		view->finishing_url = NULL;
+	}
+
+	/* None is made. */
+	if (aside->page == NULL)
+		return;
+
+	/* The location its load was asked for and what that load posted stay its own. */
+	aside->path = view->pending_path;
+	aside->post = view->pending_post;
+	view->pending_path = NULL;
+	memset(&view->pending_post, 0, sizeof(view->pending_post));
+}
+
+/* Goes on with the document kept aside, whose script's load brought no document: it is shown as any that arrived. */
+static void
+view_aside_return(
+	struct browser_view *view)
+{
+	struct view_aside *aside;
+
+	/* None is kept. */
+	aside = &view->aside;
+	if (aside->page == NULL)
+		return;
+
+	/* Its parse goes on to the end of what came of it, or it waits for its sheets again. */
+	if (aside->parsing) {
+		view->parsing = aside->page;
+		view->parsing_url = aside->url;
+		view->source_complete = 1;
+		view->pending_step = aside->step;
+		view->pending_index = aside->index;
+	} else {
+		view->finishing = aside->page;
+		view->finishing_url = aside->url;
+		view->finishing_step = aside->step;
+		view->finishing_index = aside->index;
+		view->finishing_since = view_clock();
+	}
+
+	/* Its load is the view's again. */
+	view->pending_path = aside->path;
+	view_post_release(&view->pending_post);
+	view->pending_post = aside->post;
+	view->leaving_scripted = aside->leaving_scripted;
+	view->leaving_program = aside->leaving_program;
+	memset(aside, 0, sizeof(*aside));
+}
+
+/* Lets the document kept aside go, if any. */
+static void
+view_aside_drop(
+	struct browser_view *view)
+{
+	struct view_aside *aside;
+
+	/* None is kept. */
+	aside = &view->aside;
+	if (aside->page == NULL)
+		return;
+
+	/* Its page, and what was kept of its load. */
+	page_destroy(aside->page);
+	free(aside->url);
+	free(aside->path);
+	view_post_release(&aside->post);
+	memset(aside, 0, sizeof(*aside));
 }
 
 /*
@@ -13462,8 +13607,9 @@ view_stop_load(
 	struct browser_view *view,
 	int report)
 {
-	/* What was handed on to a load goes with it. */
+	/* What was handed on to a load goes with it, and so does the document whose script asked for it. */
 	view_left_drop(&view->pending_left);
+	view_aside_drop(view);
 
 	/* The headers of a document that arrived are no longer wanted, nor what came of one still coming. */
 	free(view->arrived_headers);
@@ -17160,15 +17306,34 @@ static void
 view_parse_navigation(
 	struct browser_view *view)
 {
+	int scripted;
+	int program;
+
 	/* None is made, or its feed or its timers run now (the round after them carries it out). */
 	if (view->parsing_feeding != NULL)
 		return;
+
+	/* A load it starts keeps the document for its answer (view_start_request clears the mark when it does). */
+	scripted = view->leaving_scripted;
+	program = view->leaving_program;
+	view->navigation_aside = 1;
 	if (view->parsing != NULL && bind_navigation_pending(view->parsing->window))
 		view_script_navigation_of(view, view->parsing, view->parsing_url, view->pending_step == VIEW_STEP_KEEP ? VIEW_STEP_REPLACE : view->pending_step,
 		    view->pending_index);
 	else if (view->finishing != NULL && bind_navigation_pending(view->finishing->window))
 		view_script_navigation_of(view, view->finishing, view->finishing_url,
 		    view->finishing_step == VIEW_STEP_KEEP ? VIEW_STEP_REPLACE : view->finishing_step, view->finishing_index);
+
+	/* How the document's own load was started is kept with it. */
+	if (!view->navigation_aside) {
+		view->aside.leaving_scripted = scripted;
+		view->aside.leaving_program = program;
+	}
+	view->navigation_aside = 0;
+
+	/* A load that could not be started brings no answer to wait for. */
+	if (view->pending == NULL)
+		view_aside_drop(view);
 }
 
 /*
