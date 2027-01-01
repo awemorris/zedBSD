@@ -67,6 +67,7 @@ static int list_width(const struct fm_app *app, unsigned column);
 static int list_left_of(struct fm_app *app, unsigned column);
 static unsigned list_shown(struct fm_app *app);
 static void list_widths_save(struct fm_app *app, int column, int left);
+static long list_day_number(const struct tm *day);
 
 /* The settings' key of each column's width (the name has none: it takes what is left). */
 static const char *const list_width_keys[FM_COLUMN_COUNT] = {
@@ -169,10 +170,8 @@ fm_time_text(
 	/* Today's date. */
 	today = *converted;
 
-	/* How many calendar days ago (in this year). */
-	days = -1;
-	if (moment.tm_year == today.tm_year)
-		days = (long)today.tm_yday - (long)moment.tm_yday;
+	/* How many calendar days ago. */
+	days = list_day_number(&today) - list_day_number(&moment);
 
 	/* The words that go into the language's pattern. */
 	month = kl_trc("month", months[moment.tm_mon]);
@@ -749,4 +748,16 @@ list_shown(
 
 	/* Succeeded: the columns. */
 	return shown;
+}
+
+/* Numbers a calendar day, one more each day also from a year into the next one. */
+static long
+list_day_number(
+	const struct tm *day)
+{
+	long years;
+
+	/* The years before the day's, with their leap days, and the days of its own. */
+	years = (long)day->tm_year + 1899L;
+	return years * 365L + years / 4L - years / 100L + years / 400L + (long)day->tm_yday;
 }

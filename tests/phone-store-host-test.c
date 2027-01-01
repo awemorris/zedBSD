@@ -39,6 +39,31 @@ static char root[ROOT_ROOM];
 static int failures;
 static int checks;
 
+/* Times and the days they are named by, from another time in a time zone. */
+static const struct {
+	const char *zone;
+	time_t when;
+	time_t now;
+	const char *words;
+	const char *what;
+} day_cases[] = {
+	{ "UTC0", (time_t)1798761540, (time_t)1798761600, "Yesterday", "31 December on 1 January" },
+	{ "UTC0", (time_t)1798675200, (time_t)1798847940, "Yesterday", "31 December, its first minute, late on 1 January" },
+	{ "UTC0", (time_t)1798675140, (time_t)1798761600, "Wed, 30 Dec", "30 December on 1 January" },
+	{ "UTC0", (time_t)1767182400, (time_t)1798804800, "Wed, 31 Dec", "31 December of the year before on 1 January" },
+	{ "UTC0", (time_t)1735646400, (time_t)1735732800, "Yesterday", "31 December of a leap year" },
+	{ "UTC0", (time_t)1709208000, (time_t)1709294400, "Yesterday", "29 February on 1 March" },
+	{ "UTC0", (time_t)1709121600, (time_t)1709294400, "Wed, 28 Feb", "28 February of a leap year on 1 March" },
+	{ "UTC0", (time_t)1772280000, (time_t)1772366400, "Yesterday", "28 February on 1 March" },
+	{ "CET-1CEST,M3.5.0,M10.5.0/3", (time_t)1774654200, (time_t)1774819800, "Yesterday", "the day before a day of 23 hours" },
+	{ "CET-1CEST,M3.5.0,M10.5.0/3", (time_t)1774737000, (time_t)1775168100, "Sat, 28 Mar", "six days ago over a day of 23 hours" },
+	{ "CET-1CEST,M3.5.0,M10.5.0/3", (time_t)1774737000, (time_t)1775254500, "Sat, 28 Mar", "a week ago over a day of 23 hours" },
+	{ "CET-1CEST,M3.5.0,M10.5.0/3", (time_t)1792879800, (time_t)1792968600, "Today", "the two ends of a day of 25 hours" },
+	{ "CET-1CEST,M3.5.0,M10.5.0/3", (time_t)1792879800, (time_t)1792969500, "Yesterday", "a day of 25 hours, the day after" },
+	{ "CET-1CEST,M3.5.0,M10.5.0/3", (time_t)1792878600, (time_t)1792969500, "Sat, 24 Oct", "two days ago over a day of 25 hours" },
+	{ "UTC0", (time_t)1792843200, (time_t)1792760400, "Sat, 24 Oct", "tomorrow" }
+};
+
 /* Counts one check and reports it when it fails. */
 static void
 check(
@@ -687,6 +712,37 @@ check_order(
 	ph_store_close();
 }
 
+/* The days' words over the end of a year, in a leap year and over days of 23 and 25 hours. */
+static void
+check_days(
+	void)
+{
+	const struct ph_item *item;
+	long contact;
+	size_t at;
+	int differs;
+
+	/* One message after another, each in its zone. */
+	for (at = 0; at < sizeof(day_cases) / sizeof(day_cases[0]); at++) {
+		(void)setenv("TZ", day_cases[at].zone, 1);
+		tzset();
+		start("days");
+		check(ph_store_add_contact("Ken", "090-1000-0004", &contact) == 0, "a contact");
+		add_text(contact, day_cases[at].when, "hello");
+		(void)ph_store_redate(day_cases[at].now);
+		item = &row(contact)->items[0];
+		differs = strcmp(item->day, day_cases[at].words);
+		if (differs != 0)
+			printf("  \"%s\", not \"%s\"\n", item->day, day_cases[at].words);
+		check(differs == 0, day_cases[at].what);
+		ph_store_close();
+	}
+
+	/* The zone of the other cases. */
+	(void)unsetenv("TZ");
+	tzset();
+}
+
 /* The days' words follow the day and the zone while the store stays open. */
 static void
 check_redate(
@@ -751,6 +807,7 @@ main(
 	check_other_lines();
 	check_unkept();
 	check_order();
+	check_days();
 	check_redate();
 
 	printf("phone-store: %d checks\n", checks);

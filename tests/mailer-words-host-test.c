@@ -133,6 +133,31 @@ static const struct {
 	    "2026年3月2日 星期一 14:07", "2025年10月5日 星期日 23:59" } }
 };
 
+/* Times and the days they are named by, from another time in a time zone. */
+static const struct {
+	const char *zone;
+	time_t when;
+	time_t now;
+	const char *words;
+	const char *what;
+} words_days[] = {
+	{ "UTC0", (time_t)1798761540, (time_t)1798761600, "Yesterday", "31 December on 1 January" },
+	{ "UTC0", (time_t)1798675200, (time_t)1798847940, "Yesterday", "31 December, its first minute, late on 1 January" },
+	{ "UTC0", (time_t)1798675140, (time_t)1798761600, "Wed", "30 December on 1 January" },
+	{ "UTC0", (time_t)1767182400, (time_t)1798804800, "31 Dec 2025", "31 December of the year before on 1 January" },
+	{ "UTC0", (time_t)1735646400, (time_t)1735732800, "Yesterday", "31 December of a leap year" },
+	{ "UTC0", (time_t)1709208000, (time_t)1709294400, "Yesterday", "29 February on 1 March" },
+	{ "UTC0", (time_t)1709121600, (time_t)1709294400, "Wed", "28 February of a leap year on 1 March" },
+	{ "UTC0", (time_t)1772280000, (time_t)1772366400, "Yesterday", "28 February on 1 March" },
+	{ "CET-1CEST,M3.5.0,M10.5.0/3", (time_t)1774654200, (time_t)1774819800, "Yesterday", "the day before a day of 23 hours" },
+	{ "CET-1CEST,M3.5.0,M10.5.0/3", (time_t)1774737000, (time_t)1775168100, "Sat", "six days ago over a day of 23 hours" },
+	{ "CET-1CEST,M3.5.0,M10.5.0/3", (time_t)1774737000, (time_t)1775254500, "Sat 28 Mar", "a week ago over a day of 23 hours" },
+	{ "CET-1CEST,M3.5.0,M10.5.0/3", (time_t)1792879800, (time_t)1792968600, "00:10", "the two ends of a day of 25 hours" },
+	{ "CET-1CEST,M3.5.0,M10.5.0/3", (time_t)1792879800, (time_t)1792969500, "Yesterday", "a day of 25 hours, the day after" },
+	{ "CET-1CEST,M3.5.0,M10.5.0/3", (time_t)1792878600, (time_t)1792969500, "Sat", "two days ago over a day of 25 hours" },
+	{ "UTC0", (time_t)1792843200, (time_t)1792760400, "Sat 24 Oct", "tomorrow" }
+};
+
 /* What failed, and why, in Japanese. */
 static const struct {
 	enum ml_failed_what what;
@@ -186,6 +211,9 @@ static void words_online(struct ml_window *mailer);
 static void words_test_japanese(void);
 static void words_test_names(void);
 static void words_test_dates(void);
+static void words_one_message(time_t date);
+static void words_test_days(void);
+static void words_test_moved(void);
 static void words_test_failed(void);
 static void words_test_back(void);
 static void words_test_german(void);
@@ -224,6 +252,8 @@ main(
 	words_test_japanese();
 	words_test_names();
 	words_test_dates();
+	words_test_days();
+	words_test_moved();
 	words_test_back();
 	words_test_failed();
 	words_test_german();
@@ -898,6 +928,112 @@ words_test_dates(void)
 		}
 	}
 	words_language("en");
+}
+
+/* Keeps one message of a date, the only one. */
+static void
+words_one_message(
+	time_t date)
+{
+	struct ml_message message;
+
+	/* No other message. */
+	ml_store_release();
+
+	/* The one. */
+	memset(&message, 0, sizeof(message));
+	message.folder = ML_INBOX;
+	message.uid = 1U;
+	message.date = date;
+	message.from_name = "Ann";
+	message.from_address = "ann@example.com";
+	message.to = "";
+	message.cc = "";
+	message.subject = "Hello";
+	message.date_short = "";
+	message.date_long = "";
+	message.body = "";
+	(void)ml_store_insert(&message);
+}
+
+/* The short dates over the end of a year, in a leap year and over days of 23 and 25 hours, as the thread writes them and as the store does. */
+static void
+words_test_days(void)
+{
+	const struct ml_message *messages;
+	char short_text[64];
+	char long_text[192];
+	size_t count;
+	size_t at;
+	int differs;
+
+	/* Each case in its zone. */
+	words_language("en");
+	for (at = 0; at < sizeof(words_days) / sizeof(words_days[0]); at++) {
+		(void)setenv("TZ", words_days[at].zone, 1);
+		tzset();
+
+		/* As the thread writes it. */
+		ml_message_dates(words_days[at].when, words_days[at].now, short_text, sizeof(short_text), long_text, sizeof(long_text));
+		differs = strcmp(short_text, words_days[at].words);
+		if (differs != 0)
+			printf("  %s: \"%s\", not \"%s\"\n", words_days[at].what, short_text, words_days[at].words);
+		check("a day in English", differs == 0);
+
+		/* As the store writes it again. */
+		words_one_message(words_days[at].when);
+		(void)ml_store_redate(words_days[at].now);
+		messages = ml_messages(&count);
+		differs = strcmp(messages[0].date_short, words_days[at].words);
+		if (differs != 0)
+			printf("  %s, again: \"%s\", not \"%s\"\n", words_days[at].what, messages[0].date_short, words_days[at].words);
+		check("a day written again", differs == 0);
+	}
+
+	/* The zone of the other tests. */
+	ml_store_release();
+	(void)setenv("TZ", "UTC", 1);
+	tzset();
+}
+
+/* The dates follow the day and the time zone while the window stays open. */
+static void
+words_test_moved(void)
+{
+	const struct ml_message *messages;
+	time_t now;
+	size_t count;
+	int moved;
+
+	/* A message of 31 December 2026 at 23:30, seen five minutes before the year ends. */
+	words_language("en");
+	now = (time_t)1798761300;
+	words_one_message(now - 1500);
+	moved = ml_store_redate(now);
+	messages = ml_messages(&count);
+	check("moved first", moved == 1 && strcmp(messages[0].date_short, "23:30") == 0);
+
+	/* The same day, its last second and the next year's first. */
+	moved = ml_store_redate(now + 299);
+	check("moved same day", moved == 0);
+	moved = ml_store_redate(now + 300);
+	messages = ml_messages(&count);
+	check("moved new year", moved == 1 && strcmp(messages[0].date_short, "Yesterday") == 0);
+
+	/* Another zone, where it is the same day and the message is of today. */
+	(void)setenv("TZ", "JST-9", 1);
+	tzset();
+	moved = ml_store_redate(now + 300);
+	messages = ml_messages(&count);
+	check("moved zone", moved == 1 && strcmp(messages[0].date_short, "08:30") == 0);
+	check("moved zone long", strcmp(messages[0].date_long, "Friday, 1 January 2027 at 08:30") == 0);
+	moved = ml_store_redate(now + 360);
+	check("moved zone once", moved == 0);
+
+	/* The zone of the other tests. */
+	ml_store_release();
+	(void)setenv("TZ", "UTC", 1);
+	tzset();
 }
 
 /* What failed with a server, in English as the thread says it and in Japanese. */
