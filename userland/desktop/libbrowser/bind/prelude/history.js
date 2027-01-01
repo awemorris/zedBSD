@@ -519,7 +519,7 @@
     // Scrolling: an entry keeps where the page was scrolled when it was left, and a fragment navigation scrolls to its target.
     // One left where its fragment had put it goes back to the fragment, wherever that is by then.
     function saveScroll(entry) {
-      var f = frag(entry.url), target = f ? document.querySelector(':target') : null, box, name;
+      var f = frag(urlOf(entry)), target = f ? document.querySelector(':target') : null, box, name;
       entry.scroll = [SCROLL_X(g), SCROLL_Y(g)];
       entry.atTarget = false;
       if (!target) return;
@@ -1729,8 +1729,14 @@
     // their states out.
     // An entry is [url, key, id, classic state, navigation state, manual, noRef, rewritten, scroll, atTarget, directive].
     function giveHistory(states, side) {
-      var from = 0, to = entries.length, list = [], i, e;
+      var from = 0, to, list = [], i, e;
       if (framed) return null;
+      // The current entry keeps where the page is, as one left for another entry does, for a step back to it from the others.
+      // What the page put in the way of that (a querySelector of its own) loses no entry.
+      if (!side && entries.length > 1) {
+        try { saveScroll(entries[current]); } catch (x) { }
+      }
+      to = entries.length;
       if (side < 0) to = current;
       else if (side > 0) from = current + 1;
       e = entries[current];
@@ -1801,7 +1807,8 @@
     // whole false: only its scroll restoration mode; at: the entry among those handed it is at, or -1), (12, frame, handle,
     // restrictions) in a top-level window for a frame's traversal to its entry (the answer is jointAsk()'s), (13, handle) in a
     // frame whose forward steps a push of another window ended, to drop its entries after that one, (14) in a window that
-    // replaces another, for its current entry as the one replaced reads it.
+    // replaces another, for its current entry as the one replaced reads it, (15, axis) for where the current entry was
+    // scrolled when it was left (axis: 0 for x, 1 for y; null: it was not left, or goes to its fragment).
     native.setJointHook(function (op, a, b, c, d) {
       var e, trims, disposed;
       if (op === 3) {
@@ -1841,6 +1848,10 @@
       }
       if (op === 7) return current + jointDone(true) + 1;
       if (op === 8) return entries[current].scrollMode === 'manual';
+      if (op === 15) {
+        e = entries[current];
+        return e.scroll && !e.atTarget ? e.scroll[a] : null;
+      }
       // (14) The current entry as the window this one replaces reads it, for its pageswap.
       if (op === 14) {
         e = entries[current];

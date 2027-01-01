@@ -1395,6 +1395,50 @@ bind_window_history_manual(
 	return manual;
 }
 
+/*
+ * Gives where the current entry of a window's document was scrolled when it was left for another (CSS pixels), through
+ * its joint hook as (15).  Returns 1, or 0 when it was not left, is to go to its URL's fragment, or cannot tell.
+ */
+int
+bind_window_history_place(
+	struct bind_window *window,
+	double *x,
+	double *y)
+{
+	vm_value returned;
+	double place[2];
+	size_t mark;
+	int axis;
+	int number;
+	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &returned);
+
+	/* Each axis; anything that is no number is no place. */
+	for (axis = 0; axis < 2; axis++) {
+		place[axis] = 0.0;
+		status = prelude_history_hook(window, 15, (double)axis, &returned);
+		number = 0;
+		if (status == 0)
+			number = vm_value_is_number(returned);
+		if (!number) {
+			vm_pin_leave(window->realm->heap, mark);
+			return 0;
+		}
+		(void)vm_to_number(window->realm, returned, &place[axis]);
+	}
+
+	/* Gives the slots back. */
+	vm_pin_leave(window->realm->heap, mark);
+
+	/* Succeeded: the entry has a place. */
+	*x = place[0];
+	*y = place[1];
+	return 1;
+}
+
 /* Gives back the number a ticket holds, once: a ticket of none, or one passed on, does nothing. */
 void
 bind_open_ticket_drop(
