@@ -47,6 +47,7 @@
 static uint32_t position_pass_serial;
 
 static layout_unit position_outer_height(const struct layout_box *box);
+static int position_beyond_scroll(const struct layout_box *box);
 static void position_document_grow(struct layout_tree *tree, const struct layout_box *box, layout_unit bottom_edge);
 
 /* Makes the document tall enough for the boxes out of the flow below a box that kept its layout (they were placed by the tree it came from, and moved with it). */
@@ -399,8 +400,48 @@ layout_stacking_order(
 }
 
 /*
- * Makes the document tall enough for a box out of the flow that reaches down to bottom_edge; one that lies before the
- * side scrolled from is only remembered, for the layout to measure what of it can still be scrolled to.
+ * Tells whether the document's scroll brings no more of a box out of the flow into view, however far down the box goes: it
+ * is fixed to the viewport or in a box that is, so that it moves with the scroll, or a box that holds it cuts what
+ * passes its bottom.
+ */
+static int
+position_beyond_scroll(
+	const struct layout_box *box)
+{
+	const struct layout_box *up;
+	unsigned axes;
+	int fixed;
+
+	/* The box, then each box up its chain of containing blocks. */
+	up = box;
+	while (up != NULL) {
+		/* One that stays where the viewport is. */
+		fixed = layout_fixed_to_viewport(up);
+		if (fixed)
+			return 1;
+
+		/* One that cuts what it holds (the viewport, which the root's overflow is, cuts nothing of the document). */
+		if (up != box) {
+			axes = layout_clip_axes(up);
+			if ((axes & LAYOUT_CLIP_Y) != 0)
+				return 1;
+		}
+
+		/* The next one: where a box out of the flow is placed, or the box around one in it. */
+		if (up->out_of_flow)
+			up = layout_containing_box(up);
+		else
+			up = layout_above(up);
+	}
+
+	/* None: all of the box is the document's to scroll to. */
+	return 0;
+}
+
+/*
+ * Makes the document tall enough for a box out of the flow that reaches down to bottom_edge, but for one the scroll never
+ * brings into view; one that lies before the side scrolled from is only remembered, for the layout to measure what of it
+ * can still be scrolled to.
  */
 static void
 position_document_grow(
@@ -408,7 +449,13 @@ position_document_grow(
 	const struct layout_box *box,
 	layout_unit bottom_edge)
 {
+	int beyond;
 	int before;
+
+	/* One the scroll shows no more of: counted, one fixed to the viewport would make the document taller with each scroll. */
+	beyond = position_beyond_scroll(box);
+	if (beyond)
+		return;
 
 	/* One nothing scrolls to by its own box. */
 	before = layout_before_scroll_start(tree, box);
@@ -4476,7 +4523,6 @@ position_place_once(
 	int aligned_x;
 	int aligned_y;
 	int fills_y;
-	int fixed;
 	int error;
 
 	own = layout_style_w(tree, box);
@@ -5045,11 +5091,9 @@ placed_x:
 	box->used_inset[CSS_BOTTOM] = spec_bottom ? bottom : (area_top + area_height - (y + position_outer_height(box) + box->margin[CSS_BOTTOM]));
 	box->used_inset_known = 1;
 
-	/* A box that scrolls with the document (not a fixed one in the viewport) makes it tall enough to hold it. */
+	/* The document is made tall enough to hold it. */
 	bottom_edge = box->y + position_outer_height(box) + box->margin[CSS_BOTTOM];
-	fixed = layout_fixed_to_viewport(box);
-	if (!fixed)
-		position_document_grow(tree, box, bottom_edge);
+	position_document_grow(tree, box, bottom_edge);
 
 	/* Succeeded: the box is placed. */
 	return 0;
