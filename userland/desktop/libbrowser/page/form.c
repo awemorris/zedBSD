@@ -197,6 +197,7 @@ static const char *const form_widget_types[] = {
 };
 
 static struct dom_element *form_editable(struct page *page);
+static int form_secret(const struct dom_element *element);
 static int form_row_hidden(struct page *page, const struct dom_element *element);
 static int form_move_page(struct page *page, struct dom_element *element, int edit, int extend);
 static int form_typing(const char *text);
@@ -2032,14 +2033,15 @@ page_text_element(
 
 /*
  * Finds the focused control an input method composes in: a text field or a
- * textarea that takes typing (a password field takes none); NULL otherwise.
+ * textarea that takes typing (a password field, and one whose type was
+ * changed to show the password, takes none); NULL otherwise.
  */
 struct dom_element *
 page_compose_element(
 	struct page *page)
 {
 	struct dom_element *element;
-	int kind;
+	int secret;
 
 	/* The focused control that takes typing, if any. */
 	element = form_editable(page);
@@ -2047,8 +2049,8 @@ page_compose_element(
 		return NULL;
 
 	/* A password field is typed into key by key only. */
-	kind = dom_control_kind(element);
-	if (kind == DOM_CONTROL_PASSWORD)
+	secret = form_secret(element);
+	if (secret)
 		return NULL;
 
 	/* The control an input method may compose in. */
@@ -2061,7 +2063,7 @@ page_compose_element(
  * it (no text and offset 0 while something is selected), and what the
  * control is for (PAGE_PURPOSE_*: by its inputmode, else
  * by its type) with its hints (a textarea is PAGE_HINT_MULTILINE).  A
- * password field is told as one (a PIN with inputmode numeric), hidden and
+ * password field (or one that was, now showing the password) is told as one (a PIN with inputmode numeric), hidden and
  * sensitive, and its value is not read.  Returns 1 with them, 0 when the
  * focus takes no input method's text, or a negative errno value.
  */
@@ -2085,6 +2087,7 @@ page_compose_context(
 	size_t start;
 	size_t end;
 	int composed;
+	int secret;
 	int kind;
 	int same;
 	int error;
@@ -2112,7 +2115,8 @@ page_compose_context(
 
 	/* A password field is told by what it is alone: its value never leaves the control. */
 	kind = dom_control_kind(element);
-	if (kind == DOM_CONTROL_PASSWORD) {
+	secret = form_secret(element);
+	if (secret) {
 		*purpose = PAGE_PURPOSE_PASSWORD;
 		mode = dom_attribute_ascii(element, "inputmode");
 		if (mode != NULL) {
@@ -3713,6 +3717,29 @@ form_editable(
 
 	/* The control. */
 	return element;
+}
+
+/*
+ * Tells whether a text control holds a secret: a password field, or one that
+ * was until a page's "show the password" changed its type.
+ */
+static int
+form_secret(
+	const struct dom_element *element)
+{
+	int kind;
+
+	/* A password field. */
+	kind = dom_control_kind(element);
+	if (kind == DOM_CONTROL_PASSWORD)
+		return 1;
+
+	/* One that was. */
+	if (element->control != NULL && element->control->was_password)
+		return 1;
+
+	/* An ordinary field. */
+	return 0;
 }
 
 /* Tells whether an element is a control whose value is a text the user edits: a text control, and not a widget that reads as a text field (a color, a file, a date or a time). */

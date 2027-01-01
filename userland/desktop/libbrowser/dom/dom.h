@@ -478,6 +478,8 @@ struct dom_control {
 	int indeterminate;
 	/* Whether the value was last changed by the user's edit (tooLong and tooShort hold only then); a script's value and a reset clear it. */
 	int user_edited;
+	/* Whether the input was a password field before its type changed: what it holds may be the password, shown, and is kept from the input method. */
+	int was_password;
 	/* Whether setCustomValidity gave the control a message that is not empty. */
 	int custom_error;
 	/* The flags (DOM_VALIDITY_*) a form-associated custom element gave itself with ElementInternals.setValidity (0: it is valid). */
