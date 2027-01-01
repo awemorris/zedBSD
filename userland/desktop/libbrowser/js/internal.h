@@ -279,7 +279,26 @@ struct js_parser {
 	void *stop_context;
 	uint32_t stop_steps;
 	int stopped;
+	/* Whether the body of a function that becomes a stub is given back (JS_PARSE_OUTLINE), whether one was, and whether the parse starts again without it. */
+	int outline;
+	int outlined;
+	int restart;
+	/* Whether the body about to start is a class's constructor's, and how many initializers of class fields are around: those functions are compiled with the class. */
+	int constructor_body;
+	uint32_t field_depth;
+	/* Why a function in the body being parsed kept its tree (JS_OUTLINE_KEPT_*), so that the functions around it do not try in vain. */
+	int outline_kept;
 };
+
+/* A function's tree was given back, or nothing was tried. */
+#define JS_OUTLINE_KEPT_NONE	0
+/* An arrow function uses more than this of the function around it: each arrow function around it does too. */
+#define JS_OUTLINE_KEPT_ARROW	1
+/* A name of the class around it, or an error: each function up to the end of that class has it too. */
+#define JS_OUTLINE_KEPT_CLASS	2
+
+struct js_node *js_outline_body(struct js_parser *parser, struct js_node *function, struct js_node *body, struct wb_arena_mark mark, uint32_t start);
+void js_outline_stop(struct js_parser *parser);
 
 /*
  * What a function's node remembers of where it was parsed, to parse its

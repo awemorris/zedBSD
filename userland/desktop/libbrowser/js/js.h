@@ -32,6 +32,7 @@
 #define JS_PARSE_BUILTIN	0x40U	/* with JS_PARSE_NO_SOURCE, the language's built-ins written in it: the built-in natives it calls show their frames */
 #define JS_PARSE_SUPER		0x80U	/* eval code whose top level may use super's properties (its call is in a method) */
 #define JS_PARSE_SUPER_CALL	0x100U	/* eval code whose top level may call super() (its call is where a derived class's constructor may) */
+#define JS_PARSE_OUTLINE	0x200U	/* a script for js_compile: the body of a function that becomes a stub is given back once it is parsed (JS_NODE_OUTLINE) */
 
 /*
  * The kinds of syntax-tree node.  The comment of each names what its
@@ -119,7 +120,26 @@ enum js_node_kind {
 	JS_NODE_ASSIGNMENT_PATTERN,	/* first: target; second: default */
 	JS_NODE_REST,			/* first: the target */
 
+	JS_NODE_OUTLINE,		/* outline: what is left of the body of a function whose first call parses its text again (JS_PARSE_OUTLINE) */
+
 	JS_NODE_KINDS
+};
+
+/* A name that a function's code uses and does not declare; the text is in the parsed source. */
+struct js_free_name {
+	const uint16_t *text;
+	size_t length;
+};
+
+/*
+ * What the code around a function needs of a body that was given back: the
+ * names the body uses and does not declare (each once, in no order), and
+ * whether, in an arrow function, it uses the this of the code around it.
+ */
+struct js_outline {
+	size_t count;
+	int uses_this;
+	struct js_free_name names[];
 };
 
 /* The flags of a node. */
@@ -196,6 +216,7 @@ struct js_node {
 	size_t raw_length;
 	double number;
 	struct js_scope *scope;
+	const struct js_outline *outline;
 };
 
 /* The compiler's state, and what its scope pass learned of a function (js/compile.h). */

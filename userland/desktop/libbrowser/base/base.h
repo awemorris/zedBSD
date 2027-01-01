@@ -95,12 +95,20 @@ struct wb_vector {
 	size_t item_size;
 };
 
+/* How much of an arena was taken at one time: its newest block then and the bytes taken of it (wb_arena_mark). */
+struct wb_arena_mark {
+	struct wb_arena_block *head;
+	size_t used;
+};
+
 /* The arena (arena.c). */
 void wb_arena_init(struct wb_arena *arena, size_t block_size);
 void *wb_arena_alloc(struct wb_arena *arena, size_t size);
 void *wb_arena_zalloc(struct wb_arena *arena, size_t size);
 char *wb_arena_strndup(struct wb_arena *arena, const char *string, size_t length);
 void wb_arena_release(struct wb_arena *arena);
+struct wb_arena_mark wb_arena_mark(const struct wb_arena *arena);
+void wb_arena_rewind(struct wb_arena *arena, struct wb_arena_mark mark);
 void wb_arena_adopt(struct wb_arena *arena, struct wb_arena *other);
 void *wb_arena_loose_resize(void *piece, size_t size);
 void wb_arena_loose_free(void *piece);

@@ -450,7 +450,7 @@ prepare_run(
 
 	/* The tree. */
 	began = wb_stats_now_us();
-	status = js_parse_until(prepared->units.data, prepared->units.length, 0, prepare_stop, prepared, &prepared->program, &prepared->syntax);
+	status = js_parse_until(prepared->units.data, prepared->units.length, JS_PARSE_OUTLINE, prepare_stop, prepared, &prepared->program, &prepared->syntax);
 
 	/* The scopes, unless the script went meanwhile. */
 	dropped = wb_job_dropped(&prepared->job);

@@ -1060,7 +1060,7 @@ js_run_script_source_covered(
 
 	/* The tree. */
 	*result = VM_VALUE_UNDEFINED;
-	status = js_parse(source, length, how, &program, error);
+	status = js_parse(source, length, how | JS_PARSE_OUTLINE, &program, error);
 	if (status != 0)
 		return status;
 
@@ -2509,6 +2509,11 @@ js_compile_function_or_stub(
 	/* A function that is compiled now. */
 	wanted = js_lazy_wanted(compiler, node);
 	if (!wanted) {
+		/* The parser gives back only the bodies of functions that become stubs. */
+		if (node->second != NULL && node->second->kind == JS_NODE_OUTLINE)
+			js_compile_fail(compiler, node, "internal error: a function without its tree is not a stub");
+
+		/* The code unit. */
 		code = js_compile_function(compiler, parent, node, name, name_length);
 		return code;
 	}

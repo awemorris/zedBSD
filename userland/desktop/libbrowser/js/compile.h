@@ -452,6 +452,8 @@ struct js_compiler {
 	int browser;
 	int builtin;
 	int has_with;
+	/* The names met that no scope declares, kept while the scope pass runs over one function for its outline (js_outline_body); NULL otherwise. */
+	struct js_name_set *free_names;
 	/* How many functions and direct evals the scope pass has met. */
 	uint32_t functions_seen;
 	uint32_t evals_seen;

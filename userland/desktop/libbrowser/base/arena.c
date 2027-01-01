@@ -169,6 +169,43 @@ wb_arena_release(
 	arena->head = NULL;
 }
 
+/* Reports how much of an arena is taken, for wb_arena_rewind. */
+struct wb_arena_mark
+wb_arena_mark(
+	const struct wb_arena *arena)
+{
+	struct wb_arena_mark mark;
+
+	/* The newest block and what is taken of it (an arena of no block has neither). */
+	mark.head = arena->head;
+	mark.used = 0;
+	if (arena->head != NULL)
+		mark.used = arena->head->used;
+
+	/* Succeeded: the mark. */
+	return mark;
+}
+
+/* Gives back every piece taken since a mark; the pieces taken before it stay where they are. */
+void
+wb_arena_rewind(
+	struct wb_arena *arena,
+	struct wb_arena_mark mark)
+{
+	struct wb_arena_block *block;
+
+	/* The blocks added since (the newest is the first). */
+	while (arena->head != mark.head) {
+		block = arena->head;
+		arena->head = block->next;
+		free(block);
+	}
+
+	/* The rest of the block that was the newest. */
+	if (arena->head != NULL)
+		arena->head->used = mark.used;
+}
+
 /*
  * Takes over every block of another arena: what it handed out lives as long
  * as this arena does, and the other owns nothing afterwards.  The blocks go

@@ -20,6 +20,7 @@
  * until the literal is turned into a pattern, and is an error otherwise.
  */
 
+#include "js/compile.h"
 #include "js/internal.h"
 #include "js/regexp.h"
 
@@ -304,6 +305,8 @@ js_parse_method(
 	if (kind == JS_PROPERTY_CONSTRUCTOR && parser->derived)
 		parser->context.super_call = 1;
 	js_parse_parameters(parser, function);
+	if (kind == JS_PROPERTY_CONSTRUCTOR)
+		parser->constructor_body = 1;
 	js_parse_function_body(parser, function);
 	parser->context = saved;
 	function->offset = start;
@@ -1293,6 +1296,7 @@ expr_tail(
 	struct js_node *next;
 	struct js_node *chain;
 	int optional;
+	int direct_eval;
 
 	/* One piece at a time. */
 	optional = 0;
@@ -1365,6 +1369,13 @@ expr_tail(
 				next->column = node->second->column;
 			}
 			next->first = node;
+
+			/* A script with a direct eval may make no stubs. */
+			direct_eval = js_is_direct_eval(next);
+			if (parser->outline && direct_eval)
+				js_outline_stop(parser);
+
+			/* Its arguments. */
 			next->second = expr_arguments(parser);
 
 			/* A direct eval's code may use super's properties where the call may. */

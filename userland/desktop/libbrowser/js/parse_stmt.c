@@ -98,11 +98,25 @@ parse_function_body_inner(
 	int octal_seen;
 	int directive;
 	int spells_use_strict;
+	struct wb_arena_mark mark;
+	uint32_t start;
+	int constructor;
+	int kept;
+
+	/* What the function says of itself, and what the functions before this one in the same body said, both put by while its own body is parsed. */
+	constructor = parser->constructor_body;
+	parser->constructor_body = 0;
+	kept = parser->outline_kept;
+	parser->outline_kept = JS_OUTLINE_KEPT_NONE;
 
 	/* A function's body is between braces. */
 	if (function != NULL)
 		js_expect(parser, JS_P_LBRACE);
 	js_enter(parser);
+
+	/* Where the body's tree starts in the arena and its text in the source. */
+	mark = wb_arena_mark(parser->arena);
+	start = parser->lexer.token.start;
 
 	/* The statements, the leading strings among them being directives. */
 	first = NULL;
@@ -172,6 +186,14 @@ parse_function_body_inner(
 
 	/* The nesting of the body ends. */
 	js_leave(parser);
+
+	/* The body of a function that becomes a stub is given back while the token is the closing brace, which keeps nothing in the arena. */
+	if (function != NULL && parser->outline && !constructor)
+		first = js_outline_body(parser, function, first, mark, start);
+
+	/* The functions around it see the strongest reason met so far. */
+	if (kept > parser->outline_kept)
+		parser->outline_kept = kept;
 
 	/* A function's closing brace, its body, and the check of its parameters. */
 	if (function != NULL) {
@@ -280,6 +302,7 @@ js_parse_class(
 	int strict;
 	int derived;
 	int constructors;
+	int kept;
 
 	/* The node; a class is strict code from its name on. */
 	node = js_node_new(parser, JS_NODE_CLASS);
@@ -288,6 +311,7 @@ js_parse_class(
 	js_next(parser);
 	strict = parser->context.strict;
 	parser->context.strict = 1;
+	kept = parser->outline_kept;
 
 	/* The name. */
 	if (parser->lexer.token.kind == JS_TOKEN_IDENTIFIER && parser->lexer.token.keyword != JS_W_EXTENDS) {
@@ -330,6 +354,9 @@ js_parse_class(
 	/* The context outside the class. */
 	parser->derived = derived;
 	parser->context.strict = strict;
+
+	/* A name of the class that a function in it uses is declared by now: the function around the class may still be a stub. */
+	parser->outline_kept = kept;
 
 	/* Succeeded: the class. */
 	return node;
@@ -867,6 +894,10 @@ stmt_with(
 	if (parser->context.strict)
 		js_fail(parser, "strict code cannot hold a with statement");
 
+	/* A script with one makes no stubs. */
+	if (parser->outline)
+		js_outline_stop(parser);
+
 	/* The object and the body. */
 	node = js_node_new(parser, JS_NODE_WITH);
 	js_next(parser);
@@ -1282,7 +1313,9 @@ js_parse_class_element(
 		parser->context.in_function = 0;
 		parser->context.in_class_field = 1;
 		parser->context.no_arguments = 1;
+		parser->field_depth++;
 		member->second = js_parse_assignment(parser);
+		parser->field_depth--;
 		parser->context = saved;
 	}
 
