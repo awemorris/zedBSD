@@ -4213,16 +4213,19 @@ position_restore(
 	const struct layout_box *saved)
 {
 	const struct css_style *own;
+	struct css_style *own_style;
 	struct css_style *style;
 	struct layout_cuts *cuts;
 	uint64_t cut_serial;
 
 	/* The box keeps the copy it owns (saved points at it as well) and the words kept for it; only the contents come back. */
 	own = box->style;
+	own_style = box->own_style;
 	cuts = box->cuts;
 	cut_serial = box->cut_serial;
 	*box = *saved;
 	box->style = own;
+	box->own_style = own_style;
 	box->cuts = cuts;
 	box->cut_serial = cut_serial;
 

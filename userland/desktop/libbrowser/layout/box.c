@@ -57,6 +57,9 @@ _Static_assert(CSS_BACKGROUND_LAYERS <= 8, "a mask layer has a bit of a box's ma
 /* How deep the pairs of bidirectional formatting characters of one text nest (the isolates inline.c keeps apart). */
 #define BOX_BIDI_DEPTH		60
 
+/* The slots of the first table of the styles boxes share (a power of two). */
+#define BOX_SHARED_STYLES_MIN	64U
+
 /*
  * Where the walk over a block's inline content has got to: the forced
  * breaks passed, the last box of the content walked so far, the last one
@@ -182,8 +185,8 @@ static unsigned box_font_caps(int caps);
 static int box_own_rooms(struct layout_tree *tree, struct layout_box *box, struct css_style *style);
 static int box_intrinsic_unit(int unit);
 static int box_writable(const struct css_style *style, const struct dom_node *node, const struct layout_box *parent, int replaced, int out_of_flow, int floating, int atomic);
-static void box_mark_writable(struct layout_box *box);
-static void box_mark_first_line(struct layout_box *box);
+static void box_mark_writable(struct layout_tree *tree, struct layout_box *box);
+static void box_mark_first_line(struct layout_tree *tree, struct layout_box *box);
 static void box_mark_vertical(struct layout_tree *tree);
 static void box_fonts_prepare(struct layout_tree *tree, const struct layout_tree *previous);
 static void box_fonts_prepare_box(struct layout_tree *tree, const struct layout_box *box);
@@ -192,7 +195,7 @@ static unsigned box_within_own(struct css_engine *css, const struct layout_box *
 static int box_fonts_inline_level(const struct layout_box *box);
 static int box_positioned_inline(const struct layout_box *box);
 static int box_makes_context(const struct layout_box *box, const struct css_style *style);
-static void box_mark_below(struct layout_box *top);
+static void box_mark_below(struct layout_tree *tree, struct layout_box *top);
 static void box_forget_size(struct dom_element *element, const struct css_style *style);
 static int box_build_element(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, const struct css_style *parent_style, struct layout_box *parent, int depth);
 static int box_build_contents(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, const struct css_style *style, struct layout_box *parent, int depth);
@@ -213,6 +216,9 @@ static void box_counters_leave(struct layout_tree *tree, int depth);
 static int box_style_counts(const struct css_style *style);
 static int box_build_children(struct layout_tree *tree, struct css_engine *css, struct dom_node *node, const struct css_style *style, struct layout_box *box, int depth);
 static int box_build_child(struct layout_tree *tree, struct css_engine *css, struct dom_node *child, const struct css_style *style, struct layout_box *box, int depth);
+static uint64_t box_style_hash(const struct css_style *style);
+static const struct css_style *box_shared_style(const struct layout_tree *tree, const struct css_style *style);
+static void box_share_style(struct layout_tree *tree, const struct css_style *style);
 static struct layout_box *box_new(struct layout_tree *tree, int kind, struct dom_node *node, const struct css_style *style, int writable);
 static int box_find_mask(struct layout_tree *tree, struct layout_box *box);
 static const struct img_bitmap *box_find_mask_picture(struct layout_tree *tree, struct layout_box *box, int index, const struct vm_string *url);
@@ -1374,6 +1380,9 @@ layout_release(
 	wb_stats_memory_add(WB_MEMORY_LAYOUT, -(int64_t)tree->stats_bytes);
 	tree->stats_bytes = 0;
 	wb_arena_release(&tree->arena);
+	tree->shared_styles = NULL;
+	tree->shared_style_count = 0;
+	tree->shared_style_room = 0;
 	tree->root = NULL;
 	tree->font_memo = NULL;
 	tree->stack_turns = NULL;
@@ -4921,7 +4930,7 @@ box_first_line(
 			kept->mask_more = NULL;
 			kept->offset_path = NULL;
 			box->first_line_style = kept;
-			box_mark_first_line(box);
+			box_mark_first_line(tree, box);
 		}
 	}
 	free(style);
@@ -8218,6 +8227,131 @@ layout_box_paints_far(
 	return 0;
 }
 
+/* Hashes the bytes of a style, a word at a time. */
+static uint64_t
+box_style_hash(
+	const struct css_style *style)
+{
+	const unsigned char *bytes;
+	uint64_t hash;
+	uint64_t word;
+	size_t index;
+
+	/* Each whole word; bytes past the last one only make a collision, which the comparison of the styles tells apart. */
+	bytes = (const unsigned char *)style;
+	hash = 0xcbf29ce484222325ULL;
+	for (index = 0; index + sizeof(word) <= sizeof(*style); index += sizeof(word)) {
+		memcpy(&word, bytes + index, sizeof(word));
+		hash = (hash ^ word) * 0x9e3779b97f4a7c15ULL;
+		hash ^= hash >> 32;
+	}
+
+	/* Succeeded: the hash. */
+	return hash;
+}
+
+/* Finds, among the styles that boxes of a tree share, the one of the same bytes as a style; NULL for none. */
+static const struct css_style *
+box_shared_style(
+	const struct layout_tree *tree,
+	const struct css_style *style)
+{
+	const struct css_style *held;
+	uint64_t hash;
+	size_t slot;
+	int differs;
+
+	/* None is shared yet. */
+	if (tree->shared_styles == NULL)
+		return NULL;
+
+	/* From the slot of the hash to a free one. */
+	hash = box_style_hash(style);
+	slot = (size_t)hash & (tree->shared_style_room - 1U);
+	for (held = tree->shared_styles[slot]; held != NULL; held = tree->shared_styles[slot]) {
+		differs = memcmp(held, style, sizeof(*style));
+		if (differs == 0)
+			return held;
+		slot = (slot + 1U) & (tree->shared_style_room - 1U);
+	}
+
+	/* No style has these bytes. */
+	return NULL;
+}
+
+/*
+ * Adds a style to those that boxes of a tree share.  The style is in the
+ * tree's arena and is not written any more.  Without memory for a larger
+ * table it is left out: the boxes after it then get copies of their own.
+ */
+static void
+box_share_style(
+	struct layout_tree *tree,
+	const struct css_style *style)
+{
+	const struct css_style **slots;
+	uint64_t hash;
+	size_t room;
+	size_t index;
+	size_t slot;
+
+	/* A table of four times the slots, when this one would be more than half full (the old one stays in the arena). */
+	if ((tree->shared_style_count + 1U) * 2U > tree->shared_style_room) {
+		room = tree->shared_style_room * 4U;
+		if (room == 0U)
+			room = BOX_SHARED_STYLES_MIN;
+		slots = wb_arena_zalloc(&tree->arena, room * sizeof(*slots));
+		if (slots == NULL)
+			return;
+
+		/* The styles held move to it. */
+		for (index = 0; index < tree->shared_style_room; index++) {
+			if (tree->shared_styles[index] == NULL)
+				continue;
+			hash = box_style_hash(tree->shared_styles[index]);
+			slot = (size_t)hash & (room - 1U);
+			while (slots[slot] != NULL)
+				slot = (slot + 1U) & (room - 1U);
+			slots[slot] = tree->shared_styles[index];
+		}
+		tree->shared_styles = slots;
+		tree->shared_style_room = room;
+	}
+
+	/* The style, in the first free slot from its hash. */
+	hash = box_style_hash(style);
+	slot = (size_t)hash & (tree->shared_style_room - 1U);
+	while (tree->shared_styles[slot] != NULL)
+		slot = (slot + 1U) & (tree->shared_style_room - 1U);
+	tree->shared_styles[slot] = style;
+	tree->shared_style_count++;
+}
+
+/* Gives a box a copy of its style of its own (layout.h). */
+struct css_style *
+layout_style_own(
+	struct layout_tree *tree,
+	struct layout_box *box)
+{
+	struct css_style *own;
+
+	/* A box that has one keeps it. */
+	if (box->own_style != NULL)
+		return box->own_style;
+
+	/* A copy of the style it shares. */
+	own = wb_arena_alloc(&tree->arena, sizeof(*own));
+	if (own == NULL)
+		return NULL;
+	*own = *box->style;
+	box->own_style = own;
+	box->style = own;
+	wb_stats_add(WB_STAT_LAYOUT_STYLES_OWNED_COUNT, 1);
+
+	/* Succeeded: the copy. */
+	return own;
+}
+
 /* Allocates a box in the tree's arena, noting whether the layout writes its style (LAYOUT_WRITABLE_NO or _YES). */
 static struct layout_box *
 box_new(
@@ -8229,7 +8363,9 @@ box_new(
 {
 	struct layout_box *box;
 	struct css_style *own;
+	const struct css_style *shared;
 	int anchored;
+	int differs;
 	int wants;
 	int error;
 
@@ -8238,17 +8374,28 @@ box_new(
 	if (box == NULL)
 		return NULL;
 
-	/* Records its kind, node and its own copy of the style, and the tree it is made for. */
+	/* Records its kind and node, and whether the layout writes its style. */
 	box->kind = kind;
 	box->node = node;
 	box->node_element = (unsigned char)(node != NULL && node->type == DOM_ELEMENT);
-	own = wb_arena_alloc(&tree->arena, sizeof(*own));
-	if (own == NULL)
-		return NULL;
-	*own = *style;
-	box->own_style = own;
-	box->style = own;
 	box->writable = (unsigned char)writable;
+
+	/* Its style: the one boxes share when the layout does not write it and one of these bytes is there, or a copy of its own. */
+	shared = NULL;
+	if (writable == LAYOUT_WRITABLE_NO)
+		shared = box_shared_style(tree, style);
+	own = NULL;
+	if (shared == NULL) {
+		own = wb_arena_alloc(&tree->arena, sizeof(*own));
+		if (own == NULL)
+			return NULL;
+		*own = *style;
+		shared = own;
+	}
+	box->own_style = own;
+	box->style = shared;
+
+	/* When it was made, and what is not known of it yet. */
 	box->born = tree->serial;
 	box->within = LAYOUT_WITHIN_UNKNOWN;
 	if (style->width.unit == CSS_UNIT_AUTO || style->width.unit == CSS_UNIT_MIN_CONTENT || style->width.unit == CSS_UNIT_MAX_CONTENT)
@@ -8276,10 +8423,12 @@ box_new(
 			return NULL;
 	}
 
-	/* Its filters, backdrop filters and box shadows are the tree's own copies too. */
-	error = box_own_effects(tree, own);
-	if (error != 0)
-		return NULL;
+	/* The filters, backdrop filters and box shadows of a copy are the tree's own copies too (a shared style has none). */
+	if (own != NULL) {
+		error = box_own_effects(tree, own);
+		if (error != 0)
+			return NULL;
+	}
 
 	/* A box with anchor functions has them finished in its style: one the layout writes, whatever it is. */
 	anchored = layout_anchor_wanted(box);
@@ -8291,6 +8440,18 @@ box_new(
 		error = layout_anchor_resolve(tree, box, 0, 0, 0, 0);
 		if (error != 0)
 			return NULL;
+	}
+
+	/*
+	 * A copy the layout does not write, and in which nothing was replaced by what is this box's alone (its bytes are still
+	 * those of the style it was made from), is shared with the boxes of that style made after this one.
+	 */
+	if (own != NULL && !wants && box->writable == LAYOUT_WRITABLE_NO) {
+		differs = memcmp(own, style, sizeof(*own));
+		if (differs == 0) {
+			box_share_style(tree, own);
+			box->own_style = NULL;
+		}
 	}
 
 	/* An element's box finds the background image its style names (text shares its element's style, not its box). */
@@ -8317,7 +8478,8 @@ box_new(
 
 	/* What the box is, counted. */
 	wb_stats_add(WB_STAT_LAYOUT_BOXES_MADE_COUNT, 1);
-	wb_stats_add(WB_STAT_LAYOUT_STYLES_OWNED_COUNT, 1);
+	if (box->own_style != NULL)
+		wb_stats_add(WB_STAT_LAYOUT_STYLES_OWNED_COUNT, 1);
 	if (kind == LAYOUT_TEXT)
 		wb_stats_add(WB_STAT_LAYOUT_BOXES_TEXT_COUNT, 1);
 	if (box->writable == LAYOUT_WRITABLE_YES)
@@ -8927,7 +9089,9 @@ box_patch_colors(
 	struct css_shadow *shadows;
 
 	/* The colors, the opacity, and whether it is shown (an <img>'s alone changes: page_paint_patch_walk). */
-	style = box->own_style;
+	style = layout_style_own(tree, box);
+	if (style == NULL)
+		return ENOMEM;
 	style->background_color = from->background_color;
 	memcpy(style->border_color, from->border_color, sizeof(style->border_color));
 	style->outline_color = from->outline_color;
@@ -9095,7 +9259,9 @@ layout_box_patch_paint(
 	tree->hit_serial = 0;
 
 	/* Room for the functions of a new transform, before anything changes. */
-	style = box->own_style;
+	style = layout_style_own(tree, box);
+	if (style == NULL)
+		return ENOMEM;
 	moving = layout_box_transform_differs(box, from);
 	ops = NULL;
 	if (moving && from->transform_ops != NULL && from->transform_op_count > 0) {
@@ -9277,12 +9443,16 @@ box_writable(
 /* Marks a box as one the layout writes the style of (counted when it was not). */
 static void
 box_mark_writable(
+	struct layout_tree *tree,
 	struct layout_box *box)
 {
 	if (box->writable != LAYOUT_WRITABLE_NO)
 		return;
 	box->writable = LAYOUT_WRITABLE_YES;
 	wb_stats_add(WB_STAT_LAYOUT_BOXES_WRITABLE_COUNT, 1);
+
+	/* Its own copy now, before the layout reads its style; without memory for it the first write tries again and reports it (layout_style_w). */
+	(void)layout_style_own(tree, box);
 }
 
 /*
@@ -9291,6 +9461,7 @@ box_mark_writable(
  */
 static void
 box_mark_first_line(
+	struct layout_tree *tree,
 	struct layout_box *box)
 {
 	struct layout_box *child;
@@ -9298,7 +9469,7 @@ box_mark_first_line(
 	/* Each child, down into an inline box but not into a block. */
 	child = box->first_child;
 	while (child != NULL) {
-		box_mark_writable(child);
+		box_mark_writable(tree, child);
 		if (child->kind == LAYOUT_INLINE && child->first_child != NULL) {
 			child = child->first_child;
 			continue;
@@ -9445,7 +9616,7 @@ box_mark_vertical(
 	while (box != NULL) {
 		below = 1;
 		if (box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB) {
-			box_mark_below(box);
+			box_mark_below(tree, box);
 			below = 0;
 		}
 		if (below && box->first_child != NULL) {
@@ -9463,13 +9634,14 @@ box_mark_vertical(
 /* Marks a box and every box under it (walked without recursion). */
 static void
 box_mark_below(
+	struct layout_tree *tree,
 	struct layout_box *top)
 {
 	struct layout_box *box;
 
 	box = top;
 	while (box != NULL) {
-		box_mark_writable(box);
+		box_mark_writable(tree, box);
 		if (box->first_child != NULL) {
 			box = box->first_child;
 			continue;
@@ -9905,8 +10077,10 @@ box_split_inline(
 		return ENOMEM;
 	*given = *split->style;
 	split->split_style = given;
-	box_mark_writable(split);
-	style = split->own_style;
+	box_mark_writable(tree, split);
+	style = layout_style_own(tree, split);
+	if (style == NULL)
+		return ENOMEM;
 	length.value = 0.0f;
 	length.offset = 0.0f;
 	length.unit = CSS_UNIT_AUTO;
