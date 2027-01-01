@@ -97,8 +97,15 @@ test_messages(void)
 	}
 	memset(&message, 0, sizeof(message));
 	message.kind = PDFP_OUTLINE;
+	message.sequence = 7;
 	pdfp_encode(&message, header);
-	CHECK(pdfp_decode_request(header, &out) != 0, "outline is refused");
+	error = pdfp_decode_request(header, &out);
+	CHECK(error == 0 && out.kind == PDFP_OUTLINE && out.sequence == 7, "outline request");
+	header[24] = 1;
+	CHECK(pdfp_decode_request(header, &out) != 0, "outline unused byte");
+	pdfp_encode(&message, header);
+	header[4] = 1;
+	CHECK(pdfp_decode_request(header, &out) != 0, "outline old version");
 
 	/* A links answer. */
 	memset(&message, 0, sizeof(message));

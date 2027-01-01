@@ -9,8 +9,9 @@
  * What the PDF helper (keiland-pdf) and the program that starts it say to
  * each other.  The helper reads a PDF document it does not trust in a
  * process that can do nothing but compute, and the program asks it for
- * the pages' sizes, for tiles of pages drawn into memory, and for a
- * page's links and text.
+ * the pages' sizes, for tiles of pages drawn into memory, for a page's
+ * links and text, for the document's outline and for the picture at a
+ * point of a page.
  *
  * The program writes requests to the helper's fd 0 and reads the answers
  * from its fd 1; a tile's pixels pass through a file with no name that
@@ -48,6 +49,16 @@
  *   TEXT         20 page
  *   TEXT_REPLY   20 status, 24 page, 28 count; the payload is count entries of
  *                PDFP_CHARACTER_ENTRY bytes
+ *   OUTLINE      (no fields)
+ *   OUTLINE_REPLY 20 status, 24 how the document asks to be shown (0 to
+ *                PDFP_PAGE_MODE_MAX, also when the status is not PDFP_OK),
+ *                28 count, 32 the length of the titles; the payload is count
+ *                entries of PDFP_ROW_ENTRY bytes, then the titles one after
+ *                another
+ *   IMAGE        20 page, 24 x and 28 y (floats) of a point of the page as
+ *                shown, in points from its top left
+ *   IMAGE_REPLY  20 status, 24 page, 28 found; the payload, when found is 1,
+ *                is the eight floats of the corners of the image there
  *
  * A tile's pixels are width by height 32-bit values 0xffRRGGBB in the
  * machine's order, the top row first, with no padding, at slot times
@@ -67,7 +78,7 @@
 
 /* The size of a message's header, and the version of this protocol. */
 #define PDFP_HEADER_SIZE	64U
-#define PDFP_VERSION		2U
+#define PDFP_VERSION		3U
 
 /* The helper's descriptors. */
 #define PDFP_FD_REQUEST		0
@@ -113,6 +124,31 @@
 #define PDFP_CHARACTERS_MAX	32768U
 #define PDFP_CHARACTER_ENTRY	20U
 
+/*
+ * The most rows of an outline one answer has, the bytes of a row's entry,
+ * the most bytes of all the titles and of one, and the depth every row is
+ * under.
+ */
+#define PDFP_ROWS_MAX		10000U
+#define PDFP_ROW_ENTRY		24U
+#define PDFP_TITLES_MAX		(384U * 1024U)
+#define PDFP_TITLE_MAX		1024U
+#define PDFP_DEPTH_MAX		32U
+
+/* The page of a row that goes to none, and the flag of a row whose children are shown closed. */
+#define PDFP_NO_PAGE		0xffffffffU
+#define PDFP_ROW_CLOSED		1U
+
+/* The largest way a document asks to be shown: the reader's largest PDF_PAGE_MODE_*. */
+#define PDFP_PAGE_MODE_MAX	2U
+
+/*
+ * The bytes of an image's corners (eight floats), and the largest size of a
+ * coordinate of a point or a corner (an image may reach outside its page).
+ */
+#define PDFP_QUAD_BYTES		32U
+#define PDFP_PLACE_MAX		1000000.0f
+
 /* The longest payload of an answer. */
 #define PDFP_REPLY_PAYLOAD_MAX	(PDFP_CHARACTERS_MAX * PDFP_CHARACTER_ENTRY)
 
@@ -127,10 +163,7 @@
 #define PDFP_EXIT_USAGE		64	/* the descriptors or the arguments are wrong */
 #define PDFP_EXIT_NO_SANDBOX	70	/* the system's confinement could not be entered */
 
-/*
- * The kinds of message.  OUTLINE is a number kept for a later version and
- * refused by this one.
- */
+/* The kinds of message. */
 enum pdfp_kind {
 	PDFP_OPEN = 1,
 	PDFP_OPENED = 2,
@@ -142,7 +175,10 @@ enum pdfp_kind {
 	PDFP_LINKS = 8,
 	PDFP_OUTLINE = 9,
 	PDFP_LINKS_REPLY = 10,
-	PDFP_TEXT_REPLY = 11
+	PDFP_TEXT_REPLY = 11,
+	PDFP_OUTLINE_REPLY = 12,
+	PDFP_IMAGE = 13,
+	PDFP_IMAGE_REPLY = 14
 };
 
 /* How a document opened or a tile was drawn. */
@@ -178,6 +214,11 @@ struct pdfp_message {
 	uint32_t flags;
 	uint32_t blank;
 	uint32_t uris_length;
+	uint32_t mode;
+	uint32_t titles_length;
+	uint32_t found;
+	float place_x;
+	float place_y;
 };
 
 /*
@@ -206,6 +247,20 @@ struct pdfp_character {
 	float top;
 	float right;
 	float bottom;
+};
+
+/*
+ * One row of an OUTLINE answer's payload: where its title is among the
+ * titles, the page it goes to (or PDFP_NO_PAGE) and how far down it (-1
+ * when not said), its depth and PDFP_ROW_CLOSED.
+ */
+struct pdfp_row {
+	uint32_t title;
+	uint32_t title_length;
+	uint32_t page;
+	float top;
+	uint32_t depth;
+	uint32_t flags;
 };
 
 /* Writes a message's header; the payload length follows from the kind and its fields. */
@@ -252,5 +307,19 @@ int pdfp_link_valid(const struct pdfp_link *link, uint32_t uris_length, uint32_t
 void pdfp_character_encode(unsigned char entry[PDFP_CHARACTER_ENTRY], const struct pdfp_character *character);
 void pdfp_character_decode(const unsigned char entry[PDFP_CHARACTER_ENTRY], struct pdfp_character *character);
 int pdfp_character_valid(const struct pdfp_character *character);
+
+/*
+ * Writes and reads one entry of an OUTLINE answer's payload, and says whether
+ * a row as read is usable (1) or not (0): titles_length is the answer's, and
+ * page_count the document's pages.
+ */
+void pdfp_row_encode(unsigned char entry[PDFP_ROW_ENTRY], const struct pdfp_row *row);
+void pdfp_row_decode(const unsigned char entry[PDFP_ROW_ENTRY], struct pdfp_row *row);
+int pdfp_row_valid(const struct pdfp_row *row, uint32_t titles_length, uint32_t page_count);
+
+/* Writes and reads the corners of an IMAGE answer's payload, and says whether corners as read are usable. */
+void pdfp_quad_encode(unsigned char bytes[PDFP_QUAD_BYTES], const float quad[8]);
+void pdfp_quad_decode(const unsigned char bytes[PDFP_QUAD_BYTES], float quad[8]);
+int pdfp_quad_valid(const float quad[8]);
 
 #endif
