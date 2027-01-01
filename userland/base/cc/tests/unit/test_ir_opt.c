@@ -4437,6 +4437,7 @@ fixture_open_c(
 	const char *path)
 {
 	struct fe_options fe_options;
+	struct pp_define *define;
 	const char **directory;
 	int status;
 
@@ -4453,6 +4454,11 @@ fixture_open_c(
 	*directory = fixture->libc_dir;
 	directory = zc_vec_push(&fixture->pp_options.system_dirs);
 	*directory = fixture->include_dir;
+
+	/* FLT_ROUNDS reads a control register, which the interpreter does not have: it rounds to nearest, whose value is 1. */
+	define = zc_vec_push(&fixture->pp_options.defines);
+	define->undefine = 0;
+	define->text = "__builtin_flt_rounds()=1";
 
 	/* Opens the file; one that cannot be read was reported. */
 	fixture->pp = pp_open(&fixture->pp_options, path, &fixture->diag);

@@ -4345,7 +4345,7 @@ expect_refused(
 	fixture_close(&fx);
 }
 
-/* Checks rv lower errors: va_start in a function that is not variadic, an alloca aligned more than the stack, and a register variable in a spill scratch register. */
+/* Checks rv lower errors: va_start in a function that is not variadic, a rotation (which stays two shifts on this target), an alloca aligned more than the stack, and a register variable in a spill scratch register. */
 static void
 test_rv_lower_errors(void)
 {
@@ -4375,8 +4375,17 @@ test_rv_lower_errors(void)
 		"}",
 		NULL
 	};
+	static const char *const rotate_ir[] = {
+		"func $f global (i32 v1) -> i32 {",
+		"b0:",
+		"  v2 = rotl.i32 v1, 7",
+		"  ret v2",
+		"}",
+		NULL
+	};
 
 	expect_refused("vastart", vastart_ir);
+	expect_refused("rotation", rotate_ir);
 	expect_refused("alloca", alloca_ir);
 	expect_refused("register variable in a spill scratch register", scratch_ir);
 }
@@ -5227,13 +5236,12 @@ test_rv_lower_asm_no_register(void)
 static void
 test_rv_every_ir_opcode_covered(void)
 {
-	static const unsigned char excluded[IR_UNREACHABLE + 1] = {
-		0
-	};
 	unsigned char skipped[IR_UNREACHABLE + 1];
 	unsigned op;
 
-	memcpy(skipped, excluded, sizeof(skipped));
+	/* The bit rotation pass makes rotl only for x86_64 and arm64, so this target has no lowering for it. */
+	memset(skipped, 0, sizeof(skipped));
+	skipped[IR_ROTL] = 1;
 
 	/* Every operation was lowered. */
 	for (op = 0;

@@ -3115,6 +3115,14 @@ test_lower_refusals(void)
 		"}",
 		NULL
 	};
+	static const char *const rotate_ir[] = {
+		"func $f global (i32 v1) -> i32 {",
+		"b0:",
+		"  v2 = rotl.i32 v1, 7",
+		"  ret v2",
+		"}",
+		NULL
+	};
 	struct fixture fx;
 	int status;
 
@@ -3125,6 +3133,9 @@ test_lower_refusals(void)
 	expect_refusal("64-bit product", product_ir, "f", 0, "multiplies 64-bit values by a call");
 	expect_refusal("64-bit variable shift", shift_ir, "f", 0, "variable count by a call");
 	expect_refusal("software float addition", float_ir, "f", 1, "software floating point does fadd by a call");
+
+	/* A rotation stays two shifts on this target, so the operation has no form. */
+	expect_refusal("rotation", rotate_ir, "f", 0, "m68k has no lowering for the operation rotl");
 
 	/* va_start in a function that does not take "..." is a mistake of the caller. */
 	expect_refusal("va_start", start_ir, "f", 0, "not variadic");
@@ -4423,7 +4434,7 @@ test_every_ir_opcode_covered(void)
 	unsigned op;
 	int excluded;
 
-	/* The floating operations are lowered by the floating point and software-float code, which is tested apart. */
+	/* The floating operations are lowered by the floating point and software-float code, which is tested apart; the bit rotation pass makes rotl only for x86_64 and arm64. */
 	for (op = 0;
 	     op <= IR_UNREACHABLE;
 	     op++) {
@@ -4446,6 +4457,7 @@ test_every_ir_opcode_covered(void)
 		case IR_FPTRUNC:
 		case IR_MULHU:
 		case IR_MULHS:
+		case IR_ROTL:
 			excluded = 1;
 			break;
 
