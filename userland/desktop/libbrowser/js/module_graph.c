@@ -81,6 +81,8 @@ struct js_module_graph {
 	unsigned run;
 	unsigned evaluating;
 	js_module_hold hold;
+	/* The URL the last run could not load a module from (owned; NULL: every one came). */
+	char *missing;
 };
 
 /* One evaluation under way: its number, the next depth-first place and the modules it has entered and not yet left. */
@@ -178,6 +180,8 @@ js_module_graph_run_covered(
 		return EINVAL;
 	*evaluation = VM_VALUE_UNDEFINED;
 	memset(error, 0, sizeof(*error));
+	free(graph->missing);
+	graph->missing = NULL;
 	status = module_graph_get(graph, url, 0, &entry, error);
 	if (status == 0)
 		status = module_graph_load(graph, entry, error);
@@ -186,6 +190,18 @@ js_module_graph_run_covered(
 	if (status == 0)
 		status = module_graph_evaluate(cover, graph, entry, evaluation);
 	return status;
+}
+
+/*
+ * Gives the URL the last run could not load a module from (the root's or an
+ * import's), or NULL when every module came.  The string is the graph's until
+ * its next run.
+ */
+const char *
+js_module_graph_missing(
+	const struct js_module_graph *graph)
+{
+	return graph->missing;
 }
 
 /*
@@ -278,6 +294,7 @@ js_module_graph_release(
 		free(entry->url);
 		free(entry);
 	}
+	free(graph->missing);
 	free(graph);
 }
 
@@ -315,6 +332,7 @@ module_graph_get(
 	vm_value metadata;
 	struct vm_object *meta_object;
 	int refused;
+	int loaded;
 	size_t mark;
 	int status;
 
@@ -341,8 +359,11 @@ module_graph_get(
 	/* A module the host already fetched and parsed is used as it is. */
 	status = 0;
 	refused = 0;
+	loaded = 1;
 	if (!json && graph->take != NULL)
 		status = graph->take(graph->context, url, &found->module);
+	if (status != 0)
+		loaded = 0;
 	if (status == 0 && found->module == NULL) {
 		if (json && graph->fetch_json == NULL)
 			status = ENOTSUP;
@@ -350,6 +371,8 @@ module_graph_get(
 			status = graph->fetch_json(graph->context, url, &source);
 		else
 			status = graph->fetch(graph->context, url, &source);
+		if (status != 0)
+			loaded = 0;
 		if (status == 0 && json) {
 			status = module_graph_json(graph, &source, &found->module, error);
 			refused = status == VM_THROWN;
@@ -359,6 +382,12 @@ module_graph_get(
 		}
 	}
 	wb_units_release(&source);
+
+	/* The URL nothing came from is kept for the one who reports the run. */
+	if (!loaded) {
+		free(graph->missing);
+		graph->missing = strdup(url);
+	}
 
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(graph->realm->heap);

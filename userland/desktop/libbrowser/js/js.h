@@ -343,6 +343,8 @@ int js_module_graph_set_take(struct js_module_graph *graph, js_module_take take)
 int js_module_graph_has(const struct js_module_graph *graph, const char *url, int json);
 /* Whether the module at a canonical URL is in the graph, loaded and linked with all it imports: a run that failed after that failed in a script. */
 int js_module_graph_linked(struct js_module_graph *graph, const char *url);
+/* The URL the last run could not load a module from, the root's or an import's (NULL: every one came); valid until the graph's next run. */
+const char *js_module_graph_missing(const struct js_module_graph *graph);
 int js_module_graph_create(struct vm_realm *realm, js_module_resolve resolve,
 	js_module_fetch fetch, void *context, struct js_module_graph **graph);
 /* The host keeps the graph (begin 1) and lets it go (begin 0) around the modules the graph runs on its own when an awaited one ends. */
