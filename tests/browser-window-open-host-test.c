@@ -18,11 +18,12 @@
  *   browser-window-open-host-test [old|repeat]
  *
  * With "old", only what a page sees when its windows are not handed to it
- * (BROWSER_POPUP_OPENER=0); with "repeat", only the sign-ins one after another.  The program plays the shell: its open_window
- * callback makes a view for each request, its close_window destroys one.  The
- * pages are tests/browser-window-open-pages/, from the test's own server on two
- * ports of the loopback (two origins).  Each page tells what it sees on the
- * console after "L ".  Run from the repository's root by
+ * (BROWSER_POPUP_OPENER=0); with "repeat", only the sign-ins one after
+ * another.  The program plays the shell: its open_window callback makes a view
+ * for each request, its close_window destroys one.  The pages are
+ * tests/browser-window-open-pages/, from the test's own server on two ports of
+ * the loopback (two origins).  Each page tells what it sees on the console
+ * after "L ".  Run from the repository's root by
  * tests/browser-window-open-host-test.sh.  Prints one line per check that
  * failed and a summary, and the memory the repeated sign-ins took.
  */
