@@ -857,6 +857,8 @@ struct dom_element {
 	 * allocated; NULL: nothing kept).  It is for the blank document that insertion loaded only.
 	 */
 	void *frame_blank;
+	/* The same of the document that holds an iframe as the iframe was inserted, or its src or srcdoc set, for the load that source starts (taken by the load; NULL: none waits). */
+	void *frame_source;
 	/* How far a scroll container's content is scrolled, in CSS pixels (the document's is the page's). */
 	double scroll_x;
 	double scroll_y;

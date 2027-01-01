@@ -1862,7 +1862,9 @@ frame_create(
 	struct dom_element *element,
 	struct bind_window **window)
 {
-	const struct bind_frame_blank *kept;
+	const struct bind_container *kept;
+	struct bind_container *now;
+	struct wb_buffer carried;
 	struct dom_document *document;
 	struct vm_cell *root;
 	uint64_t loaded_epoch;
@@ -1915,11 +1917,23 @@ frame_create(
 	status = frame_tree(document);
 
 	/* The URL its insertion was given, before its history takes it. */
+	now = NULL;
 	kept = bind_frame_blank_kept(element);
-	if (status == 0 && kept != NULL)
-		status = bind_document_set_blank_url(document, kept->base + kept->url);
+	if (status == 0 && kept == NULL) {
+		status = bind_container_note(parent, element, "about:blank", &now);
+		kept = now;
+	}
 	if (status == 0)
-		status = bind_frame_install(parent, element, document, NULL, 0, NULL, NULL, window);
+		status = bind_document_set_blank_url(document, kept->base + kept->url);
+
+	/* What it takes of its parent. */
+	wb_buffer_init(&carried);
+	if (status == 0)
+		status = bind_container_carry(parent, kept->policies, kept->base, kept->referrer_policy, &carried);
+	free(now);
+	if (status == 0)
+		status = bind_frame_install(parent, element, document, NULL, 0, wb_buffer_string(&carried), window);
+	wb_buffer_release(&carried);
 	vm_heap_remove_root(caller->heap, &root);
 	if (status != 0)
 		return status;
@@ -2717,6 +2731,8 @@ frame_forget(
 	element->frame_named = 0;
 	free(element->frame_blank);
 	element->frame_blank = NULL;
+	free(element->frame_source);
+	element->frame_source = NULL;
 }
 
 /* Detaches the window an element's context shows, if it has one. */

@@ -94,8 +94,7 @@ struct frame_load {
 	/* The document body came from a javascript: URL string result (replaces the history entry and keeps child sandbox/CSP/origin). */
 	int made;
 	unsigned made_sandbox;
-	/* What a made document takes from the one it replaces: the base URL of an about: document and what document.referrer reads (allocated; NULL: none). */
-	char *made_base;
+	/* What a made document takes from the one it replaces: what document.referrer reads (allocated; NULL: none). */
 	char *made_referrer;
 	/* The URL of a blank load's document (NULL: not one, or the document keeps the URL it has). */
 	char *blank_url;
@@ -131,6 +130,8 @@ struct frame_load {
 	const char *navigation_type;
 	/* The policies a data:, blob: or navigated blank document takes from the document that started its load (bind_csp_carry's lines; NULL: it takes none here). */
 	char *inherited;
+	/* How many of the embedding document's policies judge the load: those it had when the source was given. */
+	size_t policies;
 	/* The load whose activation this load's runs inside, while it is in page->frame_activating. */
 	struct frame_load *outer;
 	/* The address of a fragment of the document shown, which is gone to in place (NULL: a load). */
@@ -257,8 +258,8 @@ static int frame_load_ask_unload(struct page *page, struct wb_vector *asked);
 static int frame_unload_collect(struct wb_vector *windows, struct wb_vector *remotes, struct bind_window *window, int with_root);
 static int frame_unload_fire(struct page *page, struct wb_vector *windows, struct wb_vector *remotes, int nested);
 static int frame_load_start(struct page *page, struct dom_element *element, struct vm_string *source, const struct bind_origin *initiator);
-static int frame_load_note_policies(struct frame_load *load, const char *location, const struct bind_origin *initiator);
-static int frame_load_send(struct page *page, struct dom_element *element, struct vm_string *source, const struct bind_origin *initiator, const struct bind_post *post);
+static int frame_load_note_policies(struct frame_load *load, const char *location, const struct bind_origin *initiator, const struct bind_container *source);
+static int frame_load_send(struct page *page, struct dom_element *element, struct vm_string *source, const struct bind_origin *initiator, const struct bind_container *maker, const struct bind_post *post);
 static int frame_load_blob(struct frame_load *load, const char *location, const struct bind_origin *initiator);
 static struct bind_window *frame_load_blob_reader(struct dom_element *element, const struct bind_origin *initiator);
 static int frame_load_blank(const struct vm_string *source);
@@ -295,7 +296,7 @@ static int frame_load_secure_above(struct page *page, struct dom_element *elemen
 static int frame_load_mixed(struct page *page, struct dom_element *element, const struct wb_buffer *location, int *allowed);
 static int frame_load_hop_rules(struct page *page, struct dom_element *element, struct wb_buffer *rules);
 static int frame_load_form_refused(struct frame_load *load);
-static int frame_load_csp(struct dom_element *element, int document, const char *url, const char *asked, int *allowed);
+static int frame_load_csp(struct dom_element *element, size_t policies, int document, const char *url, const char *asked, int *allowed);
 static int frame_load_url_key(const char *text, size_t length, struct wb_buffer *out, int *valid);
 static int frame_load_current(struct frame_load *load);
 static void frame_load_drop_handover(struct frame_load *load);
@@ -1625,14 +1626,16 @@ frame_iframe_inserted(
 	/* The referrerpolicy it was inserted with is the one of its first load, and of the blank document shown until then. */
 	bind_frame_container_note(element, 1);
 
-	/* A srcdoc document loads later. */
+	/* A srcdoc document loads later, with what this document has now. */
 	if (dom_attribute_ascii(element, "srcdoc") != NULL)
-		return 0;
+		return bind_frame_source_note(owner, element);
 
 	/* Only a source naming the blank document loads at once. */
 	source = dom_attribute_ascii(element, "src");
 	wb_buffer_init(&url);
 	error = frame_source_blank(element, source, &blank, &url);
+	if (error == 0 && blank == FRAME_BLANK_NOT)
+		error = bind_frame_source_note(owner, element);
 	if (error != 0 || blank == FRAME_BLANK_NOT) {
 		wb_buffer_release(&url);
 		return error;
@@ -1644,7 +1647,9 @@ frame_iframe_inserted(
 	if (bind_frame_blank_later(owner, element)) {
 		/* The browsing context made later takes its name, its sandbox, its base URL and its policies as they are now. */
 		bind_frame_name_start(element);
-		error = bind_frame_blank_keep(owner, element, wb_buffer_string(&url));
+		free(element->frame_blank);
+		element->frame_blank = NULL;
+		error = bind_container_note(owner, element, wb_buffer_string(&url), (struct bind_container **)&element->frame_blank);
 	} else {
 		error = bind_frame_initial(owner, element, &child);
 		if (error == 0 && (child == NULL || child->document->resource_url != NULL)) {
@@ -1927,7 +1932,6 @@ frame_load_release(
 	free(load->inherited);
 	free(load->fragment_url);
 	free(load->referrer);
-	free(load->made_base);
 	free(load->made_referrer);
 	free(load->text_directive);
 	free(load->blank_url);
@@ -2818,6 +2822,7 @@ frame_load_start(
 	struct vm_string *source,
 	const struct bind_origin *initiator)
 {
+	struct bind_container *maker;
 	struct bind_post *post;
 	int error;
 
@@ -2828,8 +2833,20 @@ frame_load_start(
 		element->child_post = NULL;
 	}
 
+	/* What the document of an iframe's own source takes, noted when the source was given; a source nothing noted is given now. */
+	maker = NULL;
+	error = 0;
+	if (initiator == NULL && element->tag == DOM_TAG_IFRAME) {
+		if (element->frame_source == NULL)
+			error = bind_frame_source_note(element->node.document->view, element);
+		maker = element->frame_source;
+		element->frame_source = NULL;
+	}
+
 	/* The loader copies what it sends. */
-	error = frame_load_send(page, element, source, initiator, post);
+	if (error == 0)
+		error = frame_load_send(page, element, source, initiator, maker, post);
+	free(maker);
 	free(post);
 	return error;
 }
@@ -2841,9 +2858,11 @@ frame_load_send(
 	struct dom_element *element,
 	struct vm_string *source,
 	const struct bind_origin *initiator,
+	const struct bind_container *maker,
 	const struct bind_post *post)
 {
 	struct frame_load *load;
+	size_t policies;
 	struct net_url base;
 	struct net_url parsed;
 	struct wb_buffer raw;
@@ -2864,6 +2883,11 @@ frame_load_send(
 	int nothing;
 	int object;
 	int error;
+
+	/* The policies the document that holds the frame had when the source was given, or all it has now. */
+	policies = SIZE_MAX;
+	if (maker != NULL)
+		policies = maker->policies;
 
 	/* Whether this load is a reload, taken by it alone. */
 	revalidate = element->child_revalidate;
@@ -2964,7 +2988,10 @@ frame_load_send(
 			goto release_urls;
 
 		/* Uses this Document's actual base before resolving source text. */
-		error = bind_reflection_base(element->node.document, &base);
+		if (maker != NULL)
+			error = net_url_parse(maker->base, strlen(maker->base), NULL, &base);
+		else
+			error = bind_reflection_base(element->node.document, &base);
 		if (error != 0)
 			goto release_urls;
 
@@ -3011,7 +3038,7 @@ frame_load_send(
 		 * document.  An object fails instead, one of another origin too.
 		 */
 		if (allowed || frame_load_is_object(element)) {
-			error = frame_load_csp(element, 0, wb_buffer_string(&location), NULL, &permitted);
+			error = frame_load_csp(element, policies, 0, wb_buffer_string(&location), NULL, &permitted);
 			if (error != 0)
 				goto release_urls;
 			if (!permitted)
@@ -3071,6 +3098,7 @@ release_urls:
 	load->epoch = element->child_epoch;
 	load->blank = blank != FRAME_BLANK_NOT;
 	load->srcdoc = srcdoc;
+	load->policies = policies;
 	load->script = script;
 	load->nothing = nothing;
 	load->malformed = malformed;
@@ -3114,7 +3142,7 @@ release_urls:
 
 	/* The policies of a document that has no response to give it any, as they are when its load starts. */
 	if (!nothing)
-		error = frame_load_note_policies(load, wb_buffer_string(&location), initiator);
+		error = frame_load_note_policies(load, wb_buffer_string(&location), initiator, maker);
 	if (error != 0) {
 		wb_buffer_release(&location);
 		frame_load_release(load);
@@ -3417,7 +3445,8 @@ static int
 frame_load_note_policies(
 	struct frame_load *load,
 	const char *location,
-	const struct bind_origin *initiator)
+	const struct bind_origin *initiator,
+	const struct bind_container *source)
 {
 	struct bind_window *parent;
 	struct bind_window *own;
@@ -3427,18 +3456,13 @@ frame_load_note_policies(
 	int same;
 	int error;
 
-	/* Any other document has a response, or takes its policies when it is made (a blank one has no URL here). */
+	/* Any other document has a response (a blank or srcdoc one has no URL here). */
 	parent = load->element->node.document->view;
 	if (parent == NULL)
 		return 0;
-	if (load->blank) {
-		if (initiator == NULL)
-			return 0;
-	} else {
-		inherits = bind_csp_url_inherits(location);
-		if (!inherits)
-			return 0;
-	}
+	inherits = load->blank || load->srcdoc || bind_csp_url_inherits(location);
+	if (!inherits)
+		return 0;
 
 	/* What a script's navigation carried: the policies its document had when it asked. */
 	rules = load->element->child_rules;
@@ -3449,9 +3473,12 @@ frame_load_note_policies(
 		return 0;
 	}
 
-	/* The parent's, those it has now: one it gets later is not the frame's. */
+	/* The parent's, those it had when the source was given (now for a navigation that carried none): one it gets later is not the frame's. */
 	wb_buffer_init(&carried);
-	error = bind_csp_carry(parent, &carried);
+	if (source != NULL)
+		error = bind_container_carry(parent, source->policies, source->base, source->referrer_policy, &carried);
+	else
+		error = bind_container_carry_now(parent, &carried);
 
 	/* A navigation of another origin than the parent's may be the frame's own document's. */
 	own = NULL;
@@ -3463,7 +3490,7 @@ frame_load_note_policies(
 	if (own != NULL) {
 		same = bind_origin_same(initiator, bind_window_origin(own));
 		if (same)
-			error = bind_csp_carry(own, &carried);
+			error = bind_container_carry_now(own, &carried);
 	}
 
 	/* The load keeps a copy, as the documents may be gone when its response is shown. */
@@ -4068,6 +4095,7 @@ frame_load_refuse(
 static int
 frame_load_csp(
 	struct dom_element *element,
+	size_t policies,
 	int document,
 	const char *url,
 	const char *asked,
@@ -4086,8 +4114,13 @@ frame_load_csp(
 	if (asked == NULL && !document)
 		page_object_note_policies(element);
 
+	/* It was under none when the source was given. */
+	if (policies == 0)
+		return 0;
+
 	/* The embedding window's policies answer. */
 	memset(&request, 0, sizeof(request));
+	request.policies = policies;
 	request.kind = frame_load_is_object(element) && !document ? BIND_CSP_OBJECT : BIND_CSP_FRAME;
 	request.url = url;
 	request.asked = asked;
@@ -4585,7 +4618,6 @@ frame_load_made(
 	struct bind_window *parent;
 	struct frame_load *load;
 	struct wb_buffer body;
-	struct wb_buffer carried;
 	uint32_t code_point;
 	size_t offset;
 	size_t used;
@@ -4671,15 +4703,6 @@ frame_load_made(
 	error = bind_document_url(window->document, 0, &load->response.url);
 	if (error == 0)
 		error = wb_buffer_append_string(&load->response.content_type, "text/html;charset=utf-8");
-	wb_buffer_init(&carried);
-	if (error == 0)
-		error = bind_csp_carry(window, &carried);
-	if (error == 0) {
-		load->inherited = strdup(wb_buffer_string(&carried));
-		if (load->inherited == NULL)
-			error = ENOMEM;
-	}
-	wb_buffer_release(&carried);
 	if (error == 0)
 		error = frame_load_made_takes(load, window);
 	if (error != 0) {
@@ -4706,8 +4729,8 @@ frame_load_made(
 }
 
 /*
- * Keeps in a made load what the new document takes from the one it replaces: an about:blank or about:srcdoc
- * document's base URL, as it was made (not the parent's now), and what document.referrer reads.  0 or ENOMEM.
+ * Keeps in a made load what the new document takes from the one it replaces: its policies, the base URL an about:
+ * document was made with (not the parent's now), and what document.referrer reads.  0 or ENOMEM.
  */
 static int
 frame_load_made_takes(
@@ -4715,25 +4738,30 @@ frame_load_made_takes(
 	struct bind_window *window)
 {
 	struct wb_buffer text;
-	const char *url;
-	int about;
+	struct wb_buffer carried;
+	const char *base;
 	int error;
 
-	/* A document at an about: URL resolves against the base its window has, which the new one keeps. */
-	url = wb_buffer_string(&load->response.url);
-	about = strncmp(url, "about:", 6U);
+	/* The policies it is under, and the base a document at an about: URL resolves against, which its window has. */
 	wb_buffer_init(&text);
-	if (about == 0 && window->base_url != NULL) {
+	wb_buffer_init(&carried);
+	base = NULL;
+	error = 0;
+	if (window->base_url != NULL) {
 		error = vm_string_to_utf8(window->base_url, &text);
-		if (error == 0) {
-			load->made_base = strdup(wb_buffer_string(&text));
-			if (load->made_base == NULL)
-				error = ENOMEM;
-		}
-		wb_buffer_release(&text);
-		if (error != 0)
-			return error;
+		base = wb_buffer_string(&text);
 	}
+	if (error == 0)
+		error = bind_container_carry(window, SIZE_MAX, base, window->document->referrer_policy, &carried);
+	if (error == 0) {
+		load->inherited = strdup(wb_buffer_string(&carried));
+		if (load->inherited == NULL)
+			error = ENOMEM;
+	}
+	wb_buffer_release(&carried);
+	wb_buffer_release(&text);
+	if (error != 0)
+		return error;
 
 	/* The document that led to the one replaced led to this one too. */
 	if (window->document->referrer == NULL)
@@ -4874,6 +4902,7 @@ frame_load_activate(
 	const char *decided;
 	char *directive;
 	const char *kept;
+	const char *carried;
 	int differs;
 	int shown;
 	int viewed;
@@ -4914,11 +4943,11 @@ frame_load_activate(
 	 * first URL does; any other keeps the document the frame has.
 	 */
 	if (load->error != ENOMEM && load->stopped.length != 0) {
-		error = frame_load_csp(load->element, 0, wb_buffer_string(&load->stopped), wb_buffer_string(&load->requested), &permitted);
+		error = frame_load_csp(load->element, load->policies, 0, wb_buffer_string(&load->stopped), wb_buffer_string(&load->requested), &permitted);
 		if (error != 0)
 			return error;
 		if (permitted && frame_load_is_object(load->element)) {
-			error = frame_load_csp(load->element, 1, wb_buffer_string(&load->stopped), wb_buffer_string(&load->requested), &permitted);
+			error = frame_load_csp(load->element, load->policies, 1, wb_buffer_string(&load->stopped), wb_buffer_string(&load->requested), &permitted);
 			if (error != 0)
 				return error;
 		}
@@ -4998,7 +5027,7 @@ frame_load_activate(
 		/* A redirect's end is asked of the embedding document's policies again (with its path not compared). */
 		permitted = 1;
 		if (strcmp(wb_buffer_string(&load->requested), wb_buffer_string(&load->response.url)) != 0) {
-			error = frame_load_csp(load->element, 0, wb_buffer_string(&load->response.url), wb_buffer_string(&load->requested), &permitted);
+			error = frame_load_csp(load->element, load->policies, 0, wb_buffer_string(&load->response.url), wb_buffer_string(&load->requested), &permitted);
 			if (error != 0)
 				return error;
 			if (!permitted && frame_load_is_object(load->element))
@@ -5018,9 +5047,9 @@ frame_load_activate(
 		if (!framed && choice.shown && choice.kind != PAGE_DOCUMENT_IMAGE)
 			framed = 1;
 		if (framed && frame_load_is_object(load->element)) {
-			error = frame_load_csp(load->element, 1, wb_buffer_string(&load->requested), NULL, &permitted);
+			error = frame_load_csp(load->element, load->policies, 1, wb_buffer_string(&load->requested), NULL, &permitted);
 			if (error == 0 && permitted && strcmp(wb_buffer_string(&load->requested), wb_buffer_string(&load->response.url)) != 0)
-				error = frame_load_csp(load->element, 1, wb_buffer_string(&load->response.url), wb_buffer_string(&load->requested), &permitted);
+				error = frame_load_csp(load->element, load->policies, 1, wb_buffer_string(&load->response.url), wb_buffer_string(&load->requested), &permitted);
 			if (error != 0)
 				return error;
 			if (!permitted)
@@ -5307,8 +5336,11 @@ frame_load_activate(
 		/* A PDF's viewer has an origin of its own and takes no policy from the one that started its load. */
 		/* A made document keeps the opaque origin of the one it replaces; any other sandbox without allow-same-origin gives a new one. */
 		opaque = (policy & BIND_SANDBOX_ORIGIN) != 0 && !(load->made && load->initiator.kind == BIND_ORIGIN_OPAQUE);
+		carried = load->inherited;
+		if (choice.pdf)
+			carried = NULL;
 		error = bind_frame_install(parent, load->element, document, load->initiated ? &load->initiator : NULL,
-		    load->blocked || choice.pdf || opaque, choice.pdf ? NULL : load->inherited, load->made_base, &window);
+		    load->blocked || choice.pdf || opaque, carried, &window);
 		if (load->made)
 			bind_session_ask(load->element, 0);
 		if (error != 0)

@@ -990,48 +990,6 @@ csp_check_run(
 }
 
 /*
- * Gives a frame's document the policies of its parent (an initial blank document and a srcdoc document are under them):
- * the first count of them (the ones it had when that many were all it had; a window's policies are only added to).
- *
- * The copies are made from the policies' text and keep the parent's 'self'.  Returns 0, or ENOMEM.
- */
-int
-bind_csp_inherit(
-	struct bind_window *to,
-	const struct bind_window *from,
-	size_t count)
-{
-	struct bind_csp_policy *copy;
-	const struct bind_csp_policy *policy;
-	size_t index;
-	int error;
-
-	/* Copies each of those policies of the parent. */
-	if (count > from->csp_count)
-		count = from->csp_count;
-	for (index = 0; index < count; index++) {
-		policy = from->csp[index];
-		copy = NULL;
-		error = csp_parse(NULL, policy->source, strlen(policy->source), policy->report_only, policy->from_meta, policy->self, &copy);
-		if (error != 0)
-			return error;
-		if (copy == NULL)
-			continue;
-		error = csp_append(&to->csp, &to->csp_count, copy);
-		if (error != 0) {
-			csp_policy_free(copy);
-			return error;
-		}
-	}
-
-	/* A document under a policy asks it of its style attributes. */
-	csp_govern(to);
-
-	/* Succeeded: the frame is under the parent's policies. */
-	return 0;
-}
-
-/*
  * Tells whether the document of a URL has no response to give it policies, so that it is under those of the document
  * that started its load: a data:, blob: or about: URL.  about:srcdoc is not one, as its frame gives it its parent's.
  */
@@ -1076,6 +1034,7 @@ bind_csp_url_inherits(
 int
 bind_csp_carry(
 	const struct bind_window *from,
+	size_t count,
 	struct wb_buffer *out)
 {
 	const struct bind_csp_policy *policy;
@@ -1085,7 +1044,9 @@ bind_csp_carry(
 	int error;
 
 	/* A window under no policy says so. */
-	if (from->csp_count == 0) {
+	if (count > from->csp_count)
+		count = from->csp_count;
+	if (count == 0) {
 		error = wb_buffer_append_string(out, "P\n");
 		if (error != 0)
 			return error;
@@ -1093,7 +1054,7 @@ bind_csp_carry(
 	}
 
 	/* Writes the line of each policy. */
-	for (index = 0; index < from->csp_count; index++) {
+	for (index = 0; index < count; index++) {
 		policy = from->csp[index];
 
 		/* Whether it only reports, and what gave it. */
@@ -1158,6 +1119,8 @@ bind_csp_take(
 		stop = strchr(line, '\n');
 		if (stop == NULL)
 			return EINVAL;
+		if (line[0] == 'B' || line[0] == 'R')
+			continue;
 		if (line[0] != 'P')
 			return EINVAL;
 

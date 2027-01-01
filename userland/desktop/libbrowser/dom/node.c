@@ -2657,6 +2657,7 @@ element_finalize(
 	free(element->child_post);
 	free(element->child_shape);
 	free(element->frame_blank);
+	free(element->frame_source);
 	if (element->frame_session_free != NULL)
 		element->frame_session_free(element->frame_session);
 	dom_element_reset_link_judge(element);

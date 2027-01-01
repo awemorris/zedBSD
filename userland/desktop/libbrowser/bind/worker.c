@@ -653,7 +653,7 @@ worker_start_bytes(
 	wb_buffer_init(&policies);
 	inherits = bind_csp_url_inherits(script->url);
 	if ((inherits || script->module || script->audio != NULL) && window->csp_count != 0) {
-		error = bind_csp_carry(window, &policies);
+		error = bind_csp_carry(window, SIZE_MAX, &policies);
 		if (error != 0) {
 			wb_buffer_release(&policies);
 			return error;

@@ -5213,7 +5213,7 @@ bind_navigation_rules(
 	inherits = bind_csp_url_inherits(url);
 	if (inherits) {
 		wb_buffer_init(&carried);
-		error = bind_csp_carry(source, &carried);
+		error = bind_container_carry_now(source, &carried);
 		if (error == 0) {
 			*rules = strdup(wb_buffer_string(&carried));
 			if (*rules == NULL)

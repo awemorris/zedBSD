@@ -9864,7 +9864,7 @@ view_load_blob(
 	else if (error == 0 && view->navigation_rules != NULL && view->navigation_rules[0] == 'P')
 		error = wb_buffer_append_string(&policies, view->navigation_rules);
 	else if (error == 0)
-		error = bind_csp_carry(maker, &policies);
+		error = bind_csp_carry(maker, SIZE_MAX, &policies);
 	if (error == 0)
 		error = bind_csp_take(page->window, wb_buffer_string(&policies));
 
@@ -16642,7 +16642,7 @@ view_hold_blob(
 			error = bind_object_url_kept(view->page->window, asked->url, &blob->bytes, &blob->type);
 	}
 	if (error == 0)
-		error = bind_csp_carry(view->page->window, &blob->policies);
+		error = bind_csp_carry(view->page->window, SIZE_MAX, &blob->policies);
 
 	/* The referrer, made as for the URL the object URL holds, which is of the asking document's origin. */
 	memset(&target, 0, sizeof(target));

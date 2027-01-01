@@ -1748,29 +1748,36 @@ int bind_run_script_made(struct bind_window *window, const uint16_t *source, siz
 /* A script array of a view transition's types (session.c). */
 int bind_type_list(struct bind_window *window, struct vm_string *const *types, size_t count, vm_value *out);
 int bind_frame_admit(struct bind_window *parent, struct dom_element *element);
-int bind_frame_install(struct bind_window *parent, struct dom_element *element, struct dom_document *document, const struct bind_origin *initiator, int blocked, const char *policies,
-    const char *base_url, struct bind_window **window);
+int bind_frame_install(struct bind_window *parent, struct dom_element *element, struct dom_document *document, const struct bind_origin *initiator, int blocked, const char *carried,
+    struct bind_window **window);
 int bind_frame_initial(struct bind_window *parent, struct dom_element *element, struct bind_window **window);
 /* Whether a connected iframe would get an initial blank context now (a script's first look at it may make it instead). */
 int bind_frame_blank_later(struct bind_window *parent, const struct dom_element *element);
 /* Whether an iframe's insertion loaded its blank document without making its context, which bind_frame_initial makes. */
 int bind_frame_blank_waits(const struct dom_element *element);
 /*
- * What an iframe whose insertion loaded its blank document without making its context keeps for the context made
- * later (an element's frame_blank): the sandboxing flags of its sandbox attribute, how many of its parent's
- * Content-Security-Policies it is under, and its parent's document base URL, all as they were at its insertion; and
- * the document's own URL.  The two URLs are NUL-terminated UTF-8, one after the other, the document's from url on.
+ * What a document of a frame that no response makes (a blank, srcdoc, data: or blob: one) takes from the document that
+ * holds the frame, as that one was when the frame's source was given: the sandboxing flags of the iframe's sandbox
+ * attribute, how many Content-Security-Policies the holder was under (they are only added to), its referrer policy and
+ * its document base URL.  url is where the made document's own URL starts.  Both URLs are NUL-terminated UTF-8.
+ * It is one allocation, which free releases; an element keeps it as frame_blank or frame_source.
  */
-struct bind_frame_blank {
+struct bind_container {
 	unsigned sandbox;
 	size_t policies;
+	int referrer_policy;
 	size_t url;
 	char base[];
 };
-/* Keeps, as the parent has them now, what the blank document's context made later takes, and its URL (0, or ENOMEM). */
-int bind_frame_blank_keep(struct bind_window *parent, struct dom_element *element, const char *url);
+/* Notes what the holder gives now, for a document at url (0, or ENOMEM).  *out is the caller's. */
+int bind_container_note(struct bind_window *holder, struct dom_element *element, const char *url, struct bind_container **out);
 /* What a frame's context made now takes, kept at its insertion (NULL: the element and its parent as they are now). */
-const struct bind_frame_blank *bind_frame_blank_kept(const struct dom_element *element);
+const struct bind_container *bind_frame_blank_kept(const struct dom_element *element);
+/* Writes what a document made from another one takes (bind_csp_carry's lines for the first policies of from, then base's line and the referrer policy's). */
+int bind_container_carry(const struct bind_window *from, size_t policies, const char *base, int referrer_policy, struct wb_buffer *out);
+/* The same for a navigation from starts now: all its policies, its base URL and referrer policy of now. */
+int bind_container_carry_now(const struct bind_window *from, struct wb_buffer *out);
+int bind_frame_source_note(struct bind_window *holder, struct dom_element *element);
 /* The sandboxing flags of a frame's context made now: those kept at its insertion, else its sandbox attribute's. */
 unsigned bind_frame_sandbox_made(struct dom_element *element);
 /* How many frames a window's document has (its window.length to another window), and the index-th as the viewer sees it. */
