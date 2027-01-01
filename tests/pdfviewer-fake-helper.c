@@ -10,14 +10,19 @@
  * Linux: it is started as keiland-pdf is and reads one request.  For SIZES
  * it does what the number in the request's first page says (answers it, says
  * nothing, ends, or answers wrongly).  For OPEN it does what the first line
- * of the document says, which is FAKE: and a name.  Built by
+ * of the document says, which is FAKE: and a name, and for some names a
+ * second colon and a file in which each helper that opens the document adds a
+ * byte; those answer three pages and then questions about their text.  Built by
  * pdfviewer-helper-host-test.sh and pdfviewer-reader-host-test.sh.
  */
 
 #include "userland/desktop/pdfhelper/protocol.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <sys/types.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -29,7 +34,12 @@
 #define FAKE_PART		4U
 
 /* The longest first line of a document that names a case, in bytes with its NUL. */
-#define FAKE_NAME_MAX		32U
+#define FAKE_NAME_MAX		1024U
+
+/* The pages of a document that answers questions, the page that misbehaves and a code no text has. */
+#define FAKE_PAGES		3U
+#define FAKE_BAD_PAGE		1U
+#define FAKE_BAD_CODE		0x110000U
 
 /* The pause between the bytes of a header sent slowly, in nanoseconds. */
 #define FAKE_PAUSE_NS		100000000L
@@ -56,6 +66,9 @@ int main(void);
 static int fake_request(struct pdfp_message *request);
 static int fake_open(const struct pdfp_message *request);
 static void fake_opened(const struct pdfp_message *request, uint32_t status, uint32_t page_count);
+static int fake_document(const struct pdfp_message *request, const char *name, const char *log_path);
+static long fake_record(const char *log_path);
+static int fake_text(const struct pdfp_message *question, const char *name, long earlier);
 static int fake_read(unsigned char *bytes, size_t length);
 static void fake_write(const unsigned char *bytes, size_t length);
 static void fake_write_slowly(const unsigned char *bytes, size_t length);
@@ -86,6 +99,10 @@ main(void)
 		error = fake_open(&request);
 		return error;
 	}
+
+	/* No case begins with a question about an open document. */
+	if (request.kind != PDFP_SIZES)
+		return PDFP_EXIT_BAD_REQUEST;
 
 	/* The right answer to it, which the cases below spoil. */
 	memset(&reply, 0, sizeof(reply));
@@ -145,7 +162,7 @@ main(void)
 	return PDFP_EXIT_OK;
 }
 
-/* Reads one SIZES or OPEN request; returns 0, or -1 when none came. */
+/* Reads one SIZES, OPEN or TEXT request; returns 0, or -1 when none came. */
 static int
 fake_request(
 	struct pdfp_message *request)
@@ -158,11 +175,11 @@ fake_request(
 	if (failed != 0)
 		return -1;
 
-	/* A request of the protocol, asking for sizes or opening a document. */
+	/* A request of the protocol, asking for sizes or text or opening a document. */
 	failed = pdfp_decode_request(header, request);
 	if (failed != 0)
 		return -1;
-	if (request->kind != PDFP_SIZES && request->kind != PDFP_OPEN)
+	if (request->kind != PDFP_SIZES && request->kind != PDFP_OPEN && request->kind != PDFP_TEXT)
 		return -1;
 
 	/* Succeeded: the request is known. */
@@ -181,7 +198,9 @@ fake_open(
 	unsigned char password[PDFP_PASSWORD_MAX];
 	unsigned char rest[4096];
 	char name[FAKE_NAME_MAX];
+	char *log_path;
 	uint64_t left;
+	int status;
 	size_t length;
 	size_t part;
 	int failed;
@@ -241,6 +260,16 @@ fake_open(
 		left -= part;
 	}
 
+	/* A case that names a log of its helpers is opened and then asked about. */
+	log_path = strchr(name, ':');
+	if (log_path != NULL)
+		log_path = strchr(log_path + 1, ':');
+	if (log_path != NULL) {
+		*log_path = '\0';
+		status = fake_document(request, name, log_path + 1);
+		return status;
+	}
+
 	/* More pages than a document may have. */
 	differs = strcmp(name, "FAKE:pages-max");
 	if (differs == 0) {
@@ -277,6 +306,135 @@ fake_opened(
 	reply.page_count = page_count;
 	pdfp_encode(&reply, header);
 	fake_write(header, sizeof(header));
+}
+
+/*
+ * Opens a document of three pages, logging that it did, and answers the
+ * questions about its text as the case says.  Returns the exit status.
+ */
+static int
+fake_document(
+	const struct pdfp_message *request,
+	const char *name,
+	const char *log_path)
+{
+	struct pdfp_message question;
+	uint32_t page_count;
+	long earlier;
+	int differs;
+	int failed;
+	int ends;
+
+	/* Adds this helper to the log and counts the ones before it. */
+	earlier = fake_record(log_path);
+	if (earlier < 0)
+		return PDFP_EXIT_IO;
+
+	/* A document said to have another page by every helper but the first. */
+	page_count = FAKE_PAGES;
+	differs = strcmp(name, "FAKE:pages-change");
+	if (differs == 0 && earlier > 0)
+		page_count++;
+	fake_opened(request, PDFP_OK, page_count);
+
+	/* Answers one question after another until the case ends the helper. */
+	for (;;) {
+		failed = fake_request(&question);
+		if (failed != 0 || question.kind != PDFP_TEXT)
+			break;
+		ends = fake_text(&question, name, earlier);
+		if (ends != 0)
+			break;
+	}
+
+	/* Succeeded: the case was acted out. */
+	return PDFP_EXIT_OK;
+}
+
+/* Adds a byte to the log of helpers; returns how many there were, or -1. */
+static long
+fake_record(
+	const char *log_path)
+{
+	struct stat information;
+	ssize_t wrote;
+	int failed;
+	int file;
+
+	/* Opens the log the test made. */
+	file = open(log_path, O_WRONLY | O_APPEND);
+	if (file < 0)
+		return -1;
+
+	/* The bytes in it are the helpers before this one. */
+	failed = fstat(file, &information);
+	wrote = write(file, "x", 1U);
+	(void)close(file);
+	if (failed != 0 || wrote != 1)
+		return -1;
+
+	/* Succeeded: the count is known. */
+	return (long)information.st_size;
+}
+
+/* Answers one TEXT question as the case says; returns 1 to end the helper, 0 to go on. */
+static int
+fake_text(
+	const struct pdfp_message *question,
+	const char *name,
+	long earlier)
+{
+	struct pdfp_message reply;
+	struct pdfp_character character;
+	unsigned char header[PDFP_HEADER_SIZE];
+	unsigned char entry[PDFP_CHARACTER_ENTRY];
+	int dies_once;
+	int pages_change;
+	int dies;
+	int silent;
+	int bad;
+
+	/* The first helper of these two cases ends at its first question. */
+	dies_once = strcmp(name, "FAKE:die-once");
+	pages_change = strcmp(name, "FAKE:pages-change");
+	if (earlier == 0 && (dies_once == 0 || pages_change == 0))
+		return 1;
+
+	/* The one character a page has. */
+	memset(&character, 0, sizeof(character));
+	character.character = 'A';
+	character.line_end = 1U;
+	character.left = 1.0f;
+	character.top = 2.0f;
+	character.right = 3.0f;
+	character.bottom = 4.0f;
+
+	/* The page that misbehaves: by ending, by silence or by a code no text has. */
+	dies = strcmp(name, "FAKE:text-die");
+	silent = strcmp(name, "FAKE:text-silent");
+	bad = strcmp(name, "FAKE:text-bad");
+	if (question->page == FAKE_BAD_PAGE) {
+		if (dies == 0)
+			return 1;
+		if (silent == 0)
+			fake_silence();
+		if (bad == 0)
+			character.character = FAKE_BAD_CODE;
+	}
+
+	/* The answer to this question. */
+	memset(&reply, 0, sizeof(reply));
+	reply.kind = PDFP_TEXT_REPLY;
+	reply.sequence = question->sequence;
+	reply.page = question->page;
+	reply.count = 1U;
+	pdfp_encode(&reply, header);
+	pdfp_character_encode(entry, &character);
+	fake_write(header, sizeof(header));
+	fake_write(entry, sizeof(entry));
+
+	/* The next question may come. */
+	return 0;
 }
 
 /* Reads exactly length bytes of the request; returns 0, or -1 when they did not come. */

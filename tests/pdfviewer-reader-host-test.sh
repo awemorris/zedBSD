@@ -31,7 +31,8 @@ if [ -f "$out/unreadable.pdf" ]; then
 fi
 
 # The documents: one page as it is, the same padded to 20 MiB with comments,
-# and the ones whose first line tells the fake helper what to do.
+# three pages with their sizes and text, and the ones whose first line tells
+# the fake helper what to do (with an empty log of its helpers for some).
 /usr/bin/python3 -I - "$out" <<'PY' || { echo "$name: FAIL (documents)"; exit 1; }
 import os
 import sys
@@ -39,27 +40,48 @@ import sys
 work = sys.argv[1]
 
 
-def make_pdf(padding):
-    """One page, with padding bytes of comment lines before the table."""
+def assemble(bodies, padding):
+    """The objects in order, with padding bytes of comment lines before the table."""
     out = bytearray(b"%PDF-1.7\n")
-    offsets = {}
-
-    def add(number, body):
-        offsets[number] = len(out)
+    offsets = []
+    for number, body in enumerate(bodies, 1):
+        offsets.append(len(out))
         out.extend(("%d 0 obj\n" % number).encode() + body + b"\nendobj\n")
-
-    content = b"1 0 0 rg 0 90 20 10 re f"
-    add(1, b"<< /Type /Catalog /Pages 2 0 R >>")
-    add(2, b"<< /Type /Pages /Count 1 /Kids [ 3 0 R ] >>")
-    add(3, b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Resources << >> /Contents 4 0 R >>")
-    add(4, b"<< /Length %d >>\nstream\n%s\nendstream" % (len(content), content))
     out.extend((b"%" + b"x" * 1022 + b"\n") * (padding // 1024))
     xref = len(out)
-    out.extend(b"xref\n0 5\n0000000000 65535 f \n")
-    for number in range(1, 5):
-        out.extend(("%010d 00000 n \n" % offsets[number]).encode())
-    out.extend(("trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % xref).encode())
+    size = len(bodies) + 1
+    out.extend(("xref\n0 %d\n0000000000 65535 f \n" % size).encode())
+    for offset in offsets:
+        out.extend(("%010d 00000 n \n" % offset).encode())
+    out.extend(("trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (size, xref)).encode())
     return bytes(out)
+
+
+def stream(content):
+    return b"<< /Length %d >>\nstream\n%s\nendstream" % (len(content), content)
+
+
+def make_pdf(padding):
+    """One page."""
+    return assemble([
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Count 1 /Kids [ 3 0 R ] >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Resources << >> /Contents 4 0 R >>",
+        stream(b"1 0 0 rg 0 90 20 10 re f"),
+    ], padding)
+
+
+def make_three():
+    """Three pages: a plain one, one that draws AB, and one whose MediaBox cannot be read."""
+    return assemble([
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Count 3 /Kids [ 3 0 R 4 0 R 5 0 R ] >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Resources << >> >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 7 0 R >> >> /Contents 6 0 R >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200] /Resources << >> >>",
+        stream(b"BT /F1 24 Tf 72 700 Td (AB) Tj ET"),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+    ], 0)
 
 
 def put(name, data):
@@ -72,6 +94,15 @@ put("large.pdf", make_pdf(20 * 1024 * 1024))
 put("text.pdf", b"This is a note, not a document.\n" * 4)
 put("empty.pdf", b"")
 put("unreadable.pdf", make_pdf(0))
+put("three.pdf", make_three())
+for case in ("text-die", "text-silent", "text-bad", "die-once", "pages-change"):
+    log = os.path.join(work, case + ".opens")
+    put(case + ".opens", b"")
+    put(case + ".pdf", ("FAKE:%s:%s\n" % (case, log)).encode())
+# One more that ends its first helper, for the test to rewrite while it is open.
+log = os.path.join(work, "rewritten.opens")
+put("rewritten.opens", b"")
+put("rewritten.pdf", ("FAKE:die-once:%s\n" % log).encode())
 for case in ("early-nomem", "early-ok", "die", "pages-max", "no-pages", "silent"):
     line = ("FAKE:%s\n" % case).encode()
     put(case + ".pdf", line + bytes(4 * 1024 * 1024))
@@ -83,11 +114,12 @@ chmod 000 "$out/unreadable.pdf" || { echo "$name: FAIL (chmod)"; exit 1; }
 mkdir -p "$out/directory.pdf" || { echo "$name: FAIL (mkdir)"; exit 1; }
 [ -p "$out/fifo.pdf" ] || mkfifo "$out/fifo.pdf" || { echo "$name: FAIL (mkfifo)"; exit 1; }
 
-# Builds the test to start the program $2, as $1.
+# Builds the test to start the program $2, as $1, with the further flags $3.
+# The test itself also reads a document with libpdf, to compare.
 build() {
 	${CC:-clang} -std=gnu11 -O1 -g -Wall -Wextra -Werror -D_GNU_SOURCE \
 		-fsanitize=address,undefined -fno-sanitize-recover=all -pthread \
-		-DPV_HELPER_PROGRAM="\"$2\"" \
+		-DPV_HELPER_PROGRAM="\"$2\"" ${3:-} \
 		-I. -I"$build_root/include" -Iuserland/desktop/libbrowser -Iuserland/desktop/pdfviewer \
 		tests/pdfviewer-reader-host-test.c \
 		userland/desktop/pdfviewer/reader.c \
@@ -95,6 +127,8 @@ build() {
 		userland/desktop/pdfviewer/talk.c \
 		userland/desktop/libbrowser/base/os-child-posix.c \
 		userland/desktop/pdfhelper/protocol.c \
+		-L"$build_root/lib" -lpdf -lm \
+		-Wl,-rpath,"$build_root/lib" -Wl,-rpath-link,"$build_root/lib" \
 		-o "$out/$1" || { echo "$name: FAIL (build $1)"; exit 1; }
 }
 
@@ -103,7 +137,8 @@ build missing "$out/no-such-program"
 ${CC:-clang} -std=gnu11 -O1 -g -Wall -Wextra -Werror -D_GNU_SOURCE -I. \
 	tests/pdfviewer-fake-helper.c userland/desktop/pdfhelper/protocol.c \
 	-o "$out/fake-helper" || { echo "$name: FAIL (build fake-helper)"; exit 1; }
-build fake "$out/fake-helper"
+# The helper that says nothing is given up on sooner than a real one would be.
+build fake "$out/fake-helper" -DPV_TALK_ASK_MS=300U
 
 status=0
 for mode in real missing fake; do

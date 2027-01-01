@@ -19,9 +19,14 @@
 
 #include <stdint.h>
 
-/* How long the helper may take to answer: a document opened, and anything else, in milliseconds. */
+/*
+ * How long the helper may take to answer: a document opened, and anything else,
+ * in milliseconds.  A test build names a shorter time for the latter.
+ */
 #define PV_TALK_OPEN_MS		30000U
+#ifndef PV_TALK_ASK_MS
 #define PV_TALK_ASK_MS		10000U
+#endif
 
 /*
  * Sends one request and reads its answer, within limit_ms of running time.
