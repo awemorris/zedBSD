@@ -710,8 +710,8 @@ instance_prepare(
 	if (error != VK_SUCCESS)
 		return error;
 
-	/* Allocates a request list with space for each internal Vulkan 1.0 query dependency. */
-	selected = calloc((size_t)create->enabledExtensionCount + 4, sizeof(*selected));
+	/* Allocates a request list with space for each internal Vulkan 1.0 query dependency and the backend's surface extension. */
+	selected = calloc((size_t)create->enabledExtensionCount + 5, sizeof(*selected));
 	if (selected == NULL) {
 		/* Releases the capability list after a failed request allocation. */
 		free(available);
@@ -772,6 +772,15 @@ instance_prepare(
 				selected[count] = internal[index];
 				count++;
 			}
+		}
+	}
+
+	/* Enables the backend's surface extension beside our own, which the backend's swapchain extension our devices enable depends on. */
+	if ((*enabled & COMPAT_INSTANCE_SURFACE) != 0) {
+		supported = compat_extension_has(available, available_count, VK_KHR_SURFACE_EXTENSION_NAME);
+		if (supported != 0) {
+			selected[count] = VK_KHR_SURFACE_EXTENSION_NAME;
+			count++;
 		}
 	}
 
