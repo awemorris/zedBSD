@@ -34,8 +34,8 @@
     var SAFE_STORAGE_EVENT = EVENT_INTERFACES.StorageEvent;
     if (localOf && sessionOf) native.setStorageHook(function (local, k, o, n, url) {
       var a;
-      // No area is a message for the channels of a name (k the name, o the message).
-      if (local === null) { channelsFire(channels, channels.length, k, null, o); return; }
+      // No area is a message for the channels of a name (k the name, o the message, n true for one that cannot be read).
+      if (local === null) { channelsFire(channels, channels.length, k, null, o, n === true); return; }
       try { a = local ? localOf(g) : sessionOf(g); } catch (e) { return; }
       // A call with no URL is a change this window made through a named property: the other windows are told of it.
       if (url === undefined) { tell(a, k, o, n); return; }
@@ -93,19 +93,22 @@
     // ---- BroadcastChannel: a message goes to the open channels of its name in the windows the storage event is told to, and in this one
     // The open channels of this window in the order they were made, each { name, target: the channel, open }; a channel that closes leaves a new list.
     var channels = [];
-    // [a message as this window's own copy]; one the copy cannot carry goes as it is, and there is none when the window is gone.
+    // [a message as this window's own copy]; one the copy cannot carry goes as it is, there is none when the window is gone,
+    // and false for one written that cannot be read back.
     function channelCopy(data) {
       var copied = native.portCopy(data, null, null, 'BroadcastChannel');
       return copied === null ? [data] : copied;
     }
     // Fires a message at the first count channels of a list that have the name, each with a copy of its own, but not at the one that sent it.
-    function channelsFire(list, count, name, sender, data) {
+    // A message that failed, or that no copy of can be made, is a messageerror with a null value.
+    function channelsFire(list, count, name, sender, data, failed) {
       var i, s, item, type;
       for (i = 0; i < count; i++) {
         s = list[i];
         if (!s.open || s === sender || s.name !== name) continue;
         type = 'message';
-        try { item = channelCopy(data); } catch (e) { type = 'messageerror'; item = [null]; }
+        try { item = failed ? false : channelCopy(data); } catch (e) { item = false; }
+        if (item === false) { type = 'messageerror'; item = [null]; }
         if (item) EVENT_TARGET_DISPATCH(s.target, new MESSAGE_EVENT(type, { __proto__: null, data: item[0], origin: SAFE_STRING(native.origin()) }));
       }
     }
@@ -119,14 +122,17 @@
       }
       get name() { return this.#state.name; }
       postMessage(message) {
-        var s = this.#state, item, list, count;
+        var s = this.#state, item, data, failed, list, count;
         if (arguments.length === 0) throw new TypeError("Failed to execute 'postMessage' on 'BroadcastChannel': 1 argument required, but only 0 present.");
         if (!s.open) throw new SAFE_DOM_EXCEPTION("Failed to execute 'postMessage' on 'BroadcastChannel': Channel is closed", 'InvalidStateError');
         item = channelCopy(message);
-        if (!item) return;
-        try { others(null, s.name, item[0]); } catch (e) { /* the other windows cannot be reached */ }
+        if (item === undefined) return;
+        // A message that cannot be read back is still told, as an error, to every channel of the name.
+        failed = item === false;
+        data = failed ? null : item[0];
+        try { others(null, s.name, data, failed); } catch (e) { /* the other windows cannot be reached */ }
         list = channels; count = list.length;
-        SET_TIMEOUT(function () { channelsFire(list, count, s.name, s, item[0]); }, 0);
+        SET_TIMEOUT(function () { channelsFire(list, count, s.name, s, data, failed); }, 0);
       }
       close() {
         var s = this.#state;
