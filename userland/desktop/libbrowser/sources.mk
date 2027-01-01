@@ -788,6 +788,8 @@ LIBBROWSER_WEBGL_SOURCES := $(LIBBROWSER_DIR)/webgl/session.c \
 	$(LIBBROWSER_DIR)/bind/webgpu-buffer.c \
 	$(LIBBROWSER_DIR)/bind/webgpu-error.c \
 	$(LIBBROWSER_DIR)/bind/webgpu-pipeline.c \
+	$(LIBBROWSER_DIR)/bind/webgpu-texture.c \
+	$(LIBBROWSER_DIR)/bind/webgpu-value.c \
 	$(LIBBROWSER_DIR)/bind/webgpu-encoder.c
 
 # The bindings of a build without WebGL or WebGPU, which answer that it has none: the Windows build takes them in

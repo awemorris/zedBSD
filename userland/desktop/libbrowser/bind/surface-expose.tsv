@@ -1776,6 +1776,25 @@ M	GPUBuffer	mapAsync	native:bind_webgpu_call
 M	GPUBuffer	unmap	native:bind_webgpu_call
 X	GPUBufferUsage	lazy	illegal	none
 R	GPUBufferUsage	object
+X	GPUTexture	lazy	illegal	wrap
+R	GPUTexture	object
+M	GPUTexture	width	native:bind_webgpu_get
+M	GPUTexture	height	native:bind_webgpu_get
+M	GPUTexture	depthOrArrayLayers	native:bind_webgpu_get
+M	GPUTexture	mipLevelCount	native:bind_webgpu_get
+M	GPUTexture	sampleCount	native:bind_webgpu_get
+M	GPUTexture	dimension	native:bind_webgpu_get
+M	GPUTexture	format	native:bind_webgpu_get
+M	GPUTexture	usage	native:bind_webgpu_get
+M	GPUTexture	textureBindingViewDimension	native:bind_webgpu_get
+M	GPUTexture	label	native:bind_webgpu_get,bind_webgpu_set
+M	GPUTexture	createView	native:bind_webgpu_call
+M	GPUTexture	destroy	native:bind_webgpu_call
+X	GPUTextureView	lazy	illegal	wrap
+R	GPUTextureView	object
+M	GPUTextureView	label	native:bind_webgpu_get,bind_webgpu_set
+X	GPUTextureUsage	lazy	illegal	none
+R	GPUTextureUsage	object
 X	GPUMapMode	lazy	illegal	none
 R	GPUMapMode	object
 X	GPUShaderStage	lazy	illegal	none
@@ -1802,7 +1821,7 @@ M	GPUDevice	createRenderPipeline	absent
 M	GPUDevice	createRenderPipelineAsync	absent
 M	GPUDevice	createSampler	absent
 M	GPUDevice	createShaderModule	native:bind_webgpu_call
-M	GPUDevice	createTexture	absent
+M	GPUDevice	createTexture	native:bind_webgpu_call
 M	GPUDevice	destroy	native:bind_webgpu_call
 M	GPUDevice	importExternalTexture	absent
 M	GPUDevice	popErrorScope	native:bind_webgpu_call

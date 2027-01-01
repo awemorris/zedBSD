@@ -1,6 +1,7 @@
 #!/bin/sh
 # Checks the table-driven conversion of a script's values
-# (libbrowser/bind/webgpu-dictionary.c): builds the browser engine for the Linux
+# (libbrowser/bind/webgpu-dictionary.c) and the custom rows of sizes, origins,
+# colors and formats (webgpu-value.c): builds the browser engine for the Linux
 # host (apps/browser/linux/Makefile), links
 # tests/browser-webgpu-dictionary-host-test.c with the engine's objects and runs
 # it as usual and with every allocation's collection moving what it may.
@@ -35,10 +36,10 @@ if [ -n "$sanitize" ]; then
 	export UBSAN_OPTIONS="${UBSAN_OPTIONS:-halt_on_error=1}"
 fi
 # The objects libbrowser.so is linked from, as the Makefile's own link command names them.
-# WebGL's and WebGPU's objects are left out (they need EGL or the GPU) but for the dictionary's: bind/webgl-none.c and webgpu-none.c answer for them.
+# WebGL's and WebGPU's objects are left out (they need EGL or the GPU) but for the dictionary's and the values': bind/webgl-none.c and webgpu-none.c answer for them.
 objects=$(make -n -W userland/desktop/libbrowser/base/vector.c -f apps/browser/linux/Makefile CC="${CC:-cc}" \
     MIKUSCAPE_LINUX_BUILD="$build" MIKUSCAPE_LINUX_SANITIZE="$sanitize" browser |
-    grep -- '-soname,libbrowser.so' | tr ' ' '\n' | grep '\.o$' | grep -vP '/webgl/|/bind/webgl(-[a-z]+)?\.o$|/bind/webgpu(?!-dictionary)[a-z-]*\.o$')
+    grep -- '-soname,libbrowser.so' | tr ' ' '\n' | grep '\.o$' | grep -vP '/webgl/|/bind/webgl(-[a-z]+)?\.o$|/bind/webgpu(?!-dictionary|-value)[a-z-]*\.o$')
 [ -n "$objects" ] || { echo "$name: FAIL (the engine's objects were not found)"; exit 1; }
 . ./tests/browser-host-heap.sh
 heap_flags=$(browser_host_heap_flags "$build") || { echo "$name: FAIL (heap)"; exit 1; }
