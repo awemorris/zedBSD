@@ -10,7 +10,7 @@ since: ws189-p004
 ---
 
 ## 目的
-ws189-p004（ユーザーの決定「WS189 で添付も作る」）: 作成の pane の Attach... と、Files・Photos からの drop で添付し、chip の x で外し、送った message が
+添付の作成: 作成の pane の Attach... と、Files・Photos からの drop で添付し、chip の x で外し、送った message が
 multipart/mixed（本文と base64 の添付）になることを確かめる。
 
 ## 準備

@@ -10,7 +10,7 @@ since: ws190-p002
 ---
 
 ## 目的
-WS190（ユーザーの要望「テキストをダブルタップすると選択モードになり、開始端・終了端をドラッグで決め、指を離すとコピーと切り取りのボタンがポップアップ」、plan/ws190/phase001/phase.md §1）: libkeiland の 1 行の欄と text area で、指の double tap が語を選んで両端に handle と編集の bar（切り取り・コピー・貼り付け・すべて選択のうち効く物）を出し、handle の drag で端が動き、bar の button が clipboard と undo を通って効くことを確かめる。
+指での選択の編集: libkeiland の 1 行の欄と text area で、指の double tap が語を選んで両端に handle と編集の bar（切り取り・コピー・貼り付け・すべて選択のうち効く物）を出し、handle の drag で端が動き、bar の button が clipboard と undo を通って効くことを確かめる。
 
 ## 準備
 - 試験の image は `plan/tools/aat/config-amd64-aat-touch.mk`（AAT の image ＋ kuidemo。aat-input に touch screen がある）。desktop は `plan/ws035/tests/zdesktop-guest.sh start IMAGE`（Venus）で起動。

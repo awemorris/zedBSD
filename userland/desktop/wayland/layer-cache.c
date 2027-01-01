@@ -42,9 +42,8 @@
  * drawing that completes after the output was opened again is not taken
  * (the generation, review-3 A3).
  *
- * A window docking or coming back (shell.c's dock animation, ws211-p007,
- * the 2026-10-12 user's request) is drawn the same way: the first frame of
- * its animation draws the desktop's picture without it and the window's
+ * A window docking or coming back (shell.c's dock animation) is drawn the
+ * same way: the first frame of its animation draws the desktop's picture without it and the window's
  * own picture (its body, unshadowed, where it starts), and the frames show
  * the desktop's picture and the window's scaled to where it is, instead of
  * every window and every glass panel.  Its client is told its new size only
