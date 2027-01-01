@@ -100,7 +100,7 @@ mutate master-unproven 's/if \(master_error == 0 && settle_error == 0 && drain_e
 # The interrupt handler need not have ended.
 mutate handler-unproven 's/if \(master_error == 0 && settle_error == 0 && drain_error == 0\)/if (master_error == 0 && settle_error == 0 && (drain_error == 0 || 1))/' busy-handler
 # The accesses of the controller are not waited for.
-mutate no-settle 's/settle_error = nvme_dma_settle\(controller\);/settle_error = 0;/' \
+mutate no-settle 's/(master_error == 0\)\n\t\t\tsettle_error = )nvme_dma_settle\(controller\);/${1}0;/' \
     hung pending-ends pending-stays no-express other-device
 # Pending transactions are not looked at.
 mutate pending-blind 's/\(device_status & NVME_PCI_TRANSACTIONS_PENDING\) == 0U &&\n\t\t    //' \
