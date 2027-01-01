@@ -12917,8 +12917,24 @@ iwifi_pci_firmware_start_split(
 	/*
 	 * Logs where the run stopped, with the last notification passed over and
 	 * the interrupt causes the run saw (the first generation's CSR_INT and
-	 * FH_INT).
+	 * FH_INT).  A failure reaches the console and is reported as an I/O
+	 * failure; a run that went through is a diagnostic.
 	 */
+	if (result != INTEL_WIFI_BOOT_SPLIT_OK) {
+		kern_logf("intel-wifi: two-image boot result=%d step=%u "
+			  "other-events=%u last-other=%02x/%02x stop-wait=%u "
+			  "stop-register=%08x int=%08x fh-int=%08x\n",
+			  result,
+			  (unsigned)split->failed_step,
+			  (unsigned)split->other_events,
+			  (unsigned)split->last_other_group,
+			  (unsigned)split->last_other_opcode,
+			  (unsigned)last_wait,
+			  (unsigned)last_register,
+			  (unsigned)controller->command_raw_fh_causes,
+			  (unsigned)controller->command_raw_hw_causes);
+		return EIO;
+	}
 	kern_logf_debug(KERN_LOG_CLASS_NET,
 		"intel-wifi: two-image boot result=%d step=%u "
 		"other-events=%u last-other=%02x/%02x stop-wait=%u "
@@ -12932,10 +12948,6 @@ iwifi_pci_firmware_start_split(
 		(unsigned)last_register,
 		(unsigned)controller->command_raw_fh_causes,
 		(unsigned)controller->command_raw_hw_causes);
-
-	/* Reports a failure as an I/O failure. */
-	if (result != INTEL_WIFI_BOOT_SPLIT_OK)
-		return EIO;
 
 	/* Succeeded: the runtime image runs; the session stop ends it. */
 	return 0;
