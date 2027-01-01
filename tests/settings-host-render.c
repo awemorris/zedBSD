@@ -241,8 +241,10 @@ main(int argc, char **argv)
 	se_ui_draw(&app, &canvas);
 
 	for (; index < argc; index++) {
-		if (app.system != NULL)
+		if (app.system != NULL) {
 			se_system_poll(&app);
+			se_display_poll(&app);
+		}
 		se_cloud_poll(&app);
 		/* A list of licenses or a text being read is taken before the next action. */
 		while (se_licenses_wait(&app) >= 0) {

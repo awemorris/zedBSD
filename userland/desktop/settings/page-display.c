@@ -936,6 +936,7 @@ display_card(
 {
 	struct se_display *display;
 	const struct kl_display *shown;
+	const struct kl_theme *theme;
 	struct kl_rect hit;
 	struct kl_text_line line;
 	kl_color ground;
@@ -951,12 +952,13 @@ display_card(
 	shown = &display->draft[index];
 	se_arrange_to_box(&display->view, rect, &x, &y, &width, &height);
 
-	/* Its ground: the accent for the desktop's anchor. */
+	/* Its ground: the accent for the desktop's anchor, with the ink that reads on it. */
 	ground = SE_COLOR_TILE;
 	ink = SE_COLOR_TEXT;
 	if ((shown->flags & KL_DISPLAY_ANCHOR) != 0U) {
+		theme = kl_theme_default();
 		ground = SE_COLOR_ACCENT;
-		ink = SE_COLOR_ACCENT_TEXT;
+		ink = theme->accent_ink;
 	}
 
 	/* The card and its edge. */
@@ -3022,6 +3024,7 @@ display_scale_tile(
 {
 	struct se_display *display;
 	const struct kl_display_scale *scale;
+	const struct kl_theme *theme;
 	struct kl_rect hit;
 	char title[32];
 	const char *note;
@@ -3053,10 +3056,11 @@ display_scale_tile(
 	ink = SE_COLOR_TEXT;
 	sub_ink = SE_COLOR_TEXT_SECONDARY;
 	if (stressed) {
+		theme = kl_theme_default();
 		ground = SE_COLOR_ACCENT;
 		border = SE_COLOR_ACCENT;
-		ink = SE_COLOR_ACCENT_TEXT;
-		sub_ink = SE_COLOR_ACCENT_TEXT;
+		ink = theme->accent_ink;
+		sub_ink = theme->accent_ink;
 	} else if (!free_now) {
 		ground = SE_COLOR_FIELD;
 		ink = SE_COLOR_TEXT_FAINT;
