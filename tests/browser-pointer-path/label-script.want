@@ -1,0 +1,2 @@
+mousedown lc d1 sel=None active=BODY
+click lc d1 sel=Range active=BODY

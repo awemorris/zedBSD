@@ -15,7 +15,7 @@
  *   pdfviewer-turn-host-test PDF
  */
 
-#include "viewer.h"
+#include "pdfviewer-support.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -61,11 +61,27 @@ open_document(
 	int error;
 
 	memset(document, 0, sizeof(*document));
-	error = pv_document_open(document, path, NULL);
+	error = support_open(document, path);
 	if (error != 0) {
 		printf("FAIL open %s: %d\n", path, error);
 		exit(1);
 	}
+}
+
+/* Gives the first page's raster at a scale of 1, waiting for the drawing. */
+static int
+raster_of(
+	struct pv_document *document,
+	const struct pv_page **page)
+{
+	int error;
+
+	error = pv_document_raster(document, 0U, 1.0, 0, page);
+	if (error == EAGAIN) {
+		support_settle(document);
+		error = pv_document_raster(document, 0U, 1.0, 0, page);
+	}
+	return error;
 }
 
 /* Checks a raster's size, its page's size and the colour at two places. */
@@ -84,7 +100,7 @@ expect_raster(
 	uint32_t white;
 	int error;
 
-	error = pv_document_raster(document, 0U, 1.0, &page);
+	error = raster_of(document, &page);
 	CHECK(error == 0 && page->raster != NULL, "raster %d", error);
 	if (error != 0 || page->raster == NULL)
 		return;
@@ -133,7 +149,7 @@ test_rasters(
 
 	/* Four turns give the very same pixels. */
 	open_document(&document, path);
-	error = pv_document_raster(&document, 0U, 1.0, &page);
+	error = raster_of(&document, &page);
 	CHECK(error == 0 && page->raster != NULL, "raster %d", error);
 	first = malloc(200U * 100U * 4U);
 	if (first == NULL || error != 0 || page->raster == NULL)
@@ -141,7 +157,7 @@ test_rasters(
 	memcpy(first, page->raster, 200U * 100U * 4U);
 	for (turn = 0; turn < 4; turn++)
 		pv_document_turn(&document, 1U);
-	error = pv_document_raster(&document, 0U, 1.0, &page);
+	error = raster_of(&document, &page);
 	CHECK(error == 0 && document.turns == 0U, "raster %d turns %u", error, document.turns);
 	CHECK(page->raster != NULL && memcmp(first, page->raster, 200U * 100U * 4U) == 0, "four turns changed the pixels");
 	free(first);
@@ -160,7 +176,10 @@ test_thumbnail(
 
 	open_document(&document, path);
 	pv_document_turn(&document, 1U);
-	error = pv_document_thumbnail(&document, 0U, &page);
+	pv_document_thumbnail(&document, 0U);
+	support_settle(&document);
+	page = &document.pages[0];
+	error = page->error;
 	CHECK(error == 0 && page->thumbnail != NULL, "thumbnail %d", error);
 	if (error == 0 && page->thumbnail != NULL) {
 		CHECK(page->thumbnail_height > page->thumbnail_width, "thumbnail %dx%d", page->thumbnail_width, page->thumbnail_height);
@@ -177,39 +196,34 @@ test_words(
 {
 	struct pv_document before;
 	struct pv_document after;
-	struct pdf_page_text *text;
+	const struct pdf_page_text *first;
+	const struct pdf_page_text *second;
 	const double *a;
 	const double *b;
 	size_t index;
 	unsigned corner;
-	int error;
 
 	/* Read, then turned with the document. */
 	open_document(&before, path);
-	error = pdf_page_text_open(before.document, 0U, &before.pages[0].text);
-	CHECK(error == 0, "text %d", error);
-	if (error != 0)
+	first = support_text(&before, 0U);
+	CHECK(first != NULL, "no text");
+	if (first == NULL)
 		exit(1);
-	before.pages[0].text_read = 1;
 	pv_document_turn(&before, 1U);
 
 	/* Turned, then read and turned as the page is shown. */
 	open_document(&after, path);
 	pv_document_turn(&after, 1U);
-	text = NULL;
-	error = pdf_page_text_open(after.document, 0U, &text);
-	CHECK(error == 0, "text %d", error);
-	if (error != 0)
+	second = support_text(&after, 0U);
+	CHECK(second != NULL, "no text");
+	if (second == NULL)
 		exit(1);
-	pv_document_turn_text(&after, 0U, text);
-	after.pages[0].text = text;
-	after.pages[0].text_read = 1;
 
-	CHECK(before.pages[0].text->count == 2U && text->count == 2U, "counts %lu %lu",
-	      (unsigned long)before.pages[0].text->count, (unsigned long)text->count);
-	for (index = 0; index < text->count && index < before.pages[0].text->count; index++) {
-		a = before.pages[0].text->characters[index].quad;
-		b = text->characters[index].quad;
+	CHECK(first->count == 2U && second->count == 2U, "counts %lu %lu",
+	      (unsigned long)first->count, (unsigned long)second->count);
+	for (index = 0; index < second->count && index < first->count; index++) {
+		a = first->characters[index].quad;
+		b = second->characters[index].quad;
 		for (corner = 0; corner < 8U; corner++)
 			CHECK(fabs(a[corner] - b[corner]) < 1e-9, "character %lu corner %u: %f %f", (unsigned long)index, corner, a[corner], b[corner]);
 		/* AB reads down the turned page. */

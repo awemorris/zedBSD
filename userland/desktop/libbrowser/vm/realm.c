@@ -1357,7 +1357,6 @@ realm_create(
 	made->regexp_last_input = VM_VALUE_UNDEFINED;
 
 	/* No realm-aware property operation is active before the realm is published. */
-	made->property_depth = 0;
 	made->lazy_making = NULL;
 	made->headroom = 0;
 

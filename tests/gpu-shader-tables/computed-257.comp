@@ -1,0 +1,13 @@
+#version 450
+// A computed local one scalar larger than one may be.
+// Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
+layout(local_size_x = 8) in;
+layout(set = 0, binding = 0, std430) buffer O { vec4 o[]; } o;
+void main()
+{
+	uint x = gl_GlobalInvocationID.x;
+	float a[257];
+	for (uint i = 0u; i < 257u; i++)
+		a[i] = float(x * i);
+	o.o[x] = vec4(a[x % 129u]);
+}

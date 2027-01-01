@@ -67,7 +67,7 @@ static volatile sig_atomic_t signal_wake = -1;
 /*
  * Whether a child may have ended since the event loop last collected the
  * ended ones: the SIGCHLD handler sets it before it wakes the loop, and
- * the pass clears it before it collects (children_reap), so that a child
+ * the pass clears it before it collects (children_collect), so that a child
  * ending meanwhile is collected then or by the next pass.  1 at the start,
  * so that the first pass collects whatever ended before the handler was
  * installed.
@@ -136,6 +136,7 @@ static int event_loop(struct kwl_server *server);
 static int loop_timeout(struct kwl_server *server);
 static void wake_drain(struct kwl_server *server);
 static void input_scan_pace(struct kwl_server *server, uint64_t now);
+static void children_collect(struct kwl_server *server);
 static void children_reap(struct kwl_server *server);
 static void timer_wakes(void *context, struct kwl_timer *timer);
 static void service_cleanup(struct kwl_server *server);
@@ -231,7 +232,7 @@ main(
 	/* Reads the command line; a mistake ends the run with the usage. */
 	error = parse_options(&server, count, arguments);
 	if (error != 0) {
-		fprintf(stderr, "usage: wayland [--socket=/path] [--width=N] [--height=N] [--rotate=0|90|180|270] [--scale=100..300] [--testing [--timeout=seconds] [--max-frames=N]] [--log-frames] [--no-layer-cache] [--no-overlay] [--keyboard-blur] [--glass [--solid]] [--bar|--no-bar] [--open-home] [--font=/path] [--fallback-font=/path] [--wallpaper=/path.png|.jpg] [--window-opacity=1..100] [--headless [--rdp-fd=N]] [--render-device=TEXT] [--scanout-device=TEXT [--scanout-mode=scaled|exact]] [--desktop-client=COMMAND|none] [--desktop-token=TOKEN] [--session [--control-fd=N [--locked]] [--lock-idle=seconds] | --greeter --auth-fd=N] [--seat-fd=N]\n");
+		fprintf(stderr, "usage: wayland [--socket=/path] [--width=N] [--height=N] [--rotate=0|90|180|270] [--scale=100..300] [--testing [--timeout=seconds] [--max-frames=N]] [--log-frames] [--no-layer-cache] [--no-overlay] [--keyboard-blur] [--glass|--simple|--plain] [--single] [--bar|--no-bar] [--open-home] [--font=/path] [--fallback-font=/path] [--wallpaper=/path.png|.jpg] [--window-opacity=1..100] [--headless [--rdp-fd=N]] [--render-device=TEXT] [--scanout-device=TEXT [--scanout-mode=scaled|exact]] [--desktop-client=COMMAND|none] [--desktop-token=TOKEN] [--session [--control-fd=N [--locked]] [--lock-idle=seconds] | --greeter --auth-fd=N] [--seat-fd=N]\n");
 		return 2;
 	}
 
@@ -270,27 +271,12 @@ main(
 		server.size_given = 1U;
 	}
 
-	/* The login screen is the glass look's, and asks sessiond on a descriptor it was given. */
+	/* The login screen asks sessiond on a descriptor it was given. */
 	if (server.greeter) {
 		if (server.auth_fd < 0) {
 			fprintf(stderr, "wayland: --greeter needs --auth-fd=N\n");
 			return 2;
 		}
-
-		/* The glass look draws it. */
-		server.glass = 1;
-	}
-
-	/*
-	 * The solid look is the glass look's: the login screen is always glass,
-	 * and without --glass the option is told and put aside.  The settings
-	 * (settings.c, desktop.look) may still change it before the look is made.
-	 */
-	if (server.greeter) {
-		server.glass_solid = 0;
-	} else if (server.glass_solid && !server.glass) {
-		printf("KWL LOOK solid ignored (no glass)\n");
-		server.glass_solid = 0;
 	}
 
 	/*
@@ -301,9 +287,12 @@ main(
 	if (!server.greeter)
 		kwl_settings_open(&server);
 
-	/* Which glass look the session draws, for the tests. */
-	if (server.glass)
+	/* Which look the session draws, for the tests. */
+	if (server.glass) {
 		printf("KWL LOOK glass solid=%u\n", server.glass_solid);
+	} else {
+		printf("KWL LOOK plain\n");
+	}
 
 	/* The login screen's text is in the system's language; a session's comes with its settings. */
 	if (server.greeter)
@@ -711,6 +700,8 @@ parse_options(
 {
 	struct kwl_role_request request;
 	struct kwl_role role;
+	struct kwl_look_request look_request;
+	struct kwl_look look;
 	const char *argument;
 	const char *text;
 	uint64_t number;
@@ -723,10 +714,11 @@ parse_options(
 	int scanout_mode_given;
 	int bar_option;
 
-	/* Each option is independent; the ones that bear on the role are only noted (role.c). */
+	/* Each option is independent; the ones that bear on the role or the look are only noted (role.c). */
 	scanout_mode_given = 0;
 	bar_option = 0;
 	memset(&request, 0, sizeof(request));
+	memset(&look_request, 0, sizeof(look_request));
 	for (index = 1; index < count; index++) {
 		/* Endpoint selection is validated before copying it into bounded service storage. */
 		argument = arguments[index];
@@ -960,17 +952,38 @@ parse_options(
 			continue;
 		}
 
-		/* The glass look of window mode. */
+		/* The glass look of window mode, which is also what no option gives. */
 		match = strcmp(argument, "--glass");
 		if (match == 0) {
-			server->glass = 1;
+			look_request.glass = 1U;
 			continue;
 		}
 
-		/* The solid look of the glass look (settings.c decides whether it holds). */
+		/* The glass look without its blur, wallpaper picture and see-through panels. */
+		match = strcmp(argument, "--simple");
+		if (match == 0) {
+			look_request.simple = 1U;
+			continue;
+		}
+
+		/* The older name of the solid look. */
 		match = strcmp(argument, "--solid");
 		if (match == 0) {
-			server->glass_solid = 1;
+			look_request.solid = 1U;
+			continue;
+		}
+
+		/* The plain look, for the compositor's development. */
+		match = strcmp(argument, "--plain");
+		if (match == 0) {
+			look_request.plain = 1U;
+			continue;
+		}
+
+		/* One window at a time, always docked. */
+		match = strcmp(argument, "--single");
+		if (match == 0) {
+			look_request.single = 1U;
 			continue;
 		}
 
@@ -1100,6 +1113,21 @@ parse_options(
 		fprintf(stderr, "wayland: %s\n", role.refusal);
 		return error;
 	}
+
+	/* The look, decided once too; whether a login session or the login screen bears on it. */
+	look_request.session = request.session;
+	look_request.greeter = request.greeter;
+	error = kwl_look_resolve(&look_request, &look);
+	if (error != 0) {
+		fprintf(stderr, "wayland: %s\n", look.refusal);
+		return error;
+	}
+
+	/* The settings (settings.c, desktop.look) may still change a look that is not fixed. */
+	server->glass = look.glass;
+	server->glass_solid = look.solid;
+	server->look_fixed = look.fixed;
+	server->single = look.single;
 
 	/*
 	 * A user's desktop is a login session: no deadline, App Home's Log
@@ -1808,14 +1836,9 @@ event_loop(
 
 		/*
 		 * The children that ended are collected after their SIGCHLD, before
-		 * the parts whose children they were go on (children_reap).  The
-		 * note is cleared first, so that a child ending meanwhile is told
-		 * again.
+		 * the parts whose children they were go on.
 		 */
-		if (child_signal) {
-			child_signal = 0;
-			children_reap(server);
-		}
+		children_collect(server);
 
 		/* Accept at most one client per pass so existing streams retain service opportunity. */
 		error = 0;
@@ -2406,6 +2429,31 @@ input_scan_pace(
 
 	/* A backend that tells the comings needs no scan. */
 	kwl_timer_set(server, &server->input_scan_timer, UINT64_MAX);
+}
+
+/*
+ * Collects the children that ended since the last time.  A change of an
+ * account waits on its thread for a tool of its own, whose end must not be
+ * taken from it: while there is one, the note stays for the pass after it.
+ */
+static void
+children_collect(
+	struct kwl_server *server)
+{
+	int running;
+
+	/* No child ended. */
+	if (!child_signal)
+		return;
+
+	/* The account's tool is its thread's to wait for. */
+	running = kwl_system_account_running();
+	if (running)
+		return;
+
+	/* The note is cleared first, so that a child ending meanwhile is told again. */
+	child_signal = 0;
+	children_reap(server);
 }
 
 /*

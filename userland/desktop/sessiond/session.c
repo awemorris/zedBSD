@@ -1539,7 +1539,8 @@ session_record(
 		record.ut_tv.tv_usec = (long)(now.tv_nsec / 1000L);
 	}
 
-	/* The record. */
+	/* The record takes the place of the seat's earlier one, which is looked for from the start of the database. */
+	setutxent();
 	(void)pututxline(&record);
 }
 

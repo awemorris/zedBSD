@@ -23,6 +23,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 /* The window, and a point over the sidebar and one over the pages. */
 #define WINDOW_WIDTH		1000
@@ -202,6 +203,20 @@ pad_stop(void)
 	pv_touch_pad_stop(&touch, &event);
 }
 
+/* Ticks until the opening is answered, at the same time throughout. */
+static void
+await_open(void)
+{
+	unsigned waited;
+
+	for (waited = 0; waited < 5000U; waited++) {
+		(void)pv_app_tick(&app, now_us / 1000U);
+		if (app.opening == NULL)
+			return;
+		(void)usleep(1000);
+	}
+}
+
 /* The viewer anew over a document, its sidebar shown. */
 static void
 fresh(
@@ -215,6 +230,8 @@ fresh(
 	app.now = now_us / 1000U;
 	error = pv_app_open(&app, path);
 	CHECK(error == 0, "open %s: %d", path, error);
+	await_open();
+	CHECK(app.has_document, "no document %s", path);
 	pv_app_action(&app, PV_ACTION_THUMBNAILS);
 	error = pv_touch_open(&touch);
 	CHECK(error == 0, "touch open: %d", error);

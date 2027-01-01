@@ -1401,6 +1401,12 @@ struct bind_event {
 	/* While the event is dispatched: its path (the invocation targets, the target first), and for each item its closed-tree bits (EVENT_PATH_CLOSED_*), NULL when no item has any; NULL otherwise. */
 	struct vm_object *path;
 	struct vm_object *path_closed;
+	/*
+	 * PointerEvent: the array of the events it stands for (getCoalescedEvents);
+	 * null: it stands for none, as an event of that array does; undefined: none
+	 * was given or made yet.
+	 */
+	vm_value coalesced;
 	/* PointerEvent: the pointer's number, its kind (BIND_POINTER_*), whether it is the primary one, its contact size and pressure. */
 	int32_t pointer_id;
 	int pointer_type;
@@ -2919,6 +2925,8 @@ int bind_surface_gpu_event(struct bind_window *window, vm_value error, vm_value 
 struct dom_node *bind_surface_event_source(const struct bind_event *event);
 int bind_event_init_mouse(struct vm_realm *realm, vm_value init, struct bind_event *event);
 void bind_event_set_mouse(const struct bind_window *window, struct bind_event *event, const struct bind_mouse *mouse);
+/* The window's time at a moment of the monotonic clock in microseconds, not after latest; latest when it cannot be told. */
+double bind_event_time_at(const struct bind_window *window, int64_t made_us, double latest);
 void bind_event_set_pointer(struct bind_event *event, const struct bind_pointer *pointer);
 int bind_event_init_related(struct vm_realm *realm, vm_value init, struct bind_event *event);
 int bind_event_is_mouse(int interface);

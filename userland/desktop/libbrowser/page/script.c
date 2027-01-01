@@ -9125,6 +9125,10 @@ page_set_visible(
 		return 0;
 	page->background = background;
 
+	/* A page not seen stops its moving pictures. */
+	if (background)
+		page_images_still(page);
+
 	/* A page seen again decodes the pictures near its viewport, which one not seen leaves (images.c). */
 	page->images_tiers_dirty = 1;
 
@@ -9367,6 +9371,9 @@ page_set_time(
 	if (error != 0)
 		return error;
 
+	/* The moving pictures show the frames whose time came and ask for the next. */
+	page_images_move(page);
+
 	/* What the layouts left to run a script: the load events of the links they styled in, then document.fonts.ready (before the window's load). */
 	cover = vm_cover_task_begin(page->heap);
 	error = page_sheets_fire_links(cover, page);
@@ -9447,7 +9454,9 @@ page_next_timer(
 	double *due)
 {
 	double font_due;
+	double frame_due;
 	int blocked;
+	int moving;
 	int found;
 
 	/* The window keeps the timers. */
@@ -9492,6 +9501,13 @@ page_next_timer(
 	/* The end of the time a validation bubble stays. */
 	if (page->bubble.due != 0.0 && (!found || page->bubble.due < *due)) {
 		*due = page->bubble.due;
+		found = 1;
+	}
+
+	/* The next frame of a moving picture. */
+	moving = page_images_next_frame(page, &frame_due);
+	if (moving && (!found || frame_due < *due)) {
+		*due = frame_due;
 		found = 1;
 	}
 

@@ -15,7 +15,10 @@
  * desktop that administers the accounts (KL_SYSTEM_HAS_ADMINISTER).  A
  * click on a user of the list chooses it; the card's buttons start a
  * change: Add User, and for the user chosen (not oneself) Reset
- * Password, Remove, Make or Remove Administrator, Allow or Stop Wi-Fi.
+ * Password, Remove, Make or Remove Administrator, Allow or Stop Wi-Fi; for
+ * any user chosen, oneself too, Sign In Automatically or Stop Automatic
+ * Sign-in.  The card's first row says who is signed in automatically when
+ * the computer starts (Off for nobody), with a sentence on what that means.
  * The change's form has its fields (a new user's name, full name,
  * password and PIN; a new password), the administrator's own password, a switch
  * (the new user an administrator; the home folder removed with the user),
@@ -57,6 +60,12 @@
 #define ADMIN_BUTTONS		48
 #define ADMIN_MESSAGE_LINE	30
 
+/* The state row of the automatic sign-in, the note under it (its lines' height and the most it takes), and the space below. */
+#define ADMIN_STATE_ROW		40
+#define ADMIN_NOTE_LINE		18
+#define ADMIN_NOTE_LINES	2
+#define ADMIN_NOTE_GAP		8
+
 /* The text sizes of a row and of a message. */
 #define ADMIN_TEXT_ROW		15U
 #define ADMIN_TEXT_SUB		13U
@@ -69,7 +78,7 @@ static const int admin_secret[SE_ADMIN_FIELDS] = { 0, 0, 1, 1, 1 };
 /* The refusals' words and what Settings says for each. */
 static const char *const admin_words[] = {
 	"not-administrator", "bad-password", "no-such-user", "name-taken", "bad-name", "weak-password", "bad-pin",
-	"last-administrator", "self", "root", "busy", "home-exists", "bad-request"
+	"last-administrator", "self", "root", "busy", "home-exists", "bad-request", "cannot-log-in"
 };
 static const char *const admin_sayings[] = {
 	"Only an administrator can change the users.",
@@ -84,7 +93,8 @@ static const char *const admin_sayings[] = {
 	"System accounts cannot be changed here.",
 	"That user is logged in or has programs running. Log them out first.",
 	"A home folder of that name is already there. It must be moved away first.",
-	"The request was not understood."
+	"The request was not understood.",
+	"This account is locked, expired or not set up to sign in."
 };
 
 static const struct se_user_row *admin_chosen(const struct se_app *app);
@@ -96,6 +106,8 @@ static void admin_apply(struct se_app *app);
 static int admin_next_field(enum se_admin_mode mode, int from, int step);
 static int admin_buttons_draw(struct se_app *app, struct kl_canvas *canvas, int x, int y, int width, int draw);
 static void admin_field_draw(struct se_app *app, struct kl_canvas *canvas, int index, int x, int y, int width);
+static const char *admin_automatic_name(const struct se_app *app);
+static const char *admin_note(void);
 static const char *admin_title(const struct se_app *app);
 static const char *admin_apply_label(const struct se_app *app);
 
@@ -148,19 +160,32 @@ se_users_admin_draw(
 	int height;
 	const char *apply_words;
 	const char *cancel_words;
+	const char *state;
+	const char *note;
+	int note_height;
 	int right;
 	int index;
 	int y;
 
-	/* The card's height: the buttons, and the form of the change being made. */
+	/* The note under the automatic sign-in's state, on the lines it takes. */
+	note = admin_note();
+	note_height = se_text_lines(app, note, width - 40, ADMIN_NOTE_LINES) * ADMIN_NOTE_LINE;
+
+	/* The card's height: the state and its note, the buttons, and the form of the change being made. */
 	users = &app->users;
 	buttons = admin_buttons_draw(app, canvas, x, 0, width, 0);
-	height = 64 + buttons + ADMIN_MESSAGE_LINE;
+	height = 64 + ADMIN_STATE_ROW + note_height + ADMIN_NOTE_GAP + buttons + ADMIN_MESSAGE_LINE;
 	if (users->admin_mode != SE_ADMIN_NONE)
 		height += 34 + admin_rows(users->admin_mode) * ADMIN_ROW + ADMIN_BUTTONS;
 
-	/* The card and the buttons that start a change. */
+	/* The card, and who is signed in automatically when the computer starts. */
 	y = se_card_begin(app, canvas, x, top, width, height, kl_tr("Manage users"), kl_tr("Choose a user in the list. Each change asks for your password."));
+	state = admin_automatic_name(app);
+	y = se_row_value(app, canvas, x, y, width, kl_tr("Sign in automatically"), state, 1);
+	y = se_text_lines_draw(app, canvas, note, x + 20, y, width - 40, ADMIN_NOTE_LINES, SE_COLOR_TEXT_SECONDARY);
+	y += ADMIN_NOTE_GAP;
+
+	/* The buttons that start a change. */
 	y = admin_buttons_draw(app, canvas, x, y, width, 1);
 
 	/* The form of the change being made: its title, its fields, its switch, Cancel and its button. */
@@ -256,7 +281,7 @@ se_users_admin_press(
 	}
 
 	/* A change started. */
-	if (index > ADMIN_START_FIRST + SE_ADMIN_NONE && index <= ADMIN_START_FIRST + SE_ADMIN_NETWORK) {
+	if (index > ADMIN_START_FIRST + SE_ADMIN_NONE && index <= ADMIN_START_FIRST + SE_ADMIN_AUTOMATIC) {
 		admin_start(app, (enum se_admin_mode)(index - ADMIN_START_FIRST));
 		return 1;
 	}
@@ -570,10 +595,14 @@ admin_start(
 	struct se_users *users;
 	const struct se_user_row *row;
 
-	/* A change of the chosen user needs one (not oneself). */
+	/* A change of the chosen user needs one. */
 	users = &app->users;
 	row = admin_chosen(app);
-	if (mode != SE_ADMIN_ADD && (row == NULL || row->self))
+	if (mode != SE_ADMIN_ADD && row == NULL)
+		return;
+
+	/* Of one's own account, only the automatic sign-in changes. */
+	if (mode != SE_ADMIN_ADD && mode != SE_ADMIN_AUTOMATIC && row->self)
 		return;
 
 	/* The form, empty. */
@@ -642,6 +671,13 @@ admin_apply(
 
 		/* The lines. */
 		written = snprintf(operation, sizeof(operation), "%s\n%s\n%s\n", verb, row->name, kind);
+		break;
+	case SE_ADMIN_AUTOMATIC:
+		/* On or off, the other way from now. */
+		kind = "on";
+		if (row->automatic)
+			kind = "off";
+		written = snprintf(operation, sizeof(operation), "automatic-login\n%s\n%s\n", row->name, kind);
 		break;
 	default:
 		return;
@@ -720,16 +756,16 @@ admin_buttons_draw(
 	int draw)
 {
 	const struct se_user_row *row;
-	const char *labels[5];
+	const char *labels[6];
 	const char *shown;
-	enum se_admin_mode modes[5];
+	enum se_admin_mode modes[6];
 	int count;
 	int left;
 	int line;
 	int button;
 	int i;
 
-	/* Add User; for another user chosen, the changes of that user. */
+	/* Add User; for another user chosen, the changes of that user; for any chosen user, the automatic sign-in. */
 	row = admin_chosen(app);
 	count = 0;
 	labels[count] = "Add User...";
@@ -756,6 +792,15 @@ admin_buttons_draw(
 		if (row->network)
 			labels[count] = "Stop Wi-Fi Control";
 		modes[count] = SE_ADMIN_NETWORK;
+		count++;
+	}
+
+	/* Automatic sign-in, the other way from now, for any chosen user. */
+	if (row != NULL) {
+		labels[count] = "Sign In Automatically";
+		if (row->automatic)
+			labels[count] = "Stop Automatic Sign-in";
+		modes[count] = SE_ADMIN_AUTOMATIC;
 		count++;
 	}
 
@@ -846,6 +891,8 @@ admin_title(
 		return "Change whether the chosen user is an administrator";
 	case SE_ADMIN_NETWORK:
 		return "Change whether the chosen user may control Wi-Fi";
+	case SE_ADMIN_AUTOMATIC:
+		return "Change whether the chosen user is signed in when the computer starts";
 	default:
 		break;
 	}
@@ -875,4 +922,43 @@ admin_apply_label(
 
 	/* The group changes. */
 	return "Change";
+}
+
+/*
+ * Reports the name of the user signed in automatically when the computer
+ * starts, Off when none is.
+ */
+static const char *
+admin_automatic_name(
+	const struct se_app *app)
+{
+	const struct se_users *users;
+	int index;
+
+	/* The first row that has the mark. */
+	users = &app->users;
+	for (index = 0; index < users->row_count; index++) {
+		if (users->rows[index].automatic)
+			return users->rows[index].name;
+	}
+
+	/* Nobody. */
+	return kl_tr("Off");
+}
+
+/*
+ * Reports the sentence under the state of the automatic sign-in, the same
+ * text for the card's height and its drawing.
+ */
+static const char *
+admin_note(
+	void)
+{
+	const char *note;
+
+	/* In the user's language. */
+	note = kl_tr("On: whoever turns this computer on is signed in to this account.");
+
+	/* The sentence. */
+	return note;
 }

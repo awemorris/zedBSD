@@ -372,14 +372,14 @@ grid_expand_repeats(
 	gap = grid_repeat_gap(&box->style->column_gap, box->width, definite_width);
 	if (available < 0 && box->style->max_width.unit == CSS_UNIT_PX)
 		available = layout_from_px(box->style->max_width.value);
-	if (available < 0 && css_length_relative(&box->style->max_width) && box->parent != NULL)
+	if (available < 0 && css_length_relative(&box->style->max_width) && box->parent != NULL && box->parent->width < LAYOUT_MEASURE_ROOM)
 		available = grid_percent_limit(box->parent->width, &box->style->max_width);
 
 	/* A minimum larger than the maximum (or alone) is the size the repeats fill. */
 	minimum = -1;
 	if (box->style->min_width.unit == CSS_UNIT_PX)
 		minimum = layout_from_px(box->style->min_width.value);
-	if (css_length_relative(&box->style->min_width) && box->parent != NULL)
+	if (css_length_relative(&box->style->min_width) && box->parent != NULL && box->parent->width < LAYOUT_MEASURE_ROOM)
 		minimum = grid_percent_limit(box->parent->width, &box->style->min_width);
 
 	/* A border-box limit holds the padding and the border too: the repeats fill what is left of it. */
@@ -4954,9 +4954,8 @@ grid_column_item_contribution(
 		return 0;
 	}
 
-	/* A replaced item with a percentage width or maximum width is compressible: its minimum contribution is nothing. */
-	if (kind == GRID_CONTRIBUTION_MINIMUM && item->replaced && item->style->min_width.unit == CSS_UNIT_AUTO &&
-	    (css_length_relative(&item->style->width) || css_length_relative(&item->style->max_width))) {
+	/* A replaced item that its percentages make nothing has a minimum contribution of its frame alone. */
+	if (kind == GRID_CONTRIBUTION_MINIMUM && item->style->min_width.unit == CSS_UNIT_AUTO && layout_replaced_compressed(item)) {
 		*outer = grid_clamp_unit((int64_t)frame + margins);
 		return 0;
 	}
@@ -5066,9 +5065,8 @@ grid_column_item_contribution(
 		content = layout_from_px(own->width.value);
 		if (own->box_sizing == CSS_BOX_SIZING_BORDER)
 			content -= frame;
-	} else if (kind != GRID_CONTRIBUTION_MAX_CONTENT && layout_replaced_compressible(item) &&
-	    (css_length_relative(&own->width) || css_length_relative(&own->max_width))) {
-		/* A percentage width (or maximum) of a picture counts as zero in its narrowest width. */
+	} else if (kind != GRID_CONTRIBUTION_MAX_CONTENT && layout_replaced_compressed(item)) {
+		/* A percentage width (or a picture's maximum) counts as zero in its narrowest width. */
 		content = 0;
 		layout_box_model(item, 0);
 	} else if (kind == GRID_CONTRIBUTION_MAX_CONTENT || item->replaced) {

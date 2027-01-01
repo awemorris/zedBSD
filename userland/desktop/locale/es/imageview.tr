@@ -64,6 +64,7 @@ msg	Image Viewer — zedBSD	Visor de imágenes — zedBSD
 msg	Open an image	Abra una imagen
 msg	PNG, JPEG and GIF images	Imágenes PNG, JPEG y GIF
 msg	Open…	Abrir…
+msg	Opening…	Abriendo…
 msg	Can't show this image	No se puede mostrar esta imagen
 # Why an image cannot be shown (image.c), translated where it is drawn.
 msg	The file cannot be read	No se puede leer el archivo
@@ -74,3 +75,4 @@ msg	The PNG image is damaged	La imagen PNG está dañada
 msg	The image is too large	La imagen es demasiado grande
 msg	The JPEG image is damaged or of a kind not supported	La imagen JPEG está dañada o es de un tipo no admitido
 msg	The GIF image is damaged	La imagen GIF está dañada
+msg	The image could not be read	No se pudo leer la imagen

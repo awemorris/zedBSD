@@ -2746,7 +2746,9 @@ test_group7_settings(
 
 /*
  * A drop on the folder shown: nobody chose an operation, so the drop is left
- * to decide (FM_TASK_DROP); a copy the compositor chose stays a copy.
+ * to decide (FM_TASK_DROP); a copy the compositor chose stays a copy.  A
+ * picture without file names is copied into the folder as a new file, and
+ * nothing but a folder takes one.
  */
 static void
 test_group8_drop(
@@ -2754,8 +2756,12 @@ test_group8_drop(
 	const char *root,
 	const char *folder)
 {
+	const struct fm_hit *hit;
 	struct fm_event ev;
 	char home[FM_PATH_MAX];
+	int differs;
+	int trash;
+	int index;
 	int error;
 
 	snprintf(home, sizeof(home), "%s/home-g8", root);
@@ -2788,5 +2794,59 @@ test_group8_drop(
 	ev.time = 2020ULL;
 	env_window_event(&test_main_env, &ev, 1);
 	check("g8_drop_chosen_copy", test_main_env.app.drop_operation == FM_TASK_COPY);
+
+	/* A picture without file names is a new file of the folder, and never asks, whatever was chosen last. */
+	test_main_env.app.drop_action = FM_DND_ASK;
+	test_main_env.app.drop_answer = 0;
+	test_main_env.app.request = 0;
+	ev = make_drop_enter(400, 200, 3000ULL);
+	ev.focused = 0;
+	ev.button = KL_DROP_IMAGE;
+	env_window_event(&test_main_env, &ev, 1);
+	differs = strcmp(test_main_env.app.drag_folder, folder);
+	check("g8_picture_folder_target", test_main_env.app.drag_target == FM_DRAG_FOLDER && differs == 0);
+	check("g8_picture_answered", test_main_env.app.drop_answer != 0 && fm_drop_accepts(&test_main_env.app) != 0);
+	memset(&ev, 0, sizeof(ev));
+	ev.type = FM_EVENT_DROP;
+	ev.time = 3010ULL;
+	env_window_event(&test_main_env, &ev, 1);
+	check("g8_picture_dropped", test_main_env.app.request == FM_REQUEST_DROP && test_main_env.app.drop_content != 0);
+	check("g8_picture_copied", test_main_env.app.drop_operation == FM_TASK_COPY && test_main_env.app.drop_asking == 0);
+
+	/* Where it comes in over nothing that takes it, that is answered too. */
+	test_main_env.app.drop_answer = 0;
+	ev = make_drop_enter(2, TEST_HEIGHT - 2, 4000ULL);
+	ev.focused = 0;
+	ev.button = KL_DROP_IMAGE;
+	env_window_event(&test_main_env, &ev, 1);
+	check("g8_picture_no_target", test_main_env.app.drop_answer != 0 && fm_drop_accepts(&test_main_env.app) == 0);
+
+	/* The Trash takes files alone. */
+	trash = -1;
+	for (index = 0; index < test_main_env.app.hit_count; index++) {
+		hit = &test_main_env.app.hits[index];
+		if (hit->kind == FM_HIT_PLACE && test_main_env.app.places.items[hit->index].location.kind == FM_LOCATION_TRASH)
+			trash = index;
+	}
+	check("g8_trash_shown", trash >= 0);
+	if (trash >= 0) {
+		hit = &test_main_env.app.hits[trash];
+		ev = make_drop_enter(hit->rect.x + hit->rect.width / 2, hit->rect.y + hit->rect.height / 2, 5000ULL);
+		env_window_event(&test_main_env, &ev, 1);
+		check("g8_trash_takes_files", test_main_env.app.drag_target == FM_DRAG_TRASH);
+		ev.focused = 0;
+		ev.button = KL_DROP_IMAGE;
+		env_window_event(&test_main_env, &ev, 1);
+		check("g8_trash_no_picture", fm_drop_accepts(&test_main_env.app) == 0);
+	}
+
+	/* Files after a picture are files again, and text alone is not taken. */
+	ev = make_drop_enter(400, 200, 6000ULL);
+	env_window_event(&test_main_env, &ev, 1);
+	check("g8_files_again", test_main_env.app.drop_content == 0 && test_main_env.app.drag_target == FM_DRAG_FOLDER);
+	ev.focused = 0;
+	ev.button = KL_DROP_TEXT;
+	env_window_event(&test_main_env, &ev, 1);
+	check("g8_text_not_taken", fm_drop_accepts(&test_main_env.app) == 0);
 	env_release(&test_main_env);
 }

@@ -7,7 +7,8 @@
 
 /*
  * The image XObjects of libpdf's reader: an image stream decoded into
- * RGBA pixels for the display list.
+ * RGBA pixels for the display list.  Samples are in the colour spaces of
+ * space.c, or index a palette of colours in one of them.
  */
 
 #include <errno.h>
@@ -22,25 +23,58 @@
 
 #include "internal.h"
 
-/* The most colour components a sample may have. */
-#define PDF_IMAGE_COMPONENTS_MAX 4
-
 /* The most pixels an image is enlarged to for a mask finer than itself (a 400 dpi A4 page's). */
 #define PDF_IMAGE_MASKED_MAX ((size_t)16 * 1024 * 1024)
+
+/* The converted colours kept for one image; a power of two, so that a hash's low bits name a slot. */
+#define PDF_IMAGE_COLOR_SLOTS 4096
 
 /*
  * The colour space of an image's samples.
  *
- * components is how many values a sample has.  An indexed space maps one
- * value through its palette (palette_count entries of base_components
- * bytes) into the base space.
+ * components is how many values a sample has.  An indexed space has one, an
+ * index into its palette of RGB colours (palette_count entries), and space
+ * is then the space the entries were given in; otherwise space is the
+ * samples' own.
  */
 struct pdf_image_space {
+	struct pdf_color_space space;
 	int components;
 	int indexed;
-	int base_components;
-	const unsigned char *palette;
+	unsigned char palette[256 * 3];
 	size_t palette_count;
+};
+
+/*
+ * The colours an image has already converted from a tint or a Lab space,
+ * found by their samples, one byte a component.  A slot holds the last
+ * colour whose samples fell into it.
+ */
+struct image_colors {
+	unsigned char used[PDF_IMAGE_COLOR_SLOTS];
+	unsigned char keys[PDF_IMAGE_COLOR_SLOTS][PDF_SPACE_COMPONENTS_MAX];
+	unsigned char rgb[PDF_IMAGE_COLOR_SLOTS][3];
+};
+
+/*
+ * What turns one image's rows of samples into pixels: its space, the bits
+ * of a sample, the decode ranges, and the colours already converted (NULL
+ * when the samples need no conversion of their own).  When keyed, a pixel
+ * whose samples as read all lie from key_low to key_high is left clear.
+ * flags gets PDF_DISPLAY_SKIPPED when a colour is only approximated or a
+ * range of samples cannot be left out.
+ */
+struct image_converter {
+	struct pdf_document *document;
+	struct pdf_image_space space;
+	int bits;
+	double minimum[PDF_SPACE_COMPONENTS_MAX];
+	double maximum[PDF_SPACE_COMPONENTS_MAX];
+	struct image_colors *colors;
+	int keyed;
+	unsigned char key_low[PDF_SPACE_COMPONENTS_MAX];
+	unsigned char key_high[PDF_SPACE_COMPONENTS_MAX];
+	unsigned *flags;
 };
 
 /*
@@ -54,17 +88,28 @@ struct pdf_jpeg_error {
 
 static int decode_image(struct pdf_document *document, const struct pdf_object *stream, const double fill[3], int with_mask, unsigned char **pixels, size_t *width, size_t *height, int *interpolate, unsigned *flags);
 static int read_size(struct pdf_document *document, const struct pdf_object *stream, size_t *width, size_t *height);
-static int read_space(struct pdf_document *document, struct pdf_object *space, int depth, struct pdf_image_space *result, unsigned char **palette_owned);
-static int read_palette(struct pdf_document *document, struct pdf_object *lookup, struct pdf_image_space *result, unsigned char **palette_owned);
-static int decode_samples(struct pdf_document *document, const struct pdf_object *stream, const unsigned char *data, size_t size, size_t width, size_t height, unsigned char *pixels);
+static int read_space(struct pdf_document *document, struct pdf_object *object, struct pdf_image_space *result, unsigned *flags);
+static int read_base(struct pdf_document *document, struct pdf_object *object, struct pdf_color_space *space);
+static int read_indexed(struct pdf_document *document, const struct pdf_object *array, struct pdf_image_space *result, unsigned *flags);
+static int read_palette(struct pdf_document *document, const struct pdf_object *lookup, struct pdf_image_space *result, unsigned *flags);
+static int decode_samples(struct pdf_document *document, const struct pdf_object *stream, const unsigned char *data, size_t size, size_t width, size_t height, unsigned char *pixels, unsigned *flags);
+static int open_converter(struct pdf_document *document, const struct pdf_object *stream, int bits, unsigned *flags, struct image_converter *converter);
+static int read_key(const struct pdf_object *stream, struct image_converter *converter);
+static int find_key(struct pdf_document *document, const struct pdf_object *stream, struct pdf_object **key);
+static void convert_row(struct image_converter *converter, const unsigned char *data, size_t size, size_t bit, size_t width, unsigned char *pixels);
+static void close_converter(struct image_converter *converter);
+static void decode_values(const struct image_converter *converter, const unsigned char *samples, double *values);
+static void store_converted(struct image_converter *converter, const unsigned char *samples, unsigned char *pixel);
 static int decode_stencil(struct pdf_document *document, const struct pdf_object *stream, const unsigned char *data, size_t size, size_t width, size_t height, const double fill[3], unsigned char *pixels);
-static int decode_jpeg(const unsigned char *data, size_t size, size_t width, size_t height, unsigned char *pixels);
+static int decode_dct(struct pdf_document *document, const struct pdf_object *stream, const unsigned char *data, size_t size, size_t width, size_t height, unsigned char *pixels, unsigned *flags);
+static int decode_jpeg(const unsigned char *data, size_t size, size_t width, size_t height, unsigned char *pixels, struct image_converter *converter, unsigned *flags);
 static void jpeg_exit(j_common_ptr cinfo);
 static void jpeg_message(j_common_ptr cinfo);
 static void store_color(const struct pdf_image_space *space, const double *values, unsigned char *pixel);
 static unsigned read_sample(const unsigned char *data, size_t size, size_t bit_offset, int bits);
+static void default_range(const struct pdf_color_space *space, int component, double *minimum, double *maximum);
 static int read_decode(struct pdf_document *document, const struct pdf_object *stream, const struct pdf_image_space *space, int bits, double *minimum, double *maximum);
-static int apply_mask(struct pdf_document *document, const struct pdf_object *stream, size_t *width, size_t *height, unsigned char **pixels, unsigned *flags);
+static int apply_mask(struct pdf_document *document, const struct pdf_object *stream, size_t *width, size_t *height, unsigned char **pixels);
 static void grow_pixels(size_t *width, size_t *height, size_t mask_width, size_t mask_height, unsigned char **pixels);
 static int read_boolean(struct pdf_document *document, const struct pdf_object *stream, const char *key, int *value);
 static unsigned char to_byte(double value);
@@ -73,10 +118,10 @@ static unsigned char to_byte(double value);
  * Decodes an image XObject into RGBA pixels (malloc'd, the caller frees).
  *
  * fill is the fill colour a stencil mask paints in.  flags gets
- * PDF_DISPLAY_SKIPPED when a part of the image (a colour-key mask, a mask
- * that cannot be read) is left out while the image itself is drawn.  width
- * and height are the pixels' size, which a mask finer than the image
- * enlarges.
+ * PDF_DISPLAY_SKIPPED when a part of the image (a colour-key mask that cannot
+ * be applied, a mask that cannot be read) is left out while the image itself
+ * is drawn, or when a colour is only approximated.  width and height are the
+ * pixels' size, which a mask finer than the image enlarges.
  */
 int
 pdf_image_decode(
@@ -156,11 +201,11 @@ decode_image(
 
 	/* Decodes the samples: a JPEG, a stencil or ordinary samples. */
 	if (dct) {
-		error = decode_jpeg(data, size, *width, *height, created);
+		error = decode_dct(document, stream, data, size, *width, *height, created, flags);
 	} else if (stencil) {
 		error = decode_stencil(document, stream, data, size, *width, *height, fill, created);
 	} else {
-		error = decode_samples(document, stream, data, size, *width, *height, created);
+		error = decode_samples(document, stream, data, size, *width, *height, created, flags);
 	}
 
 	/* The decoded bytes are not needed any more; a failed decode frees its pixels. */
@@ -172,7 +217,7 @@ decode_image(
 
 	/* Applies the mask, whose failure leaves the image opaque. */
 	if (with_mask) {
-		error = apply_mask(document, stream, width, height, &created, flags);
+		error = apply_mask(document, stream, width, height, &created);
 		if (error != 0)
 			*flags |= PDF_DISPLAY_SKIPPED;
 	}
@@ -222,164 +267,165 @@ read_size(
 }
 
 /*
- * Reads a colour space: a device space by name, a calibrated or ICC-based
- * space by its components, or an indexed space over one of those.
+ * Reads an image's colour space: an indexed space with its palette, or a
+ * space the samples are the values of.
  */
 static int
 read_space(
 	struct pdf_document *document,
-	struct pdf_object *space,
-	int depth,
+	struct pdf_object *object,
 	struct pdf_image_space *result,
-	unsigned char **palette_owned)
+	unsigned *flags)
 {
 	struct pdf_object *family;
-	struct pdf_object *parameter;
-	struct pdf_object *count;
-	struct pdf_image_space base;
-	int is_name;
+	int indexed;
 	int error;
 
-	/* Refuses a space nested past an indexed space's base. */
+	/* Nothing is read yet. */
 	memset(result, 0, sizeof(*result));
-	if (depth > 1)
-		return ENOTSUP;
 
-	/* The device spaces by name, with their inline-image abbreviations. */
-	if (space->type == PDF_OBJECT_NAME) {
-		is_name = pdf_object_is_name(space, "DeviceGray");
-		if (is_name == 0)
-			is_name = pdf_object_is_name(space, "G");
-		if (is_name) {
-			result->components = 1;
-			return 0;
-		}
-
-		/* Three components for RGB. */
-		is_name = pdf_object_is_name(space, "DeviceRGB");
-		if (is_name == 0)
-			is_name = pdf_object_is_name(space, "RGB");
-		if (is_name) {
-			result->components = 3;
-			return 0;
-		}
-
-		/* Four for CMYK. */
-		is_name = pdf_object_is_name(space, "DeviceCMYK");
-		if (is_name == 0)
-			is_name = pdf_object_is_name(space, "CMYK");
-		if (is_name) {
-			result->components = 4;
-			return 0;
-		}
-
-		/* Any other name (a pattern, a separation) is not read yet. */
-		return ENOTSUP;
-	}
-
-	/* Anything else must be an array that starts with the family's name. */
-	if (space->type != PDF_OBJECT_ARRAY || space->count == 0)
-		return PDF_EFORMAT;
-	error = pdf_reader_resolve(document, space->values[0], &family);
-	if (error != 0)
-		return error;
-
-	/* The calibrated spaces have the components of their device spaces. */
-	is_name = pdf_object_is_name(family, "CalGray");
-	if (is_name) {
-		result->components = 1;
-		return 0;
-	}
-
-	/* The calibrated RGB space has three. */
-	is_name = pdf_object_is_name(family, "CalRGB");
-	if (is_name) {
-		result->components = 3;
-		return 0;
-	}
-
-	/* An ICC-based space has the components its profile stream names. */
-	is_name = pdf_object_is_name(family, "ICCBased");
-	if (is_name) {
-		if (space->count < 2)
-			return PDF_EFORMAT;
-		error = pdf_reader_resolve(document, space->values[1], &parameter);
+	/* An array whose family is Indexed, or I, is an indexed space. */
+	indexed = 0;
+	if (object->type == PDF_OBJECT_ARRAY && object->count != 0) {
+		error = pdf_reader_resolve(document, object->values[0], &family);
 		if (error != 0)
 			return error;
-		if (parameter->type != PDF_OBJECT_STREAM)
-			return PDF_EFORMAT;
-		error = pdf_reader_resolve_key(document, parameter, "N", &count);
-		if (error != 0)
-			return error;
-		if (count->type != PDF_OBJECT_INTEGER)
-			return PDF_EFORMAT;
-		if (count->integer != 1 &&
-		    count->integer != 3 &&
-		    count->integer != 4)
-			return ENOTSUP;
-		result->components = (int)count->integer;
-		return 0;
+		indexed = pdf_object_is_name(family, "Indexed");
+		if (indexed == 0)
+			indexed = pdf_object_is_name(family, "I");
 	}
 
-	/* Anything but an indexed space is not read yet. */
-	is_name = pdf_object_is_name(family, "Indexed");
-	if (is_name == 0)
-		is_name = pdf_object_is_name(family, "I");
-	if (is_name == 0)
-		return ENOTSUP;
-	if (space->count < 4)
-		return PDF_EFORMAT;
+	/* Reads the indexed space with its palette, or the samples' own space. */
+	if (indexed) {
+		error = read_indexed(document, object, result, flags);
+	} else {
+		error = read_base(document, object, &result->space);
+		result->components = result->space.components;
+	}
 
-	/* The base space, which must not itself be indexed. */
-	error = pdf_reader_resolve(document, space->values[1], &parameter);
-	if (error != 0)
-		return error;
-	error = read_space(document, parameter, depth + 1, &base, palette_owned);
-	if (error != 0)
-		return error;
-	if (base.indexed)
-		return PDF_EFORMAT;
-
-	/* The highest index. */
-	error = pdf_reader_resolve(document, space->values[2], &count);
-	if (error != 0)
-		return error;
-	if (count->type != PDF_OBJECT_INTEGER)
-		return PDF_EFORMAT;
-	if (count->integer < 0 || count->integer > 255)
-		return PDF_EFORMAT;
-
-	/* The indexed space: one value, looked up in the palette. */
-	result->components = 1;
-	result->indexed = 1;
-	result->base_components = base.components;
-	result->palette_count = (size_t)count->integer + 1;
-
-	/* The palette itself. */
-	error = pdf_reader_resolve(document, space->values[3], &parameter);
-	if (error != 0)
-		return error;
-	error = read_palette(document, parameter, result, palette_owned);
+	/* Reports why the space cannot be read. */
 	if (error != 0)
 		return error;
 
-	/* Succeeded: the indexed space. */
+	/* Succeeded: result is the samples' space. */
 	return 0;
 }
 
-/* Reads an indexed space's palette from a string or a stream; a short palette is padded with black. */
+/* Reads a space that is not indexed, with the inline images' abbreviations of the device spaces' names. */
+static int
+read_base(
+	struct pdf_document *document,
+	struct pdf_object *object,
+	struct pdf_color_space *space)
+{
+	int components;
+	int is_name;
+	int error;
+
+	/* An abbreviation names a device space by its components. */
+	components = 0;
+	is_name = pdf_object_is_name(object, "G");
+	if (is_name)
+		components = 1;
+	is_name = pdf_object_is_name(object, "RGB");
+	if (is_name)
+		components = 3;
+	is_name = pdf_object_is_name(object, "CMYK");
+	if (is_name)
+		components = 4;
+
+	/* Makes that device space, or reads any other space as the content's colours are. */
+	if (components != 0) {
+		pdf_space_device(components, space);
+	} else {
+		error = pdf_space_read(document, object, space);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: space is the space. */
+	return 0;
+}
+
+/*
+ * Reads an indexed space: its base space, its highest index and its palette.
+ * A base that is itself indexed is not a space read_base reads, so spaces are
+ * never nested.
+ */
+static int
+read_indexed(
+	struct pdf_document *document,
+	const struct pdf_object *array,
+	struct pdf_image_space *result,
+	unsigned *flags)
+{
+	struct pdf_object *base;
+	struct pdf_object *highest;
+	struct pdf_object *lookup;
+	int error;
+
+	/* The family, the base space, the highest index and the palette. */
+	if (array->count < 4)
+		return PDF_EFORMAT;
+
+	/* Reads the base space the entries are given in. */
+	error = pdf_reader_resolve(document, array->values[1], &base);
+	if (error != 0)
+		return error;
+	error = read_base(document, base, &result->space);
+	if (error != 0)
+		return error;
+
+	/* The highest index. */
+	error = pdf_reader_resolve(document, array->values[2], &highest);
+	if (error != 0)
+		return error;
+	if (highest->type != PDF_OBJECT_INTEGER)
+		return PDF_EFORMAT;
+	if (highest->integer < 0 || highest->integer > 255)
+		return PDF_EFORMAT;
+
+	/* A sample is one value, which chooses an entry. */
+	result->components = 1;
+	result->indexed = 1;
+	result->palette_count = (size_t)highest->integer + 1;
+
+	/* Reads the entries' colours. */
+	error = pdf_reader_resolve(document, array->values[3], &lookup);
+	if (error != 0)
+		return error;
+	error = read_palette(document, lookup, result, flags);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: result is the indexed space. */
+	return 0;
+}
+
+/*
+ * Reads an indexed space's palette from a string or a stream, a byte for
+ * each component of the base space in each entry, and converts each entry to
+ * RGB.  A byte the palette is short of is 0.
+ */
 static int
 read_palette(
 	struct pdf_document *document,
-	struct pdf_object *lookup,
+	const struct pdf_object *lookup,
 	struct pdf_image_space *result,
-	unsigned char **palette_owned)
+	unsigned *flags)
 {
 	const unsigned char *data;
 	unsigned char *owned;
-	unsigned char *palette;
-	size_t needed;
+	double values[PDF_SPACE_COMPONENTS_MAX];
+	double rgb[3];
+	double minimum;
+	double maximum;
+	size_t components;
+	size_t component;
+	size_t offset;
+	size_t entry;
 	size_t size;
+	unsigned byte;
 	int dct;
 	int error;
 
@@ -396,23 +442,30 @@ read_palette(
 		return PDF_EFORMAT;
 	}
 
-	/* Copies the palette, padded to its full size. */
-	needed = result->palette_count * (size_t)result->base_components;
-	palette = calloc(needed, 1);
-	if (palette == NULL) {
-		free(owned);
-		return ENOMEM;
+	/* Converts each entry once, so that a pixel only looks its colour up. */
+	components = (size_t)result->space.components;
+	for (entry = 0; entry < result->palette_count; entry++) {
+		/* The entry's bytes, spread over the base space's ranges. */
+		for (component = 0; component < components; component++) {
+			offset = entry * components + component;
+			byte = 0;
+			if (offset < size)
+				byte = data[offset];
+			default_range(&result->space, (int)component, &minimum, &maximum);
+			values[component] = minimum + (double)byte * (maximum - minimum) / 255.0;
+		}
+
+		/* The entry's colour, which may be only an approximation. */
+		error = pdf_space_rgb(document, &result->space, values, rgb);
+		if (error != 0)
+			*flags |= PDF_DISPLAY_SKIPPED;
+		result->palette[entry * 3] = to_byte(rgb[0]);
+		result->palette[entry * 3 + 1] = to_byte(rgb[1]);
+		result->palette[entry * 3 + 2] = to_byte(rgb[2]);
 	}
 
-	/* Copies the palette's bytes, at most its full size. */
-	if (size > needed)
-		size = needed;
-	memcpy(palette, data, size);
+	/* Succeeded: the palette holds the entries' colours. */
 	free(owned);
-
-	/* Succeeded: the space's palette, which the caller frees. */
-	result->palette = palette;
-	*palette_owned = palette;
 	return 0;
 }
 
@@ -425,42 +478,20 @@ decode_samples(
 	size_t size,
 	size_t width,
 	size_t height,
-	unsigned char *pixels)
+	unsigned char *pixels,
+	unsigned *flags)
 {
-	struct pdf_image_space space;
-	struct pdf_object *space_object;
+	struct image_converter converter;
 	struct pdf_object *bits_object;
-	unsigned char *palette_owned;
-	double minimum[PDF_IMAGE_COMPONENTS_MAX];
-	double maximum[PDF_IMAGE_COMPONENTS_MAX];
-	double values[PDF_IMAGE_COMPONENTS_MAX];
-	double top;
 	size_t row_bits;
-	size_t x;
 	size_t y;
-	size_t bit;
-	unsigned sample;
-	int component;
 	int bits;
 	int error;
 
-	/* Reads the colour space. */
-	palette_owned = NULL;
-	error = pdf_reader_resolve_key(document, stream, "ColorSpace", &space_object);
-	if (error != 0)
-		return error;
-	error = read_space(document, space_object, 0, &space, &palette_owned);
-	if (error != 0) {
-		free(palette_owned);
-		return error;
-	}
-
 	/* Reads the bits a sample takes. */
 	error = pdf_reader_resolve_key(document, stream, "BitsPerComponent", &bits_object);
-	if (error != 0) {
-		free(palette_owned);
+	if (error != 0)
 		return error;
-	}
 
 	/* Refuses a sample size that is not a whole bit count PDF allows. */
 	bits = 0;
@@ -470,41 +501,349 @@ decode_samples(
 	    bits != 2 &&
 	    bits != 4 &&
 	    bits != 8 &&
-	    bits != 16) {
-		free(palette_owned);
+	    bits != 16)
 		return PDF_EFORMAT;
-	}
+
+	/* Reads how the samples become colours. */
+	error = open_converter(document, stream, bits, flags, &converter);
+	if (error != 0)
+		return error;
+
+	/* Converts each row of samples, which starts on a byte. */
+	row_bits = ((width * (size_t)converter.space.components * (size_t)bits + 7) / 8) * 8;
+	for (y = 0; y < height; y++)
+		convert_row(&converter, data, size, y * row_bits, width, pixels + y * width * 4);
+
+	/* Succeeded: the pixels are the image's. */
+	close_converter(&converter);
+	return 0;
+}
+
+/*
+ * Reads what turns an image's samples of some bits into pixels: its
+ * /ColorSpace, its /Decode and the range of samples its /Mask leaves out.
+ * The caller closes the converter when this succeeds.
+ */
+static int
+open_converter(
+	struct pdf_document *document,
+	const struct pdf_object *stream,
+	int bits,
+	unsigned *flags,
+	struct image_converter *converter)
+{
+	struct pdf_object *space_object;
+	int converted;
+	int error;
+
+	/* Starts with no colour converted. */
+	memset(converter, 0, sizeof(*converter));
+	converter->document = document;
+	converter->bits = bits;
+	converter->flags = flags;
+
+	/* Reads the colour space. */
+	error = pdf_reader_resolve_key(document, stream, "ColorSpace", &space_object);
+	if (error != 0)
+		return error;
+	error = read_space(document, space_object, &converter->space, flags);
+	if (error != 0)
+		return error;
 
 	/* Reads the decode ranges. */
-	error = read_decode(document, stream, &space, bits, minimum, maximum);
-	if (error != 0) {
-		free(palette_owned);
+	error = read_decode(document, stream, &converter->space, bits, converter->minimum, converter->maximum);
+	if (error != 0)
 		return error;
+
+	/* Reads the range of samples the mask leaves out. */
+	error = read_key(stream, converter);
+	if (error != 0)
+		return error;
+
+	/* Only a tint's or a Lab's samples are converted as they come; a palette's entries were converted with it. */
+	converted = 0;
+	if (converter->space.space.kind == PDF_SPACE_TINT)
+		converted = 1;
+	if (converter->space.space.kind == PDF_SPACE_LAB)
+		converted = 1;
+	if (converter->space.indexed)
+		converted = 0;
+
+	/* Makes the room to keep the converted colours. */
+	if (converted) {
+		converter->colors = calloc(1, sizeof(*converter->colors));
+		if (converter->colors == NULL)
+			return ENOMEM;
 	}
 
-	/* Converts each sample; rows start on a byte, and a 16-bit sample keeps its high byte's precision. */
-	top = (double)((1UL << bits) - 1);
-	if (bits == 16)
-		top = 255.0;
-	row_bits = ((width * (size_t)space.components * (size_t)bits + 7) / 8) * 8;
-	for (y = 0; y < height; y++) {
-		for (x = 0; x < width; x++) {
-			/* The sample's components, mapped through the decode ranges. */
-			bit = y * row_bits + x * (size_t)space.components * (size_t)bits;
-			for (component = 0; component < space.components; component++) {
-				sample = read_sample(data, size, bit + (size_t)component * (size_t)bits, bits);
-				values[component] = minimum[component] + (double)sample * (maximum[component] - minimum[component]) / top;
-			}
+	/* Succeeded: the converter can convert rows. */
+	return 0;
+}
 
-			/* The pixel in RGB, opaque. */
-			store_color(&space, values, pixels + (y * width + x) * 4);
-			pixels[(y * width + x) * 4 + 3] = 255;
+/*
+ * Reads the range of samples a /Mask array leaves out, a least and a greatest
+ * number for each component, compared with the samples as they are read.  An
+ * array that is not such numbers keys nothing, and the page says so.
+ */
+static int
+read_key(
+	const struct pdf_object *stream,
+	struct image_converter *converter)
+{
+	struct pdf_object *key;
+	struct pdf_object *element;
+	long numbers[PDF_SPACE_COMPONENTS_MAX * 2];
+	long low;
+	long high;
+	size_t count;
+	size_t index;
+	int component;
+	int sound;
+	int error;
+
+	/* Finds the array, when the image's mask is one. */
+	error = find_key(converter->document, stream, &key);
+	if (error != 0)
+		return error;
+	if (key == NULL)
+		return 0;
+
+	/* Two numbers a component, and a space never has more components than the arrays hold. */
+	count = (size_t)converter->space.components * 2;
+	sound = 0;
+	if (key->count == count)
+		sound = 1;
+
+	/* Reads the numbers; each is an integer a sample of 16 bits can be. */
+	for (index = 0;
+	     sound && index < count;
+	     index++) {
+		error = pdf_reader_resolve(converter->document, key->values[index], &element);
+		if (error != 0)
+			return error;
+
+		/* Refuses what is not such an integer. */
+		if (element->type != PDF_OBJECT_INTEGER) {
+			sound = 0;
+		} else if (element->integer < 0 || element->integer > 65535) {
+			sound = 0;
+		} else {
+			numbers[index] = element->integer;
 		}
 	}
 
-	/* Succeeded: the pixels are the image's. */
-	free(palette_owned);
+	/* Each pair is the least and then the greatest. */
+	for (index = 0;
+	     sound && index < count;
+	     index += 2) {
+		if (numbers[index] > numbers[index + 1])
+			sound = 0;
+	}
+
+	/* An array that is not sound leaves the whole image painted. */
+	if (!sound) {
+		*converter->flags |= PDF_DISPLAY_SKIPPED;
+		return 0;
+	}
+
+	/* Keeps each range in the bytes the samples are read as. */
+	for (component = 0; component < converter->space.components; component++) {
+		low = numbers[component * 2];
+		high = numbers[component * 2 + 1];
+
+		/* A 16-bit sample is read as its high byte. */
+		if (converter->bits == 16) {
+			low >>= 8;
+			high >>= 8;
+		}
+
+		/* A range that starts past the highest byte holds no sample; one that ends past it stops there. */
+		if (low > 255) {
+			low = 255;
+			high = 0;
+		} else if (high > 255) {
+			high = 255;
+		}
+		converter->key_low[component] = (unsigned char)low;
+		converter->key_high[component] = (unsigned char)high;
+	}
+
+	/* Succeeded: the samples in these ranges are left out. */
+	converter->keyed = 1;
 	return 0;
+}
+
+/*
+ * Gives the array of ranges an image's /Mask is, when it is the mask in
+ * force: NULL with a soft mask stream, or without such an array.
+ */
+static int
+find_key(
+	struct pdf_document *document,
+	const struct pdf_object *stream,
+	struct pdf_object **key)
+{
+	struct pdf_object *mask;
+	int error;
+
+	/* No array until one is found. */
+	*key = NULL;
+
+	/* A soft mask takes the place of /Mask. */
+	error = pdf_reader_resolve_key(document, stream, "SMask", &mask);
+	if (error != 0)
+		return error;
+	if (mask->type == PDF_OBJECT_STREAM)
+		return 0;
+
+	/* Reads /Mask, which is a range of samples only as an array. */
+	error = pdf_reader_resolve_key(document, stream, "Mask", &mask);
+	if (error != 0)
+		return error;
+	if (mask->type == PDF_OBJECT_ARRAY)
+		*key = mask;
+
+	/* Succeeded: key is the array, or NULL. */
+	return 0;
+}
+
+/* Converts one row of samples, starting at a bit of the data, into RGBA pixels, clear where the samples are keyed. */
+static void
+convert_row(
+	struct image_converter *converter,
+	const unsigned char *data,
+	size_t size,
+	size_t bit,
+	size_t width,
+	unsigned char *pixels)
+{
+	unsigned char samples[PDF_SPACE_COMPONENTS_MAX];
+	double values[PDF_SPACE_COMPONENTS_MAX];
+	unsigned char *pixel;
+	size_t x;
+	int component;
+	int inside;
+
+	/* Takes each pixel's samples in turn; a sample is at most 8 bits as read. */
+	for (x = 0; x < width; x++) {
+		for (component = 0; component < converter->space.components; component++) {
+			samples[component] = (unsigned char)read_sample(data, size, bit, converter->bits);
+			bit += (size_t)converter->bits;
+		}
+
+		/* Tells whether every sample lies in the ranges left out. */
+		inside = converter->keyed;
+		for (component = 0;
+		     inside && component < converter->space.components;
+		     component++) {
+			if (samples[component] < converter->key_low[component])
+				inside = 0;
+			if (samples[component] > converter->key_high[component])
+				inside = 0;
+		}
+
+		/* A pixel left out is clear, and its colour is not computed. */
+		pixel = pixels + x * 4;
+		if (inside) {
+			memset(pixel, 0, 4);
+			continue;
+		}
+
+		/* The pixel in RGB, by the kept colours or from the decoded values. */
+		if (converter->colors != NULL) {
+			store_converted(converter, samples, pixel);
+		} else {
+			decode_values(converter, samples, values);
+			store_color(&converter->space, values, pixel);
+		}
+
+		/* A painted pixel is opaque. */
+		pixel[3] = 255;
+	}
+}
+
+/* Frees what a converter holds. */
+static void
+close_converter(
+	struct image_converter *converter)
+{
+	/* The converted colours. */
+	free(converter->colors);
+	converter->colors = NULL;
+}
+
+/* Maps a pixel's samples through the decode ranges into the space's values. */
+static void
+decode_values(
+	const struct image_converter *converter,
+	const unsigned char *samples,
+	double *values)
+{
+	double top;
+	int component;
+
+	/* The highest sample as read: a 16-bit one keeps its high byte. */
+	top = (double)((1UL << converter->bits) - 1);
+	if (converter->bits == 16)
+		top = 255.0;
+
+	/* Spreads each sample over its range. */
+	for (component = 0; component < converter->space.components; component++)
+		values[component] = converter->minimum[component] + (double)samples[component] * (converter->maximum[component] - converter->minimum[component]) / top;
+}
+
+/*
+ * Stores the colour of a pixel's samples in a tint or a Lab space as RGB
+ * bytes.  An image repeats the same samples, and computing a space's
+ * function for each pixel is costly, so each colour converted is kept and
+ * copied when its samples come again.
+ */
+static void
+store_converted(
+	struct image_converter *converter,
+	const unsigned char *samples,
+	unsigned char *pixel)
+{
+	struct image_colors *colors;
+	double values[PDF_SPACE_COMPONENTS_MAX];
+	double rgb[3];
+	size_t components;
+	size_t component;
+	unsigned hash;
+	unsigned slot;
+	int differs;
+	int error;
+
+	/* The slot the samples fall into; one component's samples each have their own. */
+	colors = converter->colors;
+	components = (size_t)converter->space.components;
+	hash = 0;
+	for (component = 0; component < components; component++)
+		hash = hash * 31U + samples[component];
+	slot = hash & (PDF_IMAGE_COLOR_SLOTS - 1U);
+
+	/* Tells whether the slot holds these samples' colour. */
+	differs = 1;
+	if (colors->used[slot])
+		differs = memcmp(colors->keys[slot], samples, components);
+
+	/* A colour not kept is converted, possibly approximated, and takes the slot. */
+	if (differs != 0) {
+		decode_values(converter, samples, values);
+		error = pdf_space_rgb(converter->document, &converter->space.space, values, rgb);
+		if (error != 0)
+			*converter->flags |= PDF_DISPLAY_SKIPPED;
+		memcpy(colors->keys[slot], samples, components);
+		colors->rgb[slot][0] = to_byte(rgb[0]);
+		colors->rgb[slot][1] = to_byte(rgb[1]);
+		colors->rgb[slot][2] = to_byte(rgb[2]);
+		colors->used[slot] = 1;
+	}
+
+	/* The kept colour is the pixel's. */
+	pixel[0] = colors->rgb[slot][0];
+	pixel[1] = colors->rgb[slot][1];
+	pixel[2] = colors->rgb[slot][2];
 }
 
 /* Decodes a stencil mask: painted samples in the fill colour, the others clear. */
@@ -562,10 +901,82 @@ decode_stencil(
 }
 
 /*
+ * Decodes a JPEG image.  Its samples go through the image's colour space
+ * when that space is a palette, inks or Lab, or is gray or RGB with a range
+ * of samples left out; any other space, and one that cannot be read, leaves
+ * the colours to the JPEG's own components.
+ */
+static int
+decode_dct(
+	struct pdf_document *document,
+	const struct pdf_object *stream,
+	const unsigned char *data,
+	size_t size,
+	size_t width,
+	size_t height,
+	unsigned char *pixels,
+	unsigned *flags)
+{
+	struct image_converter converter;
+	struct image_converter *through;
+	struct pdf_object *key;
+	unsigned converter_flags;
+	int opened;
+	int error;
+
+	/* Reads the image's space; what reading it approximates counts only when the space is used. */
+	converter_flags = 0;
+	opened = open_converter(document, stream, 8, &converter_flags, &converter);
+	if (opened == ENOMEM)
+		return ENOMEM;
+
+	/*
+	 * Only a palette, inks and Lab change what a JPEG's samples mean; a gray
+	 * or RGB space is used when a range of samples is left out.
+	 */
+	through = NULL;
+	if (opened == 0) {
+		if (converter.space.indexed ||
+		    converter.space.space.kind == PDF_SPACE_TINT ||
+		    converter.space.space.kind == PDF_SPACE_LAB) {
+			through = &converter;
+		} else if (converter.keyed &&
+			   (converter.space.space.kind == PDF_SPACE_GRAY ||
+			    converter.space.space.kind == PDF_SPACE_RGB)) {
+			through = &converter;
+		}
+	}
+
+	/* A range of samples that cannot be compared is painted, and the page says so. */
+	if (through == NULL) {
+		error = find_key(document, stream, &key);
+		if (error != 0 || key != NULL)
+			*flags |= PDF_DISPLAY_SKIPPED;
+	}
+
+	/* Decodes the JPEG; its error exit returns from there, so the space is still freed here. */
+	error = decode_jpeg(data, size, width, height, pixels, through, flags);
+
+	/* Frees what the space holds. */
+	if (opened == 0)
+		close_converter(&converter);
+
+	/* Reports why the JPEG could not be decoded. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the pixels are the image's. */
+	return 0;
+}
+
+/*
  * Decodes a JPEG into opaque RGBA pixels of the image's size.
  *
  * A JPEG of another size than the image's dictionary says is malformed.
- * CMYK is made RGB as Adobe's files store it (inverted) or plainly.
+ * With a converter, each row of samples goes through the image's space; one
+ * with another count of components than the JPEG is not used, and flags gets
+ * PDF_DISPLAY_SKIPPED.  Without one, CMYK is made RGB as Adobe's files store
+ * it (inverted) or plainly.
  */
 static int
 decode_jpeg(
@@ -573,7 +984,9 @@ decode_jpeg(
 	size_t size,
 	size_t width,
 	size_t height,
-	unsigned char *pixels)
+	unsigned char *pixels,
+	struct image_converter *converter,
+	unsigned *flags)
 {
 	struct jpeg_decompress_struct cinfo;
 	struct pdf_jpeg_error error;
@@ -587,6 +1000,7 @@ decode_jpeg(
 	unsigned black;
 	size_t line;
 	size_t x;
+	int converted;
 	int jumped;
 
 	/* Sets up the error manager, whose exit comes back here with everything freed. */
@@ -625,6 +1039,20 @@ decode_jpeg(
 	/* Starts decoding, at the header's size. */
 	jpeg_start_decompress(&cinfo);
 
+	/*
+	 * The samples go through the image's space when it takes as many values
+	 * as the JPEG has components; otherwise the JPEG's own colours are
+	 * drawn, and the page says they are approximated.
+	 */
+	converted = 0;
+	if (converter != NULL) {
+		if (converter->space.components == cinfo.output_components) {
+			converted = 1;
+		} else {
+			*flags |= PDF_DISPLAY_SKIPPED;
+		}
+	}
+
 	/* Allocates one row of samples. */
 	row = malloc(width * (size_t)cinfo.output_components);
 	if (row == NULL) {
@@ -636,6 +1064,18 @@ decode_jpeg(
 	for (line = 0; line < height; line++) {
 		rows[0] = row;
 		jpeg_read_scanlines(&cinfo, rows, 1);
+
+		/*
+		 * A row in the image's space takes the samples as they come: only
+		 * /Decode says which way an ink runs, so four components are not
+		 * turned around, Adobe's marker or not.
+		 */
+		if (converted) {
+			convert_row(converter, row, width * (size_t)cinfo.output_components, 0, width, pixels + line * width * 4);
+			continue;
+		}
+
+		/* Otherwise each pixel's colour is made from the JPEG's components. */
 		for (x = 0; x < width; x++) {
 			sample = row + x * (size_t)cinfo.output_components;
 			pixel = pixels + (line * width + x) * 4;
@@ -678,6 +1118,10 @@ decode_jpeg(
 	jpeg_destroy_decompress(&cinfo);
 	free(row);
 
+	/* Adds what the image's space only approximated. */
+	if (converted)
+		*flags |= *converter->flags;
+
 	/* Succeeded: the pixels are the JPEG's. */
 	return 0;
 }
@@ -703,7 +1147,7 @@ jpeg_message(
 	(void)cinfo;
 }
 
-/* Stores a sample's colour (values in the space's ranges) as the RGB bytes of a pixel. */
+/* Stores a palette index's or a device space's values as the RGB bytes of a pixel. */
 static void
 store_color(
 	const struct pdf_image_space *space,
@@ -711,47 +1155,37 @@ store_color(
 	unsigned char *pixel)
 {
 	const unsigned char *entry;
+	double position;
 	double cyan;
 	double magenta;
 	double yellow;
 	double black;
-	long index;
-	int components;
+	size_t index;
 
-	/* An indexed sample looks up its entry, whose bytes are the base space's values. */
-	components = space->components;
+	/* An index chooses the nearest entry, no further than the palette's ends. */
 	if (space->indexed) {
-		index = (long)(values[0] + 0.5);
-		if (index < 0)
-			index = 0;
-		if ((size_t)index >= space->palette_count)
-			index = (long)space->palette_count - 1;
-		entry = space->palette + (size_t)index * (size_t)space->base_components;
-		components = space->base_components;
-		if (components == 1) {
-			pixel[0] = entry[0];
-			pixel[1] = entry[0];
-			pixel[2] = entry[0];
-		} else if (components == 3) {
-			pixel[0] = entry[0];
-			pixel[1] = entry[1];
-			pixel[2] = entry[2];
-		} else {
-			pixel[0] = (unsigned char)((255U - entry[0]) * (255U - entry[3]) / 255U);
-			pixel[1] = (unsigned char)((255U - entry[1]) * (255U - entry[3]) / 255U);
-			pixel[2] = (unsigned char)((255U - entry[2]) * (255U - entry[3]) / 255U);
+		position = values[0] + 0.5;
+		index = 0;
+		if (position >= (double)space->palette_count) {
+			index = space->palette_count - 1;
+		} else if (position > 0.0) {
+			index = (size_t)position;
 		}
 
-		/* The base space's colour is the pixel's. */
+		/* The entry's colour is the pixel's. */
+		entry = space->palette + index * 3;
+		pixel[0] = entry[0];
+		pixel[1] = entry[1];
+		pixel[2] = entry[2];
 		return;
 	}
 
 	/* Gray and RGB as they are; CMYK by the naive subtraction. */
-	if (components == 1) {
+	if (space->components == 1) {
 		pixel[0] = to_byte(values[0]);
 		pixel[1] = pixel[0];
 		pixel[2] = pixel[0];
-	} else if (components == 3) {
+	} else if (space->components == 3) {
 		pixel[0] = to_byte(values[0]);
 		pixel[1] = to_byte(values[1]);
 		pixel[2] = to_byte(values[2]);
@@ -797,7 +1231,7 @@ read_sample(
 
 /*
  * Reads an image's decode ranges, one pair a component, with the defaults
- * of its space ([0 1] a component, [0 2^bits-1] for an index).
+ * of its space (default_range, or [0 2^bits-1] for an index).
  *
  * The maxima are in the space's range; a 16-bit sample is read as 8 bits,
  * so the top of its range is 255 as for 8 bits.
@@ -816,14 +1250,15 @@ read_decode(
 	int component;
 	int error;
 
-	/* The defaults. */
+	/* The defaults: an index goes over its samples' values, any other sample over its space's range. */
 	for (component = 0; component < space->components; component++) {
-		minimum[component] = 0.0;
-		maximum[component] = 1.0;
 		if (space->indexed) {
+			minimum[component] = 0.0;
 			maximum[component] = (double)((1UL << bits) - 1);
 			if (bits == 16)
 				maximum[component] = 255.0;
+		} else {
+			default_range(&space->space, component, &minimum[component], &maximum[component]);
 		}
 	}
 
@@ -852,6 +1287,32 @@ read_decode(
 	return 0;
 }
 
+/* Gives the range a component of a space goes over when nothing says otherwise. */
+static void
+default_range(
+	const struct pdf_color_space *space,
+	int component,
+	double *minimum,
+	double *maximum)
+{
+	/* From 0 to 1, in any space but Lab. */
+	*minimum = 0.0;
+	*maximum = 1.0;
+	if (space->kind != PDF_SPACE_LAB)
+		return;
+
+	/* A Lab space's lightness goes to 100, and its a and b over their own ranges. */
+	if (component == 0) {
+		*maximum = 100.0;
+	} else if (component == 1) {
+		*minimum = space->lab_range[0];
+		*maximum = space->lab_range[1];
+	} else {
+		*minimum = space->lab_range[2];
+		*maximum = space->lab_range[3];
+	}
+}
+
 /*
  * Replaces the pixels' alpha with an image's mask: its soft mask (/SMask), a
  * gray image, or without one the stencil /Mask names, whose painted samples
@@ -864,8 +1325,7 @@ apply_mask(
 	const struct pdf_object *stream,
 	size_t *width,
 	size_t *height,
-	unsigned char **pixels,
-	unsigned *flags)
+	unsigned char **pixels)
 {
 	struct pdf_object *mask;
 	unsigned char *mask_pixels;
@@ -895,9 +1355,7 @@ apply_mask(
 			return error;
 	}
 
-	/* A range of colours to leave out is not drawn yet; no mask leaves the alpha as it is. */
-	if (mask->type == PDF_OBJECT_ARRAY)
-		*flags |= PDF_DISPLAY_SKIPPED;
+	/* A range of samples was applied as they were converted; without a mask stream the alpha stays. */
 	if (mask->type != PDF_OBJECT_STREAM)
 		return 0;
 

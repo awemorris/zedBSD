@@ -180,6 +180,14 @@ struct i915_ppgtt {
 	unsigned created;
 
 	/*
+	 * Where the session's memory is counted: its objects and the tables
+	 * of this space.  NULL before the framework gave the account and from
+	 * the session's close on, after which the space may still wait for a
+	 * reset.
+	 */
+	struct drv_gpu_memory_account *account;
+
+	/*
 	 * The device whose engines may run this space, asked by
 	 * drv_i915_ppgtt_clear() whether one does; NULL for a space no
 	 * engine runs.

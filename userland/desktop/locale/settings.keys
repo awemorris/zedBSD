@@ -364,6 +364,12 @@ msg	Add User
 msg	Set Password
 msg	Remove User
 msg	Change
+msg	Sign in automatically
+msg	Sign In Automatically
+msg	Stop Automatic Sign-in
+msg	Change whether the chosen user is signed in when the computer starts
+msg	On: whoever turns this computer on is signed in to this account.
+msg	This account is locked, expired or not set up to sign in.
 # The password's and the sign-in methods' popups (page-users-password.c), the PIN's (page-users-pin.c) and a popup's steps (dialog.c).
 msg	Password
 msg	PIN

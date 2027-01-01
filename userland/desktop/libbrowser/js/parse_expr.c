@@ -709,11 +709,10 @@ expr_assignment_cover(
 	int no_in;
 
 	/* A yield expression in a generator. */
-	js_enter(parser);
+	js_check_stack(parser);
 	token = &parser->lexer.token;
 	if (parser->context.in_generator && parser->lexer.token.keyword == JS_W_YIELD) {
 		assign = expr_yield(parser);
-		js_leave(parser);
 		return assign;
 	}
 
@@ -726,13 +725,11 @@ expr_assignment_cover(
 
 	/* An arrow function was the whole expression. */
 	if (target->kind == JS_NODE_FUNCTION && (target->flags & JS_FLAG_ARROW) != 0U && target->offset == start) {
-		js_leave(parser);
 		return target;
 	}
 
 	/* An assignment operator makes it a target. */
 	if (token->kind != JS_TOKEN_PUNCTUATOR || token->punctuator < JS_P_ASSIGN || token->punctuator > JS_P_NULLISH_ASSIGN) {
-		js_leave(parser);
 		return target;
 	}
 
@@ -767,7 +764,6 @@ expr_assignment_cover(
 	parser->no_in = no_in;
 
 	/* Succeeded: the assignment. */
-	js_leave(parser);
 	return assign;
 }
 

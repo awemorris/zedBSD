@@ -23,6 +23,8 @@
  * four times or more without /Interpolate keeps its pixels square
  * (the nearest one), as poppler and pdf.js draw it.  Colours are
  * blended in premultiplied form by the Normal or Multiply blend mode.
+ * A fill, image or pattern drawn through a soft mask has what it covers
+ * of each pixel multiplied by the mask's level at the pixel's centre.
  * A pattern's fill is covered as a fill and coloured, pixel by pixel,
  * by its repeated image, sampled as an image with its edges wrapped
  * around.  A fill, image or pattern whose reach (recorded when the list
@@ -96,7 +98,9 @@ struct raster_crossing {
  * masks[mask_depth - 1] is the clip in force (NULL entries do not exist:
  * mask_depth 0 is no clip); ignored_clips counts clip pushes past the
  * limit, which their pops only uncount.  row_left and row_right bound the
- * coverage of the row last computed.  The spare arrays are the merge
+ * coverage of the row last computed.  soft_masks are the list's soft masks
+ * and mask_number the one the item being drawn goes through (one more than
+ * its index, 0 for none).  The spare arrays are the merge
  * sorts' room (the C library's qsort is an insertion sort, too slow for the
  * thousands of edges of a page's strokes).
  */
@@ -125,6 +129,8 @@ struct raster {
 	unsigned char *masks[PDF_RASTER_CLIPS_MAX];
 	int mask_depth;
 	size_t ignored_clips;
+	const struct pdf_display_mask *soft_masks;
+	unsigned char mask_number;
 };
 
 static int misses_target(const struct raster *raster, const struct pdf_display_bounds *bounds);
@@ -150,6 +156,8 @@ static void texel(const struct pdf_display_item *item, long x, long y, double sa
 static int fill_pattern(struct raster *raster, const struct pdf_display_item *item);
 static void sample_repeated(const struct pdf_display_item *item, double u, double v, double sample[4]);
 static long wrap_index(long index, size_t size);
+static double mask_level(const struct raster *raster, int x, int row);
+static double sample_mask(const struct pdf_display_mask *mask, double page_x, double page_y);
 
 /*
  * Draws a display list into 32-bit pixels.
@@ -211,6 +219,7 @@ pdf_display_list_rasterize(
 
 	/* The list is the first member of the builder that made it, which knows how far each item reaches. */
 	builder = (const struct pdf_display_builder *)list;
+	raster.soft_masks = builder->masks;
 
 	/* Draws each item in order, until one fails. */
 	error = 0;
@@ -223,6 +232,11 @@ pdf_display_list_rasterize(
 			missed = misses_target(&raster, &builder->bounds[index]);
 		if (missed)
 			continue;
+
+		/* The soft mask the item is drawn through, if any. */
+		raster.mask_number = 0;
+		if (builder->item_masks != NULL)
+			raster.mask_number = builder->item_masks[index];
 
 		/* Draws the item by what it is. */
 		switch (item->type) {
@@ -658,7 +672,7 @@ fill_item(
 		if (error != 0)
 			return error;
 		for (x = raster->row_left; x <= raster->row_right; x++) {
-			/* The pixel's coverage, within the clip, as a level of the alpha. */
+			/* The pixel's coverage, within the clip and the soft mask, as a level of the alpha. */
 			coverage = raster->coverage[x];
 			if (coverage <= 0.0f)
 				continue;
@@ -666,6 +680,8 @@ fill_item(
 				coverage = 1.0f;
 			if (mask != NULL)
 				coverage *= (float)mask[(size_t)row * (size_t)raster->width + (size_t)x] / 255.0f;
+			if (raster->mask_number != 0)
+				coverage *= (float)mask_level(raster, x, row);
 			level = (unsigned)(coverage * scale + 0.5f);
 			if (level == 0U)
 				continue;
@@ -1290,11 +1306,13 @@ draw_image(
 			if (sum[0] <= 0.0)
 				continue;
 
-			/* The sample's alpha, times the item's and the clip's. */
+			/* The sample's alpha, times the item's, the clip's and the soft mask's. */
 			alpha = sum[0] / (double)(samples * samples);
 			alpha *= item->alpha;
 			if (mask != NULL)
 				alpha *= (double)mask[(size_t)row * (size_t)raster->width + (size_t)x] / 255.0;
+			if (raster->mask_number != 0)
+				alpha *= mask_level(raster, x, row);
 			if (alpha <= 0.0)
 				continue;
 
@@ -1478,7 +1496,7 @@ fill_pattern(
 		if (error != 0)
 			return error;
 		for (x = raster->row_left; x <= raster->row_right; x++) {
-			/* The pixel's coverage, within the clip. */
+			/* The pixel's coverage, within the clip and the soft mask. */
 			coverage = raster->coverage[x];
 			if (coverage <= 0.0f)
 				continue;
@@ -1486,6 +1504,8 @@ fill_pattern(
 				coverage = 1.0f;
 			if (mask != NULL)
 				coverage *= (float)mask[(size_t)row * (size_t)raster->width + (size_t)x] / 255.0f;
+			if (raster->mask_number != 0)
+				coverage *= (float)mask_level(raster, x, row);
 
 			/* Averages the repeated image over the pixel's samples. */
 			sum[0] = 0.0;
@@ -1594,4 +1614,101 @@ wrap_index(
 
 	/* Reports the index within the image. */
 	return wrapped;
+}
+
+/*
+ * How much of a target pixel shows through the item's soft mask and that
+ * mask's parents, from 0 to 1, each taken at the pixel's centre.
+ */
+static double
+mask_level(
+	const struct raster *raster,
+	int x,
+	int row)
+{
+	const struct pdf_display_mask *mask;
+	double page_x;
+	double page_y;
+	double level;
+	unsigned char number;
+
+	/* The pixel's centre in the list's space. */
+	page_x = ((double)x + 0.5 - raster->offset_x) / raster->scale;
+	page_y = ((double)row + 0.5 - raster->offset_y) / raster->scale;
+
+	/* Multiplies the mask and its parents; a parent's number is always lower than its child's, so the chain ends. */
+	level = 1.0;
+	number = raster->mask_number;
+	while (number != 0) {
+		mask = &raster->soft_masks[number - 1];
+		level *= sample_mask(mask, page_x, page_y) / 255.0;
+		if (level <= 0.0)
+			break;
+		number = mask->parent;
+	}
+
+	/* Reports what of the pixel shows. */
+	return level;
+}
+
+/*
+ * The level, 0 to 255, of one soft mask at a point of the list's space,
+ * linearly between the four nearest pixels, or its outside level beyond them.
+ */
+static double
+sample_mask(
+	const struct pdf_display_mask *mask,
+	double page_x,
+	double page_y)
+{
+	double u;
+	double v;
+	double fraction_x;
+	double fraction_y;
+	double upper;
+	double lower;
+	double level;
+	long left;
+	long top;
+	long right;
+	long bottom;
+
+	/* Where the point falls in the mask's pixels. */
+	u = (page_x - mask->left) * mask->density;
+	v = (page_y - mask->top) * mask->density;
+
+	/* A point beyond the pixels, or one that is not a number, takes the outside level. */
+	if (!(u >= 0.0 &&
+	      u < (double)mask->width &&
+	      v >= 0.0 &&
+	      v < (double)mask->height))
+		return (double)mask->outside;
+
+	/* The position among the pixels' centres. */
+	left = (long)floor(u - 0.5);
+	top = (long)floor(v - 0.5);
+	fraction_x = u - 0.5 - (double)left;
+	fraction_y = v - 0.5 - (double)top;
+
+	/* The four pixels around it, the nearest one standing for any past an edge. */
+	right = left + 1;
+	bottom = top + 1;
+	if (left < 0)
+		left = 0;
+	if (top < 0)
+		top = 0;
+	if ((size_t)right >= mask->width)
+		right = (long)mask->width - 1;
+	if ((size_t)bottom >= mask->height)
+		bottom = (long)mask->height - 1;
+
+	/* Mixes the two of each row by the distance across, then the two rows by the distance down. */
+	upper = (double)mask->levels[(size_t)top * mask->width + (size_t)left] * (1.0 - fraction_x) +
+	    (double)mask->levels[(size_t)top * mask->width + (size_t)right] * fraction_x;
+	lower = (double)mask->levels[(size_t)bottom * mask->width + (size_t)left] * (1.0 - fraction_x) +
+	    (double)mask->levels[(size_t)bottom * mask->width + (size_t)right] * fraction_x;
+	level = upper * (1.0 - fraction_y) + lower * fraction_y;
+
+	/* Reports the mixed level. */
+	return level;
 }

@@ -369,7 +369,7 @@ sidebar_take(
 
 	/* Which column it is, and what was last set in it. */
 	side->contents = pv_contents_shown(app);
-	side->document = app->document.document;
+	side->document = app->document.worker;
 	side->written = *scroll;
 }
 
@@ -398,7 +398,7 @@ sidebar_sync(
 	scroll = pv_sidebar_scroll(app);
 	if (!changed &&
 	    contents == side->contents &&
-	    app->document.document == side->document &&
+	    app->document.worker == side->document &&
 	    *scroll == side->written)
 		return;
 

@@ -18,6 +18,7 @@
 #include <stddef.h>
 
 static const char *role_refusal(const struct kwl_role_request *request);
+static const char *look_refusal(const struct kwl_look_request *request);
 
 /*
  * Decides the role and the deadline from what the options asked for.
@@ -61,6 +62,68 @@ kwl_role_resolve(
 		role->role = KWL_ROLE_GREETER;
 
 	/* Succeeded: the role is decided. */
+	return 0;
+}
+
+/*
+ * Decides the look from what the options asked for.  Returns 0, or EINVAL
+ * with look->refusal saying why when two looks are asked for at once.
+ */
+int
+kwl_look_resolve(
+	const struct kwl_look_request *request,
+	struct kwl_look *look)
+{
+	const char *refusal;
+
+	/* With nothing asked for, the look is glass and the user's setting decides. */
+	look->glass = 1U;
+	look->solid = 0U;
+	look->fixed = 0U;
+	look->single = 0U;
+	look->refusal = NULL;
+
+	/* Refuses options that ask for two looks. */
+	refusal = look_refusal(request);
+	if (refusal != NULL) {
+		look->refusal = refusal;
+		return EINVAL;
+	}
+
+	/* The login screen is always glass, whatever else was said. */
+	if (request->greeter) {
+		look->fixed = 1U;
+		return 0;
+	}
+
+	/* The plain look is not drawn solid, and no setting changes it. */
+	if (request->plain) {
+		look->glass = 0U;
+		look->fixed = 1U;
+		return 0;
+	}
+
+	/* --single shows one window at a time, always docked; it says nothing of the setting. */
+	if (request->single)
+		look->single = 1U;
+
+	/* --simple, and --solid, its older name, ask for the solid look. */
+	if (request->simple || request->solid)
+		look->solid = 1U;
+
+	/* --simple holds against the setting, in a login session too. */
+	if (request->simple)
+		look->fixed = 1U;
+
+	/*
+	 * So do --glass and --solid, but not in a login session: a login
+	 * session's script of an earlier release gives --session --glass; there
+	 * the option is only the default and the user's setting decides.
+	 */
+	if ((request->glass || request->solid) && !request->session)
+		look->fixed = 1U;
+
+	/* Succeeded: the look is decided. */
 	return 0;
 }
 
@@ -123,6 +186,32 @@ role_refusal(
 	/* So is a frame limit. */
 	if (!request->testing && request->max_frames)
 		return "--max-frames needs --testing";
+
+	/* The options agree. */
+	return NULL;
+}
+
+/*
+ * Says why the looks asked for cannot be had together, or NULL when they can.
+ */
+static const char *
+look_refusal(
+	const struct kwl_look_request *request)
+{
+	/* The glass look and the simple one are two looks. */
+	if (request->glass && request->simple)
+		return "--glass and --simple cannot be given together";
+
+	/* The plain look is neither of them, and has no solid form. */
+	if (request->plain &&
+	    (request->glass ||
+	     request->simple ||
+	     request->solid))
+		return "--plain cannot be given with --glass, --simple or --solid";
+
+	/* Nor has it a docked mode, which --single lives in. */
+	if (request->plain && request->single)
+		return "--plain cannot be given with --single";
 
 	/* The options agree. */
 	return NULL;

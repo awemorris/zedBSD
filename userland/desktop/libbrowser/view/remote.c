@@ -111,9 +111,6 @@
 /* How long an animation frame of a page with nothing new to draw waits for its chance, in nanoseconds (no present comes for it). */
 #define REMOTE_FRAME_NS		16000000ULL
 
-/* How long a scroll of a frame's page rests before what it brought under the mouse is told of it, in nanoseconds. */
-#define REMOTE_OVER_REST_NS	100000000ULL
-
 /* How long a cluster waits before it tries again to hand over a frame that no memory was left for, in nanoseconds. */
 #define CLUSTER_RETRY_NS	100000000ULL
 
@@ -518,15 +515,11 @@ struct view_remote {
 	int press_x;
 	int press_y;
 	/*
-	 * The frame's thread's: the mouse where it last was over the frame (over_inside: it has not left since), the page's
-	 * layout and scrolls the frame last looked at, and when what they brought under the mouse is told of it (0: nothing is).
+	 * The frame's thread's: the mouse where it last was over the frame (over_inside: it has not left since).  What a
+	 * layout or a scroll brings under it is the page's to know (struct page_over).
 	 */
 	struct page_pointer over_pointer;
 	int over_inside;
-	uint32_t over_layout;
-	double over_scroll_y;
-	double over_shown_due;
-	uint64_t over_due;
 	struct wb_cond answered;
 	uint64_t unload_asked;
 	uint64_t unload_answered;
@@ -6674,8 +6667,8 @@ cluster_run(
 				remote_loaded_check(remote);
 			due = remote_deadline(remote);
 			remote_over_note(remote);
-			if (remote->over_due != 0 && remote->over_due < due)
-				due = remote->over_due;
+			if (remote->own != NULL && remote->own->over.due != 0 && remote->own->over.due < due)
+				due = remote->own->over.due;
 
 			/* Or an observer's listener, as another was laid out, changed it after its commit: it is committed again a frame's time later. */
 			unsettled = cluster_unsettled(remote);
@@ -7632,25 +7625,9 @@ static void
 remote_over_note(
 	struct view_remote *remote)
 {
-	const struct page *page;
-	uint64_t now;
-
-	/* No mouse over the frame, or no page under it. */
-	page = remote->own;
-	if (page == NULL || !remote->over_inside) {
-		remote->over_due = 0;
-		return;
-	}
-
-	/* A scroll of the page or of a scroller in it puts it off; a layout does not. */
-	now = wb_os_monotonic_ns();
-	if (page->scroll_y != remote->over_scroll_y || page->scroll_shown_due > remote->over_shown_due)
-		remote->over_due = now + REMOTE_OVER_REST_NS;
-	else if (page->layout_serial != remote->over_layout && remote->over_due == 0)
-		remote->over_due = now + REMOTE_FRAME_NS;
-	remote->over_scroll_y = page->scroll_y;
-	remote->over_shown_due = page->scroll_shown_due;
-	remote->over_layout = page->layout_serial;
+	/* A scroll of the page, or a layout while the mouse is over the frame. */
+	if (remote->own != NULL)
+		page_over_note(remote->own, remote->own->scroll_y, remote->over_inside);
 }
 
 /* Tells the page of a frame, in the task begun, of the mouse that stayed while something else came under it, once that is due. */
@@ -7660,11 +7637,14 @@ remote_over_settle(
 {
 	struct page_pointer pointer;
 	int canceled;
+	int due;
 
-	/* Not yet, or a button is held, or an open picker has the mouse. */
-	if (remote->over_due == 0 || wb_os_monotonic_ns() < remote->over_due)
+	/* Not yet. */
+	due = page_over_take(remote->own);
+	if (!due)
 		return;
-	remote->over_due = 0;
+
+	/* The mouse is gone, a button is held, or an open picker has the mouse. */
 	if (!remote->over_inside || remote->press_button != -1 || remote->over_pointer.buttons != 0U || page_picker_shown(remote->own))
 		return;
 
@@ -8936,7 +8916,7 @@ remote_menu(
 	if (pointer->button == BROWSER_BUTTON_SECONDARY) {
 		/* The page as the listeners of the press left it. */
 		remote_pointer_place(remote->own, pointer);
-		(void)page_mouse_event(remote->own, "contextmenu", pointer, &canceled);
+		(void)page_mouse_menu(remote->own, pointer, &canceled);
 
 		/* The view is told what can be done now, after the listeners; a lack of memory shows no menu. */
 		if (!canceled) {
@@ -8949,7 +8929,7 @@ remote_menu(
 
 /*
  * The click where a button or a finger went up, in the order of the view's own page (view_click): the main button's
- * click goes to the element its press and release chose (a finger's, to the one under it), which a script may cancel,
+ * click, a mouse's or a finger's, goes to the element its press and release chose, which a script may cancel,
  * and then does what that element does and follows its link; another button's click is auxclick, which follows nothing.
  */
 static void
@@ -8967,11 +8947,11 @@ remote_click(
 	page = remote->own;
 	remote_pointer_place(page, pointer);
 	if (pointer->button != BROWSER_BUTTON_PRIMARY) {
-		error = page_mouse_event(page, "auxclick", pointer, &canceled);
+		error = page_mouse_click(page, pointer, &canceled);
 
 		/* The middle button's click the frame did not cancel opens the link under it in a window behind the page. */
 		if (error == 0 && !canceled && pointer->button == BROWSER_BUTTON_MIDDLE)
-			(void)page_link_click_apart(page, pointer);
+			(void)page_link_click_apart(page);
 		return;
 	}
 

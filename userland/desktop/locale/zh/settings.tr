@@ -465,6 +465,7 @@ msg	Sign in with a browser	在浏览器中登录
 msg	Next	下一步
 # userland/desktop/settings/cloud-dialog.c:509
 msg	Choose what to use on this computer. Only the permissions for the chosen things are asked for.	选择要在这台计算机上使用的内容。只会请求所选内容的权限。
+msg	Choose what to use on this computer. To use iCloud Mail, add it in Mail with Other (IMAP).	选择要在这台计算机上使用的内容。iCloud 邮件请在“邮件”中用“其他（IMAP）”添加。
 # userland/desktop/settings/cloud-dialog.c:607
 msg	You are done in the browser. Close this page and go back to Settings.	浏览器中的操作已完成。请关闭此页面并返回设置。
 # userland/desktop/settings/cloud-dialog.c:620, userland/desktop/settings/cloud-dialog.c:638
@@ -882,7 +883,7 @@ msg	Other mail (IMAP) is added in Mail.	其他邮件（IMAP）请在 Mail 中添
 # userland/desktop/settings/page-cloud.c:1477
 msg	Choose a service	选择服务
 # userland/desktop/settings/page-cloud.c:1562
-msg	iCloud Mail and Calendar (with an app-specific password)	iCloud 邮件和日历（使用 App 专用密码）
+msg	iCloud Calendar (with an app-specific password)	iCloud 日历（使用 App 专用密码）
 # userland/desktop/settings/page-cloud.c:1670
 msg	Work or school account	工作或学校账户
 # userland/desktop/settings/page-cloud.c:1672
@@ -890,7 +891,7 @@ msg	Personal Microsoft account	个人 Microsoft 账户
 # userland/desktop/settings/page-cloud.c:1674
 msg	Gmail, Google Calendar, Google Drive	Gmail、Google 日历、Google 云端硬盘
 # userland/desktop/settings/page-cloud.c:1680
-msg	iCloud Mail and Calendar	iCloud 邮件和日历
+msg	iCloud Calendar	iCloud 日历
 # userland/desktop/settings/page-cloud.c:1805
 msg	Microsoft 365 · Exchange Online	Microsoft 365 · Exchange Online
 # userland/desktop/settings/page-cloud.c:1807
@@ -901,6 +902,7 @@ msg	Google	Google
 msg	Apple Account	Apple Account
 # userland/desktop/settings/page-cloud.c:1849
 msg	Storage is not available	无法使用存储空间
+msg	Mail is not available	无法使用邮件
 # userland/desktop/settings/page-cloud-files.c:232
 msg	Files that could not be synced: {1}	无法同步的文件：{1}
 # userland/desktop/settings/page-cloud-files.c:233, userland/desktop/settings/page-network.c:881
@@ -2114,3 +2116,9 @@ msg	The security key is added. The login and locked screens take it from now on.
 msg	The key's name or PIN is not accepted.	密钥的名称或 PIN 不被接受。
 msg	This desktop cannot use security keys.	此桌面无法使用安全密钥。
 msg	The key may or may not have been reset. If it no longer signs in, add it again.	密钥可能已重置，也可能没有。如果无法再用它登录，请重新添加。
+msg	Sign in automatically	自动登录
+msg	Sign In Automatically	设为自动登录
+msg	Stop Automatic Sign-in	停止自动登录
+msg	Change whether the chosen user is signed in when the computer starts	更改所选用户是否在开机时登录
+msg	On: whoever turns this computer on is signed in to this account.	开启后，任何打开此电脑的人都会登录此账户。
+msg	This account is locked, expired or not set up to sign in.	此账户已锁定、已过期或尚未设置登录方式。

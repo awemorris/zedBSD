@@ -41,7 +41,7 @@ struct preview_child {
 	pid_t pid;
 };
 
-static void spawn_child(int input, int output, char **argv) __attribute__((noreturn));
+static void spawn_child(int input, int output, const struct preview_request *request, char **argv) __attribute__((noreturn));
 
 /*
  * Starts the child.  Returns 0 with its record, or an errno value.
@@ -57,6 +57,7 @@ preview_spawn(
 	struct preview_child *made;
 	char width[32];
 	char height[32];
+	char side[32];
 	char stamp[PREVIEW_STAMP_MAX + 16U];
 	char *argv[6];
 	size_t count;
@@ -73,6 +74,13 @@ preview_spawn(
 	if (request->info) {
 		/* What the file is. */
 		argv[count++] = "--info";
+	} else if (request->view) {
+		/* Every pixel, with a longest side when one is asked. */
+		argv[count++] = "--view";
+		if (request->side != 0) {
+			(void)snprintf(side, sizeof(side), "--side=%d", request->side);
+			argv[count++] = side;
+		}
 	} else {
 		/* A picture of a size. */
 		argv[count++] = width;
@@ -103,7 +111,7 @@ preview_spawn(
 
 	/* The child goes on in spawn_child. */
 	if (pid == 0)
-		spawn_child(input, output, argv);
+		spawn_child(input, output, request, argv);
 
 	/* Succeeded: the child runs. */
 	made->pid = pid;
@@ -173,10 +181,13 @@ static void
 spawn_child(
 	int input,
 	int output,
+	const struct preview_request *request,
 	char **argv)
 {
 	static char *environment[1];
 	struct rlimit limit;
+	rlim_t processor_seconds;
+	rlim_t write_max;
 	int first;
 	int second;
 
@@ -187,15 +198,23 @@ spawn_child(
 		_exit(127);
 	(void)close_range(2, ~0U, 0);
 
+	/* A picture of every pixel takes and writes more than a preview. */
+	processor_seconds = PREVIEW_CPU_SECONDS;
+	write_max = PREVIEW_WRITE_MAX;
+	if (request->view) {
+		processor_seconds = PREVIEW_VIEW_CPU_SECONDS;
+		write_max = PREVIEW_VIEW_FILE_MAX;
+	}
+
 	/* The limits. */
 	limit.rlim_cur = PREVIEW_MEMORY_MAX;
 	limit.rlim_max = PREVIEW_MEMORY_MAX;
 	(void)setrlimit(RLIMIT_AS, &limit);
-	limit.rlim_cur = PREVIEW_CPU_SECONDS;
-	limit.rlim_max = PREVIEW_CPU_SECONDS;
+	limit.rlim_cur = processor_seconds;
+	limit.rlim_max = processor_seconds;
 	(void)setrlimit(RLIMIT_CPU, &limit);
-	limit.rlim_cur = PREVIEW_WRITE_MAX;
-	limit.rlim_max = PREVIEW_WRITE_MAX;
+	limit.rlim_cur = write_max;
+	limit.rlim_max = write_max;
 	(void)setrlimit(RLIMIT_FSIZE, &limit);
 
 	/* The program, with no environment. */

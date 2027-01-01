@@ -1,6 +1,7 @@
 #!/bin/sh
-# Builds and runs tests/pdfviewer-sidebar-touch-host-test.c against libpdf.so
-# of a Linux build (default build/browser-linux, or LIBPDF_BUILD).
+# Builds and runs tests/pdfviewer-sidebar-touch-host-test.c with PDF Viewer's
+# view, whose documents the keiland-pdf of a Linux build (default
+# build/browser-linux, or LIBPDF_BUILD) reads.
 #   sh tests/pdfviewer-sidebar-touch-host-test.sh [WORK_DIR]
 # Last line: pdfviewer-sidebar-touch-host-test: PASS or FAIL.
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -55,16 +56,20 @@ make(sys.argv[1], int(sys.argv[2]))
 make(sys.argv[3], int(sys.argv[4]))
 PY
 
-${CC:-clang} -std=gnu17 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror -ffunction-sections -Wl,--gc-sections \
-	-I. -I"$out/include" -Iapps/keiland/include -Iuserland/desktop/pdfviewer \
+${CC:-clang} -std=gnu17 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror -pthread \
+	-DPV_HELPER_PROGRAM="\"$build_root/libexec/keiland-pdf\"" -ffunction-sections -Wl,--gc-sections \
+	-I. -I"$out/include" -Iapps/keiland/include -Iuserland/desktop/libbrowser -Iuserland/desktop/pdfviewer \
 	tests/pdfviewer-sidebar-touch-host-test.c \
 	userland/desktop/pdfviewer/touch.c userland/desktop/pdfviewer/touch-sidebar.c \
 	userland/desktop/pdfviewer/view.c userland/desktop/pdfviewer/contents.c \
-	userland/desktop/pdfviewer/document.c userland/desktop/pdfviewer/find.c \
+	userland/desktop/pdfviewer/find.c \
+	userland/desktop/pdfviewer/document.c \
+	userland/desktop/pdfviewer/worker.c userland/desktop/pdfviewer/reader.c \
+	userland/desktop/pdfviewer/helper-child.c userland/desktop/pdfviewer/talk.c \
+	userland/desktop/pdfhelper/protocol.c userland/desktop/libbrowser/base/os-child-posix.c \
 	userland/desktop/libkeiland/scroll.c userland/desktop/libkeiland/scroll-pad.c \
 	userland/desktop/libkeiland/gesture.c userland/desktop/libkeiland/motion.c \
-	-L"$build_root/lib" -lpdf -lm \
-	-Wl,-rpath,"$build_root/lib" -Wl,-rpath-link,"$build_root/lib" \
+	-lm -lpthread \
 	-o "$out/test" || { echo "$name: FAIL (build)"; exit 1; }
 if timeout 60 "$out/test" "$out/long.pdf" "$out/short.pdf" "$out/log"; then
 	echo "$name: PASS"

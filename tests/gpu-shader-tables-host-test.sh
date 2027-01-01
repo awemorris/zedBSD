@@ -1,5 +1,6 @@
 #!/bin/sh
-# How many storage buffers, uniform blocks and sampled images the i915 and xe shader compilers take, on the host.
+# How many storage buffers, uniform blocks and sampled images, and how large a constant table, the i915 and xe shader
+# compilers take, on the host.
 #
 # Compiles the compute shaders of tests/gpu-shader-tables/ with glslc, then with tests/gpu-shader-tables-host-test.c
 # for each generation of each driver, and checks each kernel against the table below; Mesa's brw_disasm and brw_asm
@@ -25,6 +26,9 @@ full-4 25 0 pass pass
 full-8 29 0 pass pass
 full-16 37 0 pass pass
 full-17 0 0 refuse refuse
+constant-256 1 0 pass pass
+constant-257 0 0 refuse refuse
+computed-257 0 0 refuse refuse
 range-atomic 5 0 pass pass
 odd-storage 4 0 pass pass
 odd-uniform 2 0 pass pass

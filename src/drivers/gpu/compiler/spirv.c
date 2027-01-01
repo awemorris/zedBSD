@@ -537,6 +537,14 @@
  */
 #define LOOP_STORED 0x80000000U
 
+/*
+ * What drv_gpu_spirv_loop_own() has found of a local: every pass of the
+ * loop stores it whole before it reads it and nothing outside the loop
+ * names it, or not so.
+ */
+#define LOOP_OWN 1U
+#define LOOP_SHARED 2U
+
 /* Access chains the loop scan follows to their variable. */
 #define OP_IN_BOUNDS_ACCESS_CHAIN 66U
 #define OP_PTR_ACCESS_CHAIN 67U
@@ -590,6 +598,14 @@
  * scalars are kept in a table of its own (the record's `wide`).
  */
 #define MAX_VALUE_SCALARS MAX_VARIABLE_SLOTS
+
+/*
+ * The most scalars a constant table holds: a local only ever stored one
+ * composite constant (drv_gpu_spirv_find_tables()).  Its scalars are made
+ * where they are read and take no register in between, so it may be larger
+ * than a local that is computed: 256 vec4.
+ */
+#define MAX_TABLE_SCALARS 1024U
 
 /* The deepest nesting of arrays and structures a type may have. */
 #define MAX_TYPE_DEPTH 8U
@@ -969,6 +985,13 @@ struct drv_gpu_spirv_id {
 	 */
 	uint32_t first_slot;
 	uint32_t slot_count;
+
+	/*
+	 * A local variable that is a constant table: the composite constant
+	 * every store to it stores (drv_gpu_spirv_find_tables()); 0 for any
+	 * other.  A table has no slots.
+	 */
+	uint32_t table;
 
 	/*
 	 * Pointers (variables and access chains): the OpVariable the pointer
@@ -1374,6 +1397,9 @@ static int drv_gpu_spirv_decoration_ignored(uint32_t decoration);
 static int drv_gpu_spirv_add_io(struct drv_gpu_spirv_parser *parser, uint32_t id, uint32_t type_id, int is_input, uint32_t opcode, uint32_t offset);
 static int drv_gpu_spirv_add_io_run(struct drv_gpu_spirv_parser *parser, int is_input, uint32_t location, uint32_t count, uint32_t components, uint32_t flat, uint32_t noperspective, uint32_t centroid);
 static int drv_gpu_spirv_add_uniform(struct drv_gpu_spirv_parser *parser, uint32_t id, uint32_t kind);
+static int drv_gpu_spirv_find_tables(struct drv_gpu_spirv_parser *parser);
+static void drv_gpu_spirv_table_use(struct drv_gpu_spirv_parser *parser, const uint32_t *word, uint32_t count, uint32_t opcode, uint32_t *root, uint32_t *stored);
+static int drv_gpu_spirv_table_literal(uint32_t opcode);
 static int drv_gpu_spirv_pass_body(struct drv_gpu_spirv_parser *parser);
 static int drv_gpu_spirv_lower(struct drv_gpu_spirv_parser *parser, const uint32_t *word, uint32_t count, uint32_t opcode, uint32_t offset);
 static void drv_gpu_spirv_mark_no_contraction(struct drv_gpu_spirv_parser *parser, const uint32_t *word, uint32_t count, uint32_t opcode, uint32_t first);
@@ -1397,6 +1423,8 @@ static int drv_gpu_spirv_chain_scalars(struct drv_gpu_spirv_parser *parser, stru
 static int drv_gpu_spirv_chain_dynamic(struct drv_gpu_spirv_parser *parser, struct drv_gpu_spirv_id *record, struct drv_gpu_spirv_id *pointee, uint32_t index_id, uint32_t opcode, uint32_t offset);
 static int drv_gpu_spirv_lower_load(struct drv_gpu_spirv_parser *parser, const uint32_t *word, uint32_t count, uint32_t opcode, uint32_t offset);
 static int drv_gpu_spirv_lower_load_local(struct drv_gpu_spirv_parser *parser, const uint32_t *word, const struct drv_gpu_spirv_id *pointer, const struct drv_gpu_spirv_id *variable, uint32_t components, uint32_t opcode, uint32_t offset);
+static int drv_gpu_spirv_load_table(struct drv_gpu_spirv_parser *parser, const uint32_t *word, const struct drv_gpu_spirv_id *pointer, const struct drv_gpu_spirv_id *variable, const struct drv_gpu_spirv_step *step, uint32_t components, uint32_t opcode, uint32_t offset);
+static uint32_t drv_gpu_spirv_table_scalar(struct drv_gpu_spirv_parser *parser, const struct drv_gpu_spirv_id *variable, uint32_t index);
 static int drv_gpu_spirv_lower_load_output(struct drv_gpu_spirv_parser *parser, const uint32_t *word, const struct drv_gpu_spirv_id *pointer, const struct drv_gpu_spirv_id *variable, uint32_t components, uint32_t opcode, uint32_t offset);
 static int drv_gpu_spirv_lower_load_input(struct drv_gpu_spirv_parser *parser, const uint32_t *word, const struct drv_gpu_spirv_id *pointer, const struct drv_gpu_spirv_id *variable, uint32_t components, uint32_t opcode, uint32_t offset);
 static uint32_t drv_gpu_spirv_local_scalar(struct drv_gpu_spirv_parser *parser, const struct drv_gpu_spirv_id *variable, uint32_t index);
@@ -1463,6 +1491,8 @@ static int drv_gpu_spirv_lower_label(struct drv_gpu_spirv_parser *parser, const 
 static int drv_gpu_spirv_find_loop_merge(struct drv_gpu_spirv_parser *parser, uint32_t offset, uint32_t *merge, uint32_t *continue_target);
 static int drv_gpu_spirv_loop_open(struct drv_gpu_spirv_parser *parser, uint32_t header, uint32_t merge, uint32_t continue_target, uint32_t *predicate, uint32_t opcode, uint32_t offset);
 static int drv_gpu_spirv_loop_stores(struct drv_gpu_spirv_parser *parser, uint32_t offset, uint32_t merge, uint32_t **marks);
+static int drv_gpu_spirv_loop_own(struct drv_gpu_spirv_parser *parser, uint32_t header, uint32_t merge, uint32_t continue_target, uint32_t *marks);
+static void drv_gpu_spirv_loop_use(struct drv_gpu_spirv_parser *parser, const uint32_t *word, uint32_t count, uint32_t opcode, int plain, uint32_t *root, uint32_t *state);
 static uint32_t drv_gpu_spirv_loop_variable(struct drv_gpu_spirv_parser *parser, const uint32_t *marks, uint32_t id);
 static void drv_gpu_spirv_loop_begin(struct drv_gpu_spirv_parser *parser, struct drv_gpu_spirv_loop *loop);
 static int drv_gpu_spirv_lower_loop_merge(struct drv_gpu_spirv_parser *parser, const uint32_t *word, uint32_t count, uint32_t opcode, uint32_t offset);
@@ -2101,6 +2131,10 @@ drv_gpu_spirv_parse_module(
 		if (parser->edges == NULL)
 			error = ENOMEM;
 	}
+
+	/* Finds the locals that only ever hold one constant. */
+	if (error == 0)
+		error = drv_gpu_spirv_find_tables(parser);
 
 	/* The second pass lowers the entry function body. */
 	if (error == 0)
@@ -4168,6 +4202,154 @@ drv_gpu_spirv_add_io_run(
 }
 
 /*
+ * Finds the constant tables: the locals every store to which stores the
+ * same composite constant, whole.  What such a local reads is the
+ * constant's (before its store it is undefined), so it needs no slots and
+ * no loop carries it.  Records the constant in each variable's `table`; a
+ * local that any other instruction may write, or that is named where the
+ * walk does not know it only reads, is left as it is.  Returns ENOMEM when
+ * the tables of the walk cannot be had; a malformed stream is left to the
+ * pass that lowers it.
+ */
+static int
+drv_gpu_spirv_find_tables(
+	struct drv_gpu_spirv_parser *parser)
+{
+	const uint32_t *word;
+	uint32_t *root;
+	uint32_t *stored;
+	uint32_t offset;
+	uint32_t count;
+	uint32_t id;
+
+	/* The local each pointer leads to, and the constant stored in each local: 0 for none, NO_VALUE for anything else. */
+	root = kern_calloc(2U * (size_t)parser->bound, sizeof(*root));
+	if (root == NULL)
+		return ENOMEM;
+	stored = root + parser->bound;
+
+	/* Walks every instruction; the module's own name no local. */
+	offset = SPIRV_HEADER_WORDS;
+	while (offset < parser->words) {
+		word = parser->code + offset;
+		count = word[0] >> 16;
+		if (count == 0U || offset + count > parser->words)
+			break;
+		drv_gpu_spirv_table_use(parser, word, count, word[0] & 0xFFFFU, root, stored);
+		offset += count;
+	}
+
+	/* Each local with one constant is that constant's table. */
+	for (id = 0U; id < parser->bound; id++) {
+		if (stored[id] != NO_VALUE)
+			parser->ids[id].table = stored[id];
+	}
+
+	/* Succeeded: every table is recorded. */
+	kern_free(root);
+	return 0;
+}
+
+/*
+ * Takes one instruction into the walk of drv_gpu_spirv_find_tables(): notes
+ * a local, a pointer into one and a store, and gives up a local that any
+ * other instruction names.
+ */
+static void
+drv_gpu_spirv_table_use(
+	struct drv_gpu_spirv_parser *parser,
+	const uint32_t *word,
+	uint32_t count,
+	uint32_t opcode,
+	uint32_t *root,
+	uint32_t *stored)
+{
+	struct drv_gpu_spirv_id *constant;
+	uint32_t source;
+	uint32_t index;
+	int literal;
+
+	/* A local is its own root; its initializer is its first store. */
+	source = 0U;
+	index = 1U;
+	if (opcode == OP_VARIABLE && count >= 4U && word[3] == SC_FUNCTION && word[2] < parser->bound) {
+		root[word[2]] = word[2];
+		if (count < 5U)
+			return;
+		index = 2U;
+		source = word[4];
+	}
+
+	/* A chain leads where its base does. */
+	if ((opcode == OP_ACCESS_CHAIN || opcode == OP_IN_BOUNDS_ACCESS_CHAIN) && count >= 4U) {
+		if (word[2] < parser->bound && word[3] < parser->bound)
+			root[word[2]] = root[word[3]];
+		return;
+	}
+
+	/* A whole store of a composite constant, the same as before it, keeps the table. */
+	if (opcode == OP_STORE && count >= 3U)
+		source = word[2];
+	if (source != 0U && word[index] < parser->bound && root[word[index]] == word[index]) {
+		constant = drv_gpu_spirv_id(parser, source);
+		if (constant != NULL &&
+		    constant->kind == ID_CONSTANT_COMPOSITE &&
+		    (stored[word[index]] == 0U || stored[word[index]] == source)) {
+			stored[word[index]] = source;
+			return;
+		}
+	}
+
+	/* A load only reads, and a word of some instructions is no id. */
+	literal = drv_gpu_spirv_table_literal(opcode);
+	if (literal != 0)
+		return;
+
+	/* An extended instruction's operands follow its set and its number, which are no pointers. */
+	index = 1U;
+	if (opcode == OP_EXT_INST)
+		index = 5U;
+
+	/* Anything else may write the local of each pointer it names. */
+	for (; index < count; index++) {
+		if (word[index] < parser->bound && root[word[index]] != 0U)
+			stored[root[word[index]]] = NO_VALUE;
+	}
+}
+
+/*
+ * Tells whether an instruction never writes a local: a load, or one with
+ * words that are no ids (which may equal a local's) and no pointer operand.
+ */
+static int
+drv_gpu_spirv_table_literal(
+	uint32_t opcode)
+{
+	/* The instructions on images are in one run. */
+	if (opcode >= OP_IMAGE_SAMPLE_IMPLICIT_LOD && opcode <= OP_IMAGE_WRITE)
+		return 1;
+
+	/* The others by name. */
+	switch (opcode) {
+	case OP_LOAD:
+	case OP_LINE:
+	case OP_VECTOR_SHUFFLE:
+	case OP_COMPOSITE_EXTRACT:
+	case OP_COMPOSITE_INSERT:
+	case OP_LOOP_MERGE:
+	case OP_SELECTION_MERGE:
+	case OP_BRANCH_CONDITIONAL:
+	case OP_SWITCH:
+		return 1;
+	default:
+		break;
+	}
+
+	/* Succeeded: the instruction may write what it names. */
+	return 0;
+}
+
+/*
  * Adds a uniform slot for a variable id: a sampled image, or a uniform
  * block whose read range the loads widen (none read yet).  Returns ENOSPC
  * when the list is full.
@@ -5691,7 +5873,9 @@ drv_gpu_spirv_lower_variable(
 	int error;
 	struct drv_gpu_spirv_id *record;
 	struct drv_gpu_spirv_id *type;
+	struct drv_gpu_spirv_id *table;
 	uint32_t components;
+	uint32_t locations;
 	uint32_t store[3];
 
 	/* Resolves the variable and its pointer type. */
@@ -5723,8 +5907,15 @@ drv_gpu_spirv_lower_variable(
 		return error;
 	}
 
+	/* A constant table larger than a value of computation needs no slots. */
+	error = drv_gpu_spirv_type_measure(parser, type->type, &components, &locations);
+	table = drv_gpu_spirv_id(parser, record->table);
+	if (error != 0 || components <= MAX_COMPONENTS || table == NULL || table->type != type->type)
+		record->table = 0U;
+
 	/* Only what is made of scalars can be tracked as scalars. */
-	components = drv_gpu_spirv_aggregate_scalars(parser, type->type);
+	if (record->table == 0U)
+		components = drv_gpu_spirv_aggregate_scalars(parser, type->type);
 	if (components == 0U) {
 		/*
 		 * Records the unsupported instruction in the caller's
@@ -5748,6 +5939,10 @@ drv_gpu_spirv_lower_variable(
 	record->member = -1;
 	record->component = -1;
 	record->dynamic_index = NO_VALUE;
+
+	/* A table's scalars are its constant's, its initializer among its stores. */
+	if (record->table != 0U)
+		return 0;
 
 	/* Gives it its scalars, none stored until a store. */
 	error = drv_gpu_spirv_variable_slots(parser, record, components);
@@ -7076,13 +7271,22 @@ drv_gpu_spirv_lower_load_local(
 	int error;
 	struct drv_gpu_spirv_id *record;
 	struct drv_gpu_spirv_choice choice;
+	struct drv_gpu_spirv_step steps[MAX_STEPS];
 	uint32_t *scalars;
 	uint32_t first;
 	uint32_t index;
 	uint32_t value;
 	uint32_t place;
+	uint32_t count;
 	uint32_t at;
 	int more;
+
+	/* One run-time index into a constant table walks the table part by part. */
+	count = drv_gpu_spirv_step_list(parser, pointer, steps);
+	if (variable->table != 0U && count == 1U) {
+		error = drv_gpu_spirv_load_table(parser, word, pointer, variable, &steps[0], components, opcode, offset);
+		return error;
+	}
 
 	/* The first scalar the pointer addresses. */
 	first = 0U;
@@ -7150,6 +7354,147 @@ drv_gpu_spirv_lower_load_local(
 }
 
 /*
+ * Lowers a load from a constant table under one run-time index: reads the
+ * first part, then compares the index with each later part's number and
+ * keeps that part where they are equal.  Each part's comparison and
+ * constants are made right before its selections, so that a handful of
+ * values live at once however long the table is; an index past the table
+ * reads the first part.
+ */
+static int
+drv_gpu_spirv_load_table(
+	struct drv_gpu_spirv_parser *parser,
+	const uint32_t *word,
+	const struct drv_gpu_spirv_id *pointer,
+	const struct drv_gpu_spirv_id *variable,
+	const struct drv_gpu_spirv_step *step,
+	uint32_t components,
+	uint32_t opcode,
+	uint32_t offset)
+{
+	struct drv_gpu_spirv_id *record;
+	uint32_t *scalars;
+	uint32_t first;
+	uint32_t part;
+	uint32_t index;
+	uint32_t equal;
+	uint32_t value;
+	int error;
+
+	/* The first scalar the pointer addresses. */
+	first = 0U;
+	if (pointer->component >= 0)
+		first = (uint32_t)pointer->component;
+
+	/* The loaded value names the selections' results. */
+	record = drv_gpu_spirv_result_wide(parser, word[2], word[1], components, 0);
+	if (record == NULL)
+		return EINVAL;
+	scalars = drv_gpu_spirv_value_scalars(record);
+
+	/* Every part the index may name, in turn. */
+	equal = NO_VALUE;
+	for (part = 0U; part < step->length; part++) {
+		if (part != 0U)
+			equal = drv_gpu_spirv_index_is(parser, step->index, part);
+
+		/* Each scalar of the part, kept where the index names it. */
+		for (index = 0U; index < components; index++) {
+			value = drv_gpu_spirv_table_scalar(parser, variable, first + part * step->stride + index);
+			if (value == NO_VALUE) {
+				/* Records the unsupported instruction in the caller's diagnostic. */
+				error = drv_gpu_spirv_refuse(parser, opcode, offset, "load past the end of a local");
+				return error;
+			}
+			if (part != 0U)
+				value = drv_gpu_spirv_select_value(parser, equal, value, scalars[index]);
+			scalars[index] = value;
+		}
+	}
+
+	/* Succeeded: the load names the chosen scalars. */
+	return 0;
+}
+
+/*
+ * Emits scalar `index` of a constant table, a fresh constant at each read so
+ * that it lives no longer than the read needs.  Returns NO_VALUE for a
+ * scalar past the table.
+ */
+static uint32_t
+drv_gpu_spirv_table_scalar(
+	struct drv_gpu_spirv_parser *parser,
+	const struct drv_gpu_spirv_id *variable,
+	uint32_t index)
+{
+	struct drv_gpu_shader_ir_inst *inst;
+	struct drv_gpu_spirv_id *record;
+	struct drv_gpu_spirv_id *part;
+	struct drv_gpu_spirv_id *type;
+	enum drv_gpu_shader_ir_op op;
+	uint32_t scalars;
+	uint32_t locations;
+	uint32_t member;
+	uint32_t value;
+	uint32_t count;
+	int error;
+
+	/* Steps down the composite to the constituent that holds the scalar. */
+	record = drv_gpu_spirv_id(parser, variable->table);
+	while (record != NULL && record->kind == ID_CONSTANT_COMPOSITE) {
+		part = NULL;
+		for (member = 0U; member < record->count; member++) {
+			/* How many scalars the constituent holds. */
+			part = drv_gpu_spirv_id(parser, record->members[member].type);
+			if (part == NULL)
+				return NO_VALUE;
+			error = drv_gpu_spirv_type_measure(parser, part->type, &scalars, &locations);
+			if (error != 0)
+				return NO_VALUE;
+
+			/* The scalar is in this constituent, or past it. */
+			if (index < scalars)
+				break;
+			index -= scalars;
+
+			/* An array's constituents are of one size: goes straight to the scalar's. */
+			type = drv_gpu_spirv_id(parser, record->type);
+			if (type != NULL && type->kind == ID_TYPE_ARRAY) {
+				member += index / scalars;
+				index %= scalars;
+			}
+		}
+
+		/* Past every constituent there is no scalar. */
+		if (member >= record->count)
+			return NO_VALUE;
+		record = part;
+	}
+
+	/* A constituent is an id of the module. */
+	if (record == NULL)
+		return NO_VALUE;
+
+	/* The scalar's own kind; a null constant's are zero bits whatever they are. */
+	op = DRV_GPU_IR_CONST;
+	count = drv_gpu_spirv_int_components(parser, record->type);
+	if (count != 0U)
+		op = DRV_GPU_IR_ICONST;
+	count = drv_gpu_spirv_bool_components(parser, record->type);
+	if (count != 0U)
+		op = DRV_GPU_IR_BOOL;
+
+	/* Emits the constant. */
+	value = drv_gpu_spirv_new_value(parser);
+	inst = drv_gpu_spirv_emit(parser, op, value, 0U, 0U);
+	if (inst != NULL && record->kind == ID_CONSTANT)
+		inst->immediate = record->constant;
+
+	/* Succeeded: the scalar's value. */
+	return value;
+}
+
+/*
  * Returns the value a local's slot holds: NO_VALUE for a slot past the
  * local, zero bits for a slot never stored (its value is undefined).
  */
@@ -7161,6 +7506,12 @@ drv_gpu_spirv_local_scalar(
 {
 	uint32_t *slot;
 	uint32_t zero;
+
+	/* A constant table's scalar is the constant's. */
+	if (variable->table != 0U) {
+		zero = drv_gpu_spirv_table_scalar(parser, variable, index);
+		return zero;
+	}
 
 	/* A slot past the local holds nothing. */
 	slot = drv_gpu_spirv_variable_slot(parser, variable, index);
@@ -8070,6 +8421,10 @@ drv_gpu_spirv_lower_store(
 		return EINVAL;
 	if (base->kind != ID_VARIABLE && base->kind != ID_POINTER)
 		return EINVAL;
+
+	/* A constant table already holds the one constant ever stored in it. */
+	if (base->kind == ID_VARIABLE && base->table != 0U)
+		return 0;
 
 	/*
 	 * Resolves the variable, the pointee's size and the stored scalars; the
@@ -15980,6 +16335,13 @@ drv_gpu_spirv_loop_open(
 	if (error != 0)
 		return error;
 
+	/* Leaves out the locals no pass reads before it stores them. */
+	error = drv_gpu_spirv_loop_own(parser, offset, merge, continue_target, marks);
+	if (error != 0) {
+		kern_free(marks);
+		return error;
+	}
+
 	/*
 	 * Every component of a local or an output the loop may write becomes a
 	 * loop variable, one never stored starting as zero bits (its value is
@@ -16135,6 +16497,157 @@ drv_gpu_spirv_loop_stores(
 	/* Succeeded: the table is the caller's. */
 	*marks = table;
 	return 0;
+}
+
+/*
+ * Takes the mark of LOOP_STORED off each local that is the loop's own: one
+ * nothing outside the loop's body names, whose first use in the body is a
+ * store of the whole local that every channel of the pass runs (it is in no
+ * selection or loop inside this one).  Such a local holds nothing a later
+ * pass or the code after the loop reads, as one declared in a loop's body
+ * does, so it needs no loop variable, which would keep two registers for
+ * the whole loop.  A use in the continue construct counts as one outside
+ * the body, since a channel may continue before the store; and a local an
+ * outer loop carries stays carried, for that loop's end reads it.
+ *
+ * Returns ENOMEM when the tables of the walk cannot be had.
+ */
+static int
+drv_gpu_spirv_loop_own(
+	struct drv_gpu_spirv_parser *parser,
+	uint32_t header,
+	uint32_t merge,
+	uint32_t continue_target,
+	uint32_t *marks)
+{
+	const uint32_t *word;
+	uint32_t *root;
+	uint32_t *state;
+	uint32_t offset;
+	uint32_t count;
+	uint32_t opcode;
+	uint32_t nested;
+	uint32_t index;
+	int inside;
+	int plain;
+
+	/* The local each pointer leads to, and what is found of each local. */
+	root = kern_calloc(2U * (size_t)parser->bound, sizeof(*root));
+	if (root == NULL)
+		return ENOMEM;
+	state = root + parser->bound;
+
+	/* Walks the whole module, in and out of the loop's body. */
+	nested = 0U;
+	inside = 0;
+	offset = SPIRV_HEADER_WORDS;
+	while (offset < parser->words) {
+		word = parser->code + offset;
+		count = word[0] >> 16;
+		opcode = word[0] & 0xFFFFU;
+		if (count == 0U || offset + count > parser->words)
+			break;
+
+		/* The body is from the header's label to the continue target's or the merge block's. */
+		if (offset == header)
+			inside = 1;
+		if (opcode == OP_LABEL && count >= 2U) {
+			if (word[1] == merge || word[1] == continue_target)
+				inside = 0;
+			if (word[1] == nested)
+				nested = 0U;
+		}
+
+		/* A construct inside the loop lasts to its merge block; one inside that ends before it. */
+		if ((opcode == OP_SELECTION_MERGE || opcode == OP_LOOP_MERGE) &&
+		    count >= 2U &&
+		    inside != 0 &&
+		    nested == 0U &&
+		    word[1] != merge)
+			nested = word[1];
+
+		/* Takes the locals the instruction names. */
+		plain = 0;
+		if (inside != 0 && nested == 0U)
+			plain = 1;
+		if (inside == 0)
+			plain = -1;
+		drv_gpu_spirv_loop_use(parser, word, count, opcode, plain, root, state);
+		offset += count;
+	}
+
+	/* A local an outer loop carries is read at that loop's end. */
+	for (index = 0U; index < parser->carried_count; index++)
+		state[parser->carried[index].variable] = LOOP_SHARED;
+
+	/* The loop's own locals need no loop variable. */
+	for (index = 0U; index < parser->bound; index++) {
+		if (state[index] == LOOP_OWN)
+			marks[index] &= ~LOOP_STORED;
+	}
+
+	/* Succeeded: only what a pass may read from an earlier one is marked. */
+	kern_free(root);
+	return 0;
+}
+
+/*
+ * Takes one instruction into the walk of drv_gpu_spirv_loop_own(): `plain`
+ * is 1 where every channel of a pass runs it, 0 inside a construct of the
+ * body, and -1 outside the body.  The first use of a local decides; a word
+ * that only looks like one's id may keep it from being the loop's own,
+ * which costs moves but is not wrong.
+ */
+static void
+drv_gpu_spirv_loop_use(
+	struct drv_gpu_spirv_parser *parser,
+	const uint32_t *word,
+	uint32_t count,
+	uint32_t opcode,
+	int plain,
+	uint32_t *root,
+	uint32_t *state)
+{
+	uint32_t index;
+	uint32_t local;
+
+	/* A local is its own root; one with an initializer is stored outside the loop. */
+	if (opcode == OP_VARIABLE && count >= 4U) {
+		if (word[3] == SC_FUNCTION && word[2] < parser->bound)
+			root[word[2]] = word[2];
+		if (count > 4U && word[2] < parser->bound)
+			state[word[2]] = LOOP_SHARED;
+		return;
+	}
+
+	/* A pointer made from another leads to the same local. */
+	if ((opcode == OP_ACCESS_CHAIN ||
+	     opcode == OP_IN_BOUNDS_ACCESS_CHAIN ||
+	     opcode == OP_PTR_ACCESS_CHAIN ||
+	     opcode == OP_IN_BOUNDS_PTR_ACCESS_CHAIN ||
+	     opcode == OP_COPY_OBJECT) &&
+	    count >= 4U &&
+	    word[2] < parser->bound &&
+	    word[3] < parser->bound)
+		root[word[2]] = root[word[3]];
+
+	/* Each local the instruction names, itself or through a pointer. */
+	for (index = 1U; index < count; index++) {
+		if (word[index] >= parser->bound)
+			continue;
+		local = root[word[index]];
+		if (local == 0U)
+			continue;
+
+		/* Outside the body, or before its store, another pass or the code after the loop may see it. */
+		if (plain < 0) {
+			state[local] = LOOP_SHARED;
+		} else if (state[local] == 0U) {
+			state[local] = LOOP_SHARED;
+			if (plain > 0 && opcode == OP_STORE && index == 1U && word[1] == local)
+				state[local] = LOOP_OWN;
+		}
+	}
 }
 
 /*
@@ -18459,6 +18972,10 @@ drv_gpu_spirv_type_size(
 	if (error != 0)
 		return ENOTSUP;
 
+	/* Only a constant table may be larger than what a variable or a value holds. */
+	if (*scalars > MAX_VARIABLE_SLOTS)
+		return ENOTSUP;
+
 	/* Refuses arrays and structures that reach past the bound from here. */
 	type = drv_gpu_spirv_id(parser, type_id);
 	if (type == NULL || depth + type->measured_depth > MAX_TYPE_DEPTH)
@@ -18472,9 +18989,9 @@ drv_gpu_spirv_type_size(
  * Measures a declared type as drv_gpu_spirv_type_size() does, from no depth,
  * remembering the measure in the type (with how deeply its arrays and
  * structures nest, `measured_depth`), so a structure whose members share a
- * type measures that type once.  An array has from 1 to MAX_VARIABLE_SLOTS
+ * type measures that type once.  An array has from 1 to MAX_TABLE_SCALARS
  * elements, a structure at least one member, and neither more than
- * MAX_VARIABLE_SLOTS scalars; a structure of no member holds no scalar and
+ * MAX_TABLE_SCALARS scalars; a structure of no member holds no scalar and
  * is not made of scalars either.  Returns ENOTSUP for a type that is not
  * measured.
  */
@@ -18530,7 +19047,7 @@ drv_gpu_spirv_type_measure(
 	}
 	if (components == 0U && type->kind == ID_TYPE_ARRAY) {
 		/* An array is its elements, one after another. */
-		if (type->length == 0U || type->length > MAX_VARIABLE_SLOTS)
+		if (type->length == 0U || type->length > MAX_TABLE_SCALARS)
 			return ENOTSUP;
 		error = drv_gpu_spirv_type_measure(parser,
 						   type->type,
@@ -18540,7 +19057,7 @@ drv_gpu_spirv_type_measure(
 			return ENOTSUP;
 		total_scalars = type->length * part_scalars;
 		total_locations = type->length * part_locations;
-		if (total_scalars > MAX_VARIABLE_SLOTS)
+		if (total_scalars > MAX_TABLE_SCALARS)
 			return ENOTSUP;
 		part = drv_gpu_spirv_id(parser, type->type);
 		depth = part->measured_depth + 1U;
@@ -18560,7 +19077,7 @@ drv_gpu_spirv_type_measure(
 			/* A structure larger than a variable holds is not followed. */
 			total_scalars += part_scalars;
 			total_locations += part_locations;
-			if (total_scalars > MAX_VARIABLE_SLOTS)
+			if (total_scalars > MAX_TABLE_SCALARS)
 				return ENOTSUP;
 			part = drv_gpu_spirv_id(parser, type->members[member].type);
 			if (part->measured_depth + 1U > depth)
@@ -18676,8 +19193,8 @@ drv_gpu_spirv_type_step(
 			 */
 			*scalar_offset += scalars;
 			*io_offset += 4U * locations;
-			if (*scalar_offset > MAX_VALUE_SCALARS ||
-			    *io_offset > 4U * MAX_VARIABLE_SLOTS)
+			if (*scalar_offset > MAX_TABLE_SCALARS ||
+			    *io_offset > 4U * MAX_TABLE_SCALARS)
 				return EINVAL;
 		}
 
@@ -18714,8 +19231,8 @@ drv_gpu_spirv_type_step(
 		 */
 		scalar_place = (uint64_t)index * scalars;
 		io_place = (uint64_t)index * locations * 4U;
-		if (scalar_place > MAX_VALUE_SCALARS ||
-		    io_place > 4U * MAX_VARIABLE_SLOTS)
+		if (scalar_place > MAX_TABLE_SCALARS ||
+		    io_place > 4U * MAX_TABLE_SCALARS)
 			return EINVAL;
 		*scalar_offset = (uint32_t)scalar_place;
 		*io_offset = (uint32_t)io_place;

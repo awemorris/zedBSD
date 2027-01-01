@@ -3272,7 +3272,7 @@ inline_add_replaced(
 		cutter->error = error;
 		return;
 	}
-	layout_replaced_size(box, cutter->width, cutter->width, cutter->tree->containing_height, cutter->tree->containing_height_definite);
+	layout_replaced_size(box, layout_replaced_basis(cutter->tree, box, cutter->width), cutter->width, cutter->tree->containing_height, cutter->tree->containing_height_definite);
 	width = inline_pen_clamp((int64_t)box->margin[CSS_LEFT] + (int64_t)box->border[CSS_LEFT] +
 	    (int64_t)box->padding[CSS_LEFT] + (int64_t)box->width +
 	    (int64_t)box->padding[CSS_RIGHT] + (int64_t)box->border[CSS_RIGHT] + (int64_t)box->margin[CSS_RIGHT]);

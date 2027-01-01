@@ -8,12 +8,14 @@
 /*
  * The frame of PDF Viewer: the sidebar of thumbnails on the left while it is
  * shown, and beside it the pages where the view lays them out, the page
- * indicator, the notice that a page drawn has content libpdf could not show
+ * indicator, the notice that a page drawn has content the reader could not show
  * and the message over them; the password card over everything (the file
  * chooser is libkeiland's window of its own).
  *
- * The pages come from the document's cache of rasters (document.c), made
- * when a page is first drawn at the scale in force.  The pages' part of the
+ * The pages come from the document's cache of rasters (document.c), asked
+ * for when a page is drawn at the scale in force and not waited for: until
+ * one comes, a raster of another scale is stretched, or the page is white.
+ * The pages' part of the
  * frame is a canvas over the frame's pixels right of the sidebar, so that
  * everything laid out for the pages draws there as in a window of its own.
  * A thumbnail not drawn yet is a white page with its number; the view
@@ -109,6 +111,10 @@ pv_draw(
 	/* The ground; the pages drawn gather their flags anew. */
 	pv_canvas_fill(canvas, 0, 0, canvas->width, canvas->height, DRAW_BACKGROUND);
 	app->shown_flags = 0;
+
+	/* The rasters this frame asks for are the ones the cache keeps. */
+	if (app->has_document)
+		pv_document_frame(&app->document);
 
 	/* The sidebar, when it is shown. */
 	sidebar = pv_app_sidebar_width(app);
@@ -242,8 +248,7 @@ draw_page(
 	/* While two fingers zoom, a raster at another scale is stretched rather than drawn again. */
 	page = &app->document.pages[index];
 	if (app->zooming && page->raster != NULL) {
-		if (page->list != NULL)
-			app->shown_flags |= page->list->flags;
+		app->shown_flags |= page->flags;
 		pv_canvas_stretch(canvas, x, y, width, height, page->raster, page->raster_width, page->raster_height);
 		return;
 	}
@@ -258,18 +263,26 @@ draw_page(
 	if (app->resizing &&
 	    page->raster != NULL &&
 	    (difference > 1e-6 || difference < -1e-6)) {
-		if (page->list != NULL)
-			app->shown_flags |= page->list->flags;
+		app->shown_flags |= page->flags;
 		pv_canvas_stretch(canvas, x, y, width, height, page->raster, page->raster_width, page->raster_height);
 		return;
 	}
 
-	/* The raster at the scale; a page without one is white. */
-	error = pv_document_raster(&app->document, index, scale, &page);
-	if (error == 0 && page->list != NULL)
-		app->shown_flags |= page->list->flags;
-	if (error != 0 || page->raster == NULL) {
-		pv_canvas_fill(canvas, x, y, width, height, 0xffffffffU);
+	/* The raster at the scale, asked for when it is not there; what the page left out is told. */
+	error = pv_document_raster(&app->document, index, scale, 0, &page);
+	app->shown_flags |= page->flags;
+	if (page->error != 0)
+		app->shown_flags |= PDF_DISPLAY_DAMAGED;
+
+	/* Until it is there, one of another scale is stretched with its marks, or the page is white. */
+	if (error != 0) {
+		if (page->raster != NULL) {
+			pv_canvas_stretch(canvas, x, y, width, height, page->raster, page->raster_width, page->raster_height);
+			pv_find_draw(app, canvas, index, x, y, scale);
+		} else {
+			pv_canvas_fill(canvas, x, y, width, height, 0xffffffffU);
+		}
+
 		return;
 	}
 
@@ -470,6 +483,10 @@ draw_empty(
 	int height;
 	int label;
 
+	/* Nothing to offer while a document is being opened. */
+	if (app->opening != NULL)
+		return;
+
 	/* Two lines in the middle. */
 	middle = canvas->height / 2;
 	draw_centred(app, canvas, kl, middle - 8, kl_tr("No document is open"), DRAW_TEXT_LARGE, DRAW_TITLE);
@@ -529,7 +546,7 @@ draw_indicator(
 
 /*
  * Draws, in the bottom left corner, a small notice that a page in view has
- * content libpdf left out (a font, filter or shading it does not read) or
+ * content the reader left out (a font, filter or shading it does not read) or
  * could not finish, and logs when the notice comes and goes.
  */
 static void

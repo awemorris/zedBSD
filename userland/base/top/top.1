@@ -4,7 +4,9 @@ top \- display the processes and the system load
 .SH SYNOPSIS
 \fBtop\fR [\fB\-b\fR] [\fB\-n\fR \fIcount\fR] [\fB\-d\fR \fIseconds\fR]
 .SH DESCRIPTION
-Show a display, redrawn at an interval, of the processes (up to 256) with their state, CPU share and memory, with a summary of process states, CPU, memory and swap. The CPU share of a process is computed from the CPU time it used between two samples; the first draw waits a quarter of a second to take its first two samples. The data comes from \fB/dev/system\fR.
+Show a display, redrawn at an interval, of the processes with their state, CPU share and memory, with a summary of process states, CPU, memory and swap. The CPU share of a process is computed from the CPU time it used between two samples; the first draw waits a quarter of a second to take its first two samples. The data comes from \fB/dev/system\fR.
+.PP
+Each process has one line, whose columns before \fBCOMMAND\fR take 66 characters; on a terminal a longer command is cut at the right edge, and in batch mode it is written whole. \fBNI\fR is the nice value. \fBVIRT\fR is the addresses a process has mapped, used or not. \fBRES\fR is the pages in memory that it maps, and \fBSHR\fR the part of them that files and shared memory hold. \fBGPU\fR is what the GPU drivers hold for the process, in the memory of the machine and in the GPU's own; it is not in \fBRES\fR, and \fBps \-o gpu,gpulocal\fR tells the two apart. \fB%MEM\fR is \fBRES\fR as a share of the memory of the machine. A page that several processes share counts whole in each of them, so these columns do not add up to the memory in use; \fBps \-o pss\fR divides such a page. Page tables and other memory of the kernel, pages on swap, and the memory of a device that the process maps are not in them. What the kernel does not tell is \fB\-\fR.
 .PP
 On a terminal the display is redrawn in place. Press \fBq\fR to quit.
 .SH OPTIONS

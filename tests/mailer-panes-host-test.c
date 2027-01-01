@@ -219,6 +219,7 @@ static void test_tab_order_and_keys(void);
 static void test_compose_focus_preserved(void);
 static void test_persistence_and_report(void);
 static void test_account_save_keeps_lines(const char *home);
+static void test_form_servers(void);
 static void run_round(struct ml_window *mailer);
 static void test_pointer_shape(void);
 static void write_text(const char *path, const char *text);
@@ -1192,12 +1193,19 @@ ml_server_parse(
 	unsigned fallback_port,
 	struct ml_server *server)
 {
-	UNUSED_PARAMETER(text);
-	UNUSED_PARAMETER(fallback_port);
-	UNUSED_PARAMETER(server);
+	const char *colon;
 
-	/* Reports invalid in host UI tests. */
-	return EINVAL;
+	/* The host and the port, as conn.c (which needs the network) reads them. */
+	memset(server, 0, sizeof(*server));
+	(void)snprintf(server->host, sizeof(server->host), "%s", text);
+	server->host[strcspn(server->host, ":")] = '\0';
+	server->port = fallback_port;
+	colon = strchr(text, ':');
+	if (colon != NULL)
+		server->port = (unsigned)strtoul(colon + 1, NULL, 10);
+	if (server->port == 993U || server->port == 465U)
+		server->secure = 1;
+	return 0;
 }
 
 /* A test that takes this file for its window and stubs has a main of its own. */
@@ -1245,6 +1253,7 @@ main(
 	test_persistence_and_report();
 	test_pointer_shape();
 	test_account_save_keeps_lines(argv[3]);
+	test_form_servers();
 
 	/* Releases shared resources. */
 	kl_text_close(&test_font);
@@ -2910,6 +2919,55 @@ count_lines(
 
 	/* Succeeded: the number of such lines. */
 	return count;
+}
+
+/* The servers of a new account whose form leaves them out: by the address's domain, and iCloud's own. */
+static void
+test_form_servers(void)
+{
+	static const struct {
+		const char *address;
+		const char *imap;
+		const char *imap_host;
+		const char *smtp_host;
+		unsigned smtp_port;
+		int smtp_secure;
+	} table[] = {
+		{ "kei@icloud.com", "", "imap.mail.me.com", "smtp.mail.me.com", 587U, 0 },
+		{ "kei@Me.com", "", "imap.mail.me.com", "smtp.mail.me.com", 587U, 0 },
+		{ "kei@mac.com", "", "imap.mail.me.com", "smtp.mail.me.com", 587U, 0 },
+		{ "kei@icloud.com", "mine.example.net", "mine.example.net", "smtp.mail.me.com", 587U, 0 },
+		{ "kei@icloud.com.example.net", "", "imap.icloud.com.example.net", "smtp.icloud.com.example.net", 465U, 1 },
+		{ "kei@example.net", "", "imap.example.net", "smtp.example.net", 465U, 1 }
+	};
+	struct ml_account_config config;
+	struct ml_window mailer;
+	size_t index;
+	int status;
+	int imap;
+	int smtp;
+	int user;
+
+	/* The form of a new account. */
+	status = harness_init(&mailer, 1180U, 740U, 1);
+	check("form servers init", status == 0);
+	if (status != 0)
+		return;
+	kl_field_set(&mailer.view.setup_password, "word");
+
+	/* Each address, with the servers left out (but one). */
+	for (index = 0; index < sizeof(table) / sizeof(table[0]); index++) {
+		kl_field_set(&mailer.view.setup_address, table[index].address);
+		kl_field_set(&mailer.view.setup_imap, table[index].imap);
+		status = ml_form_config(&mailer, &config);
+		imap = strcmp(config.imap.host, table[index].imap_host);
+		smtp = strcmp(config.smtp.host, table[index].smtp_host);
+		user = strcmp(config.user, table[index].address);
+		check("form servers read", status == 0 && user == 0);
+		check("form imap", imap == 0 && config.imap.port == 993U && config.imap.secure);
+		check("form smtp", smtp == 0 && config.smtp.port == table[index].smtp_port && config.smtp.secure == table[index].smtp_secure);
+	}
+	harness_release(&mailer);
 }
 
 /*

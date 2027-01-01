@@ -17,7 +17,20 @@
  * drag swipes to the next or the previous image.  A double click, like a
  * double tap, goes from the fit to 100 % (or twice the fit, the larger)
  * about the point clicked, and back.  The neighbours of the image shown
- * are decoded ahead while nothing else is going on.
+ * are read ahead while nothing else is going on.
+ *
+ * An image is read apart (load.c) and the window goes on meanwhile.  While a
+ * file is being opened, the image shown stays, and going through the images,
+ * swiping and starting a slideshow do nothing; closing ends the reading.
+ *
+ * Going to a neighbour held shows it at once.  Going to another image wants
+ * it: it is read while the image shown stays, and asking again only changes
+ * the place wanted.  The image being read is finished and shown first, so
+ * that holding a key still shows images on the way, and then the one wanted
+ * last is read; one that takes longer than IV_LOADING_MS is given up for
+ * the one wanted.  While an image is on its way, moving to the trash,
+ * setting the wallpaper, Open With and copying do nothing, since the image
+ * shown may not be the one meant.
  */
 
 #include "imageview.h"
@@ -83,10 +96,17 @@
 #define VIEW_OPEN_WIDTH		140
 #define VIEW_OPEN_HEIGHT	38
 
-static void view_show(struct iv_app *app, struct iv_image *image, int keep_neighbours);
-static void view_go(struct iv_app *app, size_t index);
-static void view_step(struct iv_app *app, int direction);
-static struct iv_image *view_decode(struct iv_app *app, size_t index);
+static int view_go(struct iv_app *app, size_t index);
+static int view_step(struct iv_app *app, int direction);
+static void view_want(struct iv_app *app, size_t index);
+static void view_unwant(struct iv_app *app);
+static size_t view_place(const struct iv_app *app);
+static int view_load(struct iv_app *app, enum iv_load_use use, size_t index);
+static uint64_t view_read_time(const struct iv_app *app);
+static int view_opening(const struct iv_app *app);
+static int view_changing(const struct iv_app *app);
+static int view_removed_next(struct iv_app *app, size_t index);
+static int view_departed(const struct iv_app *app);
 static void view_free_image(struct iv_image **image);
 static void view_refresh_folder(struct iv_app *app);
 static void view_reset(struct iv_app *app);
@@ -141,23 +161,28 @@ iv_app_release(
 }
 
 /*
- * Opens a file (or the first image of a folder) and its folder's images.
+ * Starts opening a file (or the first image of a folder) and its folder's
+ * images.  The image shown and its folder stay until the new image is read;
+ * an opening not yet done is given up for this one.
  *
- * Returns 0 when something is shown (the image, or why it cannot be), or
- * an errno value with a message.
+ * Returns 0 when the image is being read (it is shown, or why it cannot be,
+ * when that is done), or an errno value with a message.
  */
 int
 iv_app_open(
 	struct iv_app *app,
 	const char *path)
 {
-	struct iv_image *image;
+	struct iv_folder folder;
 	struct stat status;
+	char first[IV_PATH_MAX];
+	const char *chosen;
 	int is_folder;
 	int error;
 
 	/* The folder the path is in, or is. */
-	error = iv_folder_read(&app->folder, path);
+	memset(&folder, 0, sizeof(folder));
+	error = iv_folder_read(&folder, path);
 	if (error != 0) {
 		iv_app_message(app, "Cannot read that folder.", VIEW_MESSAGE_MS);
 		iv_log("OPEN failed path=%s errno=%d", path, error);
@@ -171,35 +196,43 @@ iv_app_open(
 		is_folder = S_ISDIR(status.st_mode);
 
 	/* A folder without images says so. */
-	if (is_folder && app->folder.count == 0) {
+	if (is_folder && folder.count == 0) {
+		iv_folder_release(&folder);
 		iv_app_message(app, "There are no images in that folder.", VIEW_MESSAGE_MS);
 		iv_log("OPEN empty folder=%s", path);
 		return ENOENT;
 	}
 
-	/* The neighbours of whatever was shown go. */
-	view_free_image(&app->previous);
-	view_free_image(&app->next);
-
-	/* The image is decoded now: a folder's first, or the file (a failure is shown with its reason). */
+	/* The image to read: a folder's first, or the file (a failure is shown with its reason). */
+	chosen = path;
+	error = 0;
 	if (is_folder) {
-		image = view_decode(app, app->folder.index);
-	} else {
-		image = calloc(1, sizeof(*image));
-		if (image != NULL)
-			(void)iv_image_load(image, path, app->max_dimension);
+		error = iv_folder_path(&folder, folder.index, first, sizeof(first));
+		chosen = first;
 	}
 
-	/* Without memory for it, nothing changes. */
-	if (image == NULL) {
+	/* Whatever was being read goes, and the folder waits with the new image. */
+	if (error == 0) {
+		view_unwant(app);
+		app->load.folder = folder;
+		memset(&folder, 0, sizeof(folder));
+		error = iv_load_begin(app, IV_LOAD_OPEN, chosen);
+		if (error != 0)
+			iv_load_cancel(app);
+	}
+
+	/* Without memory for it, nothing shown changes. */
+	if (error != 0) {
+		iv_folder_release(&folder);
 		iv_app_message(app, "There is not enough memory to open that.", VIEW_MESSAGE_MS);
 		return ENOMEM;
 	}
 
-	/* The image replaces whatever was shown. */
-	view_show(app, image, 0);
+	/* The window says it is opening when it takes long. */
+	app->dirty = 1;
+	app->ui_dirty = 1;
 
-	/* Succeeded: the image is shown (or why it cannot be). */
+	/* Succeeded: the image is being read. */
 	return 0;
 }
 
@@ -210,13 +243,15 @@ void
 iv_app_close_image(
 	struct iv_app *app)
 {
-	/* Every image held. */
+	/* Every image held, and the one being read. */
 	view_free_image(&app->current);
 	view_free_image(&app->previous);
 	view_free_image(&app->next);
+	view_unwant(app);
 
 	/* The folder, and the view back to its start. */
 	iv_folder_release(&app->folder);
+	app->departed = 0;
 	app->has_image = 0;
 	app->image_serial++;
 	view_reset(app);
@@ -527,8 +562,8 @@ iv_app_settle(
 /*
  * Ends a swipe (the fingers or the pointer let go at a velocity, pixels a
  * millisecond, across): far or fast enough, and when may_turn allows it,
- * the next or the previous image comes in; otherwise the image slides
- * back.
+ * the next or the previous image comes in when it is held; otherwise the
+ * image slides back, and one not held is shown once it is read.
  */
 void
 iv_app_swipe_end(
@@ -538,7 +573,10 @@ iv_app_swipe_end(
 {
 	double distance;
 	double speed;
+	size_t place;
 	int direction;
+	int opening;
+	int shown;
 	int fast;
 	int far;
 
@@ -564,14 +602,25 @@ iv_app_swipe_end(
 			direction = -1;
 	}
 
-	/* No image that way: the swipe slides back. */
-	if (direction > 0 && app->folder.index + 1 >= app->folder.count)
-		direction = 0;
-	if (direction < 0 && app->folder.index == 0)
+	/* A file being opened takes no swipe: the image slides back. */
+	opening = view_opening(app);
+	if (opening)
 		direction = 0;
 
-	/* Sliding back from where the swipe left it. */
-	if (direction == 0) {
+	/* No image that way: the swipe slides back. */
+	place = view_place(app);
+	if (direction > 0 && place + 1U >= app->folder.count)
+		direction = 0;
+	if (direction < 0 && place == 0U)
+		direction = 0;
+
+	/* The image that way, which is there at once only when it is held. */
+	shown = 0;
+	if (direction != 0)
+		shown = view_step(app, direction);
+
+	/* Sliding back from where the swipe left it; an image being read comes when it is done. */
+	if (!shown) {
 		app->sliding = 1;
 		app->slide_from = app->swipe;
 		app->slide_start = app->now;
@@ -581,7 +630,6 @@ iv_app_swipe_end(
 	}
 
 	/* The next image comes in from the side the swipe went away from. */
-	view_step(app, direction);
 	app->sliding = 1;
 	app->slide_from = (double)direction * (double)app->area_width * VIEW_SLIDE_SHARE;
 	app->slide_start = app->now;
@@ -806,15 +854,15 @@ iv_app_removed(
 {
 	char directory[IV_PATH_MAX];
 	size_t index;
+	int shown;
 	int error;
 
 	/* The place the image had, and its folder. */
 	index = app->folder.index;
 	snprintf(directory, sizeof(directory), "%s", app->folder.directory);
 
-	/* The neighbours decoded ahead may be the wrong ones now. */
-	view_free_image(&app->previous);
-	view_free_image(&app->next);
+	/* A place wanted or being read was one of the list as it was. */
+	view_unwant(app);
 
 	/* The folder as it is now. */
 	error = iv_folder_read(&app->folder, directory);
@@ -830,8 +878,17 @@ iv_app_removed(
 		index = app->folder.count - 1U;
 	iv_log("REMOVED left=%lu index=%lu", (unsigned long)app->folder.count, (unsigned long)index);
 
-	/* That image is decoded and shown (no neighbour is held, so view_go decodes it). */
-	view_go(app, index);
+	/* The next image read ahead is usually the one now in that place: it is shown at once. */
+	shown = view_removed_next(app, index);
+	if (shown)
+		return;
+
+	/* No neighbour held is that image: it is read, the one that left shown until then. */
+	view_free_image(&app->previous);
+	view_free_image(&app->next);
+	app->departed = 1;
+	app->folder.index = index;
+	view_want(app, index);
 }
 
 /*
@@ -845,6 +902,8 @@ iv_app_slideshow(
 	struct iv_app *app,
 	int on)
 {
+	int opening;
+
 	/* A stop, of a slideshow that runs. */
 	if (!on) {
 		if (!app->slideshow)
@@ -862,6 +921,11 @@ iv_app_slideshow(
 		app->dirty = 1;
 		return;
 	}
+
+	/* A file being opened starts no slideshow. */
+	opening = view_opening(app);
+	if (opening)
+		return;
 
 	/* A slideshow needs an image to start from. */
 	if (!app->has_image || app->folder.count == 0) {
@@ -928,16 +992,21 @@ iv_app_action(
 	double middle_x;
 	double middle_y;
 	double fit;
+	int changing;
+	int opening;
 
 	/* The area's middle, about which the zoom's steps go. */
 	middle_x = (double)app->area_x + (double)app->area_width / 2.0;
 	middle_y = (double)app->area_y + (double)app->area_height / 2.0;
 	iv_log("ACTION %d", (int)action);
 
+	/* Whether another image is on its way, when what acts on the image shown does nothing. */
+	changing = view_changing(app);
+
 	/* An application of Open With is the window's to start on the image shown. */
 	if ((unsigned)action >= IV_ACTION_OPEN_WITH_FIRST &&
 	    (unsigned)action < IV_ACTION_OPEN_WITH_FIRST + IV_OPENERS) {
-		if (app->has_image)
+		if (app->has_image && !changing)
 			app->want_open_with = (int)((unsigned)action - IV_ACTION_OPEN_WITH_FIRST);
 		app->dirty = 1;
 		return;
@@ -949,8 +1018,9 @@ iv_app_action(
 		open_chooser(app);
 		break;
 	case IV_ACTION_CLOSE:
-		/* Close shows nothing; on an empty window it closes the window. */
-		if (app->has_image) {
+		/* Close shows nothing and ends an opening; on an empty window with neither it closes the window. */
+		opening = view_opening(app);
+		if (app->has_image || opening) {
 			iv_app_close_image(app);
 		} else {
 			app->want_close = 1;
@@ -989,20 +1059,20 @@ iv_app_action(
 		app->want_fullscreen = 1;
 		break;
 	case IV_ACTION_PREVIOUS:
-		view_step(app, -1);
+		(void)view_step(app, -1);
 		break;
 	case IV_ACTION_NEXT:
-		view_step(app, 1);
+		(void)view_step(app, 1);
 		break;
 	case IV_ACTION_FIRST:
 		/* The first image of the folder, when it has any. */
 		if (app->folder.count != 0)
-			view_go(app, 0);
+			(void)view_go(app, 0);
 		break;
 	case IV_ACTION_LAST:
 		/* The last image of the folder, when it has any. */
 		if (app->folder.count != 0)
-			view_go(app, app->folder.count - 1U);
+			(void)view_go(app, app->folder.count - 1U);
 		break;
 	case IV_ACTION_PLAY:
 		/* Only an animated image plays and pauses. */
@@ -1028,7 +1098,7 @@ iv_app_action(
 		break;
 	case IV_ACTION_TRASH:
 		/* The window moves the image shown to the trash, then tells the viewer. */
-		if (app->has_image && app->current != NULL)
+		if (app->has_image && app->current != NULL && !changing)
 			app->want_trash = 1;
 		break;
 	case IV_ACTION_SLIDESHOW:
@@ -1042,7 +1112,7 @@ iv_app_action(
 		break;
 	case IV_ACTION_WALLPAPER:
 		/* The window has Settings set the image shown as the wallpaper. */
-		if (app->has_image && app->current != NULL)
+		if (app->has_image && app->current != NULL && !changing)
 			app->want_wallpaper = 1;
 		break;
 	case IV_ACTION_UNDO:
@@ -1051,7 +1121,7 @@ iv_app_action(
 		break;
 	case IV_ACTION_COPY:
 		/* The window puts an image that was decoded on the clipboard. */
-		if (app->has_image && app->current != NULL && app->current->error == 0)
+		if (app->has_image && app->current != NULL && app->current->error == 0 && !changing)
 			app->want_copy = 1;
 		break;
 	case IV_ACTION_NONE:
@@ -1141,6 +1211,9 @@ iv_app_tick(
 	/* A slideshow goes on to the next image when it is due. */
 	view_slideshow_tick(app, now, &due);
 
+	/* The image being read, one the slideshow has just asked for among them, moves on. */
+	iv_load_tick(app, now, &due);
+
 	/* The chip fades and goes. */
 	if (app->chip_until != 0) {
 		if (now >= app->chip_until) {
@@ -1184,37 +1257,171 @@ iv_app_tick(
 }
 
 /*
- * Decodes one neighbour of the image shown ahead (the next one first),
- * when nothing moves.  Returns 1 when it decoded one, 0 when nothing was
- * left to do.
+ * Starts reading one neighbour of the image shown ahead (the next one
+ * first), when nothing moves and nothing is being read; iv_app_tick takes it
+ * when it is done.  Returns 1 when it started one, 0 when nothing was left
+ * to do.
  */
 int
 iv_app_prefetch(
 	struct iv_app *app)
 {
-	/* Nothing ahead while the view moves, or without a folder. */
+	int error;
+
+	/* Nothing ahead while the view moves, while an image is read, or without a folder or a place in it. */
 	if (!app->has_image ||
+	    app->departed ||
 	    app->touching ||
 	    app->pressed ||
 	    app->animation.running ||
 	    app->sliding ||
+	    app->load.use != IV_LOAD_NONE ||
 	    app->folder.count == 0)
 		return 0;
 
 	/* The next image, when there is one. */
 	if (app->next == NULL && app->folder.index + 1 < app->folder.count) {
-		app->next = view_decode(app, app->folder.index + 1U);
+		error = view_load(app, IV_LOAD_NEXT, app->folder.index + 1U);
+		if (error != 0)
+			return 0;
+
+		/* Succeeded: it is being read. */
 		return 1;
 	}
 
 	/* The previous image, when there is one. */
 	if (app->previous == NULL && app->folder.index > 0) {
-		app->previous = view_decode(app, app->folder.index - 1U);
+		error = view_load(app, IV_LOAD_PREVIOUS, app->folder.index - 1U);
+		if (error != 0)
+			return 0;
+
+		/* Succeeded: it is being read. */
 		return 1;
 	}
 
 	/* Both neighbours are held. */
 	return 0;
+}
+
+/*
+ * Makes an image the one shown: the view fitted and upright, the frames
+ * from the first, the chip shown.  keep_neighbours says the previous and
+ * the next already hold the right images.
+ */
+void
+iv_view_show(
+	struct iv_app *app,
+	struct iv_image *image,
+	int keep_neighbours)
+{
+	/* The neighbours go, unless they are already the right ones. */
+	if (!keep_neighbours) {
+		view_free_image(&app->previous);
+		view_free_image(&app->next);
+	}
+
+	/* The image replaces the one shown. */
+	view_free_image(&app->current);
+	app->current = image;
+	app->has_image = 1;
+	app->image_serial++;
+	app->opened = 1;
+	app->departed = 0;
+
+	/* A slideshow shows each image for its time from when it appears. */
+	if (app->slideshow)
+		app->slideshow_due = app->now + IV_SLIDESHOW_MS;
+
+	/* The view starts fitted and upright, and an animated image plays. */
+	view_reset(app);
+	app->frame = 0;
+	app->playing = 0;
+	if (image->frame_count > 1U) {
+		app->playing = 1;
+		app->frame_due = app->now + image->delays[0];
+	}
+
+	/* The chip says what is shown. */
+	iv_app_show_chip(app);
+	app->dirty = 1;
+	app->ui_dirty = 1;
+
+	/* Logs the image shown, which the tests wait for. */
+	iv_log("SHOW path=%s index=%lu count=%lu width=%d height=%d frames=%lu error=%d",
+	       image->path,
+	       (unsigned long)app->folder.index,
+	       (unsigned long)app->folder.count,
+	       image->file_width,
+	       image->file_height,
+	       (unsigned long)image->frame_count,
+	       image->error);
+}
+
+/*
+ * Takes the image that was read to be shown (load.c): it is shown at its
+ * place, and when another place has been asked for meanwhile, that image is
+ * read next.
+ */
+void
+iv_view_arrive(
+	struct iv_app *app,
+	struct iv_image *image)
+{
+	size_t place;
+	int error;
+
+	/* The image read is the one shown now, at its place. */
+	place = app->load.place;
+	app->folder.index = place;
+	iv_view_show(app, image, 0);
+
+	/* It is the one wanted: the wait is over. */
+	if (app->wanted == place) {
+		view_unwant(app);
+		return;
+	}
+
+	/* Another was asked for while it was read. */
+	error = view_load(app, IV_LOAD_SHOW, app->wanted);
+	if (error != 0) {
+		view_unwant(app);
+		iv_app_message(app, "There is not enough memory to open that.", VIEW_MESSAGE_MS);
+	}
+}
+
+/*
+ * Looks at how long the image being read to be shown has taken (elapsed,
+ * milliseconds): from IV_LOADING_MS the window says it is opening, and an
+ * image that is no longer the one wanted is given up for that one.
+ */
+void
+iv_view_overdue(
+	struct iv_app *app,
+	uint64_t elapsed)
+{
+	int error;
+
+	/* Only an image being read to be shown, and only once it has taken long. */
+	if (!app->wanting || elapsed < IV_LOADING_MS)
+		return;
+
+	/* The wait is said once, until the image wanted is shown. */
+	if (!app->wanted_slow) {
+		app->wanted_slow = 1;
+		app->ui_dirty = 1;
+		app->dirty = 1;
+	}
+
+	/* The one being read is the one wanted: there is nothing better to read. */
+	if (app->load.place == app->wanted)
+		return;
+
+	/* It gives way to the one wanted. */
+	error = view_load(app, IV_LOAD_SHOW, app->wanted);
+	if (error != 0) {
+		view_unwant(app);
+		iv_app_message(app, "There is not enough memory to open that.", VIEW_MESSAGE_MS);
+	}
 }
 
 /*
@@ -1289,159 +1496,366 @@ iv_clock(void)
 }
 
 /*
- * Makes an image the one shown: the view fitted and upright, the frames
- * from the first, the chip shown.  keep_neighbours says the previous and
- * the next already hold the right images.
+ * Goes to one image of the folder by its place: a neighbour held is shown at
+ * once, the image shown ends a wait for another, and any other is wanted.
+ * Returns 1 when it showed another image now, 0 otherwise.
  */
-static void
-view_show(
-	struct iv_app *app,
-	struct iv_image *image,
-	int keep_neighbours)
-{
-	/* The neighbours go, unless they are already the right ones. */
-	if (!keep_neighbours) {
-		view_free_image(&app->previous);
-		view_free_image(&app->next);
-	}
-
-	/* The image replaces the one shown. */
-	view_free_image(&app->current);
-	app->current = image;
-	app->has_image = 1;
-	app->image_serial++;
-	app->opened = 1;
-
-	/* The view starts fitted and upright, and an animated image plays. */
-	view_reset(app);
-	app->frame = 0;
-	app->playing = 0;
-	if (image->frame_count > 1U) {
-		app->playing = 1;
-		app->frame_due = app->now + image->delays[0];
-	}
-
-	/* The chip says what is shown. */
-	iv_app_show_chip(app);
-	app->dirty = 1;
-	app->ui_dirty = 1;
-
-	/* Logs the image shown, which the tests wait for. */
-	iv_log("SHOW path=%s index=%lu count=%lu width=%d height=%d frames=%lu error=%d",
-	       image->path,
-	       (unsigned long)app->folder.index,
-	       (unsigned long)app->folder.count,
-	       image->file_width,
-	       image->file_height,
-	       (unsigned long)image->frame_count,
-	       image->error);
-}
-
-/* Shows one image of the folder by its place, using a neighbour already decoded when it is the one. */
-static void
+static int
 view_go(
 	struct iv_app *app,
 	size_t index)
 {
 	struct iv_image *image;
+	int opening;
 
-	/* Nowhere to go without the folder. */
-	if (index >= app->folder.count)
-		return;
+	/* Nowhere to go without the folder, and not while a file is being opened. */
+	opening = view_opening(app);
+	if (index >= app->folder.count || opening)
+		return 0;
 
-	/* The next or the previous image, already decoded, keeps its neighbour. */
+	/* The image already shown: nothing else is wanted any more. */
+	if (index == app->folder.index && !app->departed) {
+		if (app->wanting)
+			view_unwant(app);
+
+		/* Nothing new is shown. */
+		return 0;
+	}
+
+	/* The next image, already read, keeps the one shown as its neighbour. */
 	if (index == app->folder.index + 1U && app->next != NULL) {
+		/* One being read is not needed any more. */
+		view_unwant(app);
 		view_free_image(&app->previous);
 		app->previous = app->current;
 		app->current = NULL;
 		image = app->next;
 		app->next = NULL;
 		app->folder.index = index;
-		view_show(app, image, 1);
-		return;
+		iv_view_show(app, image, 1);
+
+		/* Succeeded: it is shown. */
+		return 1;
 	}
 
 	/* The same going back. */
 	if (index + 1U == app->folder.index && app->previous != NULL) {
+		/* One being read is not needed any more. */
+		view_unwant(app);
 		view_free_image(&app->next);
 		app->next = app->current;
 		app->current = NULL;
 		image = app->previous;
 		app->previous = NULL;
 		app->folder.index = index;
-		view_show(app, image, 1);
-		return;
+		iv_view_show(app, image, 1);
+
+		/* Succeeded: it is shown. */
+		return 1;
 	}
 
-	/* Another image is decoded now; the neighbours are decoded again later. */
-	image = view_decode(app, index);
-	if (image == NULL) {
-		iv_app_message(app, "There is not enough memory to open that.", VIEW_MESSAGE_MS);
-		return;
-	}
+	/* Another image is read, and shown when it is. */
+	view_want(app, index);
 
-	/* Succeeded: the image is shown. */
-	app->folder.index = index;
-	view_show(app, image, 0);
+	/* Nothing new is shown yet. */
+	return 0;
 }
 
-/* Goes to the next (1) or the previous (-1) image, saying so at either end. */
-static void
+/*
+ * Goes to the next (1) or the previous (-1) image from the one wanted, or
+ * shown, saying so at either end.  Returns 1 when it showed another image
+ * now, 0 otherwise.
+ */
+static int
 view_step(
 	struct iv_app *app,
 	int direction)
 {
-	/* Only with images to go through. */
-	if (!app->has_image || app->folder.count == 0)
-		return;
+	size_t place;
+	int opening;
+	int shown;
+
+	/* Only with images to go through, and not while a file is being opened. */
+	opening = view_opening(app);
+	if (!app->has_image || app->folder.count == 0 || opening)
+		return 0;
 
 	/* The folder may have changed since it was read. */
 	view_refresh_folder(app);
 
 	/* The ends are not passed. */
-	if (direction > 0 && app->folder.index + 1U >= app->folder.count) {
+	place = view_place(app);
+	if (direction > 0 && place + 1U >= app->folder.count) {
 		iv_app_message(app, "Last image", 1200U);
-		return;
+		return 0;
 	}
 
 	/* Nor the first image. */
-	if (direction < 0 && app->folder.index == 0) {
+	if (direction < 0 && place == 0U) {
 		iv_app_message(app, "First image", 1200U);
-		return;
+		return 0;
 	}
 
 	/* The image that way. */
 	if (direction > 0)
-		view_go(app, app->folder.index + 1U);
+		shown = view_go(app, place + 1U);
 	else
-		view_go(app, app->folder.index - 1U);
+		shown = view_go(app, place - 1U);
+
+	/* Reports whether it is shown already. */
+	return shown;
 }
 
-/* Decodes the image at a place of the folder; NULL when memory runs out (an image that fails to decode still comes back, with its reason). */
-static struct iv_image *
-view_decode(
+/*
+ * Wants the image at a place of the folder, which is not held: an image
+ * already being read to be shown is finished first unless it has taken long,
+ * the read ahead of the very image goes on for it, and any other read is
+ * ended for it.
+ */
+static void
+view_want(
 	struct iv_app *app,
 	size_t index)
 {
 	char path[IV_PATH_MAX];
-	struct iv_image *image;
+	uint64_t elapsed;
+	int adjacent;
+	int differs;
+	int error;
+
+	/* One is on its way already: only the place wanted changes. */
+	if (app->wanting) {
+		app->wanted = index;
+		elapsed = view_read_time(app);
+		iv_view_overdue(app, elapsed);
+		return;
+	}
+
+	/* The image's path. */
+	error = iv_folder_path(&app->folder, index, path, sizeof(path));
+	if (error != 0) {
+		iv_app_message(app, "There is not enough memory to open that.", VIEW_MESSAGE_MS);
+		return;
+	}
+
+	/* Whether the image is the one being read ahead. */
+	differs = 1;
+	if (app->load.use == IV_LOAD_NEXT || app->load.use == IV_LOAD_PREVIOUS)
+		differs = strcmp(app->load.image->path, path);
+
+	/* That read goes on, now to be shown; another one is started otherwise. */
+	if (differs == 0) {
+		app->load.use = IV_LOAD_SHOW;
+		app->load.place = index;
+	} else {
+		/* A neighbour stays held only beside a read of the other one: at most three images are in memory. */
+		adjacent = 0;
+		if (index == app->folder.index + 1U || index + 1U == app->folder.index)
+			adjacent = 1;
+		if (!adjacent) {
+			view_free_image(&app->previous);
+			view_free_image(&app->next);
+		}
+
+		/* The read of the image wanted. */
+		error = view_load(app, IV_LOAD_SHOW, index);
+		if (error != 0) {
+			iv_app_message(app, "There is not enough memory to open that.", VIEW_MESSAGE_MS);
+			return;
+		}
+	}
+
+	/* It is shown when it is read. */
+	app->wanting = 1;
+	app->wanted = index;
+}
+
+/* Ends whatever is being read, and any wait for an image to be shown. */
+static void
+view_unwant(
+	struct iv_app *app)
+{
+	/* The helper and what was read for it. */
+	iv_load_cancel(app);
+
+	/* The words that it is opening go with the wait. */
+	if (app->wanted_slow) {
+		app->ui_dirty = 1;
+		app->dirty = 1;
+	}
+
+	/* Nothing is waited for. */
+	app->wanting = 0;
+	app->wanted_slow = 0;
+}
+
+/* The place that going on through the images counts from: the one wanted, else the one shown. */
+static size_t
+view_place(
+	const struct iv_app *app)
+{
+	/* The one asked for last, while it is on its way. */
+	if (app->wanting)
+		return app->wanted;
+
+	/* The one shown. */
+	return app->folder.index;
+}
+
+/* Starts reading the image at a place of the folder for a use; 0, or an errno value. */
+static int
+view_load(
+	struct iv_app *app,
+	enum iv_load_use use,
+	size_t index)
+{
+	char path[IV_PATH_MAX];
 	int error;
 
 	/* The image's path. */
 	error = iv_folder_path(&app->folder, index, path, sizeof(path));
 	if (error != 0)
-		return NULL;
+		return error;
 
-	/* Room for the image. */
-	image = calloc(1, sizeof(*image));
-	if (image == NULL)
-		return NULL;
+	/* The read of it. */
+	error = iv_load_begin(app, use, path);
+	if (error != 0)
+		return error;
 
-	/* The image, decoded (or with the reason it could not be, which it carries). */
-	(void)iv_image_load(image, path, app->max_dimension);
+	/* Its place, which it is shown at. */
+	app->load.place = index;
 
-	/* Reports the image. */
-	return image;
+	/* Succeeded: it is being read. */
+	return 0;
+}
+
+/* How long the image being read has been read, in milliseconds. */
+static uint64_t
+view_read_time(
+	const struct iv_app *app)
+{
+	/* One begun after the viewer's time was taken has just begun. */
+	if (app->now <= app->load.started)
+		return 0U;
+
+	/* Reports the time since it began. */
+	return app->now - app->load.started;
+}
+
+/* Tells whether a file is being opened. */
+static int
+view_opening(
+	const struct iv_app *app)
+{
+	/* The one being read is for opening. */
+	if (app->load.use == IV_LOAD_OPEN)
+		return 1;
+
+	/* Nothing is being opened. */
+	return 0;
+}
+
+/* Tells whether another image is on its way: a file being opened, or an image gone to being read. */
+static int
+view_changing(
+	const struct iv_app *app)
+{
+	int opening;
+
+	/* A file being opened. */
+	opening = view_opening(app);
+	if (opening)
+		return 1;
+
+	/* An image gone to. */
+	if (app->wanting)
+		return 1;
+
+	/* What is shown stays. */
+	return 0;
+}
+
+/*
+ * After the image shown left the folder: shows the next image held when it
+ * is the one now at that place (index), keeping the previous one held when it
+ * is still the image before.  Returns 1 when it showed it, 0 otherwise.
+ */
+static int
+view_removed_next(
+	struct iv_app *app,
+	size_t index)
+{
+	struct iv_image *image;
+	char path[IV_PATH_MAX];
+	int differs;
+	int stays;
+	int error;
+
+	/* Nothing read ahead. */
+	if (app->next == NULL)
+		return 0;
+
+	/* The next image held must be the one now at that place. */
+	error = iv_folder_path(&app->folder, index, path, sizeof(path));
+	if (error != 0)
+		return 0;
+
+	/* Another image is there. */
+	differs = strcmp(app->next->path, path);
+	if (differs != 0)
+		return 0;
+
+	/* Whether the previous image held is still the one before. */
+	stays = 0;
+	if (app->previous != NULL && index > 0U) {
+		error = iv_folder_path(&app->folder, index - 1U, path, sizeof(path));
+		if (error == 0) {
+			differs = strcmp(app->previous->path, path);
+			if (differs == 0)
+				stays = 1;
+		}
+	}
+
+	/* One that is not goes. */
+	if (!stays)
+		view_free_image(&app->previous);
+
+	/* The next one is shown in the place. */
+	image = app->next;
+	app->next = NULL;
+	app->folder.index = index;
+	iv_view_show(app, image, 1);
+
+	/* Succeeded: it is shown. */
+	return 1;
+}
+
+/* Tells whether the image shown is no longer the one at its place in the folder as read. */
+static int
+view_departed(
+	const struct iv_app *app)
+{
+	const char *name;
+	int differs;
+
+	/* A folder without images has it no more. */
+	if (app->folder.count == 0U)
+		return 1;
+
+	/* The image's name: the part of the path after its last slash. */
+	name = strrchr(app->current->path, '/');
+	if (name == NULL)
+		name = app->current->path;
+	else
+		name++;
+
+	/* Another name at the place says it is gone. */
+	differs = strcmp(app->folder.names[app->folder.index], name);
+	if (differs != 0)
+		return 1;
+
+	/* It is there. */
+	return 0;
 }
 
 /* Frees an image held and forgets it. */
@@ -1461,13 +1875,17 @@ view_free_image(
 
 /*
  * Reads the folder again when it changed since it was read (an image
- * added or taken away), keeping the image shown where it now is.
+ * added or taken away), keeping the image shown where it now is.  What was
+ * wanted or read ahead belonged to the old list and is given up, except that
+ * the replacement of an image that left the folder is still read.
  */
 static void
 view_refresh_folder(
 	struct iv_app *app)
 {
 	struct stat status;
+	size_t place;
+	int replacing;
 	int error;
 
 	/* Unchanged folders are not read again. */
@@ -1475,15 +1893,33 @@ view_refresh_folder(
 	if (error != 0 || status.st_mtime == app->folder.modified)
 		return;
 
-	/* Read again around the image shown; the neighbours may no longer be. */
+	/* Whether an image is being read in place of one that left, and its place. */
+	replacing = 0;
+	if (app->departed && app->wanting)
+		replacing = 1;
+	place = app->wanted;
+
+	/* Read again around the image shown. */
 	error = iv_folder_read(&app->folder, app->current->path);
+
+	/* The neighbours and what was wanted are found again from the new list. */
+	view_unwant(app);
+	view_free_image(&app->previous);
+	view_free_image(&app->next);
 	if (error != 0)
 		return;
 
-	/* The neighbours are found again from the new list. */
-	view_free_image(&app->previous);
-	view_free_image(&app->next);
+	/* Whether the image shown is still in the folder. */
+	app->departed = view_departed(app);
 	iv_log("FOLDER reread count=%lu index=%lu", (unsigned long)app->folder.count, (unsigned long)app->folder.index);
+
+	/* An image that left still has its replacement to be read. */
+	if (replacing && app->departed && app->folder.count > 0U) {
+		if (place >= app->folder.count)
+			place = app->folder.count - 1U;
+		app->folder.index = place;
+		view_want(app, place);
+	}
 }
 
 /* Puts the view back to its start: upright, fitted, nothing moving. */
@@ -1656,6 +2092,7 @@ view_key(
 	int shift;
 	int toggle;
 	int shown;
+	int opening;
 
 	/* Only presses (and repeats) do anything; each is logged for the tests. */
 	if (!event->pressed)
@@ -1760,8 +2197,9 @@ view_key(
 		break;
 	case IV_KEY_ENTER:
 	case IV_KEY_KP_ENTER:
-		/* Enter presses the empty window's Open button. */
-		if (!app->has_image)
+		/* Enter presses the empty window's Open button, which an opening does not show. */
+		opening = view_opening(app);
+		if (!app->has_image && !opening)
 			iv_app_action(app, IV_ACTION_OPEN);
 		break;
 	case IV_KEY_SPACE:
@@ -1867,7 +2305,7 @@ view_pan_key(
 	if (direction != 0 &&
 	    app->scroll_x == before_x &&
 	    app->scroll_y == before_y)
-		view_step(app, direction);
+		(void)view_step(app, direction);
 }
 
 /* Handles a button: the Open button's click, a drag or a swipe, a double click, the context menu. */
@@ -1884,6 +2322,7 @@ view_button(
 	int distance_x;
 	int distance_y;
 	int swiping;
+	int opening;
 
 	/* The right button asks for the context menu where it was pressed. */
 	if (event->button == IV_BUTTON_RIGHT) {
@@ -1901,8 +2340,12 @@ view_button(
 	if (event->button != IV_BUTTON_LEFT)
 		return;
 
-	/* A press on the empty window's Open button opens the chooser. */
+	/* A press on the empty window's Open button opens the chooser; an opening shows no button. */
 	if (!app->has_image) {
+		opening = view_opening(app);
+		if (opening)
+			return;
+
 		iv_app_open_button(app, &x, &y, &width, &height);
 		if (event->pressed &&
 		    event->x >= x &&
@@ -2113,10 +2556,16 @@ view_slideshow_tick(
 	int *due)
 {
 	size_t index;
+	int opening;
 	int wait;
 
 	/* Only while a slideshow runs on an image. */
 	if (!app->slideshow || !app->has_image)
+		return;
+
+	/* While an image is on its way the show waits; its time starts again when that one appears. */
+	opening = view_opening(app);
+	if (opening || app->wanting)
 		return;
 
 	/* The next image when its time has come. */
@@ -2130,7 +2579,7 @@ view_slideshow_tick(
 		/* A folder of one image keeps showing it. */
 		if (app->folder.count > 1U && index != app->folder.index) {
 			iv_log("SLIDESHOW next index=%lu", (unsigned long)index);
-			view_go(app, index);
+			(void)view_go(app, index);
 		}
 
 		/* The step after this one. */

@@ -2171,7 +2171,8 @@ scene_items_apart(
  * of an arena (a gradient's) already lives as long as the list.  grouped
  * tells that the items from first on are in a group begun before them (the
  * slot of a frame inside one): what changes of their live pictures shows
- * beyond their rectangles too.
+ * beyond their rectangles too.  An item of a moving picture is made live,
+ * as a canvas's is.
  */
 static int
 scene_images(
@@ -2223,6 +2224,10 @@ scene_images(
 		}
 		if (item->kind == PAINT_VIDEO || item->image == NULL)
 			continue;
+
+		/* A moving picture takes its frames in the same record, which a renewed scene reads again (a video's hole is the layer's). */
+		if (item->image->moving != 0 && item->image->layer == 0)
+			item->live = 1;
 
 		/* A layer's hole is not drawn in part. */
 		if (item->image->layer != 0)

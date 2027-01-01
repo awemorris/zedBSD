@@ -1326,6 +1326,51 @@ layout_replaced_compressible(
 	return box->replaced;
 }
 
+/*
+ * Tells whether a percentage of a replaced box's style makes its narrowest
+ * width nothing: one of its width, or, of a box that is not a control, one
+ * of its maximum.
+ */
+int
+layout_replaced_compressed(
+	const struct layout_box *box)
+{
+	int compressible;
+
+	/* A box that is never narrower than its natural width. */
+	compressible = layout_replaced_compressible(box);
+	if (!compressible)
+		return 0;
+
+	/* The percentages that count. */
+	if (css_length_relative(&box->style->width))
+		return 1;
+	return box->control == DOM_CONTROL_NONE && css_length_relative(&box->style->max_width);
+}
+
+/*
+ * Finds the width that the percentages of a replaced box's widths are of.  In
+ * the no room a narrowest width is measured in, a control that they do not
+ * make nothing keeps the size it has without them: they have no basis, as in
+ * the room of a max-content width.
+ */
+layout_unit
+layout_replaced_basis(
+	const struct layout_tree *tree,
+	const struct layout_box *box,
+	layout_unit containing_width)
+{
+	int compressed;
+
+	/* Only a control, as narrow as it goes. */
+	if (box->control == DOM_CONTROL_NONE || containing_width != 0 || tree->narrowest_level == 0 || tree->measuring != tree->narrowest_level)
+		return containing_width;
+	compressed = layout_replaced_compressed(box);
+	if (compressed)
+		return containing_width;
+	return LAYOUT_MEASURE_ROOM;
+}
+
 /* Tells whether a box is an HTML <canvas>'s. */
 int
 layout_replaced_is_canvas(

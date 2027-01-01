@@ -117,6 +117,9 @@ struct paint_glyph {
 	layout_unit x;
 };
 
+/* How far before a pixel's centre, in texels, a picture shown by its nearest texels is read, so that a centre on the edge of two texels reads the first of them in both renderers. */
+#define PAINT_NEAREST_TIE	(1.0f / 1024.0f)
+
 /*
  * One display item.
  *

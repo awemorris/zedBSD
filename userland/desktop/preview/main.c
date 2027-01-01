@@ -14,6 +14,7 @@
  */
 
 #include "preview.h"
+#include "view.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -21,7 +22,8 @@
 
 int main(int argc, char **argv);
 static int main_parse(int argc, char **argv, struct preview_request *request);
-static int main_number(const char *text, int *number);
+static int main_check(const struct preview_request *request, int pictured);
+static int main_number(const char *text, int most, int *number);
 
 /*
  * Makes the preview of fd 0 into fd 1.
@@ -72,12 +74,14 @@ main_parse(
 {
 	const char *newline;
 	size_t length;
+	int pictured;
 	int index;
 	int same;
 	int error;
 
-	/* Nothing yet. */
+	/* Nothing yet; no argument that only a preview takes has been seen. */
 	memset(request, 0, sizeof(*request));
+	pictured = 0;
 
 	/* Each argument. */
 	for (index = 1; index < argc; index++) {
@@ -88,10 +92,27 @@ main_parse(
 			continue;
 		}
 
+		/* Every pixel of it, instead of a preview. */
+		same = strcmp(argv[index], "--view");
+		if (same == 0) {
+			request->view = 1;
+			continue;
+		}
+
+		/* The longest side of a view. */
+		same = strncmp(argv[index], "--side=", 7U);
+		if (same == 0) {
+			error = main_number(argv[index] + 7, PREVIEW_VIEW_SIDE_MAX, &request->side);
+			if (error != 0)
+				return -1;
+			continue;
+		}
+
 		/* The size. */
 		same = strncmp(argv[index], "--width=", 8U);
 		if (same == 0) {
-			error = main_number(argv[index] + 8, &request->width);
+			pictured = 1;
+			error = main_number(argv[index] + 8, PREVIEW_SIDE_MAX, &request->width);
 			if (error != 0)
 				return -1;
 			continue;
@@ -100,7 +121,8 @@ main_parse(
 		/* The height. */
 		same = strncmp(argv[index], "--height=", 9U);
 		if (same == 0) {
-			error = main_number(argv[index] + 9, &request->height);
+			pictured = 1;
+			error = main_number(argv[index] + 9, PREVIEW_SIDE_MAX, &request->height);
 			if (error != 0)
 				return -1;
 			continue;
@@ -109,6 +131,7 @@ main_parse(
 		/* The fit. */
 		same = strcmp(argv[index], "--fit=cover");
 		if (same == 0) {
+			pictured = 1;
 			request->cover = 1;
 			continue;
 		}
@@ -116,6 +139,7 @@ main_parse(
 		/* Contain. */
 		same = strcmp(argv[index], "--fit=contain");
 		if (same == 0) {
+			pictured = 1;
 			request->cover = 0;
 			continue;
 		}
@@ -145,8 +169,35 @@ main_parse(
 		newline = strchr(argv[index] + 8, '\n');
 		if (length >= sizeof(request->stamp) || newline != NULL)
 			return -1;
+		pictured = 1;
 		memcpy(request->stamp, argv[index] + 8, length + 1U);
 	}
+
+	/* The arguments go together. */
+	error = main_check(request, pictured);
+	if (error != 0)
+		return -1;
+
+	/* Succeeded: the request is read. */
+	return 0;
+}
+
+/* Checks that what is asked goes together (pictured: an argument that only a preview takes was given); 0, or -1. */
+static int
+main_check(
+	const struct preview_request *request,
+	int pictured)
+{
+	/* --view with --side or nothing else. */
+	if (request->view) {
+		if (request->info || pictured)
+			return -1;
+		return 0;
+	}
+
+	/* --side is a view's only. */
+	if (request->side != 0)
+		return -1;
 
 	/* --info alone. */
 	if (request->info) {
@@ -164,10 +215,11 @@ main_parse(
 	return 0;
 }
 
-/* Reads a side: 1 to PREVIEW_SIDE_MAX; 0, or -1. */
+/* Reads a side: 1 to most; 0, or -1. */
 static int
 main_number(
 	const char *text,
+	int most,
 	int *number)
 {
 	char *end;
@@ -175,7 +227,7 @@ main_number(
 
 	/* Decimal digits only. */
 	value = strtol(text, &end, 10);
-	if (end == text || *end != '\0' || value < 1L || value > (long)PREVIEW_SIDE_MAX)
+	if (end == text || *end != '\0' || value < 1L || value > (long)most)
 		return -1;
 	*number = (int)value;
 	return 0;

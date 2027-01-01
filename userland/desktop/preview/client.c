@@ -85,9 +85,10 @@ preview_start(
  * (as preview_start).  The descriptor is taken over whatever happens.
  *
  * A limit of 0 has the input looked at here: it must be a regular file, and
- * its first bytes tell how long the child may take.  Another limit is used
- * as it is, by a caller that looked at the input already, and nothing is
- * then asked of the input on this thread.
+ * its first bytes tell how long the child may take (a picture of every pixel
+ * has a time of its own).  Another limit is used as it is, by a caller that
+ * looked at the input already, and nothing is then asked of the input on
+ * this thread.
  */
 int
 preview_start_open(
@@ -111,7 +112,13 @@ preview_start_open(
 			(void)close(input);
 			return EINVAL;
 		}
-		limit_ms = preview_limit_ms(input);
+
+		/* The time: a view's own, else told by the input's first bytes. */
+		if (request->view) {
+			limit_ms = PREVIEW_LIMIT_VIEW_MS;
+		} else {
+			limit_ms = preview_limit_ms(input);
+		}
 	}
 	job->limit_ms = (unsigned)limit_ms;
 
@@ -323,6 +330,7 @@ preview_picture_follow(
 	int *error)
 {
 	int finished;
+	int output;
 	int status;
 
 	/* Nothing yet. */
@@ -334,18 +342,19 @@ preview_picture_follow(
 	if (!finished)
 		return 0;
 
+	/* The output's descriptor is this function's from here. */
+	output = preview_output_take(pending);
+
 	/* Reads the picture it made, or tells why it made none. */
 	status = pending->job.status;
 	*error = preview_status_error(status);
 	if (status == PREVIEW_OK) {
-		(void)lseek(pending->output->fd, 0, SEEK_SET);
-		*error = client_read(pending->output->fd, picture);
+		(void)lseek(output, 0, SEEK_SET);
+		*error = client_read(output, picture);
 	}
 
 	/* The output goes (it was removed from its folder already). */
-	(void)close(pending->output->fd);
-	free(pending->output);
-	pending->output = NULL;
+	(void)close(output);
 
 	/* Succeeded: the picture is done, made or not. */
 	return 1;
@@ -359,10 +368,12 @@ void
 preview_picture_cancel(
 	struct preview_pending *pending)
 {
-	/* A time of nothing ends a running child at the next look. */
-	pending->job.limit_ms = 0U;
-	pending->job.started_ms = 0U;
-	(void)preview_poll(&pending->job);
+	/* A time of nothing ends a running child at the next look (after a start that failed there is none). */
+	if (pending->job.child != NULL) {
+		pending->job.limit_ms = 0U;
+		pending->job.started_ms = 0U;
+		(void)preview_poll(&pending->job);
+	}
 
 	/* The output goes. */
 	if (pending->output != NULL) {
@@ -372,6 +383,30 @@ preview_picture_cancel(
 
 	/* The output is gone. */
 	pending->output = NULL;
+}
+
+/*
+ * Takes a pending picture's output from it (spawn.h): the record is freed
+ * and the descriptor is the caller's to close.  Returns -1 when there is no
+ * output.
+ */
+int
+preview_output_take(
+	struct preview_pending *pending)
+{
+	int fd;
+
+	/* No picture is pending. */
+	if (pending->output == NULL)
+		return -1;
+
+	/* The descriptor out of the record, which goes. */
+	fd = pending->output->fd;
+	free(pending->output);
+	pending->output = NULL;
+
+	/* Succeeded: the descriptor is the caller's. */
+	return fd;
 }
 
 /*
@@ -465,8 +500,9 @@ preview_info_read(
 /*
  * Gives a child's exit status as an errno value: 0 for a preview made,
  * EINVAL for an input of an unknown kind or damaged, EFBIG for one too
- * large, ENOMEM for one the child had no memory for, ETIMEDOUT for a child
- * ended (its time was up, or a signal), EIO otherwise.
+ * large, ENOMEM for one the child had no memory for, ENOTSUP for one of a
+ * form the child does not read, ETIMEDOUT for a child ended (its time was
+ * up, or a signal), EIO otherwise.
  */
 int
 preview_status_error(
@@ -489,6 +525,10 @@ preview_status_error(
 	/* A child without memory. */
 	if (status == PREVIEW_NO_MEMORY)
 		return ENOMEM;
+
+	/* A picture of a kind the program reads, in a form it does not. */
+	if (status == PREVIEW_UNSUPPORTED)
+		return ENOTSUP;
 
 	/* A child ended by a signal, its time's or the kernel's. */
 	if (status >= PREVIEW_KILLED)

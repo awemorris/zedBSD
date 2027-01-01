@@ -546,6 +546,9 @@ make_runtime_directories(
 
 	/* Nor is a session of the last boot: its process IDs are not this boot's. */
 	(void)unlink(KERN_SESSION_RUNNING);
+
+	/* The automatic login has its turn once in each boot. */
+	(void)unlink(KERN_AUTOLOGIN_DONE);
 }
 
 /*

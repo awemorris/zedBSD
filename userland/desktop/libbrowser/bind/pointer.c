@@ -15,6 +15,11 @@
  * events report their resting values (the pen upright, no twist), while a
  * constructed event reports what its init gave, the tilt and the angles
  * converted into each other.
+ *
+ * A pointermove also stands for the movements the browser merged into it
+ * (getCoalescedEvents): an event for each.  A merged one's are made as it
+ * is fired; the one of a pointermove that merged none is made when it is
+ * first asked for.
  */
 
 #include "bind/internal.h"
@@ -48,6 +53,10 @@ static int pointer_type(struct vm_realm *realm, vm_value this_value, const vm_va
 static int pointer_primary(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int pointer_coalesced(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int pointer_predicted(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int pointer_merged(struct bind_window *window, struct bind_event *event, const struct bind_mouse *mouse, const struct bind_pointer *pointer);
+static int pointer_alone(struct bind_window *window, struct bind_event *event);
+static int pointer_stand_in(struct bind_window *window, const struct bind_event *event, vm_value *value, struct bind_event **made);
+static int pointer_init_coalesced(struct vm_realm *realm, vm_value init, struct bind_event *event);
 static int pointer_construct(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int pointer_init_double(struct vm_realm *realm, vm_value init, const char *name, int single, int *present, double *number);
 static int pointer_init_long(struct vm_realm *realm, vm_value init, const char *name, int *present, int32_t *number);
@@ -173,6 +182,13 @@ bind_fire_pointer_event_covered(
 	event->related = related_value;
 	vm_heap_barrier_value(heap, &event->cell, related_value);
 	bind_event_set_pointer(event, pointer);
+
+	/* The movements a merged move stands for, made now while the window's clock can tell their times. */
+	if (pointer != NULL && pointer->move_count >= 2U) {
+		status = pointer_merged(window, event, mouse, pointer);
+		if (status != 0)
+			return vm_pin_return(heap, mark, status);
+	}
 
 	/* The dispatch. */
 	status = bind_dispatch_covered(cover, window, target_value, event_value, canceled);
@@ -557,9 +573,10 @@ pointer_primary(
 }
 
 /*
- * Reports the movements an event stands for (getCoalescedEvents): a
- * pointermove from the browser stands for itself alone, any other event
- * for none.
+ * Reports the movements an event stands for (getCoalescedEvents), in a new
+ * array each time: those a merged pointermove from the browser merged, a
+ * pointermove from the browser alone its one, a constructed event those its
+ * init listed, and any other event none.
  */
 static int
 pointer_coalesced(
@@ -570,46 +587,76 @@ pointer_coalesced(
 	vm_value *result)
 {
 	struct bind_event *event;
-	vm_value array;
-	struct vm_cell *array_root;
+	struct bind_event *stand;
 	struct vm_object *made;
+	struct vm_object *list;
+	vm_value array;
+	vm_value item;
+	uint32_t length;
+	uint32_t index;
+	size_t mark;
+	int listed;
+	int moved;
 	int status;
 
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
 
 	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
 	vm_pin_local(realm->heap, &array);
+	vm_pin_local(realm->heap, &item);
 	vm_pin_argument(realm->heap, &this_value);
 
 	/* The event. */
 	status = pointer_this(realm, this_value, &event);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
-	/* The array, which survives the allocation of its element. */
+	/* A move of the browser's that merged none stands for itself: its one movement is made when first asked for. */
+	moved = 0;
+	if (event->coalesced == VM_VALUE_UNDEFINED && event->trusted)
+		moved = vm_string_equal_ascii(event->type, "pointermove");
+	if (moved) {
+		status = pointer_alone(bind_window_of(realm), event);
+		if (status != 0)
+			return vm_pin_return(realm->heap, mark, status);
+	}
+
+	/* The array, a new one for each call. */
 	status = bind_array_create(realm, &made);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 	array = vm_value_cell(made);
-	array_root = vm_value_as_cell(array);
-	status = vm_heap_add_root(realm->heap, &array_root);
-	if (status != 0)
-		return status;
 
-	/* A trusted pointermove stands for itself. */
-	if (event->trusted && vm_string_equal_ascii(event->type, "pointermove")) {
-		status = vm_object_define(realm->heap, vm_object_of(array), vm_value_int32(0), this_value, VM_PROPERTY_DEFAULT);
-		if (status != 0) {
-			vm_heap_remove_root(realm->heap, &array_root);
-			return status;
-		}
+	/* The events the list holds, when there is one. */
+	length = 0;
+	listed = vm_value_is_object(event->coalesced);
+	if (listed) {
+		list = vm_object_now(vm_object_of(event->coalesced));
+		length = list->length;
 	}
-	vm_heap_remove_root(realm->heap, &array_root);
+
+	/* Copies each of them in its order. */
+	for (index = 0; index < length; index++) {
+		list = vm_object_now(vm_object_of(event->coalesced));
+		item = vm_object_elements(list)[index];
+
+		/* The browser's own have the target of the event they stand in, as it is seen now (retargeted out of a shadow tree). */
+		if (event->trusted) {
+			stand = bind_event_of(item);
+			vm_write(realm->heap, &stand->cell, &stand->target, event->target);
+		}
+
+		/* The event takes the next place of the array. */
+		status = vm_object_define(realm->heap, vm_object_of(array), vm_value_int32((int32_t)index), item, VM_PROPERTY_DEFAULT);
+		if (status != 0)
+			return vm_pin_return(realm->heap, mark, status);
+	}
 
 	/* Succeeded: the movements are reported. */
 	*result = array;
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /* Reports the movements the browser expects (getPredictedEvents): none, as it does not predict. */
@@ -644,11 +691,185 @@ pointer_predicted(
 }
 
 /*
+ * Gives a merged move the events of the movements it stands for: each at its
+ * place, with the step from the one before (the first takes what is left of
+ * the event's) and the time it was made.  mouse is the event's own, in the
+ * window's units.
+ */
+static int
+pointer_merged(
+	struct bind_window *window,
+	struct bind_event *event,
+	const struct bind_mouse *mouse,
+	const struct bind_pointer *pointer)
+{
+	struct vm_heap *heap;
+	struct bind_event *made;
+	struct vm_object *array;
+	struct bind_mouse place;
+	const struct bind_move *move;
+	vm_value list;
+	vm_value value;
+	size_t index;
+	size_t mark;
+	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	heap = window->realm->heap;
+	mark = vm_pin_enter(heap);
+	vm_pin_local(heap, &list);
+	vm_pin_local(heap, &value);
+
+	/* The list the event keeps. */
+	status = bind_array_create(window->realm, &array);
+	if (status != 0)
+		return vm_pin_return(heap, mark, status);
+	list = vm_value_cell(array);
+
+	/* Makes one event for each movement, the oldest first. */
+	for (index = 0; index < pointer->move_count; index++) {
+		status = pointer_stand_in(window, event, &value, &made);
+		if (status != 0)
+			return vm_pin_return(heap, mark, status);
+
+		/* The movement's place, in the viewport and in the document. */
+		move = &pointer->moves[index];
+		place = *mouse;
+		place.button = -1;
+		place.client_x = move->client_x;
+		place.client_y = move->client_y;
+		place.page_x = mouse->page_x + (move->client_x - mouse->client_x);
+		place.page_y = mouse->page_y + (move->client_y - mouse->client_y);
+
+		/* The step from the movement before; the first's goes from where the event's whole step began. */
+		if (index == 0) {
+			place.movement_x = mouse->movement_x - (mouse->client_x - move->client_x);
+			place.movement_y = mouse->movement_y - (mouse->client_y - move->client_y);
+		} else {
+			place.movement_x = move->client_x - pointer->moves[index - 1U].client_x;
+			place.movement_y = move->client_y - pointer->moves[index - 1U].client_y;
+		}
+
+		/* The event's place, step and time. */
+		bind_event_set_mouse(window, made, &place);
+		made->time_stamp = bind_event_time_at(window, move->made_us, event->time_stamp);
+
+		/* The event takes the next place of the list. */
+		status = vm_object_define(heap, vm_object_of(list), vm_value_int32((int32_t)index), value, VM_PROPERTY_DEFAULT);
+		if (status != 0)
+			return vm_pin_return(heap, mark, status);
+	}
+
+	/* The event keeps the whole list. */
+	vm_write(heap, &event->cell, &event->coalesced, list);
+
+	/* Succeeded: the movements are kept. */
+	return vm_pin_return(heap, mark, 0);
+}
+
+/* Gives a move that merged none the one event of its own movement; the caller keeps the event alive. */
+static int
+pointer_alone(
+	struct bind_window *window,
+	struct bind_event *event)
+{
+	struct vm_heap *heap;
+	struct bind_event *made;
+	struct vm_object *array;
+	vm_value list;
+	vm_value value;
+	size_t mark;
+	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	heap = window->realm->heap;
+	mark = vm_pin_enter(heap);
+	vm_pin_local(heap, &list);
+	vm_pin_local(heap, &value);
+
+	/* The list the event keeps. */
+	status = bind_array_create(window->realm, &array);
+	if (status != 0)
+		return vm_pin_return(heap, mark, status);
+	list = vm_value_cell(array);
+
+	/* Its one event, at the event's own place and time. */
+	status = pointer_stand_in(window, event, &value, &made);
+	if (status != 0)
+		return vm_pin_return(heap, mark, status);
+	status = vm_object_define(heap, vm_object_of(list), vm_value_int32(0), value, VM_PROPERTY_DEFAULT);
+	if (status != 0)
+		return vm_pin_return(heap, mark, status);
+	vm_write(heap, &event->cell, &event->coalesced, list);
+
+	/* Succeeded: the movement is kept. */
+	return vm_pin_return(heap, mark, 0);
+}
+
+/*
+ * Makes an event that stands for one movement of a pointermove: a trusted
+ * pointermove that does not bubble, cannot be canceled and stands for none,
+ * with the event's pointer, place and time and no button.  value is a slot
+ * the caller has pinned.
+ */
+static int
+pointer_stand_in(
+	struct bind_window *window,
+	const struct bind_event *event,
+	vm_value *value,
+	struct bind_event **made)
+{
+	struct vm_string *type;
+	struct bind_event *state;
+	int status;
+
+	/* The event, of the type of the moves. */
+	type = vm_atom_from_ascii(window->realm->heap, "pointermove");
+	if (type == NULL)
+		return ENOMEM;
+	status = bind_event_create(window, BIND_POINTER_EVENT, type, value, made);
+	if (status != 0)
+		return status;
+
+	/* The browser's own, with the window it is seen in. */
+	state = *made;
+	state->trusted = 1;
+	state->coalesced = VM_VALUE_NULL;
+	vm_write(window->realm->heap, &state->cell, &state->view, event->view);
+
+	/* The place and the step, as the event has them; no button is the movement's. */
+	state->mouse = event->mouse;
+	state->mouse.button = -1;
+	state->screen_x = event->screen_x;
+	state->screen_y = event->screen_y;
+	state->movement_x = event->movement_x;
+	state->movement_y = event->movement_y;
+	state->time_stamp = event->time_stamp;
+
+	/* The pointer it comes from. */
+	state->pointer_id = event->pointer_id;
+	state->pointer_type = event->pointer_type;
+	state->is_primary = event->is_primary;
+	state->pointer_width = event->pointer_width;
+	state->pointer_height = event->pointer_height;
+	state->pressure = event->pressure;
+	state->tangential_pressure = event->tangential_pressure;
+	state->tilt_x = event->tilt_x;
+	state->tilt_y = event->tilt_y;
+	state->twist = event->twist;
+	state->altitude = event->altitude;
+	state->azimuth = event->azimuth;
+
+	/* Succeeded: the event is made. */
+	return 0;
+}
+
+/*
  * Makes a PointerEvent (new PointerEvent(type, init)): a MouseEvent's init,
- * then the pointer's angles, contact size, number, kind, pressures, tilt and
- * twist, and whether it is primary, in the order the dictionary lists
- * them.  Without them the pointer has the number 0, no kind, a contact of
- * 1 by 1, no pressure and stands upright.
+ * then the pointer's angles, the movements it stands for, contact size,
+ * number, kind, pressures, tilt and twist, and whether it is primary, in
+ * the order the dictionary lists them.  Without them the pointer has the
+ * number 0, no kind, a contact of 1 by 1, no pressure and stands upright.
  */
 static int
 pointer_construct(
@@ -703,6 +924,11 @@ pointer_construct(
 	if (status != 0)
 		goto cleanup;
 	status = pointer_init_double(realm, init, "azimuthAngle", 0, &has_azimuth, &event->azimuth);
+	if (status != 0)
+		goto cleanup;
+
+	/* The movements it stands for. */
+	status = pointer_init_coalesced(realm, init, event);
 	if (status != 0)
 		goto cleanup;
 
@@ -786,6 +1012,93 @@ cleanup:
 
 	/* Succeeded: the event is made. */
 	return 0;
+}
+
+/*
+ * Takes the coalescedEvents member of a PointerEvent's init, when it is
+ * there: a sequence of PointerEvents, which the event keeps in a list of its
+ * own.  Anything else is a TypeError.
+ */
+static int
+pointer_init_coalesced(
+	struct vm_realm *realm,
+	vm_value init,
+	struct bind_event *event)
+{
+	struct bind_event *listed;
+	struct vm_object *array;
+	vm_value value;
+	vm_value list;
+	vm_value iterator;
+	vm_value item;
+	uint32_t length;
+	size_t mark;
+	int present;
+	int is_object;
+	int done;
+	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &value);
+	vm_pin_local(realm->heap, &list);
+	vm_pin_local(realm->heap, &iterator);
+	vm_pin_local(realm->heap, &item);
+
+	/* The member. */
+	status = bind_get_option(realm, init, "coalescedEvents", &present, &value);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+	if (!present)
+		return vm_pin_return(realm->heap, mark, 0);
+
+	/* Only an object can be a sequence. */
+	is_object = vm_value_is_object(value);
+	if (!is_object) {
+		status = vm_throw_type_error(realm, "Failed to construct 'PointerEvent': The provided value cannot be converted to a sequence.");
+		return vm_pin_return(realm->heap, mark, status);
+	}
+
+	/* The event's own list, empty so far. */
+	status = bind_array_create(realm, &array);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+	list = vm_value_cell(array);
+
+	/* Takes each value the iterable gives, in its order. */
+	status = vm_iter_start(realm, value, &iterator);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+	length = 0;
+	for (;;) {
+		/* The next value, or the end of the list. */
+		status = vm_iter_next(realm, iterator, &item, &done);
+		if (status != 0)
+			return vm_pin_return(realm->heap, mark, status);
+
+		/* The iterable has no more. */
+		if (done)
+			break;
+
+		/* Anything else than a PointerEvent refuses the whole list. */
+		listed = bind_event_of(item);
+		if (listed == NULL || listed->interface != BIND_POINTER_EVENT) {
+			status = vm_throw_type_error(realm, "Failed to construct 'PointerEvent': Failed to convert value to 'PointerEvent'.");
+			return vm_pin_return(realm->heap, mark, status);
+		}
+
+		/* The event takes the next place of the list. */
+		status = vm_object_define(realm->heap, vm_object_of(list), vm_value_int32((int32_t)length), item, VM_PROPERTY_DEFAULT);
+		if (status != 0)
+			return vm_pin_return(realm->heap, mark, status);
+		length++;
+	}
+
+	/* The event keeps the whole list. */
+	vm_write(realm->heap, &event->cell, &event->coalesced, list);
+
+	/* Succeeded: the movements are kept. */
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /*

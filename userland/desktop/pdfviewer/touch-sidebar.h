@@ -31,9 +31,10 @@
  * that the scroller owns the column (from a touch until it rests), and caught
  * that the touch caught the gliding column (it chooses nothing).  contents
  * and document are the column the scroller took (the table of contents or the
- * thumbnails, of which document), written the place it last set, so that a
- * move made elsewhere (the wheel, the page in view followed, a resize, a
- * switch) is seen and taken over.  largest and height are the scroller's
+ * thumbnails, and of which document: its worker, only compared and never
+ * followed), written the place it last set, so that a move made elsewhere
+ * (the wheel, the page in view followed, a resize, a switch) is seen and
+ * taken over.  largest and height are the scroller's
  * bounds as last set, and base the drag's offset when it was last pressed.
  */
 struct pv_sidebar_touch {
@@ -46,7 +47,7 @@ struct pv_sidebar_touch {
 	int moving;
 	int caught;
 	int contents;
-	const struct pdf_document *document;
+	const struct pv_worker *document;
 	double written;
 	double largest;
 	double height;

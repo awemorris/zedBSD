@@ -112,7 +112,7 @@ parse_function_body_inner(
 	/* A function's body is between braces. */
 	if (function != NULL)
 		js_expect(parser, JS_P_LBRACE);
-	js_enter(parser);
+	js_check_stack(parser);
 
 	/* Where the body's tree starts in the arena and its text in the source. */
 	mark = wb_arena_mark(parser->arena);
@@ -183,9 +183,6 @@ parse_function_body_inner(
 				js_fail(parser, js_legacy_octal_message(this_octal, 0));
 		}
 	}
-
-	/* The nesting of the body ends. */
-	js_leave(parser);
 
 	/* The body of a function that becomes a stub is given back while the token is the closing brace, which keeps nothing in the arena. */
 	if (function != NULL && parser->outline && !constructor)
@@ -265,17 +262,15 @@ js_parse_binding_target(
 
 	/* The three forms (a pattern is a level of nesting). */
 	if (parser->lexer.token.punctuator == JS_P_LBRACKET) {
-		js_enter(parser);
+		js_check_stack(parser);
 		node = stmt_binding_array(parser);
-		js_leave(parser);
 		return node;
 	}
 
 	/* An object binding pattern. */
 	if (parser->lexer.token.punctuator == JS_P_LBRACE) {
-		js_enter(parser);
+		js_check_stack(parser);
 		node = stmt_binding_object(parser);
-		js_leave(parser);
 		return node;
 	}
 
@@ -406,7 +401,7 @@ stmt_statement(
 	int labeled;
 
 	/* Each statement by its first token. */
-	js_enter(parser);
+	js_check_stack(parser);
 	js_next_regexp(parser);
 	if (parser->lexer.token.punctuator == JS_P_LBRACE) {
 		node = stmt_block(parser);
@@ -453,9 +448,6 @@ stmt_statement(
 			node = stmt_expression(parser);
 		}
 	}
-
-	/* The nesting of the statement ends. */
-	js_leave(parser);
 
 	/* Succeeded: the statement. */
 	return node;

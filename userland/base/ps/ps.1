@@ -43,7 +43,11 @@ Full format: user, PID, parent PID, terminal, time and arguments.
 Long format: state, user ID, PID, parent PID, priority, nice value, size, terminal, time and command. With \fB\-f\fR the arguments are shown.
 .TP
 \fB\-o\fR \fIformat\fR
-A list of columns to write, which replaces the default format. The names are \fBruser\fR, \fBuser\fR, \fBrgroup\fR, \fBgroup\fR, \fBpid\fR, \fBppid\fR, \fBpgid\fR, \fBsid\fR, \fBuid\fR, \fBgid\fR, \fBpcpu\fR, \fBvsz\fR, \fBnice\fR (\fBni\fR), \fBpri\fR, \fBwchan\fR, \fBetime\fR, \fBtime\fR, \fBtty\fR, \fBcomm\fR, \fBargs\fR (\fBcommand\fR) and \fBstate\fR (\fBstat\fR). May be repeated.
+A list of columns to write, which replaces the default format. The names are \fBruser\fR, \fBuser\fR, \fBrgroup\fR, \fBgroup\fR, \fBpid\fR, \fBppid\fR, \fBpgid\fR, \fBsid\fR, \fBuid\fR, \fBgid\fR, \fBpcpu\fR, \fBvsz\fR, \fBrss\fR, \fBpss\fR, \fBuss\fR, \fBgpu\fR, \fBgpulocal\fR, \fBgpuimp\fR, \fBnice\fR (\fBni\fR), \fBpri\fR, \fBwchan\fR, \fBetime\fR, \fBtime\fR, \fBtty\fR, \fBcomm\fR, \fBargs\fR (\fBcommand\fR) and \fBstate\fR (\fBstat\fR). May be repeated.
+.IP
+The sizes are in KiB. \fBvsz\fR is the addresses the process has mapped, used or not. \fBrss\fR is the pages in memory that it maps, where a page that several processes share counts whole in each of them. \fBpss\fR divides each page by the number of mappings it has, so the \fBpss\fR of all processes add up to the memory they map together. \fBuss\fR is the pages with no other mapping, which the system would get back if the process ended. It is mappings that are counted, not processes: a page that one process maps twice is not in its \fBuss\fR. None of them has the page tables and other memory of the kernel, pages on swap, files that are cached but not mapped, or the memory of a device, such as a graphics buffer, that the process maps. \fBpss\fR and \fBuss\fR take the kernel a walk of the pages of each process that is written, and are \fB\-\fR for a process of another user unless the caller is the super-user.
+.IP
+\fBgpu\fR is the system memory and \fBgpulocal\fR the memory of the GPU's own that the GPU drivers hold for a process: the buffers it made, and the page tables and command buffers that go with them. They are in none of the sizes above, also when the process maps a buffer, so the memory a process costs is its \fBpss\fR and its \fBgpu\fR together. \fBgpuimp\fR is the buffers of other processes that it opened, such as the windows a compositor shows; each is already in the \fBgpu\fR or \fBgpulocal\fR of the process that made it, so it is not to be added. They are \fB\-\fR without a GPU and for a process whose GPU's driver does not count.
 .IP
 The state is one letter: \fBR\fR running (a thread of the process can run), \fBS\fR sleeping (no thread can run, and every one waits in the kernel for something a signal ends), \fBD\fR waiting (no thread can run, and at least one waits for something a signal does not end, such as a disk or a lock), \fBT\fR stopped, \fBX\fR exiting and \fBZ\fR zombie. \fBD\fR is shown to the super-user only; for any other user such a process shows \fBS\fR. A thread that has ended and waits to be joined is not counted, and the kernel itself (process 0) is never shown as \fBD\fR. \fBwchan\fR is the kernel address the first sleeping thread of the process entered its sleep from, in hexadecimal, for the super-user to look up in the kernel image; for any other user, and for a process none of whose threads sleeps, it is \fB\-\fR.
 .TP
@@ -62,7 +66,7 @@ Select the processes that \fB\-a\fR selects; with \fBx\fR, every process.
 Select every process of the calling user, with a terminal or without one.
 .TP
 \fBu\fR
-Write the user, the PID, the share of the CPU, the size, the terminal, the state, the time and the arguments.
+Write the user, the PID, the share of the CPU, the size of the addresses (\fBvsz\fR), the size in memory (\fBrss\fR), the terminal, the state, the time and the arguments.
 .TP
 \fBl\fR, \fBw\fR
 The same as \fB\-l\fR and \fB\-w\fR.

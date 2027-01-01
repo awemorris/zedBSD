@@ -14,9 +14,11 @@
  * by root's useradd, usermod and userdel (it is outside PATH).  The
  * request is text on standard input, one field a line (edit.h).  A
  * caller who is not root gives its password, the operation (add,
- * remove, reset-password, group-add, group-remove, system-language)
- * and its arguments; system-language sets the login screen's
- * language, /etc/keiland/language, and has no target account.  Root
+ * remove, reset-password, group-add, group-remove, system-language,
+ * automatic-login) and its arguments; system-language sets the login
+ * screen's language, /etc/keiland/language, and has no target account;
+ * automatic-login turns the sign-in at boot on or off for a person,
+ * named in /etc/keiland/autologin.  Root
  * alone may also set the system's time zone, /etc/timezone
  * (system-timezone and the zone's Olson name).  A
  * caller whose real user ID is 0 gives no password: one of root's
@@ -131,6 +133,9 @@
 #define ADMIN_AUTOLOGIN_FILE	"/etc/keiland/autologin"
 #endif
 
+/* The longest line written there with its NUL: sessiond reads a name of 63 bytes at most. */
+#define ADMIN_AUTOLOGIN_LINE_MAX	65U
+
 /* accountd's users' files (accountd(8)), one a user, named by its user ID. */
 #ifndef ADMIN_ONLINE_DIRECTORY
 #define ADMIN_ONLINE_DIRECTORY	"/var/db/accountd/users"
@@ -231,6 +236,7 @@ static int admin_remove(struct admin_files *files, const struct admin_request *r
 static int admin_remove_rest(struct admin_files *files, const char *name, struct admin_after *after);
 static int admin_reset(struct admin_files *files, const struct admin_request *request);
 static int admin_group(struct admin_files *files, const struct admin_request *request, const char *caller);
+static int admin_automatic_login(const struct admin_files *files, const struct admin_request *request);
 static int admin_modify(struct admin_files *files, const struct admin_request *request);
 static int admin_modify_lock(struct admin_files *files, const char *name, enum admin_lock lock);
 static int admin_primary_group(const struct admin_files *files, const char *name, const char *group, long *gid);
@@ -255,6 +261,7 @@ static void admin_remove_home(const char *name, long uid);
 static int admin_remove_tree(int parent, const char *name, int depth, dev_t device);
 static void admin_spool_forget(long uid);
 static void admin_autologin_forget(const char *name);
+static int admin_autologin_names(const char *name);
 static int admin_dot(const char *name);
 static void admin_answer(int reason);
 static void admin_standard_descriptors(void);
@@ -593,6 +600,9 @@ admin_apply(
 		break;
 	case ADMIN_USER_MODIFY:
 		reason = admin_modify(&files, request);
+		break;
+	case ADMIN_AUTOMATIC_LOGIN:
+		reason = admin_automatic_login(&files, request);
 		break;
 	default:
 		reason = ADMIN_BAD_REQUEST;
@@ -1358,6 +1368,71 @@ admin_group(
 		return reason;
 
 	/* Succeeded: the membership is changed. */
+	return ADMIN_OK;
+}
+
+/*
+ * Turns the sign-in at boot on for a person, or off (Settings): the target
+ * checked, then the file that names the one account sessiond signs in at
+ * boot.  Off empties the file only when it names the user, so that a stale
+ * list never turns another's off.  Returns ADMIN_OK or a reason.
+ */
+static int
+admin_automatic_login(
+	const struct admin_files *files,
+	const struct admin_request *request)
+{
+	const struct admin_text *shadow;
+	struct admin_user user;
+	char line[ADMIN_AUTOLOGIN_LINE_MAX];
+	int written;
+	int usable;
+	int named;
+	int found;
+	int error;
+
+	/* A person's account. */
+	found = admin_find_user(files, request->name, &user);
+	if (!found)
+		return ADMIN_NO_SUCH_USER;
+	if (user.uid < ADMIN_ID_FIRST || user.uid > ADMIN_ID_LAST)
+		return ADMIN_ROOT;
+
+	/* Off: only the file that names the user is emptied. */
+	if (!request->automatic) {
+		/* Another name, or none, stays as it is. */
+		named = admin_autologin_names(request->name);
+		if (!named)
+			return ADMIN_OK;
+
+		/* Emptied, as the installer leaves it for no automatic login. */
+		error = admin_write(ADMIN_AUTOLOGIN_FILE, 0644, "", 0U);
+		if (error != 0)
+			return ADMIN_FAILED;
+
+		/* Succeeded: nobody is signed in at boot. */
+		syslog(LOG_NOTICE, "the automatic login of %s is turned off", request->name);
+		return ADMIN_OK;
+	}
+
+	/* An account that sessiond would sign in: one with a password or a passkey, not expired. */
+	shadow = &files->texts[ADMIN_FILE_SHADOW];
+	usable = admin_login_usable(shadow->text, shadow->length, request->name, files->day);
+	if (!usable)
+		return ADMIN_CANNOT_LOG_IN;
+
+	/* Its name as one line, short enough for sessiond to read whole. */
+	written = snprintf(line, sizeof(line), "%s\n", request->name);
+	if (written < 0 || (size_t)written >= sizeof(line))
+		return ADMIN_BAD_NAME;
+
+	/* The file, replaced. */
+	error = admin_write(ADMIN_AUTOLOGIN_FILE, 0644, line, (size_t)written);
+	if (error != 0)
+		return ADMIN_FAILED;
+
+	/* Succeeded: the account is signed in at the next start. */
+	syslog(LOG_NOTICE, "%s is logged in automatically at the next start", request->name);
 	return ADMIN_OK;
 }
 
@@ -2556,24 +2631,13 @@ static void
 admin_autologin_forget(
 	const char *name)
 {
-	char text[ADMIN_SMALL_MAX];
-	size_t length;
 	const char *message;
-	size_t first;
+	int named;
 	int error;
-	int same;
 
-	/* The file; none names nobody. */
-	error = account_file_read(ADMIN_AUTOLOGIN_FILE, text, sizeof(text) - 1U, &length);
-	if (error != 0)
-		return;
-
-	/* Its first line, without its end or blanks, as sessiond reads it. */
-	text[length] = '\0';
-	first = strcspn(text, "\r\n \t");
-	text[first] = '\0';
-	same = strcmp(text, name);
-	if (same != 0)
+	/* Only the file that names the user goes. */
+	named = admin_autologin_names(name);
+	if (!named)
 		return;
 
 	/* It names the user: it goes. */
@@ -2586,6 +2650,38 @@ admin_autologin_forget(
 
 	/* Succeeded: no automatic login names the user. */
 	syslog(LOG_NOTICE, "the automatic login of %s is removed", name);
+}
+
+/*
+ * Reports whether the file of the automatic login names a user: 1 when its
+ * first line, without its end or blanks as sessiond reads it, is the name,
+ * and 0 otherwise.  A file that is not there names nobody.
+ */
+static int
+admin_autologin_names(
+	const char *name)
+{
+	char text[ADMIN_SMALL_MAX];
+	size_t length;
+	size_t first;
+	int error;
+	int same;
+
+	/* The file; none names nobody. */
+	error = account_file_read(ADMIN_AUTOLOGIN_FILE, text, sizeof(text) - 1U, &length);
+	if (error != 0)
+		return 0;
+
+	/* Its first line, without its end or blanks, as sessiond reads it. */
+	text[length] = '\0';
+	first = strcspn(text, "\r\n \t");
+	text[first] = '\0';
+	same = strcmp(text, name);
+	if (same != 0)
+		return 0;
+
+	/* Succeeded: the file names the user. */
+	return 1;
 }
 
 /*

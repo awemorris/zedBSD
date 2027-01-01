@@ -40,7 +40,7 @@
 #define ADMIN_HASH_FIELD_MAX	255U
 
 /*
- * The operations: Settings' six, which a caller who is not root asks
+ * The operations: Settings' seven, which a caller who is not root asks
  * for with its password, then root's three, which only a caller whose
  * real user ID is 0 asks for, without a password, and the system time
  * zone, which only root asks for (through its own line form).
@@ -52,6 +52,7 @@ enum admin_operation {
 	ADMIN_GROUP_ADD,
 	ADMIN_GROUP_REMOVE,
 	ADMIN_SYSTEM_LANGUAGE,
+	ADMIN_AUTOMATIC_LOGIN,
 	ADMIN_USER_ADD,
 	ADMIN_USER_MODIFY,
 	ADMIN_USER_REMOVE,
@@ -91,7 +92,8 @@ enum admin_reason {
 	ADMIN_ID_TAKEN,
 	ADMIN_NO_PASSWORD,
 	ADMIN_HOME_FAILED,
-	ADMIN_BAD_PIN
+	ADMIN_BAD_PIN,
+	ADMIN_CANNOT_LOG_IN
 };
 
 /*
@@ -102,7 +104,8 @@ enum admin_reason {
  * arguments (the name; the display name or keep-home/remove-home, the
  * new password, or the group; the new password and the new PIN of an
  * addition; admin or user).  The system language's one argument: "en" or
- * "ja", the language of the login screen) is held as the name.
+ * "ja", the language of the login screen) is held as the name.  The
+ * automatic login's arguments are the name, and on or off.
  *
  * Root's form has no password: the name, and what its keys gave -- the
  * display name (comment), the shell, the user ID (-1 when none was
@@ -130,6 +133,7 @@ struct admin_request {
 	int make_home;
 	int remove_home;
 	int force;
+	int automatic;
 };
 
 int admin_parse(char *text, size_t length, int by_root, struct admin_request *request);
@@ -151,6 +155,7 @@ int admin_line_remove(const char *text, size_t length, const char *name, char *o
 int admin_line_append(const char *text, size_t length, const char *line, char *output, size_t capacity, size_t *written);
 int admin_member_set(const char *text, size_t length, const char *group, const char *name, int member, char *output, size_t capacity, size_t *written);
 int admin_member_forget(const char *text, size_t length, const char *name, char *output, size_t capacity, size_t *written);
+int admin_login_usable(const char *shadow, size_t shadow_length, const char *name, long day);
 int admin_in_group(const char *group_text, size_t group_length, const char *group, const char *name, long primary);
 int admin_group_removable(const char *group, size_t group_length, const char *passwd, size_t passwd_length, const char *name, long uid, long gid);
 size_t admin_administrators(const char *passwd, size_t passwd_length, const char *group, size_t group_length, const char *shadow, size_t shadow_length, long day);

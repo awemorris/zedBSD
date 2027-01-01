@@ -1418,7 +1418,7 @@ function_run_native(
 	int status;
 
 	/* A native nested too deep for the C stack is a stack overflow for the script. */
-	status = vm_stack_check(realm);
+	status = vm_stack_step(realm);
 	if (status != 0)
 		return status;
 

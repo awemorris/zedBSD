@@ -312,6 +312,7 @@ static void ml_sync_begin(struct ml_window *mailer);
 static int ml_sync_ready(void *context);
 static void ml_servers_restart(struct ml_window *mailer);
 static int ml_form_config(struct ml_window *mailer, struct ml_account_config *config);
+static int ml_icloud_domain(const char *domain);
 static void ml_request_check(struct ml_window *mailer);
 static const char *ml_accounts_keep(struct ml_window *mailer);
 static void ml_forget_add(struct ml_window *mailer, const char *address);
@@ -3458,8 +3459,8 @@ ml_request_check(
 
 /*
  * Reads the form into an account: the servers by the address's domain when
- * they are not written.  Returns 0, or -1 with the status saying what is
- * missing.
+ * they are not written, and iCloud's for its addresses.  Returns 0, or -1
+ * with the status saying what is missing.
  */
 static int
 ml_form_config(
@@ -3468,6 +3469,7 @@ ml_form_config(
 {
 	const char *domain;
 	char server[ML_TEXT_MAX + 8U];
+	int icloud;
 	int error;
 
 	/* An address with a domain, and a password. */
@@ -3477,8 +3479,9 @@ ml_form_config(
 		return -1;
 	}
 
-	/* The domain after the at sign. */
+	/* The domain after the at sign, and whether it is one of iCloud's. */
 	domain++;
+	icloud = ml_icloud_domain(domain);
 
 	/* The account. */
 	memset(config, 0, sizeof(*config));
@@ -3491,13 +3494,17 @@ ml_form_config(
 
 	/* The IMAP server, imap.<domain> when it is not written. */
 	(void)snprintf(server, sizeof(server), "%s", mailer->view.setup_imap.text);
-	if (server[0] == '\0')
+	if (server[0] == '\0' && icloud)
+		(void)snprintf(server, sizeof(server), "imap.mail.me.com:993");
+	else if (server[0] == '\0')
 		(void)snprintf(server, sizeof(server), "imap.%s", domain);
 	error = ml_server_parse(server, 993U, &config->imap);
 
 	/* The SMTP server, smtp.<domain> when it is not written. */
 	(void)snprintf(server, sizeof(server), "%s", mailer->view.setup_smtp.text);
-	if (server[0] == '\0')
+	if (server[0] == '\0' && icloud)
+		(void)snprintf(server, sizeof(server), "smtp.mail.me.com:587");
+	else if (server[0] == '\0')
 		(void)snprintf(server, sizeof(server), "smtp.%s", domain);
 	if (error == 0)
 		error = ml_server_parse(server, 465U, &config->smtp);
@@ -3507,6 +3514,26 @@ ml_form_config(
 	}
 
 	/* Succeeded: the form's account is read. */
+	return 0;
+}
+
+/* Tells whether a domain is one of iCloud's mail, whose servers it does not name. */
+static int
+ml_icloud_domain(
+	const char *domain)
+{
+	static const char *const domains[] = { "icloud.com", "me.com", "mac.com" };
+	size_t index;
+	int differs;
+
+	/* Each of its domains. */
+	for (index = 0; index < sizeof(domains) / sizeof(domains[0]); index++) {
+		differs = strcasecmp(domain, domains[index]);
+		if (differs == 0)
+			return 1;
+	}
+
+	/* Another service's. */
 	return 0;
 }
 

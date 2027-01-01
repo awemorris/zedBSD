@@ -380,8 +380,8 @@ window_open(
 	kl_window_size(window->kui, &window->width, &window->height);
 	window->maximized = kl_window_maximized(window->kui);
 
-	/* Drag and drop of file names with other programs, where the compositor has it (dnd.c). */
-	error = kl_window_accept_drops(window->kui, KL_DROP_URIS);
+	/* Drag and drop of file names, and of a picture as a new file, with other programs, where the compositor has it (dnd.c). */
+	error = kl_window_accept_drops(window->kui, KL_DROP_URIS | KL_DROP_IMAGE);
 	if (error != 0)
 		fm_log("DND none errno=%d", error);
 

@@ -612,6 +612,32 @@ type_password(
 	}
 }
 
+/* The mail of an Apple account, which nothing keeps: one that is on can be turned off, and not on again. */
+static void
+test_apple_mail(void)
+{
+	const struct se_cloud_account *account;
+
+	/* On, as an earlier version left it. */
+	context = "apple mail";
+	fresh("apple", "ok");
+	account = &app.cloud.accounts[0];
+	CHECK(app.cloud.count == 1U);
+	CHECK((account->uses & KL_ONLINE_USE_MAIL) != 0U && (account->offered & KL_ONLINE_USE_MAIL) != 0U);
+
+	/* Turned off. */
+	CHECK(click(ACCOUNT_FIRST));
+	draw();
+	CHECK((account->uses & KL_ONLINE_USE_MAIL) == 0U);
+	CHECK((account->offered & KL_ONLINE_USE_MAIL) == 0U && (account->offered & KL_ONLINE_USE_CALENDAR) != 0U);
+
+	/* No switch to turn it on with; the calendar's still works. */
+	CHECK(!click(ACCOUNT_FIRST));
+	CHECK(click(ACCOUNT_FIRST + 1));
+	CHECK(account->uses == KL_ONLINE_USE_CALENDAR);
+	context = "";
+}
+
 /* The Apple account: its password goes to the library and nowhere else. */
 static void
 test_password(void)
@@ -625,7 +651,9 @@ test_password(void)
 	context = "password";
 	fresh("three", "ok");
 	CHECK(click(ADD_FIRST + (int)KL_ONLINE_SERVICE_APPLE));
-	CHECK(app.dialog.switch_count == 2U);
+	CHECK(app.dialog.switch_count == 1U);
+	CHECK(strcmp(app.dialog.switch_labels[0], "Calendar") == 0);
+	texts_fit();
 	CHECK(click(PRIMARY));
 	CHECK(app.cloud.popup.step == SE_CLOUD_STEP_PASSWORD);
 	CHECK(!click(PRIMARY));
@@ -638,7 +666,7 @@ test_password(void)
 	CHECK(!password_kept("abcabc"));
 	host_cloud_sign_in_last(&service, id, &uses, address, password);
 	CHECK(service == KL_ONLINE_SERVICE_APPLE);
-	CHECK(uses == (KL_ONLINE_USE_MAIL | KL_ONLINE_USE_CALENDAR));
+	CHECK(uses == KL_ONLINE_USE_CALENDAR);
 	CHECK(strcmp(address, "ab") == 0);
 	CHECK(strcmp(password, "abcabc") == 0);
 	texts_fit();
@@ -1072,6 +1100,7 @@ main(void)
 	test_steps();
 	test_account();
 	test_order();
+	test_apple_mail();
 	test_password();
 	test_texts();
 	test_welcome();

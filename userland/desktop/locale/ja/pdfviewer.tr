@@ -82,6 +82,7 @@ msg	there is no such file	そのファイルはありません。
 msg	permission denied	許可がありません。
 msg	not enough memory	メモリが足りません。
 msg	the file is too large	ファイルが大きすぎます。
+msg	the PDF reader could not be started	PDF を読むプログラムを起動できませんでした。
 msg	the document has no pages	書類にページがありません。
 # The system's reasons (strerror), said after a failure.
 msg	No such file or directory	そのようなファイルやディレクトリはありません

@@ -53,6 +53,8 @@ The timeline of the boot.
 A note that a thermal emergency was reported.
 .SH EXIT STATUS
 \fBinit\fR does not exit.
+.PP
+If \fBinit\fR ends all the same, the kernel stops the other processes, writes the file systems out and restarts the system as after a panic; within a minute of the start it leaves the machine stopped with the reason on the screen. See \fBboot\fR(7).
 .SH SEE ALSO
 .BR service (8),
 .BR shutdown (8),

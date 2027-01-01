@@ -501,7 +501,8 @@ struct svg_run {
 	const struct dom_element *named[SVG_NAMED_MAX];
 	int named_count;
 	/*
-	 * The foreignObject whose cover is drawn (page_svg_cover; NULL: the picture): whether the shapes painted after it are
+	 * The foreignObject whose cover is drawn (page_svg_cover; NULL: the picture), or that a hit test looks for too (then
+	 * the rest of these stay as they are): whether the shapes painted after it are
 	 * being drawn alone in their colors (else it is white and they are black), whether the drawing has reached it, and
 	 * whether its white is being filled.
 	 */
@@ -1099,13 +1100,17 @@ page_svg_draws_nothing(
  * Finds the SVG element drawn topmost at a point of an inline svg's
  * picture, the point in the pixels of the bitmap page_svg_render draws at
  * the same width and height: the last shape whose fill or stroke covers it (or the
- * outermost <use> that shape is drawn for).  Clip paths, the clips of
- * nested viewports and <foreignObject> are not looked at.  NULL where no
- * shape is.
+ * outermost <use> that shape is drawn for), where the clip paths and the
+ * clips of the nested viewports around it hold the point.  A mask and an
+ * opacity hide nothing from a hit.  foreign is the foreignObject whose HTML
+ * was hit at the point, or NULL: it is returned when it shows there, not cut
+ * by a clip path around it, and no shape after it covers the point.  NULL
+ * where no shape is.
  */
 const struct dom_element *
 page_svg_hit(
 	const struct dom_element *svg,
+	const struct dom_element *foreign,
 	const struct page_svg_paint *paint,
 	int width,
 	int height,
@@ -1117,6 +1122,7 @@ page_svg_hit(
 
 	memset(&hit, 0, sizeof(hit));
 	hit.hit_mode = 1;
+	hit.cover = foreign;
 	hit.hit_x = x;
 	hit.hit_y = y;
 	device_scale = paint != NULL && paint->page != NULL && paint->page->device_scale > 0.0 ? (float)paint->page->device_scale : 1.0f;
@@ -11876,10 +11882,14 @@ svg_draw_node(
 		return svg_walk(canvas, &element->node, matrix, style, depth + 1);
 
 	/*
-	 * What a cover's foreignObject is painted over is in neither of its drawings.  The content of a clip path or a mask
-	 * is drawn wherever it stands.
+	 * What a cover's foreignObject is painted over is in neither of its drawings (a hit test looks at all).  The content
+	 * of a clip path or a mask is drawn wherever it stands.
 	 */
-	if (canvas->run->cover != NULL && !canvas->run->reached && canvas->run->clip_count == 0 && !svg_name_is(element, "foreignObject"))
+	if (canvas->run->cover != NULL &&
+	    !canvas->run->hit_mode &&
+	    !canvas->run->reached &&
+	    canvas->run->clip_count == 0 &&
+	    !svg_name_is(element, "foreignObject"))
 		return 0;
 	if (svg_name_is(element, "use"))
 		return svg_draw_use(canvas, element, matrix, style, depth);
@@ -12531,6 +12541,12 @@ svg_draw_cover(
 	struct svg_shape shape;
 	struct svg_matrix identity;
 	int error;
+
+	/* A hit test found that the clips around the box hold the point: the box is on top of what was drawn before it. */
+	if (canvas->run->hit_mode) {
+		canvas->run->hit = canvas->run->cover;
+		return 0;
+	}
 
 	/* What is drawn from here on is painted over the box; the drawing of those shapes alone leaves the box out. */
 	canvas->run->reached = 1;

@@ -16,7 +16,8 @@ ZSV1 control protocol.
    (`KERN_SYSTEM_CONSOLE_LOG`, [control devices](control-devices.md)); they
    stay in the log that `dmesg` reads, and a kernel without the request is left
    as it is. It then creates `/run`, `/var` and `/var/log` and removes the
-   previous boot's `/run/desktop-shown` mark.
+   previous boot's marks (`/run/desktop-shown`, `/run/session-running` and
+   `/run/autologin-done`).
 2. It loads one complete `rc.conf` snapshot (the release's
    `/etc/defaults/rc.conf` under `/etc/rc.conf`, see below) and applies its
    `hostname`.
@@ -446,6 +447,12 @@ be written back or flushed at the end. A disk whose medium is gone does so
 only where blocks of its cache that it had not taken were lost with it, and
 the kernel then says how many. A display
 that its driver cannot give back to the console shows none of these.
+
+If init itself ends, the kernel writes the volumes out in its place
+([kernel-and-hal](../architecture/kernel-and-hal.md#when-init-ends)). It
+differs from the shutdown above: it waits at most 300 seconds and then goes
+on even if a volume could not be written, whereas a shutdown that init asks
+for is refused until the volumes are written or given up.
 
 ## Diagnostics
 

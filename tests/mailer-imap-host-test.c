@@ -98,6 +98,7 @@ static void make_account(struct ml_account_config *account, int imap_tls, int sm
 static void open_selected(struct ml_imap *imap, const char *folder);
 static void note_fetched(void *data, uint32_t uid, unsigned flags, size_t size, const char *raw, size_t length);
 static void test_login(void);
+static void test_icloud_login(void);
 static void test_folders(void);
 static void test_refusals(void);
 static void test_certificate(void);
@@ -140,6 +141,7 @@ main(
 
 	/* The scenarios. */
 	test_login();
+	test_icloud_login();
 	test_folders();
 	test_refusals();
 	test_certificate();
@@ -536,6 +538,55 @@ test_login(void)
 	CHECK(count == 1UL);
 	count = stat_count("LOGIN");
 	CHECK(count == 2UL);
+}
+
+/* iCloud's server (IMAP_ICLOUD_HOST here) is given the name before the at sign, then the address; no other server is. */
+static void
+test_icloud_login(void)
+{
+	static struct ml_imap imap;
+	struct ml_account_config account;
+	const char *receivers[1];
+	char words[256];
+	unsigned long count;
+	int error;
+
+	receivers[0] = "b@example.org";
+
+	/* A server that knows the name alone. */
+	reset("\"user\":\"kei\",\"password\":\"" PASSWORD "\"", THREE_MAILS);
+	make_account(&account, 1, 1);
+	(void)snprintf(account.imap.host, sizeof(account.imap.host), "%s", IMAP_ICLOUD_HOST);
+	error = ml_imap_open(&imap, &account);
+	CHECK(error == 0);
+	ml_imap_close(&imap);
+	count = stat_count("LOGIN");
+	CHECK(count == 1UL);
+
+	/* Another server is given the address alone. */
+	make_account(&account, 1, 1);
+	error = ml_imap_open(&imap, &account);
+	CHECK(error == EACCES);
+	count = stat_count("LOGIN");
+	CHECK(count == 2UL);
+
+	/* One that knows the address, which the SMTP server takes too. */
+	reset(SETTINGS, THREE_MAILS);
+	(void)snprintf(account.imap.host, sizeof(account.imap.host), "%s", IMAP_ICLOUD_HOST);
+	error = ml_imap_open(&imap, &account);
+	CHECK(error == 0);
+	CHECK(imap.capabilities == (ML_IMAP_CAN_MOVE | ML_IMAP_CAN_UIDPLUS));
+	ml_imap_close(&imap);
+	count = stat_count("LOGIN");
+	CHECK(count == 2UL);
+	error = ml_smtp_send(&account, receivers, 1, DOT_MESSAGE, strlen(DOT_MESSAGE), words, sizeof(words));
+	CHECK(error == 0);
+
+	/* A wrong password is refused after both. */
+	(void)snprintf(account.password, sizeof(account.password), "wrong");
+	error = ml_imap_open(&imap, &account);
+	CHECK(error == EACCES);
+	CHECK(imap.error[0] != '\0');
 }
 
 /* The five folders, by their use and, without it, by their names. */

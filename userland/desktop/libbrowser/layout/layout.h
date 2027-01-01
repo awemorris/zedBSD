@@ -324,6 +324,8 @@ struct layout_kept_narrow {
 	layout_unit containing;
 	int definite;
 	int indefinite;
+	/* What is around the box (layout_given_around). */
+	uint64_t around;
 	layout_unit box;
 };
 
@@ -1998,6 +2000,10 @@ void layout_box_model(struct layout_box *box, layout_unit containing_width);
 void layout_auto_margins(struct layout_box *box, layout_unit containing_width);
 int layout_replaced_is_canvas(const struct layout_box *box);
 int layout_replaced_compressible(const struct layout_box *box);
+/* Tells whether a percentage of a replaced box's style makes its narrowest width nothing. */
+int layout_replaced_compressed(const struct layout_box *box);
+/* Finds the width the percentages of a replaced box's widths are of: a control in the no room of a narrowest measurement has none. */
+layout_unit layout_replaced_basis(const struct layout_tree *tree, const struct layout_box *box, layout_unit containing_width);
 int layout_replaced_ratio(const struct layout_box *box, float *ratio);
 int layout_replaced_sideways(const struct layout_box *box);
 int layout_replaced_fills(const struct layout_box *box);
@@ -2745,6 +2751,8 @@ layout_unit layout_measured_width(const struct layout_box *box, int narrow);
 int layout_grid_item(struct layout_tree *tree, struct layout_box *child, layout_unit width);
 int layout_block_kept(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width);
 void layout_flex_memo_check(const struct layout_box *box);
+/* Makes a number of what a layout of a box reads of its surroundings besides its room and its containing block's height (given.c). */
+uint64_t layout_given_around(const struct layout_tree *tree, const struct layout_box *box);
 /* Whether the layouts left out of a flex container are made all the same and compared (BROWSER_LAYOUT_MEMO_VERIFY). */
 int layout_memo_verifying(void);
 void layout_multicol_uncut(struct layout_box *box, int depth);

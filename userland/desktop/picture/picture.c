@@ -372,6 +372,10 @@ kl_picture_jpeg_reduced(
 		return E2BIG;
 	}
 
+	/* The file's own size, which a scaled decoding does not keep otherwise. */
+	picture->file_width = (int)info.image_width;
+	picture->file_height = (int)info.image_height;
+
 	/* The decoding; Adobe's marker says whether CMYK is stored inverted. */
 	inverted = info.saw_Adobe_marker;
 	(void)jpeg_start_decompress(&info);

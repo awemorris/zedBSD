@@ -91,19 +91,21 @@ As the session user, launch from the local VT:
 /opt/keiland/bin/keiland-desktop
 ```
 
-The shared Linux/FreeBSD launcher supplies `--session`, the glass appearance,
-installed wallpaper and matching server/client socket. It preserves a supplied
+The shared Linux/FreeBSD launcher supplies `--session`, the installed wallpaper
+and a matching server/client socket. The user's settings choose the look;
+`keiland-desktop --simple` gives the lighter one, without blur or see-through
+windows and panels. The launcher preserves a supplied
 `XDG_RUNTIME_DIR`; otherwise it creates `$HOME/.cache/keiland-runtime` with mode
 0700. Additional compositor options are passed through, for example
 `keiland-desktop --wallpaper=/path/picture.png` (a PNG or a JPEG). Seat/device selections remain
 under the native backend and caller's environment. Linux GDM continues to run
 `wayland` directly, without this launcher.
 
-`--session` keeps the desktop running until Log Out or normal termination.
-Direct `wayland` without it still stops after 150 seconds. Run as the
-ordinary session user from a local console, after logging in again following
-the `video` group change. An SSH shell is for building/installing, and does not
-supply the local active VT needed by seatd.
+`--session` keeps the desktop running until Log Out or normal termination,
+which is also what the compositor does by default. Run as the ordinary session
+user from a local console, after logging in again following the `video` group
+change. An SSH shell is for building/installing, and does not supply the local
+active VT needed by seatd.
 
 The shared compositor has a graphical login screen (`--greeter`). On zedBSD,
 `sessiond` supplies its authentication channel and starts the selected user's

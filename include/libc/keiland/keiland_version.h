@@ -227,6 +227,8 @@ extern "C" {
  *      built again (<keiland/keiland_text.h>)
  * 144: Hebrew and Arabic text drawn in the order it is read, and where a caret and a selection stand in such a
  *      text, kl_text_place, kl_text_spans, struct kl_text_span and KL_TEXT_SPANS (<keiland/keiland_text.h>)
+ * 145: the user the computer signs in by itself when it starts, KL_MACHINE_USER_AUTOMATIC
+ *      (<keiland/keiland_system.h>)
  *
  * The file chooser of KL_VERSION 12 moved to the widgets with KL_VERSION 16:
  * kl_file_chooser_* of <keiland/keiland_file_chooser.h>, made of the
@@ -236,7 +238,7 @@ extern "C" {
  * are kl_settings_* of <keiland/keiland_settings.h>, and desktop.conf is the
  * compositor's own file.
  */
-#define KL_VERSION 144U
+#define KL_VERSION 145U
 
 /*
  * Reports the interface version of the library that was loaded.

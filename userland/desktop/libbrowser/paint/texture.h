@@ -130,6 +130,7 @@ void texture_settled(struct paint_gpu *gpu);
 VkDescriptorSet texture_set(const struct paint_gpu *gpu, size_t index);
 void texture_size(const struct paint_gpu *gpu, size_t index, uint32_t *width, uint32_t *height);
 int texture_place(struct paint_gpu *gpu, size_t *index);
+void texture_shrink(unsigned char *map, size_t pitch, const struct img_bitmap *image, const int *region, uint32_t step);
 void texture_drop(struct paint_gpu *gpu, size_t index);
 
 #endif

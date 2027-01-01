@@ -29,14 +29,14 @@
  * How many of the operations are Settings' (the first ones), and how many
  * there are in all (root's follow Settings').
  */
-#define EDIT_SETTINGS_OPERATIONS	6U
-#define EDIT_OPERATIONS			9U
+#define EDIT_SETTINGS_OPERATIONS	7U
+#define EDIT_OPERATIONS			10U
 
 /*
- * How many words the operations have in all: the nine above, then the
+ * How many words the operations have in all: the ten above, then the
  * system time zone, which only root asks for and which takes no keys.
  */
-#define EDIT_WORDS			10U
+#define EDIT_WORDS			11U
 
 /* The longest time zone name taken, without its end. */
 #define EDIT_ZONE_MAX			64U
@@ -69,7 +69,7 @@ struct edit_line {
 	size_t next;
 };
 
-/* The words of the operations, in their order: Settings' six, root's three, then the system time zone. */
+/* The words of the operations, in their order: Settings' seven, root's three, then the system time zone. */
 static const char *const edit_operations[EDIT_WORDS] = {
 	"add",
 	"remove",
@@ -77,6 +77,7 @@ static const char *const edit_operations[EDIT_WORDS] = {
 	"group-add",
 	"group-remove",
 	"system-language",
+	"automatic-login",
 	"user-add",
 	"user-modify",
 	"user-remove",
@@ -133,7 +134,8 @@ static const char *const edit_reasons[] = {
 	"id-taken",
 	"no-password",
 	"home-failed",
-	"bad-pin"
+	"bad-pin",
+	"cannot-log-in"
 };
 
 static int edit_parse_settings(char **lines, size_t count, struct admin_request *request);
@@ -151,7 +153,6 @@ static int edit_has_member(const char *members, size_t length, const char *name)
 static int edit_members_rebuilt(const char *members, size_t length, const char *name, int member, char *output, size_t capacity, size_t *used);
 static int edit_shell_logs_in(const char *shell, size_t length);
 static int edit_contains(const char *text, size_t length, const char *word);
-static int edit_login_usable(const char *shadow, size_t shadow_length, const char *name, long day);
 static int edit_expired(const char *text, size_t length, long day);
 static void edit_wipe(char *buffer, size_t size);
 
@@ -1193,7 +1194,7 @@ admin_administrators(
 			continue;
 
 		/* A password that can be typed, on an account not expired. */
-		usable = edit_login_usable(shadow, shadow_length, name, day);
+		usable = admin_login_usable(shadow, shadow_length, name, day);
 		if (usable)
 			count++;
 	}
@@ -1203,8 +1204,53 @@ admin_administrators(
 }
 
 /*
+ * Reports whether a user's shadow line lets it log in on a day (days since
+ * 1970), as passkey judges it: a line with a hash that is not empty and not
+ * locked ('!' or '*' in front), and an account that has not expired (its
+ * eighth field empty, 0, negative, or a later day).
+ */
+int
+admin_login_usable(
+	const char *shadow,
+	size_t shadow_length,
+	const char *name,
+	long day)
+{
+	const char *hash;
+	const char *expiry;
+	size_t hash_length;
+	size_t expiry_length;
+	enum account_kind kind;
+	int expired;
+	int error;
+
+	/* The user's hash. */
+	error = admin_field(shadow, shadow_length, name, 1U, &hash, &hash_length);
+	if (error != 0)
+		return 0;
+
+	/* A password, or *passkey in its place: not an empty field, nor a locked one. */
+	kind = account_password_kind(hash, hash_length);
+	if (kind != ACCOUNT_KIND_HASH && kind != ACCOUNT_KIND_PASSKEY)
+		return 0;
+
+	/* A line without the expiry field never expires. */
+	error = admin_field(shadow, shadow_length, name, 7U, &expiry, &expiry_length);
+	if (error != 0)
+		return 1;
+
+	/* An expiry reached. */
+	expired = edit_expired(expiry, expiry_length, day);
+	if (expired != 0)
+		return 0;
+
+	/* Succeeded: the user can log in. */
+	return 1;
+}
+
+/*
  * Reads Settings' form: the caller's password, the operation (one of
- * Settings' six) and its arguments, one a line.
+ * Settings' seven) and its arguments, one a line.
  */
 static int
 edit_parse_settings(
@@ -1278,6 +1324,19 @@ edit_parse_settings(
 		break;
 	case ADMIN_RESET_PASSWORD:
 		request->fresh = lines[3];
+		break;
+	case ADMIN_AUTOMATIC_LOGIN:
+		/* on or off. */
+		same = strcmp(lines[3], "on");
+		if (same == 0) {
+			request->automatic = 1;
+			break;
+		}
+
+		/* Or no longer. */
+		same = strcmp(lines[3], "off");
+		if (same != 0)
+			return ADMIN_BAD_REQUEST;
 		break;
 	case ADMIN_SYSTEM_LANGUAGE:
 		/* A language the login screen knows. */
@@ -1932,51 +1991,6 @@ edit_contains(
 
 	/* Not in it. */
 	return 0;
-}
-
-/*
- * Reports whether a user's shadow line lets it log in on a day (days since
- * 1970), as passkey judges it: a line with a hash that is not empty and not
- * locked ('!' or '*' in front), and an account that has not expired (its
- * eighth field empty, 0, negative, or a later day).
- */
-static int
-edit_login_usable(
-	const char *shadow,
-	size_t shadow_length,
-	const char *name,
-	long day)
-{
-	const char *hash;
-	const char *expiry;
-	size_t hash_length;
-	size_t expiry_length;
-	enum account_kind kind;
-	int expired;
-	int error;
-
-	/* The user's hash. */
-	error = admin_field(shadow, shadow_length, name, 1U, &hash, &hash_length);
-	if (error != 0)
-		return 0;
-
-	/* A password, or *passkey in its place: not an empty field, nor a locked one. */
-	kind = account_password_kind(hash, hash_length);
-	if (kind != ACCOUNT_KIND_HASH && kind != ACCOUNT_KIND_PASSKEY)
-		return 0;
-
-	/* A line without the expiry field never expires. */
-	error = admin_field(shadow, shadow_length, name, 7U, &expiry, &expiry_length);
-	if (error != 0)
-		return 1;
-
-	/* An expiry reached. */
-	expired = edit_expired(expiry, expiry_length, day);
-	if (expired != 0)
-		return 0;
-
-	/* Succeeded: the user can log in. */
-	return 1;
 }
 
 /*

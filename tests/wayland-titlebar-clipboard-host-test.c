@@ -13,8 +13,9 @@
  * titlebar-shell.c, clipboard.c, data.c, field-text.c, edit.c and
  * primary.c, with the rest of the compositor faked.  Also the long field of
  * a client of version 8 and the short one of an older client, what an input
- * method is told of a long field, and the drawing of one.  Built and run by
- * tests/wayland-titlebar-clipboard-host-test.sh.
+ * method is told of a long field, and the drawing of one; and where the
+ * caret, the selection and a click fall in Hebrew and Arabic text.  Built
+ * and run by tests/wayland-titlebar-clipboard-host-test.sh.
  *
  * The argument names the file the compositor's log lines go to; they are
  * searched at the end for texts and lengths.
@@ -24,6 +25,8 @@
 #define kwl_field_text_line test_field_text_line
 #include "userland/desktop/wayland/titlebar-shell.c"
 #undef kwl_field_text_line
+
+#include "userland/desktop/wayland/line-order.h"
 
 int kwl_field_text_line(char *line, size_t room, const char *text, size_t length, size_t *made);
 
@@ -132,6 +135,11 @@ static int test_cursor_x;
 static int test_cursor_width;
 static unsigned test_cursors;
 
+/* The rectangles 18 high (a selection's grounds) since the last clearing: their places and widths, and how many. */
+static int test_ground_x[KWL_LINE_SPANS];
+static int test_ground_width[KWL_LINE_SPANS];
+static unsigned test_grounds;
+
 /* The last text drawn: its place and its first colour part. */
 static int test_text_x;
 static int test_text_white;
@@ -171,6 +179,8 @@ static void test_told(void);
 static void test_told_one(const char *name, const char *text, size_t cursor, size_t anchor);
 static void test_drawn(void);
 static void test_kana_caret(void);
+static void test_mixed(void);
+static size_t test_byte(const char *text, unsigned number);
 static void test_lock(void);
 static void test_locked_selections(void);
 static void test_slow(void);
@@ -342,6 +352,62 @@ glass_text_width(
 	return width;
 }
 
+/* Reads a line with right-to-left text, each of its characters 7 pixels wide; 0 for any other. */
+static unsigned
+test_line_read(
+	const char *text,
+	struct kwl_line_point *points,
+	int *base)
+{
+	unsigned count;
+	unsigned index;
+
+	count = kwl_line_read(text, strlen(text), points, base);
+	for (index = 0; index < count; index++)
+		points[index].advance = 7;
+	return count;
+}
+
+int32_t
+glass_text_caret(
+	struct kwl_server *server,
+	enum glass_size size,
+	const char *text,
+	size_t offset)
+{
+	struct kwl_line_point points[KWL_LINE_POINTS];
+	unsigned count;
+	int base;
+
+	(void)server;
+	(void)size;
+	count = test_line_read(text, points, &base);
+	if (count == 0U)
+		return -1;
+	return kwl_line_caret(points, count, base, offset);
+}
+
+unsigned
+glass_text_spans(
+	struct kwl_server *server,
+	enum glass_size size,
+	const char *text,
+	size_t from,
+	size_t to,
+	struct kwl_line_span *spans)
+{
+	struct kwl_line_point points[KWL_LINE_POINTS];
+	unsigned count;
+	int base;
+
+	(void)server;
+	(void)size;
+	count = test_line_read(text, points, &base);
+	if (count == 0U)
+		return 0U;
+	return kwl_line_spans(points, count, from, to, spans);
+}
+
 void
 glass_draw_text(
 	struct kwl_server *server,
@@ -385,6 +451,11 @@ glass_draw_solid(
 	(void)y;
 	(void)radius;
 	(void)color;
+	if (height == 18.0f && test_grounds < KWL_LINE_SPANS) {
+		test_ground_x[test_grounds] = (int)x;
+		test_ground_width[test_grounds] = (int)width;
+		test_grounds++;
+	}
 	if (height != 16.0f)
 		return;
 	test_cursor_x = (int)x;
@@ -683,6 +754,7 @@ main(
 	test_told();
 	test_drawn();
 	test_kana_caret();
+	test_mixed();
 	test_lock();
 	test_locked_selections();
 	test_slow();
@@ -1611,6 +1683,81 @@ test_kana_caret(void)
 	shell_draw_field_text(&test_server, NULL, 100, 20, 700, ink, 1.0f);
 	test_check(test_cursor_x == 107 && test_cursor_width == 1, "kana: direct input keeps the bar");
 	test_server.ime = NULL;
+}
+
+/* The byte offset of a text's character by number (the end for the count of its characters). */
+static size_t
+test_byte(
+	const char *text,
+	unsigned number)
+{
+	size_t offset;
+
+	offset = 0U;
+	for (; number != 0U && text[offset] != '\0'; number--) {
+		offset++;
+		while (((unsigned char)text[offset] & 0xc0U) == 0x80U)
+			offset++;
+	}
+	return offset;
+}
+
+/* In Hebrew and Arabic text the caret, the selection's grounds and a click follow the order the characters are drawn in. */
+static void
+test_mixed(void)
+{
+	static const char both[] = "abc אבג def كتاب ghi";
+	static const int places[] = {
+		0, 7, 14, 21, 28, 42, 35, 49, 56, 63, 70, 77, 84, 105, 98, 91, 112, 119, 126, 133, 140
+	};
+	static const float ink[4] = { 0.1f, 0.1f, 0.1f, 1.0f };
+	char name[64];
+	unsigned number;
+	size_t byte;
+
+	/* The caret before each character and after the last, and a click on it. */
+	test_reset();
+	test_field(both);
+	for (number = 0; number < 21U; number++) {
+		byte = test_byte(both, number);
+		test_cursor(byte, byte);
+		test_cursors = 0U;
+		shell_draw_field_text(&test_server, NULL, 0, 20, 700, ink, 1.0f);
+		(void)snprintf(name, sizeof(name), "mixed: the caret before character %u (%d)", number, test_cursor_x);
+		test_check(test_cursors == 1U && test_cursor_x == places[number], name);
+		(void)snprintf(name, sizeof(name), "mixed: a click at %d", places[number]);
+		test_check(shell_field_at(&test_server, 0, places[number]) == byte, name);
+	}
+
+	/* "c", the space and the first Hebrew letter selected: two grounds, none on the other letters. */
+	test_cursor(test_byte(both, 2U), test_byte(both, 5U));
+	test_grounds = 0U;
+	shell_draw_field_text(&test_server, NULL, 0, 20, 700, ink, 1.0f);
+	test_check(test_grounds == 2U && test_ground_x[0] == 14 && test_ground_width[0] == 14 &&
+	    test_ground_x[1] == 42 && test_ground_width[1] == 7, "mixed: the selection's two grounds");
+
+	/* All Hebrew: the line's start is the right end, and a click past an end takes the place seen there. */
+	test_field("אבג");
+	for (number = 0; number < 4U; number++) {
+		byte = test_byte("אבג", number);
+		test_cursor(byte, byte);
+		test_cursors = 0U;
+		shell_draw_field_text(&test_server, NULL, 0, 20, 700, ink, 1.0f);
+		(void)snprintf(name, sizeof(name), "mixed: Hebrew, the caret before character %u (%d)", number, test_cursor_x);
+		test_check(test_cursors == 1U && test_cursor_x == 21 - (int)number * 7, name);
+	}
+	test_check(shell_field_at(&test_server, 0, -5) == test_byte("אבג", 3U), "mixed: Hebrew, a click left of the text");
+	test_check(shell_field_at(&test_server, 0, 50) == 0U, "mixed: Hebrew, a click right of the text");
+
+	/* Without right-to-left text, as before. */
+	test_field("abc");
+	for (number = 0; number < 4U; number++) {
+		test_cursor(number, number);
+		test_cursors = 0U;
+		shell_draw_field_text(&test_server, NULL, 0, 20, 700, ink, 1.0f);
+		test_check(test_cursors == 1U && test_cursor_x == (int)number * 7, "mixed: Latin, the caret");
+	}
+	test_check(shell_field_at(&test_server, 0, -5) == 0U, "mixed: Latin, a click left of the text");
 }
 
 /* The lock screen empties the history but keeps the compositor's selection; Log Out wipes it. */

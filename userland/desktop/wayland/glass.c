@@ -656,6 +656,7 @@ static const struct glass_glyph *glass_cache_glyph(struct kwl_glass *glass, stru
 static const struct glass_glyph *glass_cache_color(struct kwl_glass *glass, struct glass_atlas *atlas, enum glass_size size, uint32_t codepoint, unsigned id, unsigned slot);
 static uint32_t glass_utf8_next(const char **text);
 static int32_t glass_points_width(struct kwl_glass *glass, enum glass_size size, const uint32_t *points, unsigned count);
+static unsigned glass_line_read(struct kwl_server *server, enum glass_size size, const char *text, struct kwl_line_point *points, int *base);
 static void glass_draw_ordered(struct kwl_server *server, struct kwl_list *command, enum glass_size size, int32_t x, int32_t baseline, const char *text, int32_t limit, const float *color);
 static void glass_draw_glyph_at(struct kwl_server *server, struct kwl_list *command, const struct glass_glyph *glyph, const struct glass_atlas *atlas, const struct glass_glyph *sharp, int32_t x, int32_t baseline, const float *color);
 static void *file_read(const char *path, size_t *size);
@@ -900,7 +901,7 @@ kwl_glass_lite(
 
 /*
  * Tells whether the glass look is drawn solid (1) or not (0): only a glass
- * look is, and only when --solid or desktop.look chose it.
+ * look is, and only when --simple or desktop.look chose it.
  */
 int
 kwl_glass_solid(
@@ -3680,6 +3681,62 @@ glass_text_width(
 }
 
 /*
+ * Reports where a caret at a byte offset of a line with right-to-left text
+ * stands, in pixels from where the line is drawn from; -1 for a line without
+ * such text, and without the device or glyphs.
+ */
+int32_t
+glass_text_caret(
+	struct kwl_server *server,
+	enum glass_size size,
+	const char *text,
+	size_t offset)
+{
+	struct kwl_line_point points[KWL_LINE_POINTS];
+	unsigned count;
+	int32_t place;
+	int base;
+
+	/* The line's characters as they are drawn, with their widths. */
+	count = glass_line_read(server, size, text, points, &base);
+	if (count == 0U)
+		return -1;
+
+	/* Succeeded: the caret among them. */
+	place = kwl_line_caret(points, count, base, offset);
+	return place;
+}
+
+/*
+ * Finds the parts of a line with right-to-left text that show its bytes from
+ * one offset to another, into spans (KWL_LINE_SPANS long); returns their
+ * count, 0 for a line without such text.
+ */
+unsigned
+glass_text_spans(
+	struct kwl_server *server,
+	enum glass_size size,
+	const char *text,
+	size_t from,
+	size_t to,
+	struct kwl_line_span *spans)
+{
+	struct kwl_line_point points[KWL_LINE_POINTS];
+	unsigned count;
+	unsigned made;
+	int base;
+
+	/* The line's characters as they are drawn, with their widths. */
+	count = glass_line_read(server, size, text, points, &base);
+	if (count == 0U)
+		return 0U;
+
+	/* Succeeded: the parts among them. */
+	made = kwl_line_spans(points, count, from, to, spans);
+	return made;
+}
+
+/*
  * Draws a line of UTF-8 text from x on a baseline, cut short (with an
  * ellipsis of dots) where it would pass x + limit.
  */
@@ -3938,6 +3995,45 @@ glass_points_width(
 
 	/* Reports the sum. */
 	return width;
+}
+
+/*
+ * Reads a line with right-to-left text into points (KWL_LINE_POINTS long),
+ * each as wide as the glyph it is drawn with (0 without one); returns their
+ * count, 0 for a line without such text, and without the device or glyphs.
+ */
+static unsigned
+glass_line_read(
+	struct kwl_server *server,
+	enum glass_size size,
+	const char *text,
+	struct kwl_line_point *points,
+	int *base)
+{
+	const struct glass_glyph *glyph;
+	struct kwl_glass *glass;
+	unsigned count;
+	unsigned index;
+
+	/* Nothing without the device (the GPU lost) or without glyphs. */
+	if (server->compose == NULL)
+		return 0U;
+	glass = server->compose->glass;
+	if (glass == NULL || !glass->text)
+		return 0U;
+
+	/* The characters in the order they are drawn. */
+	count = kwl_line_read(text, strlen(text), points, base);
+
+	/* The advance of each (logical units, the atlas at 100 %). */
+	for (index = 0; index < count; index++) {
+		glyph = glass_glyph_of(glass, &glass->atlas, size, points[index].code);
+		if (glyph != NULL)
+			points[index].advance = glyph->advance;
+	}
+
+	/* Reports how many characters there are. */
+	return count;
 }
 
 /*

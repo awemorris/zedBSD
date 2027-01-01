@@ -183,6 +183,11 @@ struct img_bitmap {
 	int blank;
 	/* Set for a picture of a damaged file, whose pixels are those before the damage: it is shown, but no ImageBitmap is made of it. */
 	int partial;
+	/*
+	 * Set for a picture of the page whose frames the page shows one after another in this same record (each a new
+	 * bitmap of the same size and lineage): a scene reads the record again when it changed, as it does a canvas's.
+	 */
+	int moving;
 	/* The record of a canvas's drawing, for a canvas that keeps one in place of pixels (NULL for any other; the canvas's own bitmap only, on the page's thread). */
 	struct canvas_log *record;
 	/* What a canvas showed when the record was last taken for a frame, in place of pixels (NULL for any other; the hold keeps it). */

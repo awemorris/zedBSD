@@ -231,7 +231,7 @@ main(
 	check_number("ax: columns", request.column_count, 5U);
 	reset(&request);
 	check_number("auxww: parsed", (uint64_t)parse(&request, "auxww", NULL), 0U);
-	check_number("auxww: columns", request.column_count, 8U);
+	check_number("auxww: columns", request.column_count, 9U);
 	check_number("auxww: wide", (uint64_t)request.wide, 2U);
 	reset(&request);
 	check_number("ax -l: parsed", (uint64_t)parse(&request, "ax", "-l"), 0U);

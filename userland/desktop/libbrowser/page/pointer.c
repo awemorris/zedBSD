@@ -36,6 +36,7 @@
 #include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* The most ancestors a boundary event walks. */
@@ -55,14 +56,12 @@
 static struct page_pointer_state *pointer_find(struct page *page, int32_t id);
 static int pointer_connected(const struct dom_node *node);
 static int pointer_shown_document(struct page *page, const struct dom_document *document);
-static int pointer_shown(struct page *page, const struct dom_node *node);
 static struct dom_node *pointer_document_root(struct dom_document *document);
 static struct dom_document *pointer_down_document(struct page *page, struct page_pointer_state *state);
 static int pointer_target(struct page *page, struct page_pointer_state *state, const struct page_pointer *input, int make, struct dom_node **target, int *blank);
 static double pointer_pressure(unsigned buttons);
 static int pointer_held_button(unsigned buttons);
 static int pointer_send(struct page *page, const struct page_pointer_state *state, struct dom_node *target, const char *type, unsigned flags, const struct page_pointer *input, int button, unsigned buttons, struct dom_node *related, int *canceled);
-static int pointer_event(struct page *page, struct page_pointer_state *state, struct dom_node *target, const char *type, unsigned flags, const struct page_pointer *input, int button, unsigned buttons, struct dom_node *related, int *canceled);
 static int pointer_mouse_event(struct page *page, const struct page_pointer_state *state, struct dom_node *target, const char *type, unsigned flags, const struct page_pointer *input, int button, unsigned buttons, struct dom_node *related, int press_activated, int *canceled);
 static void pointer_track(struct page_pointer_state *state, const struct page_pointer *input);
 static int pointer_process_capture(struct page *page, struct page_pointer_state *state, const struct page_pointer *input, int button);
@@ -125,6 +124,7 @@ page_pointer_mouse(
 	/* The mouse is the first pointer. */
 	*canceled = 0;
 	state = &page->pointers[0];
+	page_over_absorb(page);
 	switch (what) {
 	case PAGE_POINTER_MOVE:
 		error = pointer_move(page, state, pointer, 1, canceled);
@@ -150,6 +150,10 @@ page_pointer_mouse(
 	}
 	if (error != 0)
 		return error;
+
+	/* The page knows what is under the mouse now: the layout the crossing asks for is not looked at again. */
+	if ((what == PAGE_POINTER_MOVE || what == PAGE_POINTER_OVER) && state->buttons == 0U)
+		page_over_told(page);
 
 	/* Succeeded: the events are dispatched. */
 	return 0;
@@ -196,6 +200,10 @@ page_pointer_capture(
 	if (!pointer_connected(&element->node))
 		return EINVAL;
 	if (state->type == BIND_POINTER_MOUSE && state->buttons == 0U)
+		return 0;
+
+	/* The mouse's press belongs to the document it landed in: no element of another one takes it. */
+	if (state->type == BIND_POINTER_MOUSE && state->down_root != NULL && state->down_root->document != element->node.document)
 		return 0;
 	state->pending = element;
 	state->pending_thumb = 0;
@@ -385,6 +393,26 @@ page_focus_set(
 	kept->count = count;
 }
 
+/* Finds the element that has the mouse: the one asked to capture it last, while the page shows it; NULL for none. */
+struct dom_node *
+page_pointer_holder(
+	struct page *page)
+{
+	struct page_pointer_state *state;
+	int shown;
+
+	/* The next pointer event makes the one asked for the pointer's capture. */
+	state = &page->pointers[0];
+	if (state->pending == NULL)
+		return NULL;
+	shown = page_pointer_shows(page, &state->pending->node);
+	if (!shown)
+		return NULL;
+
+	/* Succeeded: the element. */
+	return &state->pending->node;
+}
+
 /* Finds the pointer of a number, or NULL. */
 static struct page_pointer_state *
 pointer_find(
@@ -427,8 +455,8 @@ pointer_shown_document(
 }
 
 /* Tells whether a node is in its document's tree, and the page still shows that document. */
-static int
-pointer_shown(
+int
+page_pointer_shows(
 	struct page *page,
 	const struct dom_node *node)
 {
@@ -469,7 +497,7 @@ pointer_down_document(
 		return NULL;
 
 	/* Clears the held document once its iframe is removed, navigated, or replaced via document.open(). */
-	shown = pointer_shown(page, state->down_root);
+	shown = page_pointer_shows(page, state->down_root);
 	if (!shown) {
 		state->down_root = NULL;
 		return NULL;
@@ -495,13 +523,13 @@ pointer_target(
 	int *blank)
 {
 	struct dom_document *document;
-	int connected;
+	int shown;
 
-	/* Explicit setPointerCapture takes precedence while the capturing element stays connected. */
+	/* Explicit setPointerCapture takes precedence while the page still shows the capturing element. */
 	*blank = 0;
 	if (state->capture != NULL) {
-		connected = pointer_connected(&state->capture->node);
-		if (connected) {
+		shown = page_pointer_shows(page, &state->capture->node);
+		if (shown) {
 			*target = &state->capture->node;
 			return 0;
 		}
@@ -566,7 +594,10 @@ pointer_track(
 	state->moved = 1;
 }
 
-/* Fires one pointer event at a target, whatever capture is pending. */
+/*
+ * Fires one pointer event at a target.  A capture that was asked for takes hold before the input's first event
+ * (pointer_process_capture); the one that a listener of these events asks for waits for the next input.
+ */
 static int
 pointer_send(
 	struct page *page,
@@ -583,9 +614,11 @@ pointer_send(
 	struct bind_window *window;
 	struct bind_pointer pointer;
 	struct bind_mouse mouse;
+	struct bind_move *moves;
 	struct vm_cover cover;
 	vm_value kept_realm;
 	size_t mark;
+	size_t index;
 	int moving;
 	int error;
 
@@ -615,6 +648,23 @@ pointer_send(
 	pointer.pressure = pointer_pressure(buttons);
 	window = page_input_window(page, target);
 
+	/* The movements a merged move stands for; without the memory the move stands for itself. */
+	moves = NULL;
+	if (moving == 0 && input->move_count >= 2U)
+		moves = malloc(input->move_count * sizeof(*moves));
+
+	/* Moves them into the node's own document, as the move's place is. */
+	if (moves != NULL) {
+		/* Shifts each movement as far as the move's place was shifted. */
+		for (index = 0; index < input->move_count; index++) {
+			moves[index] = input->moves[index];
+			moves[index].client_x += mouse.client_x - (double)input->client_x;
+			moves[index].client_y += mouse.client_y - (double)input->client_y;
+		}
+		pointer.moves = moves;
+		pointer.move_count = input->move_count;
+	}
+
 	/* The realm the event runs in lives through its listeners, as no other C code holds it. */
 	mark = vm_pin_enter(page->heap);
 	vm_pin_local(page->heap, &kept_realm);
@@ -626,36 +676,7 @@ pointer_send(
 	error = bind_fire_pointer_event_covered(cover, window, target, type, flags, &mouse, &pointer, related, canceled);
 	vm_cover_task_end(page->heap, cover);
 	vm_pin_leave(page->heap, mark);
-	if (error != 0)
-		return error;
-
-	/* Succeeded: the event is dispatched. */
-	return 0;
-}
-
-/* Fires a pointer event of the pointer (the capture it asked for takes hold first). */
-static int
-pointer_event(
-	struct page *page,
-	struct page_pointer_state *state,
-	struct dom_node *target,
-	const char *type,
-	unsigned flags,
-	const struct page_pointer *input,
-	int button,
-	unsigned buttons,
-	struct dom_node *related,
-	int *canceled)
-{
-	int error;
-
-	/* A capture that was asked for becomes the pointer's before its next event. */
-	error = pointer_process_capture(page, state, input, button);
-	if (error != 0)
-		return error;
-
-	/* The event. */
-	error = pointer_send(page, state, target, type, flags, input, button, buttons, related, canceled);
+	free(moves);
 	if (error != 0)
 		return error;
 
@@ -773,7 +794,8 @@ pointer_mouse_event(
 /*
  * Makes the capture a pointer asked for its own: the element that held it is told with lostpointercapture (the
  * document when the element left it), the new one with gotpointercapture; both carry the button of the input that
- * brings them.  A slider whose thumb loses the mouse is dragged no more, and fires change.
+ * brings them.  Between the two the pointer goes over the new one, and the mouse's own events of that crossing follow.  A
+ * slider whose thumb loses the mouse is dragged no more, and fires change.  Each input calls it once, before its events.
  */
 static int
 pointer_process_capture(
@@ -783,15 +805,22 @@ pointer_process_capture(
 	int button)
 {
 	struct dom_element *old;
+	struct dom_element *over;
+	struct dom_node *before;
 	struct dom_node *target;
 	int canceled;
 	int held;
+	int crossed;
+	int shown;
 	int thumb;
 	int error;
 
-	/* An element that left the document cannot be asked for. */
-	if (state->pending != NULL && !pointer_connected(&state->pending->node))
-		state->pending = NULL;
+	/* An element the page no longer shows (taken out, or its iframe was) cannot be asked for. */
+	if (state->pending != NULL) {
+		shown = page_pointer_shows(page, &state->pending->node);
+		if (!shown)
+			state->pending = NULL;
+	}
 
 	/* Nor can the thumb of a slider that can be dragged no more. */
 	if (state->pending != NULL && state->pending_thumb) {
@@ -812,10 +841,13 @@ pointer_process_capture(
 	state->capture = state->pending;
 	state->capture_thumb = state->pending_thumb;
 
-	/* The one that held it is told. */
-	if (old != NULL) {
+	/* The one that held it is told, or its document when it left it; a document that is gone with its iframe hears nothing. */
+	shown = 0;
+	if (old != NULL)
+		shown = pointer_shown_document(page, old->node.document);
+	if (shown) {
 		target = &old->node;
-		if (!pointer_connected(target) && target->document != NULL)
+		if (!pointer_connected(target))
 			target = &target->document->node;
 		error = pointer_send(page, state, target, "lostpointercapture", BIND_EVENT_BUBBLES | BIND_EVENT_COMPOSED, input, button, state->buttons, NULL, &canceled);
 		if (error != 0)
@@ -829,15 +861,53 @@ pointer_process_capture(
 			return error;
 	}
 
+	/* Its listeners took the new one out: none holds the pointer. */
+	if (state->capture != NULL) {
+		shown = page_pointer_shows(page, &state->capture->node);
+		if (!shown) {
+			state->capture = NULL;
+			state->pending = NULL;
+		}
+	}
+
+	/* What the pointer was over stays a root over the listeners of the crossing. */
+	over = state->over;
+	error = vm_heap_add_root(page->heap, (struct vm_cell **)&over);
+	if (error != 0)
+		return error;
+	before = NULL;
+	if (over != NULL)
+		before = &over->node;
+
+	/* A script's capture takes the pointer over its element before that one is told; the mouse's own events of the crossing come after. */
+	crossed = 0;
+	if (state->capture != NULL && !state->capture_thumb && over != state->capture) {
+		crossed = 1;
+		state->over = state->capture;
+		error = pointer_cross(page, state, before, &state->capture->node, input, button, POINTER_KINDS_POINTER);
+		if (error != 0)
+			goto done;
+	}
+
 	/* The one that holds it now is told. */
 	if (state->capture != NULL) {
 		error = pointer_send(page, state, &state->capture->node, "gotpointercapture", BIND_EVENT_BUBBLES | BIND_EVENT_COMPOSED, input, button, state->buttons, NULL, &canceled);
 		if (error != 0)
-			return error;
+			goto done;
+	}
+
+	/* The mouse's own events of the crossing. */
+	if (crossed && state->capture != NULL && state->type == BIND_POINTER_MOUSE) {
+		error = pointer_cross(page, state, before, &state->capture->node, input, button, POINTER_KINDS_MOUSE);
+		if (error != 0)
+			goto done;
 	}
 
 	/* Succeeded: the capture is the pointer's. */
-	return 0;
+	error = 0;
+done:
+	vm_heap_remove_root(page->heap, (struct vm_cell **)&over);
+	return error;
 }
 
 /* Gives up the capture of a pointer that is up or cancelled, and tells the element at once. */
@@ -1072,7 +1142,7 @@ pointer_user_sweep(
 	count = 0;
 	for (at = 0; at < kept->count; at++) {
 		element = kept->items[at];
-		shown = pointer_shown(page, &element->node);
+		shown = page_pointer_shows(page, &element->node);
 		if (!shown) {
 			dom_element_set_user_state(element, states, 0);
 			continue;
@@ -1249,7 +1319,7 @@ pointer_click_target(
 	size_t up_depth;
 
 	/* The press's element must still be in the document the release is in. */
-	if (down == NULL || up == NULL || !pointer_shown(page, down) || down->document != up->document)
+	if (down == NULL || up == NULL || !page_pointer_shows(page, down) || down->document != up->document)
 		return NULL;
 	if (captured)
 		return up;
@@ -1321,7 +1391,7 @@ pointer_boundary_event(
 	/* A pointer event has the button of the input that brings it (none: -1); a mouse event's is the number of a button held, or -1 when none is. */
 	if (kind == POINTER_KIND_POINTER) {
 		snprintf(type, sizeof(type), "pointer%s", name);
-		error = pointer_event(page, state, target, type, flags, input, button, state->buttons, related, &canceled);
+		error = pointer_send(page, state, target, type, flags, input, button, state->buttons, related, &canceled);
 	} else {
 		snprintf(type, sizeof(type), "mouse%s", name);
 		error = pointer_mouse_event(page, state, target, type, flags, input, pointer_held_button(state->buttons), state->buttons, related, 0, &canceled);
@@ -1721,12 +1791,12 @@ pointer_move(
 		error = 0;
 		goto done;
 	}
-	error = pointer_event(page, state, target, "pointermove", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, input, -1, state->buttons, NULL, &pointer_canceled);
+	error = pointer_send(page, state, target, "pointermove", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, input, -1, state->buttons, NULL, &pointer_canceled);
 	if (error != 0)
 		goto done;
 
 	/* Drops the held pressed document if a pointermove handler detached, navigated, or reopened it. */
-	if (state->down_root != NULL && !pointer_shown(page, state->down_root))
+	if (state->down_root != NULL && !page_pointer_shows(page, state->down_root))
 		state->down_root = NULL;
 
 	if (state->prevent_mouse) {
@@ -1844,7 +1914,7 @@ pointer_press(
 		press_activated = 1;
 		state->prevent_mouse = 0;
 		pointer_canceled = 0;
-		error = pointer_event(page, state, target, "pointerdown", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, input, input->button, state->buttons, NULL, &pointer_canceled);
+		error = pointer_send(page, state, target, "pointerdown", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, input, input->button, state->buttons, NULL, &pointer_canceled);
 		if (error != 0)
 			goto done;
 		if (pointer_canceled)
@@ -1858,7 +1928,7 @@ pointer_press(
 		}
 	} else {
 		/* A button down with another held is a move that changes the buttons. */
-		error = pointer_event(page, state, target, "pointermove", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, input, input->button, state->buttons, NULL, &pointer_canceled);
+		error = pointer_send(page, state, target, "pointermove", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, input, input->button, state->buttons, NULL, &pointer_canceled);
 		if (error != 0)
 			goto done;
 	}
@@ -1871,7 +1941,7 @@ pointer_press(
 	}
 
 	/* The mousedown goes where pointerdown went, or to the nearest element around it its listeners left in the document (none when they took out the iframe that showed it). */
-	for (index = 0; index < count && !pointer_shown(page, chain[index]); index++)
+	for (index = 0; index < count && !page_pointer_shows(page, chain[index]); index++)
 		continue;
 	if (index != 0)
 		state->pressed = NULL;
@@ -1885,7 +1955,7 @@ pointer_press(
 		state->down_drags = pointer_drags(state->down);
 
 	/* Drops the held pressed document if a press handler detached, navigated, or reopened it. */
-	if (state->down_root != NULL && !pointer_shown(page, state->down_root))
+	if (state->down_root != NULL && !page_pointer_shows(page, state->down_root))
 		state->down_root = NULL;
 
 done:
@@ -1902,6 +1972,7 @@ pointer_release(
 	const struct page_pointer *input,
 	int *canceled)
 {
+	struct page_pointer told;
 	struct dom_node *target;
 	struct dom_node *old;
 	int pointer_canceled;
@@ -1952,9 +2023,9 @@ pointer_release(
 	/* The last button up is pointerup; another is a move that changes the buttons (neither in a blank document, where nothing listens). */
 	error = 0;
 	if (!blank && state->buttons == 0U)
-		error = pointer_event(page, state, target, "pointerup", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, input, input->button, 0U, NULL, &pointer_canceled);
+		error = pointer_send(page, state, target, "pointerup", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, input, input->button, 0U, NULL, &pointer_canceled);
 	else if (!blank)
-		error = pointer_event(page, state, target, "pointermove", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, input, input->button, state->buttons, NULL, &pointer_canceled);
+		error = pointer_send(page, state, target, "pointermove", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, input, input->button, state->buttons, NULL, &pointer_canceled);
 	if (error != 0)
 		goto done;
 
@@ -1965,9 +2036,12 @@ pointer_release(
 			goto done;
 	}
 
-	/* The mouse event, to the element that had the pointer when it went up (none when the listeners took out the iframe that showed its document). */
+	/* The mouse event, to the element that had the pointer when it went up (none when the listeners took out the iframe that showed its document).  A release whose press another button's release ended counts no click. */
 	if (!state->prevent_mouse && !blank && pointer_shown_document(page, target->document)) {
-		error = pointer_mouse_event(page, state, target, "mouseup", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, input, input->button, state->buttons, NULL, 0, canceled);
+		told = *input;
+		if (state->down == NULL)
+			told.clicks = 0;
+		error = pointer_mouse_event(page, state, target, "mouseup", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, &told, input->button, state->buttons, NULL, 0, canceled);
 		if (error != 0)
 			goto done;
 	}
@@ -1983,12 +2057,11 @@ pointer_release(
 	}
 
 	/* The click goes to the element both the press and the release were in, as the listeners left them. */
-	if (input->button == 0)
-		state->click = pointer_click_target(page, state->down, target, captured);
+	state->click = pointer_click_target(page, state->down, target, captured);
 	state->down = NULL;
 
-	/* The click comes however far from the press the release is (a selection's drag too), but for a press that could have begun a drag and drop. */
-	if (state->click != NULL && !state->down_drags)
+	/* The click comes however far from the press the release is (a selection's drag too), but for a main button's press that could have begun a drag and drop. */
+	if (state->click != NULL && (input->button != 0 || !state->down_drags))
 		state->click_far = 1;
 
 	/* The last button up ends the press: the mouse events come again and the pressed document is released. */
@@ -2054,8 +2127,8 @@ pointer_leave(
 	state->down = NULL;
 	state->down_root = NULL;
 
-	/* No release of a slider that is dragged will come: its thumb gives up the mouse, or no longer asks for it, and the drag ends. */
-	if (state->capture_thumb || state->pending_thumb) {
+	/* No release will come: what captures the pointer, or asked to, gives it up, and the drag of a slider ends. */
+	if (state->capture != NULL || state->pending != NULL) {
 		error = pointer_release_capture(page, state, input, -1);
 		if (error != 0)
 			return error;
@@ -2189,8 +2262,8 @@ page_pointer_compat(
 	/* The mouse is where the tap is; a press goes into a blank document (its context is made), and nothing listens in one at a release. */
 	*canceled = 0;
 	state = &page->pointers[0];
-	state->down = NULL;
 	state->click = NULL;
+	state->click_far = 0;
 	state->link = NULL;
 	prevented = pointer_touch_prevented(page, contact);
 	error = page_input_target_at(page, pointer->x, pointer->y, what == PAGE_POINTER_PRESS, &target, &blank);
@@ -2204,6 +2277,7 @@ page_pointer_compat(
 
 	/* The press: the boundary events with no button down, mousemove, then mousedown with the button. */
 	if (what == PAGE_POINTER_PRESS) {
+		state->down = target;
 		page_active_set(page, target, 0);
 		state->buttons = 0U;
 		old = NULL;
@@ -2229,9 +2303,14 @@ page_pointer_compat(
 		goto done;
 	}
 
-	/* The release: mouseup; what was tapped stays pressed to :active for a moment, to be seen. */
+	/*
+	 * The release: the click's element as the press's listeners left the page (the one of a mouse is chosen after its
+	 * mouseup), then mouseup; what was tapped stays pressed to :active for a moment, to be seen.
+	 */
 	page->active_due = page->now + PAGE_TAP_ACTIVE_MS;
 	state->buttons = pointer->buttons;
+	state->click = pointer_click_target(page, state->down, target, 0);
+	state->down = NULL;
 	error = 0;
 	if (!prevented)
 		error = pointer_mouse_event(page, state, target, "mouseup", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, pointer, pointer->button, state->buttons, NULL, 0, canceled);
@@ -2397,7 +2476,7 @@ pointer_touch_move(
 	/* The move (none in a blank document, where nothing listens). */
 	error = 0;
 	if (!blank)
-		error = pointer_event(page, state, target, "pointermove", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, input, -1, 1U, NULL, &canceled);
+		error = pointer_send(page, state, target, "pointermove", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, input, -1, 1U, NULL, &canceled);
 
 done:
 	/* No later event of the finger tells this movement. */
@@ -2465,10 +2544,10 @@ pointer_touch_up(
 	error = 0;
 	if (cancel) {
 		if (!blank)
-			error = pointer_event(page, state, target, "pointercancel", BIND_EVENT_BUBBLES | BIND_EVENT_COMPOSED, input, button, 0U, NULL, &canceled);
+			error = pointer_send(page, state, target, "pointercancel", BIND_EVENT_BUBBLES | BIND_EVENT_COMPOSED, input, button, 0U, NULL, &canceled);
 	} else {
 		if (!blank)
-			error = pointer_event(page, state, target, "pointerup", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, input, button, 0U, NULL, &canceled);
+			error = pointer_send(page, state, target, "pointerup", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, input, button, 0U, NULL, &canceled);
 		page->touch_prevents[page->touch_prevent_next % PAGE_TOUCH_PREVENTS].contact = state->contact;
 		page->touch_prevents[page->touch_prevent_next % PAGE_TOUCH_PREVENTS].id = state->id;
 		page->touch_prevents[page->touch_prevent_next % PAGE_TOUCH_PREVENTS].prevent = state->prevent_mouse;
@@ -2649,9 +2728,12 @@ page_pointer_give_up(
 	int fired;
 	int error;
 
-	/* Where the pointer is: the element that captured it, or the one under it. */
+	/* Where the pointer is: the element that captured it (a capture asked for takes hold first), or the one under it. */
 	state = &page->pointers[0];
 	state->given_up = 1;
+	error = pointer_process_capture(page, state, pointer, 0);
+	if (error != 0)
+		return error;
 	error = pointer_target(page, state, pointer, 0, &target, &blank);
 	if (error != 0)
 		return error;
@@ -2659,7 +2741,7 @@ page_pointer_give_up(
 	/* pointercancel, which cannot be canceled (none in a blank document, where nothing listens). */
 	fired = 0;
 	if (target != NULL && !blank)
-		fired = pointer_event(page, state, target, "pointercancel", BIND_EVENT_BUBBLES | BIND_EVENT_COMPOSED, pointer, 0, 0U, NULL, &canceled);
+		fired = pointer_send(page, state, target, "pointercancel", BIND_EVENT_BUBBLES | BIND_EVENT_COMPOSED, pointer, 0, 0U, NULL, &canceled);
 
 	/* The press goes even when the event failed. */
 	error = pointer_cancel(page, state, pointer);

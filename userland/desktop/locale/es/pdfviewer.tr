@@ -82,6 +82,7 @@ msg	there is no such file	no existe tal archivo
 msg	permission denied	permiso denegado
 msg	not enough memory	no hay memoria suficiente
 msg	the file is too large	el archivo es demasiado grande
+msg	the PDF reader could not be started	no se pudo iniciar el lector de PDF
 msg	the document has no pages	el documento no tiene páginas
 # The system's reasons (strerror), said after a failure.
 msg	No such file or directory	No existe el archivo o el directorio

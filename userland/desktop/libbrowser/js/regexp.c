@@ -57,6 +57,7 @@
  * copied into the class of the escape.
  */
 
+#include "js/internal.h"
 #include "js/regexp.h"
 #include "js/unicode-props.h"
 #include "base/base.h"
@@ -70,8 +71,14 @@
 /* An unbounded quantifier's maximum. */
 #define REGEXP_INFINITY		UINT32_MAX
 
-/* The deepest nesting of groups and lookarounds a pattern may have. */
-#define REGEXP_DEPTH_MAX	400U
+/*
+ * How much of the C stack the nesting of groups, lookarounds and classes of
+ * one pattern may use, from where its parse starts.  A literal is checked
+ * inside the parse of a script, so it is part of what the script's parse and
+ * the nested natives leave of the stack (WB_SCRIPT_STACK_64 and _32).
+ */
+#define REGEXP_STACK_MOST_64	((size_t)1024U * 1024U)
+#define REGEXP_STACK_MOST_32	((size_t)256U * 1024U)
 
 /* The most steps one match may take, and the most entries its stack may hold, before it gives up. */
 #define REGEXP_STEPS_MAX	((uint64_t)400000000)
@@ -339,7 +346,7 @@ struct js_regexp_program {
  * (unicode says whether the pattern is read as code points, as under u or v,
  * and sets whether it has the v flag's class syntax), whether the
  * pattern has a named group (Annex B's \k), the number of captures a
- * pre-scan counted and the number opened so far, how deep the groups are,
+ * pre-scan counted and the number opened so far, where the C stack was when the parse started,
  * the nodes, classes, ranges and names made so far, and the message of a
  * syntax error.
  */
@@ -353,7 +360,7 @@ struct regexp_parser {
 	int named;
 	uint32_t capture_total;
 	uint32_t capture_count;
-	unsigned depth;
+	const void *stack_start;
 	struct wb_vector nodes;
 	struct wb_vector classes;
 	struct wb_vector ranges;
@@ -438,6 +445,7 @@ enum regexp_outcome {
 };
 
 static void regexp_prescan(struct regexp_parser *parser);
+static int regexp_is_deep(const struct regexp_parser *parser);
 static int regexp_fail(struct regexp_parser *parser, const char *message);
 static int32_t regexp_unit(const struct regexp_parser *parser, size_t offset);
 static uint32_t regexp_peek(const struct regexp_parser *parser, size_t *size);
@@ -693,6 +701,7 @@ js_regexp_compile(
 	if ((flags & JS_REGEXP_UNICODE_SETS) != 0)
 		parser.sets = 1;
 	parser.capture_count = 1;
+	parser.stack_start = PORTABLE_FRAME_ADDRESS();
 	wb_vector_init(&parser.nodes, sizeof(struct regexp_node));
 	wb_vector_init(&parser.classes, sizeof(struct regexp_class));
 	wb_vector_init(&parser.ranges, sizeof(struct regexp_range));
@@ -1118,6 +1127,30 @@ regexp_prescan(
 			parser->named = 1;
 		}
 	}
+}
+
+/* Tells whether the pattern nests deeper than its part of the C stack holds. */
+static int
+regexp_is_deep(
+	const struct regexp_parser *parser)
+{
+	size_t used;
+	size_t most;
+
+	/* What the parse used since its start. */
+	used = js_stack_used(parser->stack_start);
+
+	/* The most for the address space. */
+	most = REGEXP_STACK_MOST_64;
+	if (sizeof(void *) < 8U)
+		most = REGEXP_STACK_MOST_32;
+
+	/* Deep once past it. */
+	if (used > most)
+		return 1;
+
+	/* Not too deep yet. */
+	return 0;
 }
 
 /* Records a syntax error. */
@@ -1669,10 +1702,12 @@ regexp_parse_group(
 	int capturing;
 	int minus;
 	int same;
+	int deep;
 	int error;
 
 	/* Too deep a nesting is refused rather than run out of stack. */
-	if (parser->depth >= REGEXP_DEPTH_MAX)
+	deep = regexp_is_deep(parser);
+	if (deep)
 		return regexp_fail(parser, "the pattern is nested too deeply");
 
 	/* (?: does not capture, (?<name> captures with a name, (?ims-ims: changes flags, ( captures. */
@@ -1758,9 +1793,7 @@ regexp_parse_group(
 	/* The disjunction inside, up to the ), under the group's flags. */
 	saved = parser->flags;
 	parser->flags = (saved | added) & ~removed;
-	parser->depth++;
 	error = regexp_parse_disjunction(parser, &child);
-	parser->depth--;
 	parser->flags = saved;
 	if (error != 0)
 		return error;
@@ -1795,16 +1828,16 @@ regexp_parse_look(
 	int32_t look;
 	int32_t child;
 	int32_t unit;
+	int deep;
 	int error;
 
 	/* Too deep a nesting is refused rather than run out of stack. */
-	if (parser->depth >= REGEXP_DEPTH_MAX)
+	deep = regexp_is_deep(parser);
+	if (deep)
 		return regexp_fail(parser, "the pattern is nested too deeply");
 
 	/* The body. */
-	parser->depth++;
 	error = regexp_parse_disjunction(parser, &child);
-	parser->depth--;
 	if (error != 0)
 		return error;
 	unit = regexp_unit(parser, 0);
@@ -4057,10 +4090,12 @@ regexp_parse_class_sets(
 	struct regexp_charset operand;
 	int32_t unit;
 	int negated;
+	int deep;
 	int error;
 
 	/* Too deep a nesting is refused rather than run out of stack. */
-	if (parser->depth >= REGEXP_DEPTH_MAX)
+	deep = regexp_is_deep(parser);
+	if (deep)
 		return regexp_fail(parser, "the pattern is nested too deeply");
 
 	/* [^ negates the class. */
@@ -4076,9 +4111,7 @@ regexp_parse_class_sets(
 	wb_vector_clear(&set->ranges);
 	wb_vector_clear(&set->strings);
 	regexp_charset_init(&operand, &parser->string_points);
-	parser->depth++;
 	error = regexp_parse_class_contents(parser, set, &operand);
-	parser->depth--;
 	regexp_charset_release(&operand);
 	if (error != 0)
 		return error;

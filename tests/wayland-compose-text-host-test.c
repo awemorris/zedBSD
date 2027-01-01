@@ -477,6 +477,39 @@ glass_text_width(
 	return width;
 }
 
+/* The texts here have no right-to-left characters. */
+int32_t
+glass_text_caret(
+	struct kwl_server *server,
+	enum glass_size size,
+	const char *text,
+	size_t offset)
+{
+	(void)server;
+	(void)size;
+	(void)text;
+	(void)offset;
+	return -1;
+}
+
+unsigned
+glass_text_spans(
+	struct kwl_server *server,
+	enum glass_size size,
+	const char *text,
+	size_t from,
+	size_t to,
+	struct kwl_line_span *spans)
+{
+	(void)server;
+	(void)size;
+	(void)text;
+	(void)from;
+	(void)to;
+	(void)spans;
+	return 0U;
+}
+
 void
 glass_draw_text(
 	struct kwl_server *server,

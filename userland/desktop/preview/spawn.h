@@ -7,10 +7,11 @@
 
 /*
  * The system's side of keiland-preview's children (each system's
- * spawn.c), for the callers' side (client.c) alone: a child started with
- * the input and the output, looked at without waiting, and ended.  The
- * record of a child (struct preview_child) is the system's; the callers'
- * programs never see it open.
+ * spawn.c), for the callers' side (client.c, view-read.c) alone: a child
+ * started with the input and the output, looked at without waiting, and
+ * ended.  The record of a child (struct preview_child) is the system's; the
+ * callers' programs never see it open.  Also what client.c shares with the
+ * other readers of a child's output.
  */
 
 #ifndef KEILAND_PREVIEW_SPAWN_H
@@ -37,5 +38,12 @@ int preview_child_ended(struct preview_child *child, int *status);
  * its status: PREVIEW_KILLED plus the signal that ended it.
  */
 int preview_child_end(struct preview_child *child);
+
+/*
+ * Takes a pending picture's output from it (client.c): the output's record
+ * is freed and its descriptor is the caller's to close; -1 when there is
+ * none.
+ */
+int preview_output_take(struct preview_pending *pending);
 
 #endif
