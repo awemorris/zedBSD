@@ -87,6 +87,7 @@ Unless
 is given, the learned name servers and search domains are merged into
 .BR /etc/resolv.conf
 after existing entries while keeping all other lines.
+Those of the interface's last answer that are not given again are taken out.
 A lease recorded earlier is renewed with its server, or rebound with any
 server, before a new one is solicited.
 The address taken is a /128 with the lease's lifetimes.
@@ -130,7 +131,7 @@ ask only for information (such as name servers), not for an address.
 .B \-r
 With
 .BR \-6 ,
-release the lease and remove its address.
+release the lease, and remove its address and its name servers.
 .TP
 .B \-D
 With
@@ -154,7 +155,7 @@ The recorded IPv4 lease that survives a restart, written as far as the file
 system lets it.
 .TP
 .B /var/db/dhcpc/\fIinterface\fB.dhcp6
-The recorded DHCPv6 lease.
+The recorded DHCPv6 lease, with the name servers and search domains it gave.
 .TP
 .B /var/db/dhcpc/duid
 The client's DHCPv6 identifier.
