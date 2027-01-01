@@ -1,0 +1,12 @@
+#version 450
+// A fetch of a sample of an array's layer.
+// Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0, std430) buffer O { vec4 o[]; } o;
+layout(set = 0, binding = 1) uniform sampler2DMSArray s;
+void main()
+{
+	ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+	uint x = gl_GlobalInvocationID.y * 64u + gl_GlobalInvocationID.x;
+	o.o[x] = texelFetch(s, ivec3(p, 0), 2);
+}

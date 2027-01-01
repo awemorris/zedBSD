@@ -43,6 +43,7 @@ lod-offset 1 1 pass pass
 loop 1 1 pass pass
 sampler-array 1 4 pass pass
 samples 1 1 pass pass
+samples-array 1 1 pass pass
 shadow 1 1 pass pass
 shadow-array 1 1 pass pass
 shadow-cube 1 1 pass pass
@@ -61,6 +62,13 @@ registers='
 range-atomic g0.1 g1.2 g1.4 g1.5 g1.6 g2 g2.1 g2.2 g2.4 g2.5 g3 g3.1
 odd-storage g0.1 g1 g1.1 g1.4 g1.5 g2 g2.1 g2.4 g2.5
 odd-uniform g0.1 g1 g1.1 g1.4 g1.5 g1.6
+'
+
+# The descriptor of the i915's message that fetches one sample of a multisampled image: ld2dms_w (type 28) of five
+# registers, the sample, two control words, u and v, and of six with an array's layer.
+fetches='
+samples 0a43c001
+samples-array 0c43c001
 '
 
 # Mesa's tools must be there for the round trip: without them it is reported as not run.
@@ -114,6 +122,21 @@ check_registers() {
 	fi
 }
 
+# The descriptor of the fetch from a multisampled image: the last word of the message before Gen12; on Gen12 that word
+# holds the descriptor's bits 19 to 11, the message type and the SIMD mode.
+check_fetch() {
+	expected=$(echo "$fetches" | sed -n "s/^$1 //p")
+	[ -n "$expected" ] || return 0
+	if [ "$2" = 12 ]; then
+		expected=00f00000
+	fi
+	found=$(od -An -v -tx4 -w16 "$3.bin" | awk '$1 ~ /31$/ { print $4 }' | grep -c "^$expected\$")
+	if [ "$found" != 1 ]; then
+		echo "$1 ($2): FAIL $found messages with the word $expected, expected 1"
+		status=1
+	fi
+}
+
 # One module on one generation.
 run_one() {
 	program=$1
@@ -133,6 +156,9 @@ run_one() {
 		echo "$name ($generation): FAIL"
 		status=1
 		return
+	fi
+	if [ "$program" = i915 ]; then
+		check_fetch "$name" "$generation" "$work"
 	fi
 	[ $roundtrip -eq 1 ] || return 0
 	round_trip "$work" "$generation"

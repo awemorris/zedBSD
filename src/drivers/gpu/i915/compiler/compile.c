@@ -391,6 +391,17 @@
 #define COMPILE_GATHER_CHANNEL_SHIFT	16U
 
 /*
+ * The control words of a fetch from a multisampled surface (ld2dms_w before
+ * Gen12.5): two 32-bit words a channel, zero for a surface that is not
+ * compressed.
+ *
+ * Values referenced: Mesa 25.0.7
+ * src/intel/compiler/brw_lower_logical_sends.cpp (lower_sampler_logical_send:
+ * the parameters of SHADER_OPCODE_TXF_CMS_W_LOGICAL).
+ */
+#define COMPILE_MULTISAMPLE_CONTROL	2U
+
+/*
  * A pulled uniform block's address holds the low and the high word of the
  * address, then the range's bytes (as a storage buffer's).
  */
@@ -734,6 +745,7 @@ static void i915_compile_sample(struct i915_compile_state *state, const struct d
 static int i915_compile_sampler_index(const struct i915_compile_state *state, const struct drv_gpu_shader_ir_inst *inst, uint32_t *sampler);
 static void i915_compile_sample_message(struct i915_compile_state *state, const struct drv_gpu_shader_ir_inst *inst, uint32_t sampler);
 static void i915_compile_texture(struct i915_compile_state *state, const struct drv_gpu_shader_ir_inst *inst);
+static void i915_compile_multisample_fetch(struct i915_compile_state *state, const struct drv_gpu_shader_ir_inst *inst, uint32_t sampler);
 static void i915_compile_sampler_header(struct i915_compile_state *state, uint32_t header_grf, uint32_t offsets);
 static void i915_compile_terminate_targets_gen9(struct i915_compile_state *state, uint32_t outputs);
 static void i915_compile_terminate_dual_gen9(struct i915_compile_state *state);
@@ -4373,7 +4385,8 @@ i915_compile_sample_message(
  * the parameters in the order the IR gives them, each copied bit for bit
  * into consecutive temporaries, sent as one run with a four-register
  * reply.  The n-th sampled image of the shader's uniforms is binding table
- * entry 1 + n and sampler n.
+ * entry 1 + n and sampler n.  A fetch from a multisampled image is a message
+ * of its own (i915_compile_multisample_fetch()).
  *
  * Procedure referenced: Mesa 25.0.7
  * src/intel/compiler/brw_lower_logical_sends.cpp (lower_sampler_logical_send),
@@ -4408,8 +4421,14 @@ i915_compile_texture(
 		return;
 	}
 
-	/* Notes a gather, whose channel the header selects. */
+	/* A fetch from a multisampled image reads one sample through a message of its own. */
 	message = inst->component & DRV_GPU_IR_TEXTURE_MESSAGE_MASK;
+	if (message == DRV_GPU_IR_TEXTURE_LD && (inst->image_shape & DRV_GPU_IR_IMAGE_MULTISAMPLED) != 0U) {
+		i915_compile_multisample_fetch(state, inst, sampler);
+		return;
+	}
+
+	/* Notes a gather, whose channel the header selects. */
 	gather = 0;
 	if (message == DRV_GPU_IR_TEXTURE_GATHER4 || message == DRV_GPU_IR_TEXTURE_GATHER4_COMPARE)
 		gather = 1;
@@ -4473,6 +4492,98 @@ i915_compile_texture(
 		     (1U + sampler);
 	if (header != 0U)
 		descriptor |= EU_DESC_HEADER_PRESENT;
+
+	/* Emits the message. */
+	drv_i915_eu_send(&state->code,
+			 drv_i915_eu_grf(dst),
+			 drv_i915_eu_grf(payload),
+			 drv_i915_eu_null(),
+			 COMPILE_SFID_SAMPLER,
+			 descriptor,
+			 0U,
+			 0,
+			 0);
+
+	/* The message's registers are free again. */
+	for (index = 0U; index < length; index++)
+		state->grf_busy[payload + index] = 0U;
+}
+
+/*
+ * Lowers a fetch from a multisampled image (DRV_GPU_IR_TEXTURE_LD of a
+ * DRV_GPU_IR_IMAGE_MULTISAMPLED shape) to ld2dms_w: the IR's parameters
+ * are u, v, the level (a multisampled image has one), for an array the
+ * layer, and last the sample.  The message takes the sample, the two
+ * control words (zero: no surface here is compressed), u, v and the
+ * layer, a register of eight 32-bit channels to each, and replies with the
+ * sample's four values as any fetch does.
+ *
+ * Procedure referenced: Mesa 25.0.7
+ * src/intel/compiler/brw_lower_logical_sends.cpp (lower_sampler_logical_send
+ * of SHADER_OPCODE_TXF_CMS_W_LOGICAL with no control surface).
+ */
+static void
+i915_compile_multisample_fetch(
+	struct i915_compile_state *state,
+	const struct drv_gpu_shader_ir_inst *inst,
+	uint32_t sampler)
+{
+	uint32_t source[3];
+	uint32_t source_count;
+	uint32_t sample_grf;
+	uint32_t payload;
+	uint32_t length;
+	uint32_t descriptor;
+	uint32_t next;
+	uint32_t dst;
+	uint32_t index;
+
+	/* Refuses parameters that are not u, v, the level, perhaps the layer, and the sample. */
+	if (inst->src[1] != 4U && inst->src[1] != 5U) {
+		state->error = 1;
+		return;
+	}
+
+	/* The sample is the last parameter; u, v and an array's layer the coordinate. */
+	sample_grf = i915_compile_grf(state, inst->src[0] + inst->src[1] - 1U);
+	source[0] = i915_compile_grf(state, inst->src[0]);
+	source[1] = i915_compile_grf(state, inst->src[0] + 1U);
+	source_count = 2U;
+	if (inst->src[1] == 5U) {
+		source[2] = i915_compile_grf(state, inst->src[0] + 3U);
+		source_count = 3U;
+	}
+
+	/* Gives the four reply values four consecutive registers. */
+	dst = i915_compile_define(state, inst->dst, 4U);
+
+	/* Takes the message's registers: the sample, the control words and the coordinate. */
+	length = 1U + COMPILE_MULTISAMPLE_CONTROL + source_count;
+	payload = i915_compile_temporaries(state, length);
+	if (state->out_of_registers != 0)
+		return;
+
+	/* Writes the sample, then the control words. */
+	drv_i915_eu_mov(&state->code, drv_i915_eu_grf_ud(payload), drv_i915_eu_grf_ud(sample_grf));
+	next = payload + 1U;
+	for (index = 0U; index < COMPILE_MULTISAMPLE_CONTROL; index++) {
+		drv_i915_eu_mov(&state->code, drv_i915_eu_grf_ud(next), drv_i915_eu_imm_ud(0U));
+		next++;
+	}
+
+	/* Writes u, v and the layer after them. */
+	for (index = 0U; index < source_count; index++) {
+		drv_i915_eu_mov(&state->code, drv_i915_eu_grf_ud(next), drv_i915_eu_grf_ud(source[index]));
+		next++;
+	}
+
+	/* The descriptor: the message's length, a four-register reply, no header, SIMD8, the type, sampler n and entry 1 + n. */
+	descriptor = (length << EU_DESC_MLEN_SHIFT) |
+		     (4U << EU_DESC_RLEN_SHIFT) |
+		     (EU_SAMPLER_SIMD8 << EU_SAMPLER_SIMD_SHIFT) |
+		     (EU_SAMPLER_MESSAGE_LD2DMS_W << EU_SAMPLER_TYPE_SHIFT) |
+		     (sampler << EU_SAMPLER_INDEX_SHIFT) |
+		     (1U + sampler);
 
 	/* Emits the message. */
 	drv_i915_eu_send(&state->code,
