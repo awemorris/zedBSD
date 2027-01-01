@@ -23,6 +23,7 @@
 #include <errno.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 
 static int shell_audio_open(void *context, unsigned rate, unsigned channels, void **stream);
@@ -82,8 +83,10 @@ shell_audio_open(
 	/* The stream. */
 	opened = NULL;
 	error = kl_audio_stream_open(&format, &opened);
-	if (error != 0)
+	if (error != 0) {
+		fprintf(stderr, "browser: cannot open a sound stream: %s\n", strerror(error));
 		return error;
+	}
 
 	/* Succeeded: the stream is the engine's. */
 	*stream = opened;
