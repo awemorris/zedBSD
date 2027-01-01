@@ -342,6 +342,7 @@ key_item(
 		hash = key_word(hash, (uint32_t)item->vertical);
 		hash = key_word(hash, (uint32_t)item->middle);
 		hash = key_word(hash, (uint32_t)item->font.face);
+		hash = key_word(hash, (uint32_t)item->font.default_face);
 		hash = key_word(hash, (uint32_t)item->font.composite);
 		hash = key_float(hash, item->font.size);
 		hash = key_word(hash, (uint32_t)item->font.pixels);
