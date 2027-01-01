@@ -387,6 +387,7 @@ static OVERLAY_HIGH int overlay_cleanup_temps(struct path *directory,
 static OVERLAY_HIGH int overlay_mount_impl(struct mount *mountp);
 static OVERLAY_HIGH int overlay_inodes_prepare(void);
 static OVERLAY_HIGH int overlay_sync_mount(struct mount *mountp);
+static OVERLAY_HIGH struct disk *overlay_storage(struct mount *mountp);
 static OVERLAY_HIGH int overlay_statvfs(struct mount *mountp,
     struct statvfs *result);
 static OVERLAY_HIGH void overlay_unmount_impl(struct mount *mountp);
@@ -435,6 +436,7 @@ static const struct filesystem_type overlay_filesystem_type = {
 	.fs_flags = FILESYSTEM_NODEV,
 	.mount = overlay_mount_impl,
 	.sync = overlay_sync_mount,
+	.storage = overlay_storage,
 	.statvfs = overlay_statvfs,
 	.unmount = overlay_unmount_impl,
 	.alloc_inode = overlay_alloc_inode,
@@ -5960,6 +5962,24 @@ overlay_sync_mount(
 
 	/* Succeeded. */
 	return 0;
+}
+
+/* Names the disk of the upper layer, which the overlay's writes go to. */
+static OVERLAY_HIGH struct disk *
+overlay_storage(
+	struct mount *mountp)
+{
+	struct overlay_mount_state *state;
+
+	/* A read-only overlay writes nowhere, so that a medium that goes costs it nothing. */
+	state = mountp->m_data;
+	if (state == NULL ||
+	    state->flags == OVERLAY_READ_ONLY ||
+	    state->upper_root.p_mount == NULL)
+		return NULL;
+
+	/* Succeeded: the upper volume's disk, or NULL for one without. */
+	return state->upper_root.p_mount->m_disk;
 }
 
 /* Reports the statistics of the upper layer. */

@@ -137,6 +137,12 @@ struct filesystem_type {
 	int (*mount)(struct mount *);
 	int (*sync)(struct mount *);
 	/*
+	 * Optional, for a file system without a disk of its own: the disk its
+	 * files are written to, or NULL when no disk holds them.  The caller
+	 * holds the mount, which keeps the disk.
+	 */
+	struct disk *(*storage)(struct mount *);
+	/*
 	 * Optional: makes the volume refuse writes until it is mounted
 	 * again, saying why and with which errno.  The caller holds none of
 	 * the file system's locks.  NULL when the file system cannot stop.

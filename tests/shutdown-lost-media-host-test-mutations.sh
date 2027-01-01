@@ -82,13 +82,15 @@ run_test base || {
 }
 
 # The last sync forgives every failure, not only that of a lost medium.
-mutate any-medium "$MOUNT" 's/if \(media_error != 0\) \{\n\t\t\t\tkern_logf/if (media_error != -1) {\n\t\t\t\tkern_logf/' failing lost-and-failing
+mutate any-medium "$MOUNT" 's/if \(media_error != 0\) \{\n\t\t\tkern_logf/if (final) {\n\t\t\tkern_logf/' failing lost-and-failing failing-layered
 # sync(2) forgives a lost medium too.
 mutate sync-forgives "$MOUNT" 's/error = mount_sync_every\(0\);/error = mount_sync_every(1);/' lost
 # The medium is looked at before the sync, not after it.
-mutate status-before-sync "$MOUNT" 's/\t\t\tmedia_error = disk_media_status\(snapshot\[index\]->m_disk\);\n//; s/\t\terror = mount_sync\(snapshot\[index\]\);\n/\t\tmedia_error = 0;\n\t\tif (snapshot[index]->m_disk != NULL)\n\t\t\tmedia_error = disk_media_status(snapshot[index]->m_disk);\n\t\terror = mount_sync(snapshot[index]);\n/' lost-in-sync
+mutate status-before-sync "$MOUNT" 's/\t\tif \(final\)\n\t\t\tmedia_error = mount_media_status\(snapshot\[index\]\);\n//; s/\t\terror = mount_sync\(snapshot\[index\]\);\n/\t\tif (final)\n\t\t\tmedia_error = mount_media_status(snapshot[index]);\n\t\terror = mount_sync(snapshot[index]);\n/' lost-in-sync
 # A volume that answers success for a lost medium is not named.
-mutate silent-loss "$MOUNT" 's/if \(final && snapshot\[index\]->m_disk != NULL\)/if (final \&\& error != 0 \&\& snapshot[index]->m_disk != NULL)/' lost-silent
+mutate silent-loss "$MOUNT" 's/if \(final\)\n\t\t\tmedia_error = mount_media_status/if (final \&\& error != 0)\n\t\t\tmedia_error = mount_media_status/' lost-silent
+# A volume without a disk is not asked for the one below it.
+mutate no-storage "$MOUNT" 's/disk = mountp->m_type->storage\(mountp\);/disk = NULL;/' lost-layered
 # No worker is kept for the pages of a lost medium.
 mutate never-stranded "$WRITEBACK" 's/stranded = worker_stranded\(&workers\[index\]\);/stranded = worker_stranded(\&workers[index]) * 0;/' lost-writeback
 # A worker is kept for dirty pages whether its medium is there or not.

@@ -152,6 +152,7 @@ static MOUNT_HIGH int valid_private_path(const char *path);
 static void mount_info_private_source(struct kern_mount_info *info, const struct mount *source);
 static struct mount *mount_sync_target(struct mount *mountp);
 static int mount_sync_every(int final);
+static int mount_media_status(struct mount *mountp);
 static void mount_order_by_failure(struct mount **snapshot, unsigned count);
 static int mount_failed_before(struct mount *mountp);
 static void mount_leave_behind(struct mount *mountp, int medium_gone);
@@ -3230,13 +3231,12 @@ mount_sync_every(
 		 * that went during it counts, and also when the file system
 		 * answered success.
 		 */
-		if (final && snapshot[index]->m_disk != NULL) {
-			media_error = disk_media_status(snapshot[index]->m_disk);
-			if (media_error != 0) {
-				kern_logf("mount: the medium of %s is gone; what it had not taken is lost\n",
-					  snapshot[index]->m_path);
-				error = 0;
-			}
+		if (final)
+			media_error = mount_media_status(snapshot[index]);
+		if (media_error != 0) {
+			kern_logf("mount: the medium of %s is gone; what it had not taken is lost\n",
+				  snapshot[index]->m_path);
+			error = 0;
 		}
 
 		/* A volume that had its time is left behind, and holds the shutdown no more. */
@@ -3256,6 +3256,34 @@ mount_sync_every(
 		return first_error;
 
 	/* Succeeded: every volume that counts is written out. */
+	return 0;
+}
+
+/*
+ * Reports the errno of a volume whose medium is gone, or 0 while the medium is
+ * there.  An overlay has no disk of its own and is asked for the one that
+ * holds its files; a volume that no disk holds has no medium to lose.
+ */
+static int
+mount_media_status(
+	struct mount *mountp)
+{
+	struct disk *disk;
+	int error;
+
+	/* Its own disk, or the one below it. */
+	disk = mountp->m_disk;
+	if (disk == NULL && mountp->m_type != NULL && mountp->m_type->storage != NULL)
+		disk = mountp->m_type->storage(mountp);
+	if (disk == NULL)
+		return 0;
+
+	/* Reports a medium that is gone. */
+	error = disk_media_status(disk);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the medium is there. */
 	return 0;
 }
 
