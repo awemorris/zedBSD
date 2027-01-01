@@ -395,6 +395,8 @@ drv_i915_gfx_op_begin(
 	space->surf_dyn_cached = 0;
 	space->batch = &work->cursor;
 	work->op_start = work->cursor.count;
+	work->op_urb_vs_size = work->cursor.urb_vs_size;
+	work->op_urb_gs_size = work->cursor.urb_gs_size;
 	work->op_is_packed = 0;
 	work->last_surf_base = 0U;
 	work->last_dyn_base = 0U;
@@ -537,6 +539,8 @@ i915_draw_packed_begin(
 	work->op_push_advance = push_total;
 	work->op_is_packed = 1;
 	work->op_start = work->cursor.count;
+	work->op_urb_vs_size = work->cursor.urb_vs_size;
+	work->op_urb_gs_size = work->cursor.urb_gs_size;
 
 	return 0;
 }
@@ -565,6 +569,8 @@ drv_i915_gfx_op_end(
 	/* Takes a failed operation back out of the batch; the state it set there is set again by the next one. */
 	if (error != 0) {
 		work->cursor.count = work->op_start;
+		work->cursor.urb_vs_size = work->op_urb_vs_size;
+		work->cursor.urb_gs_size = work->op_urb_gs_size;
 		work->cursor.overflow = 0;
 		work->last_pipeline = NULL;
 		work->last_framebuffer = NULL;
@@ -741,7 +747,9 @@ i915_draw_log_batch(
 		header = cmds[at];
 		opcode = header >> 16;
 		length = 1U;
-		if ((header >> 29) == 3U && opcode != GEN12_CMD_PIPELINE_SELECT)
+
+		/* PIPELINE_SELECT and 3DSTATE_VF_STATISTICS are packets of one dword. */
+		if ((header >> 29) == 3U && opcode != GEN12_CMD_PIPELINE_SELECT && opcode != GEN12_CMD_3DSTATE_VF_STATISTICS)
 			length = (header & 0xffU) + 2U;
 		else if ((header >> 29) == 0U && ((header >> 23) & 0x3fU) >= 0x10U)
 			length = (header & 0x3fU) + 2U;
