@@ -129,7 +129,8 @@ static void run_round_trip(struct browser_view *view);
 static void run_large_case(struct browser_view *view, const char *label, const char *html, const char *length, const char *elements);
 static void run_attributed_case(struct browser_view *view, const char *label, size_t elements, size_t attributes, size_t last,
     const char *length, const char *counts);
-static void run_refused_case(struct browser_view *view);
+static void run_refused_case(struct browser_view *view, const char *label, const char *key, const char *report);
+static void run_undo_case(struct browser_view *view);
 static char *paragraphs(size_t count);
 static char *repeated(const struct piece *pieces, size_t count);
 static void run_amplifying_case(struct browser_view *view, const struct amplifying_case *wanted);
@@ -195,6 +196,8 @@ static const char paste_page_html[] =
 	"var dst=document.getElementById('dst'),po=document.getElementById('po'),ta=document.getElementById('ta');"
 	"function caret(node,offset){getSelection().collapse(node,offset);}"
 	"function first(e){while(e.firstChild)e=e.firstChild;return e;}"
+	"function choose(html,from,start,to,end){field=dst;dst.innerHTML=html;dst.focus();"
+	"  getSelection().setBaseAndExtent(first(document.getElementById(from)),start,first(document.getElementById(to)),end);}"
 	"function set(html,id,offset){field=dst;dst.innerHTML=html;dst.focus();var e=id?document.getElementById(id):dst;var t=first(e);caret(t,offset);}"
 	"var cases={"
 	"  mid:function(){set('<div id=a>abcd</div>','a',2);},"
@@ -202,6 +205,11 @@ static const char paste_page_html[] =
 	"  start:function(){set('<div id=a>abcd</div>','a',0);},"
 	"  bold:function(){set('<p><b id=q>abcd</b></p>','q',2);},"
 	"  empty:function(){set('<p id=a><br></p>','a',0);},"
+	"  part:function(){choose('<div id=a>abcdef</div>','a',2,'a',4);},"
+	"  whole:function(){choose('<div id=a>abcdef</div>','a',0,'a',6);},"
+	"  across:function(){choose('<p id=a>abc</p><p id=q>def</p>','a',1,'q',2);},"
+	"  boldPart:function(){choose('<p>ab<b id=q>cd</b>ef</p>','q',0,'q',2);},"
+	"  refusePart:function(){choose('<div id=a>abcdef</div>','a',2,'a',4);cancel='beforeinput';},"
 	"  item:function(){set('<ul><li id=a>abcd</li></ul>','a',2);},"
 	"  refuseInput:function(){set('<div id=a>abcd</div>','a',2);cancel='beforeinput';},"
 	"  refusePaste:function(){set('<div id=a>abcd</div>','a',2);cancel='paste';},"
@@ -275,6 +283,16 @@ static const struct paste_case paste_cases[] = {
 	{ "without-format", "mid", "<b>x</b>", 0U, "y", 1, "<div id=\"a\">abycd</div>" RICH_EVENTS },
 	{ "nothing-left", "mid", "<script>marked=1</script>", 0U, "plain", 0, "<div id=\"a\">abplaincd</div>" RICH_EVENTS },
 	{ "empty-elements", "mid", "<p></p>", 0U, "plain", 0, "<div id=\"a\">abplaincd</div>" RICH_EVENTS },
+	{ "nothing-seen-over-part", "part", "<span></span>", 0U, NULL, 0, "<div id=\"a\">abef</div>" RICH_EVENTS },
+	{ "nothing-seen-empty-text", "part", "<p></p>", 0U, "", 0, "<div id=\"a\">abef</div>" RICH_EVENTS },
+	{ "nothing-seen-comment", "part", "<!-- c -->", 0U, NULL, 0, "<div id=\"a\">abef</div>" RICH_EVENTS },
+	{ "nothing-seen-script", "part", "<script>marked=1</script>", 0U, NULL, 0, "<div id=\"a\">abef</div>" RICH_EVENTS },
+	{ "nothing-seen-whole", "whole", "<b></b>", 0U, NULL, 0, "<div id=\"a\"><br></div>" RICH_EVENTS },
+	{ "nothing-seen-across", "across", "<div></div>", 0U, NULL, 0, "<p id=\"a\">af</p>" RICH_EVENTS },
+	{ "nothing-seen-bold", "boldPart", "<span></span>", 0U, NULL, 0, "<p>abef</p>" RICH_EVENTS },
+	{ "nothing-seen-with-text", "part", "<span></span>", 0U, "zz", 0, "<div id=\"a\">abzzef</div>" RICH_EVENTS },
+	{ "nothing-seen-at-caret", "mid", "<span></span>", 0U, NULL, 0, "<div id=\"a\">abcd</div> ~ B:insertFromPaste:null" },
+	{ "nothing-seen-refused", "refusePart", "<span></span>", 0U, NULL, 0, "<div id=\"a\">abcdef</div> ~ B:insertFromPaste:null" },
 	{ "text-only", "mid", NULL, 0U, "y", 0, "<div id=\"a\">abycd</div>" RICH_EVENTS },
 	{ "raw-text-in-select", "mid", "<select><iframe></select><img src=x onerror=\"marked=1\"></iframe></select>", 0U, "", 0,
 	  "<div id=\"a\">ab<select><iframe></iframe></select>cd</div>" RICH_EVENTS },
@@ -490,6 +508,7 @@ main(
 	}
 	for (index = 0; index < sizeof(paste_cases) / sizeof(paste_cases[0]); index++)
 		run_paste_case(view, &paste_cases[index]);
+	run_undo_case(view);
 	for (index = 0; index < sizeof(transfer_cases) / sizeof(transfer_cases[0]); index++)
 		run_transfer_case(view, &transfer_cases[index]);
 	for (index = 0; index < sizeof(safety_cases) / sizeof(safety_cases[0]); index++)
@@ -513,7 +532,8 @@ main(
 	run_attributed_case(view, "attributes-at-limit", 157U, 256U, 64U, "161",
 	    "b=157 i=0 p=0 div=1 span=0 b-div=0 div-p=0 styled=0 h2=0 li=0 td=0");
 	run_attributed_case(view, "attributes-over", 157U, 256U, 65U, "6", PLAIN_ONLY);
-	run_refused_case(view);
+	run_refused_case(view, "over-limit-no-text", "mid", "<div id=\"a\">abcd</div> ~ B:insertFromPaste:null");
+	run_refused_case(view, "over-limit-over-part", "part", "<div id=\"a\">abcdef</div> ~ B:insertFromPaste:null");
 	large = nested(NESTED_DEPTH);
 	if (large != NULL)
 		run_large_case(view, "nested", large, "6", PLAIN_ONLY);
@@ -1217,10 +1237,17 @@ run_attributed_case(
 	free(html);
 }
 
-/* Pastes HTML past a limit with no plain text beside it: nothing goes in, and there is no input event. */
+/*
+ * Pastes HTML past a limit with no plain text beside it, at the caret or over
+ * the selection the key makes: nothing goes in, what is selected stays, and
+ * there is no input event.
+ */
 static void
 run_refused_case(
-	struct browser_view *view)
+	struct browser_view *view,
+	const char *label,
+	const char *key,
+	const char *report)
 {
 	static const struct piece pieces[] = { { "<b>", 129U }, { "x", 1U } };
 	char *html;
@@ -1238,13 +1265,35 @@ run_refused_case(
 	free(html);
 	if (error != 0)
 		return;
-	(void)send_key(view, "mid", "mid", NULL, 0U);
+	(void)send_key(view, key, key, NULL, 0U);
 	(void)send_key(view, "v", "KeyV", NULL, BROWSER_MOD_CTRL);
 
 	/* The field as it was. */
 	reset_capture();
 	(void)send_key(view, "F5", "F5", NULL, 0U);
-	expect_str("over-limit-no-text", output, "<div id=\"a\">abcd</div> ~ B:insertFromPaste:null");
+	expect_str(label, output, report);
+}
+
+/* Undoes a paste of HTML with nothing to be seen over a selection, which brings the selected text back. */
+static void
+run_undo_case(
+	struct browser_view *view)
+{
+	int error;
+
+	/* The paste, which takes the selected text out. */
+	(void)send_key(view, "part", "part", NULL, 0U);
+	error = put_clipboard("<span></span>", 0U, NULL);
+	if (error != 0)
+		return;
+	(void)send_key(view, "v", "KeyV", NULL, BROWSER_MOD_CTRL);
+
+	/* The undo. */
+	(void)send_key(view, "z", "KeyZ", NULL, BROWSER_MOD_CTRL);
+	reset_capture();
+	(void)send_key(view, "F5", "F5", NULL, 0U);
+	expect_str("nothing-seen-undo", output,
+	    "<div id=\"a\">abcdef</div>" RICH_EVENTS " B:historyUndo:null I:historyUndo:null");
 }
 
 /* Divs nested depth deep around a letter; NULL when there is no memory. */

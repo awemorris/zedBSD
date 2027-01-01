@@ -1293,7 +1293,11 @@ struct bind_host {
 	 * transforms of its boxes draw it; 0 when it has none.
 	 */
 	int (*caret_rect)(void *context, struct dom_node *node, uint32_t offset, int painted, struct bind_rect *rect);
-	/* The boundary point nearest a point of the viewport among the boxes inside the root node (all when NULL); 0 when the page has no line there. */
+	/*
+	 * The boundary point nearest a point of the viewport of the root node's document (a frame's too; the page's own
+	 * when NULL) among the boxes inside the root, all of them when it is the document or NULL; 0 when the document
+	 * has no line there.
+	 */
 	int (*position_at)(void *context, struct dom_node *root, double x, double y, struct dom_node **node, uint32_t *offset);
 	/* The rectangles of the part [start, end) of a text node's data, one for each line, in the page's pixels: returns 1 and the count (at most max). */
 	int (*text_rects)(void *context, struct dom_node *node, uint32_t start, uint32_t end, struct bind_rect *rects, size_t max, size_t *count);
@@ -2550,6 +2554,11 @@ int bind_drag_add_file(struct bind_window *window, struct vm_cell *store, const 
 #define BIND_EDIT_ITALIC	16
 #define BIND_EDIT_UNDERLINE	17
 #define BIND_EDIT_STRIKE	18
+/*
+ * A paste as BIND_EDIT_PASTE_HTML of HTML that has no plain text beside it: what is selected is taken out when nothing
+ * of the HTML would be seen.  HTML refused for its size still changes nothing.
+ */
+#define BIND_EDIT_PASTE_HTML_ALONE	19
 
 #define BIND_CARET_LEFT		0
 #define BIND_CARET_RIGHT	1

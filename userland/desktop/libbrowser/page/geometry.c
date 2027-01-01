@@ -1968,7 +1968,7 @@ page_caret_rect(
 	return 1;
 }
 
-/* Finds the boundary point nearest a point of the viewport for bind_host.position_at. */
+/* Finds the boundary point nearest a point of the viewport of the root's document for bind_host.position_at. */
 int
 page_position_at(
 	void *context,
@@ -1979,24 +1979,53 @@ page_position_at(
 	uint32_t *offset)
 {
 	struct page *page;
-	size_t found;
+	struct dom_document *document;
+	struct geometry_child_lease lease;
+	struct layout_finder find;
+	const struct layout_tree *tree;
+	double zoom;
+	size_t place;
+	int found;
 
-	/* Only the primary document has a layout to look into. */
+	/* The document looked into: the root's, or the page's own. */
 	page = context;
-	if (root != NULL && root->document != page->document)
-		return 0;
-	if (!geometry_layout(page))
+	document = page->document;
+	if (root != NULL) {
+		document = root->document;
+		page = page_of_document(page, document);
+	}
+
+	/* Its layout: the page's, or a frame's. */
+	tree = geometry_text_tree(page, document, &lease, &find, &zoom);
+	if (tree == NULL)
 		return 0;
 
-	/* Layout uses document coordinates, in device pixels. */
-	x = x * geometry_page_zoom(page) + page->scroll_x;
-	y = y * geometry_page_zoom(page) + page->scroll_y;
-	found = 0;
-	if (!layout_position_at(&page->layout, root, layout_place_from_px((float)x), layout_place_from_px((float)y), node, &found))
+	/* A document as the root is all of its boxes, those of its shadow trees too. */
+	if (root == &document->node)
+		root = NULL;
+
+	/* Layout uses document coordinates, in the pixels of the zoom; a frame's document keeps its scroll in CSS pixels. */
+	if (document == page->document) {
+		x = x * zoom + page->scroll_x;
+		y = y * zoom + page->scroll_y;
+	} else {
+		x = (x + document->scroll_x) * zoom;
+		y = (y + document->scroll_y) * zoom;
+	}
+
+	/* The boundary point nearest it. */
+	place = 0;
+	found = layout_position_at(tree, root, layout_place_from_px((float)x), layout_place_from_px((float)y), node, &place);
+	geometry_child_return(page, &lease);
+	if (!found)
 		return 0;
-	if (found > 4294967295U)
+
+	/* The prelude's offsets are 32 bits wide. */
+	if (place > 4294967295U)
 		return 0;
-	*offset = (uint32_t)found;
+	*offset = (uint32_t)place;
+
+	/* Succeeded: a boundary point is near. */
 	return 1;
 }
 

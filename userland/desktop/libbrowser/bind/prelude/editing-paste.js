@@ -935,7 +935,7 @@
       return false;
     }
     // Reads the HTML into a document that runs nothing, cleaned and made ready to move; {body, ends}, the body being null when
-    // nothing is to be put in and ends saying that a paragraph ends after it; null when there is nothing at all, or too much.
+    // nothing is to be put in and ends saying that a paragraph ends after it; null when it is not read, as it is too much.
     function prepare(html) {
       var clean, made, body, ends;
       if (!EDITING.clean) return null;
@@ -943,7 +943,7 @@
       // A fragment is parsed as the body of a document, so that white space at its start stays.
       if (!REGEXP_TEST(DOCUMENT_START, html)) html = '<body>' + html;
       clean = EDITING.clean(html);
-      if (clean === '') return null;
+      if (clean === '') return { __proto__: null, body: null, ends: false };
       made = native.parseDocument('<body>' + clean, 'text/html', false);
       body = made === null ? null : DOCUMENT_BODY(made);
       if (body === null) return null;
@@ -953,7 +953,7 @@
       spaces(body);
       flatten(body);
       listItems(body);
-      if (!shown(body)) return ends ? { __proto__: null, body: null, ends: true } : null;
+      if (!shown(body)) return { __proto__: null, body: null, ends: ends };
       return { __proto__: null, body: body, ends: ends };
     }
     // Whether anything would be seen of what is under a node: text, a line break, a picture, a rule or a table.
@@ -969,12 +969,14 @@
     }
     var DOCUMENT_START = /^\s*<(!doctype|!--|html|head|meta|body)/i;
 
-    // Puts the HTML in place of what is selected in the host; false, with nothing changed, when there is nothing to put.
-    function pasteHtml(host, html) {
+    // Puts the HTML in place of what is selected in the host; false, with nothing changed, when there is nothing to put.  With
+    // alone, which says that the paste has no plain text to put instead, what is selected is then taken out.
+    function pasteHtml(host, html, alone) {
       var made, changed;
       if (EDITING.plain(host)) return false;
       made = prepare(html);
       if (!made) return false;
+      if (!made.body && !made.ends) return alone ? EDITING.apply(host, INSERT, '') : false;
       if (made.body) {
         changed = putIn(host, made.body);
         if (!changed) return false;
