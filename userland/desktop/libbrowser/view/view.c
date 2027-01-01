@@ -10394,8 +10394,11 @@ view_page_swap(
 	to = bind_window_origin(next->window);
 	shared = bind_origin_same(from, to) && !next->opener.cross_redirected;
 
-	/* Whether a view transition may be made, and whether the next document takes it. */
-	transition = view->front != NULL && view->page->painted && !view->hidden && shared && type != VIEW_SWAP_RELOAD &&
+	/*
+	 * Whether a view transition may be made, and whether the next document takes it.  A page painted at any time was seen:
+	 * the list of its last painting is gone between a layout and the painting after it.
+	 */
+	transition = view->front != NULL && view->page->paint_generation != 0U && !view->hidden && shared && type != VIEW_SWAP_RELOAD &&
 	    !((type == VIEW_SWAP_PUSH || type == VIEW_SWAP_REPLACE) && view->leaving_program);
 	opted = transition && page_navigation_transition(next, NULL, 0U, &count);
 
