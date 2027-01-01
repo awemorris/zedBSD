@@ -66,6 +66,10 @@ struct i915_gfx_session {
 	/* Where the operation being written started in the batch, to take it back when it fails. */
 	unsigned op_start;
 
+	/* The URB entry sizes at the start of the operation, put back when it is taken back out. */
+	uint32_t op_urb_vs_size;
+	uint32_t op_urb_gs_size;
+
 	/* How many operations the batch holds that have not run yet. */
 	uint32_t ops_pending;
 

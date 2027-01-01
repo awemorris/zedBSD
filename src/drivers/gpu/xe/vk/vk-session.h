@@ -51,6 +51,14 @@ struct xe_gfx_session {
 	 */
 	int open;
 
+	/*
+	 * Nonzero once a run failed and took the render context with it.  The
+	 * GPU may still run that batch, as not every failure shows that it
+	 * stopped, so none of the three objects is written again: every later
+	 * operation fails with EIO, a lost device, until the session closes.
+	 */
+	int lost;
+
 	/* The next free slot of the state object. */
 	uint32_t slot_next;
 

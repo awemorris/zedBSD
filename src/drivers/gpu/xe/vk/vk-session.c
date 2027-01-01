@@ -33,6 +33,7 @@
 #include <stdint.h>
 
 static void xe_gfx_batch_reset(struct xe_gfx_session *work);
+static void xe_gfx_note_lost(struct xe_vk_session *session, struct xe_gfx_session *work);
 
 /*
  * Returns the objects the session's operations share, making them on first
@@ -99,8 +100,8 @@ drv_xe_gfx_session_get(
 
 /*
  * Releases what the session's operations kept: the state, batch and
- * kernel objects.  Every batch has run to its end, so the GPU no longer
- * reads them.
+ * kernel objects.  The GPU may still read them after a lost run; their
+ * destroy keeps what no GT is shown to have let go of until its reset.
  */
 void
 drv_xe_gfx_session_close(
@@ -126,7 +127,8 @@ drv_xe_gfx_session_close(
 /*
  * Opens the batch a submission's operations are recorded into.
  *
- * Returns ENOSPC when the session's objects cannot be made.
+ * Returns ENOSPC when the session's objects cannot be made, or EIO when a
+ * run lost them.
  */
 int
 drv_xe_gfx_submit_begin(
@@ -138,6 +140,10 @@ drv_xe_gfx_submit_begin(
 	work = drv_xe_gfx_session_get(session);
 	if (work == NULL)
 		return ENOSPC;
+
+	/* A lost session records nothing more. */
+	if (work->lost != 0)
+		return EIO;
 
 	/* From here every operation is appended to the batch, which starts empty with every slot free. */
 	xe_gfx_batch_reset(work);
@@ -186,7 +192,8 @@ drv_xe_gfx_submit_end(
  * (owner NULL for kernels that belong to the session record itself).  When
  * every window is taken, what the batch holds runs and a new generation
  * starts from the first window.  Returns 0 with the window in `space`, E2BIG
- * for kernels that do not fit a window, or the error of that run.
+ * for kernels that do not fit a window, EIO in a lost session, or the error
+ * of that run.
  */
 int
 drv_xe_gfx_window(
@@ -208,6 +215,10 @@ drv_xe_gfx_window(
 	int placed;
 	int fits;
 	int error;
+
+	/* The GPU may still run the windows of a lost session. */
+	if (work->lost != 0)
+		return EIO;
 
 	/*
 	 * Lays the kernels out by their sizes; the same sizes give the same
@@ -273,7 +284,7 @@ drv_xe_gfx_window(
  * Inside a submission, what the batch holds runs first when no slot or not
  * enough room for one operation is left; outside one, the operation starts
  * an empty batch of its own.  Returns 0 with the slot and the batch in
- * `space`, or the error of that run.
+ * `space`, EIO in a lost session, or the error of that run.
  */
 int
 drv_xe_gfx_op_begin(
@@ -283,6 +294,10 @@ drv_xe_gfx_op_begin(
 {
 	int full;
 	int error;
+
+	/* The GPU may still read the slots and the batch of a lost session. */
+	if (work->lost != 0)
+		return EIO;
 
 	/* Notes whether a slot and the room of one operation are left. */
 	full = 0;
@@ -398,8 +413,9 @@ drv_xe_gfx_flush(
 	/* Empties the batch: its operations have run, or failed, and every slot is free. */
 	xe_gfx_batch_reset(work);
 
-	/* Reports a batch that failed on the GPU. */
+	/* Reports a batch that failed on the GPU, whose objects may not be written again. */
 	if (error != 0) {
+		xe_gfx_note_lost(session, work);
 		kern_logf("xe: vk: batch failed on the GPU: error %d\n", error);
 		return error;
 	}
@@ -514,4 +530,31 @@ xe_gfx_batch_reset(
 	work->ops_pending = 0U;
 	work->transfer_pending = 0;
 	work->op_start = 0U;
+}
+
+/*
+ * Marks the session's objects lost when its render context has failed.
+ *
+ * A context's failure is never taken back, so nothing of the session could
+ * run any more.  A batch refused before it reached the context (a GT under
+ * reset, no free job slot) leaves the context and the objects as they were.
+ */
+static void
+xe_gfx_note_lost(
+	struct xe_vk_session *session,
+	struct xe_gfx_session *work)
+{
+	const struct xe_context *context;
+
+	/* No context was made, so the GPU was never given the objects. */
+	context = session->gpu->contexts[XE_SESSION_RENDER];
+	if (context == NULL)
+		return;
+
+	/* A failure of the run was set before it returned; without one the context takes the next batch. */
+	if (context->error == 0)
+		return;
+
+	/* The GPU may still read the objects. */
+	work->lost = 1;
 }

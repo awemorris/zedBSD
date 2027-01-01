@@ -45,6 +45,10 @@
 ;;   形容詞  the headword's letter is the i or k of い or く, and the endings
 ;;           follow the candidate (新しい あたらしi /新し;形容詞/).
 ;;
+;; An adnominal word, which stands before a noun, never changes and takes no
+;; particle, is annotated in the same way among the nouns (小さな ちいさな
+;; /小さな;連体詞/).
+;;
 ;; The lines stay SKK's: an SKK input method shows the candidate, without its
 ;; annotation, before the okurigana typed (TabeRu gives 食べる).  A reading
 ;; shared by a godan and an ichidan verb lists both (かえr: 帰ります, 変えます).
@@ -557,6 +561,7 @@
 しぼr /絞;五段/搾;五段/
 ゆでr /ゆで;一段/茹で;一段/
 はやめr /早め;一段/
+かけながs /かけ流;五段/掛け流;五段/
 すませr /済ませ;一段/
 かれr /枯れ;一段/
 まちあわせr /待ち合わせ;一段/
@@ -2010,6 +2015,18 @@
 ほんとう /本当/
 いっしょ /一緒/
 いろいろ /いろいろ/色々/
+;; Adnominal words.
+おおきな /大きな;連体詞/
+ちいさな /小さな;連体詞/
+おかしな /おかしな;連体詞/
+ろくな /ろくな;連体詞/
+おおいなる /大いなる;連体詞/
+かくたる /確たる;連体詞/
+びびたる /微々たる;連体詞/
+あくる /明くる;連体詞/
+あしき /悪しき;連体詞/
+ふるき /古き;連体詞/
+あるまじき /あるまじき;連体詞/
 ;; Travel and getting about.
 りょこう /旅行/
 たび /旅/
@@ -2862,7 +2879,7 @@
 いがいと /意外と/以外と/
 いがいな /意外な/
 いがいだった /意外だった/
-たいした /大した/
+たいした /大した;連体詞/
 へんな /変な/
 ぜったい /絶対/
 よびの /予備の/
@@ -3803,6 +3820,7 @@
 はしっこ /端っこ/
 いちばんうえ /一番上/
 いちばんした /一番下/
+かけながし /かけ流し/掛け流し/
 ;; Adverbs, set phrases and other nouns of daily life.
 あいかわらず /相変わらず/
 ひとくふう /一工夫/

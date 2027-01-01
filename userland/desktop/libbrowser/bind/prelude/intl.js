@@ -1982,10 +1982,87 @@
         }
       }).segment);
 
+      // ---- v8BreakIterator (not of the standard: Chromium's older walk over a text's boundaries, which pages still look for; its
+      // five methods are getters that give a function of the iterator's own, the same each time)
+      var BREAKER_STATE = new SAFE_WEAK_MAP(), BREAKER_WHO = 'Intl.v8BreakIterator';
+      var BREAKER_TYPES = ['character', 'word', 'sentence', 'line'];
+      var BREAKER_IDEOGRAPH = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u, BREAKER_NUMBER = /\p{Nd}$/u;
+      var BREAKER_END = /[.?!\u2024\u3002\uff01\uff0e\uff1f\uff61]/, BREAKER_TEST = UNCURRY(RegExp.prototype.test);
+      // What kind of a segment ends where the iterator stands.
+      function breakTypeOf(state) {
+        var ends = state.boundaries.ends, text, like;
+        if (state.at === 0) return 'none';
+        like = (ends[state.at - 1] & 1) === 1;
+        if (state.type === 'line') return like ? 'number' : 'none';
+        if (state.type === 'character' || (state.type === 'word' && !like)) return 'none';
+        text = SEGMENT_SLICE(state.boundaries.string, state.at === 1 ? 0 : ends[state.at - 2] >>> 1, ends[state.at - 1] >>> 1);
+        if (state.type === 'sentence') return BREAKER_TEST(BREAKER_END, text) ? 'none' : 'number';
+        if (BREAKER_TEST(BREAKER_IDEOGRAPH, text)) return 'ideo';
+        return BREAKER_TEST(BREAKER_NUMBER, text) ? 'number' : 'letter';
+      }
+      function adoptBreakerText(state, string) {
+        state.boundaries = { string: string, kind: state.kind, ends: [], done: string.length === 0, batch: SEGMENTS_FIRST };
+        state.at = 0;
+      }
+      function breakerPlace(state) { return state.at === 0 ? 0 : state.boundaries.ends[state.at - 1] >>> 1; }
+      var BREAKER_METHODS = {
+        __proto__: null,
+        adoptText: function (state) { return (text) => { adoptBreakerText(state, `${text}`); }; },
+        first: function (state) { return () => { state.at = 0; return 0; }; },
+        next: function (state) {
+          return () => {
+            var place = breakerPlace(state);
+            if (place >= state.boundaries.string.length) return -1;
+            segmentsUpTo(state.boundaries, place);
+            state.at++;
+            return breakerPlace(state);
+          };
+        },
+        current: function (state) { return () => breakerPlace(state); },
+        breakType: function (state) { return () => breakTypeOf(state); }
+      };
+      function breakerState(object, method) {
+        var state = WEAK_MAP_GET(BREAKER_STATE, object);
+        if (state === undefined) throw incompatible(method, object);
+        return state;
+      }
+      function v8BreakIterator() {
+        var self = new.target ? this : OBJECT_CREATE(v8BreakIterator.prototype), requested = canonicalizeLocaleList(arguments[0]);
+        var options = arguments[1], type, state;
+        if (options === null) throw new TypeError(BREAKER_WHO + ' called on null or undefined');
+        options = options === undefined ? OBJECT_CREATE(null) : Object(options);
+        getOption(options, 'localeMatcher', 'string', ['lookup', 'best fit'], 'best fit', BREAKER_WHO);
+        type = getOption(options, 'type', 'string', BREAKER_TYPES, 'word', BREAKER_WHO);
+        state = { locale: resolveLocale(requested, []).base, type: type, kind: BREAKER_TYPES.indexOf(type), boundaries: null, at: 0, methods: OBJECT_CREATE(null) };
+        adoptBreakerText(state, '');
+        WEAK_MAP_SET(BREAKER_STATE, self, state);
+        return self;
+      }
+      tag(v8BreakIterator, 'Object');
+      hidden(v8BreakIterator, 'supportedLocalesOf', supportedLocalesOf);
+      hidden(v8BreakIterator.prototype, 'resolvedOptions', function resolvedOptions() {
+        var state = breakerState(this, BREAKER_WHO + '.prototype.resolvedOptions');
+        return { locale: state.locale, type: state.type };
+      });
+      OBJECT_KEYS(BREAKER_METHODS).forEach(function (name) {
+        OBJECT_DEFINE_PROPERTY(v8BreakIterator.prototype, name, {
+          __proto__: null,
+          get: function () {
+            var state = breakerState(this, 'get ' + BREAKER_WHO + '.prototype.' + name);
+            if (state.methods[name] === undefined) state.methods[name] = BREAKER_METHODS[name](state);
+            return state.methods[name];
+          },
+          enumerable: false,
+          configurable: true
+        });
+      });
+
       [['DateTimeFormat', DateTimeFormat], ['NumberFormat', NumberFormat], ['Collator', Collator], ['PluralRules', PluralRules],
         ['RelativeTimeFormat', RelativeTimeFormat], ['ListFormat', ListFormat], ['Locale', Locale], ['Segmenter', Segmenter]].forEach(function (p) {
         hidden(Intl_, p[0], p[1]);
       });
+      // A constructor whose name starts with a small letter, which hidden would make a method.
+      REFLECT_DEFINE_PROPERTY_AS_IS(Intl_, 'v8BreakIterator', { __proto__: null, value: v8BreakIterator, writable: true, configurable: true, enumerable: false });
       hidden(Intl_, 'getCanonicalLocales', function getCanonicalLocales(locales) { return canonicalizeLocaleList(locales); });
       // The currencies of the standard's list (ISO 4217 codes).
       var CURRENCIES = 'AED AFN ALL AMD ANG AOA ARS AUD AWG AZN BAM BBD BDT BGN BHD BIF BMD BND BOB BRL BSD BTN BWP BYN BZD CAD CDF CHF CLP CNY ' +

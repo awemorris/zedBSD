@@ -412,6 +412,7 @@ static void i915_state_depth_tail(struct i915_gfx_batch *batch, uint64_t scratch
 static int i915_state_depth_buffer_gen9(struct i915_gfx_batch *batch, const struct i915_gfx_draw_state *state, const struct i915_gfx_image *depth, int has_depth, uint32_t mocs);
 static void i915_state_push_alloc(struct i915_gfx_batch *batch);
 static int i915_state_emit_urb_gen9(struct i915_gfx_batch *batch, uint32_t vs_entry_size, uint32_t gs_entry_size);
+static void i915_state_urb_shrink(struct i915_gfx_batch *batch, uint32_t vs_entry_size, uint32_t gs_entry_size);
 static void i915_state_vf_invalidate(struct i915_gfx_batch *batch, uint32_t flags, uint64_t post_sync_va);
 static void i915_state_null_surface_write(uint32_t *rss, uint32_t width, uint32_t height);
 static int i915_state_write_targets(uint32_t *surface, uint32_t surf_rel, const struct i915_gfx_draw_state *state, const struct i915_gfx_image *target, uint32_t mocs, unsigned graphics_ver);
@@ -1819,6 +1820,9 @@ drv_i915_gfx_emit_urb(
 		entries = GEN12_URB_VS_ENTRIES;
 	entries &= ~7U;
 
+	/* Takes the old partition down before another one. */
+	i915_state_urb_shrink(batch, vs_entry_size, gs_entry_size);
+
 	/* Splits the push constant space between the stages. */
 	i915_state_push_alloc(batch);
 
@@ -1846,6 +1850,53 @@ drv_i915_gfx_emit_urb(
 
 	/* Succeeded: the push constants and the URB are allocated. */
 	return 0;
+}
+
+/*
+ * Emits what Gen12 wants before the URB is partitioned anew
+ * (Wa_16014912113): the partition the context has with 256 vertex entries
+ * and no others, then an HDC pipeline flush; and notes the new one.
+ *
+ * Procedure referenced: Mesa 25.0.7 src/intel/vulkan/genX_cmd_buffer.c
+ * (genX(urb_workaround)).
+ */
+static void
+i915_state_urb_shrink(
+	struct i915_gfx_batch *batch,
+	uint32_t vs_entry_size,
+	uint32_t gs_entry_size)
+{
+	uint32_t opcode;
+	uint32_t start;
+	uint32_t size;
+	uint32_t entries;
+
+	/* The same partition again needs nothing, and nor does the first one. */
+	if (batch->urb_vs_size != 0U &&
+	    (batch->urb_vs_size != vs_entry_size || batch->urb_gs_size != gs_entry_size)) {
+		for (opcode = GEN12_CMD_3DSTATE_URB_ALLOC_VS; opcode <= GEN12_CMD_3DSTATE_URB_ALLOC_GS; opcode++) {
+			/* Each stage's old start and entry size, as drv_i915_gfx_emit_urb() gave them. */
+			start = 5U;
+			size = 1U;
+			entries = 0U;
+			if (opcode == GEN12_CMD_3DSTATE_URB_ALLOC_VS) {
+				start = GEN12_URB_VS_START_CHUNK;
+				size = batch->urb_vs_size;
+				entries = 256U;
+			} else if (opcode == GEN12_CMD_3DSTATE_URB_ALLOC_GS && batch->urb_gs_size != 0U) {
+				start = GEN12_URB_VS_START_CHUNK + GEN12_URB_VS_SPLIT_CHUNKS;
+				size = batch->urb_gs_size;
+			}
+			drv_i915_batch_emit(batch, GEN12_CMD_HEADER(opcode, GEN12_3DSTATE_URB_ALLOC_DWORDS));
+			drv_i915_batch_emit(batch, (start << 10) | (start << 21) | (size - 1U));
+			drv_i915_batch_emit(batch, entries | (entries << 16));
+		}
+		drv_i915_batch_pipe_control_hdc(batch, 0U);
+	}
+
+	/* Notes the partition that follows. */
+	batch->urb_vs_size = vs_entry_size;
+	batch->urb_gs_size = gs_entry_size;
 }
 
 /*

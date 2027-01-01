@@ -81,7 +81,7 @@ static unsigned images_limit;
 static int images_limit_known;
 
 /* The pixels a picture has at least for its body to be kept, and the pixels of such pictures a page keeps at least (images_trim). */
-#define IMAGES_TRIM_LEAST	((size_t)256 * 1024U)
+#define IMAGES_TRIM_LEAST	((size_t)128 * 1024U)
 #define IMAGES_TRIM_BUDGET	((size_t)64 * 1024U * 1024U)
 
 /* The largest count of decode threads a test may ask for. */
@@ -313,7 +313,7 @@ struct page_image {
 	size_t encoded_length;
 	/* Whether its pixels were let go for the budget (images_trim) and have not come again. */
 	int trimmed;
-	/* Set once a frame's document shows it: the page's display list does not tell where that is, so its pixels are kept. */
+	/* Set once a frame's document shows it, or a cross-fade is made of it: the page's display list does not tell where that is, so its pixels are kept. */
 	int framed;
 	/* An inline svg's own picture's drawing, when it waits. */
 	struct images_wait base_wait;
@@ -506,7 +506,8 @@ static void images_pixels_moved(struct page *page, struct page_image *image);
 static void images_wait_pixels(struct page *page, struct page_image *image);
 static void images_keep_body(struct page_image *image, struct images_job *job);
 static int images_trim_compare(const void *left, const void *right);
-static void images_note_framed(struct page *page, const struct dom_element *element, struct page_image *image);
+static void images_note_framed(struct page *page, const struct dom_document *document, struct page_image *image);
+static void images_keep_pixels(struct page *page, struct page_image *image);
 static size_t images_pixel_bytes(const struct page_image *image);
 static size_t images_pixel_total(const struct page *page);
 static size_t images_pixel_budget(const struct page *page);
@@ -903,7 +904,7 @@ images_poster(
 
 	/* No watch tells the layout when it comes. */
 	image->unwatched_use = 1;
-	images_note_framed(page, element, image);
+	images_note_framed(page, element->node.document, image);
 
 	/* One that failed, or is still on its way, has nothing to draw yet. */
 	on_way = images_on_way(image);
@@ -1054,9 +1055,15 @@ page_image_by_url(
 	error = images_fetch(page, wb_buffer_string(&location), IMAGES_MODE_NONE, requester, 0, window, images_document_window(page, document),
 	    images_document_governed(page, document), "css", &image);
 	wb_buffer_release(&location);
-	if (error == 0)
-		image->unwatched_use = 1;
-	if (error != 0 || image->failed || images_on_way(image))
+	if (error != 0)
+		return NULL;
+
+	/* No watch tells the layout when it comes, and a frame's list does not tell where it is. */
+	image->unwatched_use = 1;
+	images_note_framed(page, document, image);
+
+	/* One that failed, or is still on its way, has nothing to draw yet. */
+	if (image->failed || images_on_way(image))
 		return NULL;
 
 	/* Succeeded: the image's bitmap. */
@@ -2394,7 +2401,7 @@ images_picture(
 	}
 	image = images_find(page, wb_buffer_string(&location), images_mode(element), images_element_origin(page, element), images_kept_governed(page, element, wb_buffer_string(&location)));
 	if (image != NULL)
-		images_note_framed(page, element, image);
+		images_note_framed(page, element->node.document, image);
 	if (image == NULL || image->failed || images_on_way(image)) {
 		if (image != NULL && !image->failed && images_is_input(element))
 			*bitmap = &image->bitmap;
@@ -8620,12 +8627,24 @@ images_near_room(
 static void
 images_note_framed(
 	struct page *page,
-	const struct dom_element *element,
+	const struct dom_document *document,
 	struct page_image *image)
 {
 	/* The page's own document's are found in its display list. */
-	if (element->node.document == page->document)
+	if (document == page->document)
 		return;
+
+	/* Its pixels stay. */
+	images_keep_pixels(page, image);
+}
+
+/* Notes a picture that is shown where no item of the page's display list tells, and asks for one let go before that to be decoded again. */
+static void
+images_keep_pixels(
+	struct page *page,
+	struct page_image *image)
+{
+	/* Its pixels are not let go from now on. */
 	image->framed = 1;
 
 	/* The next look at the tiers gives its body to the decode threads. */
@@ -8719,15 +8738,16 @@ images_trim(
 	if (total <= budget)
 		return;
 
-	/* Those that may go: not one a style names, an svg draws or a frame shows, whose place no item tells. */
+	/* Those that may go: not one a style names that no list had yet, nor one an svg draws or a frame shows, whose place no item tells. */
 	found = malloc(page->images.count * sizeof(*found));
 	if (found == NULL)
 		return;
 	count = 0;
 	for (index = 0; index < page->images.count; index++) {
 		image = *(struct page_image **)wb_vector_at(&page->images, index);
-		if (image->encoded == NULL || image->bitmap.pixels == NULL || image->job != NULL || image->unwatched_use || image->svg_drawn ||
-		    image->framed || image->arriving)
+		if (image->encoded == NULL || image->bitmap.pixels == NULL || image->job != NULL || image->svg_drawn || image->framed || image->arriving)
+			continue;
+		if (image->unwatched_use && image->noted == 0U)
 			continue;
 		tier = images_tier_of(page, image);
 		if (tier == IMAGES_TIER_VISIBLE)
@@ -9417,6 +9437,7 @@ images_cross_fade(
 	const struct img_bitmap *from;
 	const struct img_bitmap *to;
 	struct images_cross_fade *fade;
+	struct page_image *part;
 	uint64_t from_key;
 	uint64_t to_key;
 	float share;
@@ -9429,7 +9450,17 @@ images_cross_fade(
 		return NULL;
 	from = page_image_by_url(page, document, from_url);
 	to = page_image_by_url(page, document, to_url);
-	if (from == NULL || to == NULL || from->waiting || to->waiting || from->pixels == NULL || to->pixels == NULL)
+	if (from == NULL || to == NULL)
+		return NULL;
+
+	/* Their pixels are kept: no item of a list names them (a part that is composed itself is no picture of the table). */
+	part = images_of_bitmap(page, from);
+	if (part != NULL)
+		images_keep_pixels(page, part);
+	part = images_of_bitmap(page, to);
+	if (part != NULL)
+		images_keep_pixels(page, part);
+	if (from->waiting || to->waiting || from->pixels == NULL || to->pixels == NULL)
 		return NULL;
 
 	/* One composed before of the same pictures. */

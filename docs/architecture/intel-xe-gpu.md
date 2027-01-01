@@ -883,7 +883,11 @@ off when the panel is taken over (section 3.1).
 - The executor's own state, batches and kernels live in three objects of
   each session below 4 GiB, made at the session's first GPU operation:
   slots of surface and dynamic state (one per operation of a batch),
-  instruction windows, and the batch itself.
+  instruction windows, and the batch itself. Once a batch fails with the
+  session's context, the GPU may still read them, so nothing writes them
+  again: the session stays lost until it closes, and the objects then go as
+  any memory does, kept until the GT's reset when it is not shown to have
+  let go.
 
 ---
 

@@ -6,8 +6,9 @@
  */
 
 /*
- * The segments of a text: grapheme clusters (grapheme.c), and words and
- * sentences by the rules of UAX #29.  A segment is found by walking forward
+ * The segments of a text: grapheme clusters (grapheme.c), words and
+ * sentences by the rules of UAX #29, and the parts a line may break between
+ * (linebreak.c).  A segment is found by walking forward
  * from the boundary it starts at, keeping the little of what came before
  * that the rules look at, and reading ahead only where a rule needs the
  * character after.
@@ -63,10 +64,13 @@ static size_t segment_sentence_end(const uint16_t *text, size_t length, size_t o
 static int segment_sentence_joins(const uint16_t *text, size_t length, size_t offset, const struct segment_sentence *walk, unsigned value);
 static int segment_sentence_lower_follows(const uint16_t *text, size_t length, size_t offset);
 static void segment_sentence_add(struct segment_sentence *walk, unsigned value);
+static size_t segment_line_end(const uint16_t *text, size_t length, size_t offset, int *forced);
+static int segment_line_break(uint32_t c);
 
 /*
  * Gives the end of the segment that starts at a boundary of a text, and
- * whether a word holds a letter, a digit or an ideograph.
+ * whether a word holds a letter, a digit or an ideograph, or a line break
+ * ends a line's part.
  */
 size_t
 text_segment_end(
@@ -83,6 +87,8 @@ text_segment_end(
 		return segment_word_end(text, length, offset, word_like);
 	case TEXT_SEGMENT_SENTENCE:
 		return segment_sentence_end(text, length, offset);
+	case TEXT_SEGMENT_LINE:
+		return segment_line_end(text, length, offset, word_like);
 	case TEXT_SEGMENT_GRAPHEME:
 		break;
 	}
@@ -537,4 +543,86 @@ segment_sentence_add(
 		walk->terminator = 0;
 	}
 	walk->previous = value;
+}
+
+/*
+ * Finds where a line may or must break next after an offset, and whether it
+ * must (a line break character stands before the end).  White space stays at
+ * the end of the part before it, and a grapheme cluster is never divided.
+ */
+static size_t
+segment_line_end(
+	const uint16_t *text,
+	size_t length,
+	size_t offset,
+	int *forced)
+{
+	uint32_t c;
+	uint32_t following;
+	uint32_t previous;
+	size_t used;
+	size_t end;
+	int blank;
+	int breaks;
+
+	*forced = 0;
+	previous = 0U;
+	while (offset < length) {
+		/* The cluster's first character: a line break ends the part, and so does a carriage return with the line feed after it. */
+		(void)wb_utf16_decode(text + offset, length - offset, &c);
+		breaks = segment_line_break(c);
+		if (breaks) {
+			offset++;
+			if (c == 0x0dU && offset < length && text[offset] == 0x0aU)
+				offset++;
+			*forced = 1;
+			return offset;
+		}
+
+		/* The cluster stays whole; the rules see all its characters (a flag is two of them). */
+		end = text_cluster_end(text, length, offset);
+		while (offset < end) {
+			offset += (size_t)wb_utf16_decode(text + offset, end - offset, &c);
+			previous = text_break_previous(previous, c);
+		}
+		if (offset >= length)
+			break;
+
+		/* No line breaks before white space or a line break. */
+		used = (size_t)wb_utf16_decode(text + offset, length - offset, &following);
+		blank = text_is_space(following);
+		if (blank)
+			continue;
+		breaks = segment_line_break(following);
+		if (breaks)
+			continue;
+
+		/* A line breaks after a solidus before a letter (UAX #14 SY), where CSS's rules keep the two together. */
+		if (c == '/' && ((following | 0x20U) >= 'a' && (following | 0x20U) <= 'z'))
+			return offset;
+
+		/* What the rules say of the two characters. */
+		following = text_break_next(following, text + offset + used, length - offset - used);
+		breaks = text_break_between(previous, following, 0);
+		if (breaks)
+			return offset;
+	}
+
+	/* The text's end. */
+	return length;
+}
+
+/* Tells whether a line always breaks after a character (UAX #14 BK, CR, LF and NL). */
+static int
+segment_line_break(
+	uint32_t c)
+{
+	/* The control characters from the line feed to the carriage return, NEL, and the two separators. */
+	if (c >= 0x0aU && c <= 0x0dU)
+		return 1;
+	if (c == 0x85U || c == 0x2028U || c == 0x2029U)
+		return 1;
+
+	/* Any other character. */
+	return 0;
 }

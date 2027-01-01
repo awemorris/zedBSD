@@ -30,6 +30,7 @@
 #include <stddef.h>
 
 #include "intel/gt-regs.h"
+#include "intel/workarounds.h"
 
 /* A masked register word that sets, or clears, the named bits. */
 #define I915_MASKED_ENABLE(bits)	((((uint32_t)(bits)) << 16) | ((uint32_t)(bits)))
@@ -47,6 +48,7 @@
 
 static uint32_t i915_msg_idle_reg(int engine_id);
 static void i915_execlists_sanitize(struct i915_gt_engines *es, unsigned index, struct i915_mmio *mmio);
+static void i915_engine_dump_units(struct i915_gt_engine *ge, struct i915_mmio *mmio, unsigned sample);
 
 /*
  * Sets up an engine's status page and software execlists state.
@@ -369,6 +371,62 @@ drv_i915_engine_dump(
 		    (uint32_t)(ge->csb_status[index] >> 32),
 		    (uint32_t)ge->csb_status[index]);
 	}
+
+	/*
+	 * Reports a Gen12 render engine's units twice, a millisecond apart:
+	 * those that change are at work, those that do not are stuck.
+	 */
+	if (ge->info->class == I915_RENDER_CLASS && ge->info->graphics_ver == 12) {
+		i915_engine_dump_units(ge, mmio, 0U);
+		(void)drv_i915_udelay(1000U);
+		i915_engine_dump_units(ge, mmio, 1U);
+	}
+}
+
+/*
+ * Logs which units of a Gen12 render engine are done (a set bit) and the
+ * last GPU fault.
+ *
+ * Procedure referenced: Linux v6.17 drivers/gpu/drm/i915/gt/intel_engine_cs.c
+ * (intel_engine_get_instdone).
+ */
+static void
+i915_engine_dump_units(
+	struct i915_gt_engine *ge,
+	struct i915_mmio *mmio,
+	unsigned sample)
+{
+	uint32_t selector;
+	unsigned subslice;
+
+	/* The fault, then the units of the whole slice. */
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: %s units %u: FAULT=%08x FAULT_TLB=%08x:%08x INSTDONE=%08x SC=%08x EXTRA=%08x:%08x\n",
+	    ge->info->name,
+	    sample,
+	    drv_i915_read32(mmio, I915_GT_GEN12_RING_FAULT),
+	    drv_i915_read32(mmio, I915_GT_GEN12_FAULT_TLB_DATA0 + 4U),
+	    drv_i915_read32(mmio, I915_GT_GEN12_FAULT_TLB_DATA0),
+	    drv_i915_read32(mmio, I915_GT_RING_INSTDONE(ge->info->mmio_base)),
+	    drv_i915_read32(mmio, I915_GT_SC_INSTDONE),
+	    drv_i915_read32(mmio, I915_GT_SC_INSTDONE_EXTRA + 4U),
+	    drv_i915_read32(mmio, I915_GT_SC_INSTDONE_EXTRA));
+
+	/* The sampler and the EUs of each subslice present, the multicast reads steered at it and then back. */
+	selector = drv_i915_read32(mmio, I915_GT_GEN8_MCR_SELECTOR);
+	for (subslice = 0U; subslice < 8U; subslice++) {
+		if ((ge->sseu_subslice_mask & (1U << subslice)) == 0U)
+			continue;
+		drv_i915_write32(mmio, I915_GT_GEN8_MCR_SELECTOR, I915_GT_GEN11_MCR_SLICE(0) | I915_GT_GEN11_MCR_SUBSLICE(subslice));
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: %s units %u: subslice %u SAMPLER=%08x ROW=%08x\n",
+		    ge->info->name,
+		    sample,
+		    subslice,
+		    drv_i915_read32(mmio, I915_GT_SAMPLER_INSTDONE),
+		    drv_i915_read32(mmio, I915_GT_ROW_INSTDONE));
+	}
+
+	/* Steers the reads back. */
+	drv_i915_write32(mmio, I915_GT_GEN8_MCR_SELECTOR, selector);
 }
 
 /*

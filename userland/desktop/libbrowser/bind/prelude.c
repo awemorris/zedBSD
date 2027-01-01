@@ -2742,8 +2742,9 @@ prelude_collate(
 /*
  * segmentEnds(string, offset, kind, limit): the ends of the segments of a
  * string from the boundary at offset on, at most limit of them, each as
- * end * 2 + 1 for a word of letters, digits or ideographs and end * 2
- * otherwise (text/segment.h; kind 0 is grapheme, 1 word, 2 sentence).
+ * end * 2 + 1 for a word of letters, digits or ideographs and for a line's
+ * part that a line break ends, and end * 2 otherwise (text/segment.h; kind
+ * 0 is grapheme, 1 word, 2 sentence, 3 line).
  */
 static int
 prelude_segment_ends(
@@ -2772,7 +2773,7 @@ prelude_segment_ends(
 	/* The arguments, which the prelude made. */
 	status = vm_to_number(realm, js_argument(args, count, 1), &offset_number);
 	if (status == 0)
-		status = prelude_collate_setting(realm, args, count, 2, TEXT_SEGMENT_SENTENCE, &kind);
+		status = prelude_collate_setting(realm, args, count, 2, TEXT_SEGMENT_LINE, &kind);
 	if (status == 0)
 		status = vm_to_number(realm, js_argument(args, count, 3), &limit_number);
 	if (status != 0)
