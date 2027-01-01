@@ -2946,6 +2946,7 @@ void kwl_backend_input_changed(void *data);
 void kwl_backend_power_changed(void *data);
 void kwl_backend_power_button(void *data, unsigned button);
 void kwl_backend_lid_changed(void *data, unsigned open);
+void kwl_backend_volume_stopped(void *data, const char *place);
 void kwl_power_read(struct kwl_server *server);
 void kwl_power_read_later(struct kwl_server *server);
 int kwl_lock(struct kwl_server *server, const char *reason);

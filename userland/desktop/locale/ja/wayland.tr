@@ -727,6 +727,12 @@ msg	{1}% of the battery is left	バッテリーの残りは {1}%です
 msg	Battery critically low	バッテリーの残量がほとんどありません
 # userland/desktop/wayland/notify-system.c:298
 msg	Battery low	バッテリーの残量が少なくなっています
+# userland/desktop/wayland/notify-system.c
+msg	Files cannot be saved	ファイルを保存できません
+# userland/desktop/wayland/notify-system.c
+msg	The disk of this computer failed, and nothing can be saved. Restart the computer.	このコンピュータのディスクが故障したため、何も保存できません。コンピュータを再起動してください。
+# userland/desktop/wayland/notify-system.c
+msg	The disk failed, and nothing can be saved in {1}. Eject it and connect it again, or restart the computer.	ディスクが故障したため、{1} に何も保存できません。取り出してもう一度接続するか、コンピュータを再起動してください。
 # userland/desktop/wayland/online-bar.c:316
 msg	Off - {1} changes waiting	オフ・{1} 件の変更をためています
 # userland/desktop/wayland/online-bar.c:318

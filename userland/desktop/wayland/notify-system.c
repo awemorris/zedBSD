@@ -15,6 +15,8 @@
  * back above the mark.  A client that does not answer after its window was
  * asked to close is offered to be ended here too: a click of that
  * notification's body kills its process, unless it has answered or gone.
+ * A volume whose disk failed and that takes no more writes is told of here
+ * once.
  */
 
 #include "kwl.h"
@@ -298,6 +300,34 @@ kwl_notify_battery(
 		(void)kwl_notify_system_post(server, kl_tr("Battery low"), body, KWL_NOTIFY_URGENT, NULL);
 		printf("KWL NOTIFY battery percent=%d level=low\n", charge);
 	}
+}
+
+/*
+ * A mounted volume stopped taking writes because its disk failed: every save
+ * on it fails until it is mounted again, which an urgent notification tells
+ * once.  place is where it is mounted; "/" is the system's own.
+ */
+void
+kwl_backend_volume_stopped(
+	void *data,
+	const char *place)
+{
+	char body[KWL_NOTIFY_BODY_MAX + 1U];
+	struct kwl_server *server;
+	int differs;
+
+	/* The system's volume is mounted again only by a restart, another one also by connecting it again. */
+	server = data;
+	differs = strcmp(place, "/");
+	if (differs == 0) {
+		(void)snprintf(body, sizeof(body), "%s", kl_tr("The disk of this computer failed, and nothing can be saved. Restart the computer."));
+	} else {
+		(void)kl_tr_format(body, sizeof(body), kl_tr("The disk failed, and nothing can be saved in {1}. Eject it and connect it again, or restart the computer."), place, (const char *)NULL);
+	}
+
+	/* One notification, over what is shown. */
+	(void)kwl_notify_system_post(server, kl_tr("Files cannot be saved"), body, KWL_NOTIFY_URGENT, NULL);
+	printf("KWL NOTIFY volume stopped place=%s\n", place);
 }
 
 /* Logs a notification's action started (the line made when it was asked, with the process ID or -1 and the errno). */
