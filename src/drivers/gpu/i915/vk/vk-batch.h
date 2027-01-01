@@ -45,6 +45,14 @@ struct i915_gfx_batch {
 	 * path sets it from the GT when it makes the session's batch.
 	 */
 	unsigned graphics_ver;
+
+	/*
+	 * The URB entry sizes of the vertex and the geometry stage that the
+	 * last URB commands of the context set, in 64-byte units (vertex 0
+	 * before the first ones, geometry 0 for a stage without entries).
+	 */
+	uint32_t urb_vs_size;
+	uint32_t urb_gs_size;
 };
 
 void drv_i915_batch_emit(struct i915_gfx_batch *batch, uint32_t dword);

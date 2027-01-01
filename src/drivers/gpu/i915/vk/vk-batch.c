@@ -128,6 +128,10 @@ drv_i915_batch_pipe_control(
 		}
 	}
 
+	/* A Gen12 depth flush needs the depth stall with it (Wa_1409600907). */
+	if (batch->graphics_ver >= 12U && (flags & I915_CMD_PIPE_CONTROL_DEPTH_CACHE_FLUSH) != 0U)
+		flags |= I915_CMD_PIPE_CONTROL_DEPTH_STALL;
+
 	/* Writes the header and the flags. */
 	drv_i915_batch_emit(batch, header);
 	drv_i915_batch_emit(batch, flags);
