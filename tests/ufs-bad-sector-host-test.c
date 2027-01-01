@@ -181,6 +181,9 @@
  *   drop-range           invalidations of ranges, against a model of the lines
  *   drop-range-wide      the same with ranges wider than the hash table
  *   drop-range-many      many one-block ranges of a large cache, and its time
+ *   told-evicted  a file with a loss nobody was told of leaves the memory last
+ *   told-absent   a file out of memory when it lost content is told when it is back
+ *   told-full     a file with a loss leaves the memory when no other can
  *
  * The volume stops only for metadata and the flush: the scenarios with bad
  * content above check that no line says that it stopped.
@@ -199,6 +202,9 @@
 
 /* The blocks of a line of a 512-byte disk. */
 #define TEST_LINE_BLOCKS	8U
+
+/* More files than the inode cache holds. */
+#define TEST_INODES	16385U
 
 /* The volume as it was after its last commit, for the journal scenarios. */
 static uint8_t range_before[64U * 1024U * 1024U];
@@ -369,6 +375,13 @@ static void scenario_left_revoked_backing(void);
 static void scenario_number_again(void);
 static void scenario_rename_shorter(void);
 static void scenario_sync_flushes_rest(void);
+static void put_out(ino_t number);
+static int in_memory(ino_t number);
+static struct inode *find_file(const char *name);
+static int fsync_opened(const char *name);
+static void scenario_told_evicted(void);
+static void scenario_told_absent(void);
+static void scenario_told_full(void);
 static void scenario_lost_lines_discard(void);
 static void scenario_lost_lines_partition(void);
 static void scenario_lost_lines_none(void);
@@ -640,7 +653,10 @@ static const struct scenario scenarios[] = {
 	{ "drop-range-many", scenario_drop_range_many },
 	{ "number-again", scenario_number_again },
 	{ "rename-shorter", scenario_rename_shorter },
-	{ "sync-flushes-rest", scenario_sync_flushes_rest }
+	{ "sync-flushes-rest", scenario_sync_flushes_rest },
+	{ "told-evicted", scenario_told_evicted },
+	{ "told-absent", scenario_told_absent },
+	{ "told-full", scenario_told_full }
 };
 
 /*
@@ -6254,4 +6270,181 @@ scenario_sync_flushes_rest(void)
 	ANSWER(disk_sync(volume_disk), EIO);
 	CHECK(image_byte(1600) == 0x22);
 	CHECK(flushes > flushed);
+}
+
+/* Opens new files until the volume's inode of a number has left the memory, and closes them. */
+static void
+put_out(
+	ino_t number)
+{
+	static struct inode *opened[TEST_INODES];
+	unsigned count;
+	unsigned n;
+	int there;
+
+	/* A name that was looked up holds its file. */
+	namecache_purge_mount(volume);
+
+	/* Each new file takes a free place first, then that of a file nobody uses. */
+	count = 0;
+	for (;;) {
+		there = in_memory(number);
+		if (!there)
+			break;
+		CHECK(count < TEST_INODES);
+		CHECK(inode_alloc(volume, &opened[count]) == 0);
+		count++;
+	}
+
+	/* They are files without a number, which nothing finds again. */
+	for (n = 0; n < count; n++)
+		inode_release(opened[n]);
+}
+
+/* Tells whether the volume's inode of a number is in memory. */
+static int
+in_memory(
+	ino_t number)
+{
+	struct inode *inode;
+	int error;
+
+	error = inode_get(volume, number, &inode);
+	if (error != 0)
+		return 0;
+	inode_release(inode);
+	return 1;
+}
+
+/* Finds a file of the volume's root by its name, as an open does; the caller releases it. */
+static struct inode *
+find_file(
+	const char *name)
+{
+	struct componentname component;
+	struct inode *found;
+
+	component.cn_nameptr = name;
+	component.cn_namelen = kern_strlen(name);
+	component.cn_flags = 0;
+	ANSWER(inode_lookup(volume->m_root, &component, &found), 0);
+	return found;
+}
+
+/* Calls fsync() on a file of the volume's root through a new open of it. */
+static int
+fsync_opened(
+	const char *name)
+{
+	struct inode *inode;
+	struct file file;
+	int error;
+
+	inode = find_file(name);
+	kern_memset(&file, 0, sizeof(file));
+	file.f_inode = inode;
+	file.f_vm_inode = inode;
+	file.f_ops = inode->i_fop;
+	file.f_write_error_cursor = io_error_open(&inode->i_write_error);
+	error = file_fsync(&file);
+	inode_release(inode);
+	return error;
+}
+
+/* A file whose bytes were lost stays in memory until it is told, however many others are read. */
+static void
+scenario_told_evicted(void)
+{
+	struct inode *a;
+	struct inode *b;
+	uint64_t sa;
+	ino_t number;
+	ino_t other;
+	unsigned n;
+
+	/* Its bytes are given up at the third sync; the other file's are not. */
+	volume_mount(0);
+	a = small_file("a", 3000, 1);
+	b = small_file("b", 3000, 1);
+	number = a->i_ino;
+	other = b->i_ino;
+	ANSWER(mount_sync_all(), 0);
+	sa = small_sector(a, 3000);
+	ANSWER(small_write(a, 3000, 2), 0);
+	bad(sa + 1, 1);
+	for (n = 0; n < 3; n++) {
+		pass_time(5000);
+		ANSWER(mount_sync_all(), EIO);
+	}
+	inode_release(a);
+	inode_release(b);
+
+	/* The other one goes first, and the next fsync() of this one says so, once. */
+	put_out(other);
+	CHECK(in_memory(number));
+	ANSWER(fsync_opened("a"), EIO);
+	ANSWER(fsync_opened("a"), 0);
+
+	/* Nothing keeps it in memory from then on. */
+	put_out(number);
+	ANSWER(fsync_opened("a"), 0);
+	ANSWER(unmount("/vol", 0), 0);
+}
+
+/* A file that is out of memory when its bytes are lost is told when it comes back. */
+static void
+scenario_told_absent(void)
+{
+	struct inode *a;
+	struct inode *b;
+	uint64_t sa;
+	ino_t number;
+	unsigned n;
+
+	/* The first sync fails, and the file leaves the memory. */
+	volume_mount(0);
+	a = small_file("a", 3000, 1);
+	b = small_file("b", 3000, 1);
+	number = a->i_ino;
+	ANSWER(mount_sync_all(), 0);
+	sa = small_sector(a, 3000);
+	ANSWER(small_write(a, 3000, 2), 0);
+	bad(sa + 1, 1);
+	pass_time(5000);
+	ANSWER(mount_sync_all(), EIO);
+	inode_release(a);
+	put_out(number);
+
+	/* The third sync gives its bytes up. */
+	for (n = 0; n < 2; n++) {
+		pass_time(5000);
+		ANSWER(mount_sync_all(), EIO);
+	}
+	pass_time(5000);
+	ANSWER(mount_sync_all(), 0);
+	CHECK(!in_memory(number));
+
+	/* Only its own fsync() says so, once. */
+	inode_release(b);
+	ANSWER(fsync_opened("b"), 0);
+	ANSWER(fsync_opened("a"), EIO);
+	ANSWER(fsync_opened("a"), 0);
+	ANSWER(unmount("/vol", 0), 0);
+}
+
+/* A file with a failure nobody was told of gives its place when there is no other. */
+static void
+scenario_told_full(void)
+{
+	struct inode *a;
+	ino_t number;
+
+	volume_mount(0);
+	a = small_file("a", 3000, 1);
+	number = a->i_ino;
+	ANSWER(mount_sync_all(), 0);
+	io_error_record(&a->i_write_error, EIO);
+	inode_release(a);
+	put_out(number);
+	ANSWER(unmount("/vol", 0), 0);
 }
