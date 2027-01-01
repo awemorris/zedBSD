@@ -10,7 +10,8 @@
  * libkeiland's calls.  A page's drag (the view's drag_start callback) offers
  * its data under the types other programs know, and always under the
  * program's own type too, so that a drag with data only the page understands
- * still starts.  What comes over the window while the drag is under way goes
+ * still starts.  An image the page drags is offered as a PNG too, filled in
+ * once the drag started, and as its URL where the data has no text.  What comes over the window while the drag is under way goes
  * back to the page of the view it was taken from, and the end of the drag to
  * that view.  A drag from outside (another program's, another window's or
  * another tab's) is told to the page under the pointer with the names of its
@@ -21,10 +22,13 @@
  * names URLs, the drop leaves the window the web URLs and, of another program,
  * the files to open (shell_drag_take_urls).
  *
- * What is dragged, its types' names and how long it is never go to the log.
+ * What is dragged, its types' names and how long it is never go to the log,
+ * but for the size of a picture dragged and its URL as the log says URLs.
  */
 
 #include "shell/internal.h"
+#include "shell/log.h"
+#include "../../picture/png-write.h"
 
 #include <errno.h>
 #include <stdio.h>
@@ -34,6 +38,9 @@
 
 /* The most types one drag offers: the text under two, the HTML, the picture and the program's own. */
 #define SHELL_DRAG_TYPES	5
+
+/* The longest side of the PNG of an image dragged. */
+#define SHELL_DRAG_SIDE		2048
 
 /* The types read of a drop from outside, the list of URLs among them, and the most bytes of each. */
 #define SHELL_DROP_TYPES	4
@@ -61,6 +68,7 @@ static const struct drag_reading drag_readings[SHELL_DROP_TYPES] = {
 };
 
 static size_t drag_types(const struct browser_drag *wanted, struct kl_drag_data *data);
+static void drag_fill_png(struct kl_window *window, const struct browser_image *picture);
 static const struct browser_clipboard_item *drag_item(const struct browser_drag *wanted, const char *type);
 static unsigned drag_system(unsigned actions);
 static unsigned drag_ended(const struct shell_event *event);
@@ -96,6 +104,7 @@ shell_drag_begin(
 	struct kl_drag_icon icon;
 	size_t count;
 	unsigned actions;
+	const struct browser_clipboard_item *picture_item;
 	uint32_t serial;
 	int error;
 
@@ -131,6 +140,11 @@ shell_drag_begin(
 	/* The log line the tests read: neither what it offers nor how long it is. */
 	printf("ZBROWSER DND drag page types=%lu actions=%u\n", (unsigned long)count, actions);
 	fflush(stdout);
+
+	/* The PNG of an image dragged, which was offered with nothing yet. */
+	picture_item = drag_item(wanted, "image/png");
+	if (wanted->picture != NULL && wanted->picture->url != NULL && picture_item == NULL)
+		drag_fill_png(window, wanted->picture);
 
 	/* Succeeded: the drag is under way. */
 	return 0;
@@ -382,7 +396,9 @@ shell_drag_paths(
 /*
  * Gives the data of a drag the types it is offered as: the text under both of
  * its names, the HTML, the picture, and the program's own data last, empty
- * when the page has none.  Returns how many there are.
+ * when the page has none.  An image the page drags gives its URL as the text
+ * and an empty picture, to be filled in, where the items have none.  Returns
+ * how many there are.
  */
 static size_t
 drag_types(
@@ -390,19 +406,38 @@ drag_types(
 	struct kl_drag_data *data)
 {
 	const struct browser_clipboard_item *item;
+	const char *url;
+	const void *text;
+	size_t text_length;
 	size_t count;
 
-	/* The text. */
+	/* The URL of the image dragged, when the drag is of one. */
+	url = NULL;
+	if (wanted->picture != NULL)
+		url = wanted->picture->url;
+
+	/* The text: the items', or else the image's URL. */
 	count = 0U;
+	text = NULL;
+	text_length = 0U;
 	item = drag_item(wanted, "text/plain");
 	if (item != NULL) {
+		text = item->data;
+		text_length = item->length;
+	} else if (url != NULL && url[0] != '\0') {
+		text = url;
+		text_length = strlen(url);
+	}
+
+	/* The text under both of its names. */
+	if (text != NULL) {
 		data[count].type = "text/plain;charset=utf-8";
-		data[count].data = item->data;
-		data[count].length = item->length;
+		data[count].data = text;
+		data[count].length = text_length;
 		count++;
 		data[count].type = "text/plain";
-		data[count].data = item->data;
-		data[count].length = item->length;
+		data[count].data = text;
+		data[count].length = text_length;
 		count++;
 	}
 
@@ -420,6 +455,11 @@ drag_types(
 		data[count].data = item->data;
 		data[count].length = item->length;
 		count++;
+	} else if (url != NULL) {
+		data[count].type = "image/png";
+		data[count].data = NULL;
+		data[count].length = 0U;
+		count++;
 	}
 
 	/* The program's own data, which the system needs when there is no other. */
@@ -435,6 +475,43 @@ drag_types(
 
 	/* Succeeded: the types are filled in. */
 	return count;
+}
+
+/* Makes the PNG of an image dragged, shrunk to fit, and fills it into the drag on the window. */
+static void
+drag_fill_png(
+	struct kl_window *window,
+	const struct browser_image *picture)
+{
+	unsigned char *png;
+	uint32_t *fitted;
+	size_t size;
+	int fitted_width;
+	int fitted_height;
+	int error;
+	char url_room[SHELL_LOG_URL_ROOM];
+	const char *url_said;
+
+	/* The PNG, shrunk. */
+	png = NULL;
+	size = 0;
+	error = kl_picture_fit(picture->pixels, picture->width, picture->height, (size_t)picture->width, SHELL_DRAG_SIDE, &fitted, &fitted_width,
+	    &fitted_height);
+	if (error == 0) {
+		error = kl_picture_png(fitted, fitted_width, fitted_height, (size_t)fitted_width, &png, &size);
+		free(fitted);
+	}
+
+	/* Given to the drag. */
+	if (error == 0)
+		error = kl_window_drag_fill(window, "image/png", png, size);
+	free(png);
+
+	/* The log line the tests read; the drag goes on. */
+	url_said = shell_log_url(url_room, picture->url);
+	printf("ZBROWSER DND drag image size=%dx%d bytes=%lu url=%s errno=%d\n", picture->width, picture->height, (unsigned long)size,
+	    url_said, error);
+	fflush(stdout);
 }
 
 /* Finds the first item of a type among those the page drags, or NULL. */

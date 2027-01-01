@@ -73,6 +73,31 @@ static const char *const test_names[] = {
 	"TXT", "-rw-r--r-- (644)"
 };
 
+/* Times and the days they are named by, from another time in a time zone. */
+static const struct {
+	const char *zone;
+	time_t when;
+	time_t now;
+	const char *words;
+	const char *what;
+} day_cases[] = {
+	{ "UTC0", (time_t)1798761540, (time_t)1798761600, "Yesterday 23:59", "31 December on 1 January" },
+	{ "UTC0", (time_t)1798675200, (time_t)1798847940, "Yesterday 00:00", "31 December, its first minute, late on 1 January" },
+	{ "UTC0", (time_t)1798675140, (time_t)1798761600, "Dec 30, 2026", "30 December on 1 January" },
+	{ "UTC0", (time_t)1767182400, (time_t)1798804800, "Dec 31, 2025", "31 December of the year before on 1 January" },
+	{ "UTC0", (time_t)1735646400, (time_t)1735732800, "Yesterday 12:00", "31 December of a leap year" },
+	{ "UTC0", (time_t)1709208000, (time_t)1709294400, "Yesterday 12:00", "29 February on 1 March" },
+	{ "UTC0", (time_t)1709121600, (time_t)1709294400, "Feb 28 12:00", "28 February of a leap year on 1 March" },
+	{ "UTC0", (time_t)1772280000, (time_t)1772366400, "Yesterday 12:00", "28 February on 1 March" },
+	{ "CET-1CEST,M3.5.0,M10.5.0/3", (time_t)1774654200, (time_t)1774819800, "Yesterday 00:30", "the day before a day of 23 hours" },
+	{ "CET-1CEST,M3.5.0,M10.5.0/3", (time_t)1774737000, (time_t)1775168100, "Mar 28 23:30", "six days ago over a day of 23 hours" },
+	{ "CET-1CEST,M3.5.0,M10.5.0/3", (time_t)1774737000, (time_t)1775254500, "Mar 28 23:30", "a week ago over a day of 23 hours" },
+	{ "CET-1CEST,M3.5.0,M10.5.0/3", (time_t)1792879800, (time_t)1792968600, "Today 00:10", "the two ends of a day of 25 hours" },
+	{ "CET-1CEST,M3.5.0,M10.5.0/3", (time_t)1792879800, (time_t)1792969500, "Yesterday 00:10", "a day of 25 hours, the day after" },
+	{ "CET-1CEST,M3.5.0,M10.5.0/3", (time_t)1792878600, (time_t)1792969500, "Oct 24 23:50", "two days ago over a day of 25 hours" },
+	{ "UTC0", (time_t)1792843200, (time_t)1792760400, "Oct 24 12:00", "tomorrow" }
+};
+
 int __real_kl_text_draw(struct kl_text *text, struct kl_canvas *canvas, int x, int baseline, const char *string, size_t length, unsigned pixels, int bold, kl_color color);
 int __wrap_kl_text_draw(struct kl_text *text, struct kl_canvas *canvas, int x, int baseline, const char *string, size_t length, unsigned pixels, int bold, kl_color color);
 int __real_kl_text_draw_fit(struct kl_text *text, struct kl_canvas *canvas, int x, int baseline, const char *string, unsigned pixels, int bold, int width, kl_color color);
@@ -86,6 +111,7 @@ static void check_no_english(const char *scene, char list[][TEST_TEXT], unsigned
 static int test_has(char list[][TEST_TEXT], unsigned count, const char *string);
 static void test_language(const char *language);
 static void test_times(void);
+static void test_days(void);
 static void test_menus(void);
 static void test_cards(struct fm_app *app, struct kl_canvas *canvas, const char *folder, const char *language);
 static void test_titles(struct fm_app *app, struct kl_canvas *canvas, const char *language);
@@ -153,6 +179,7 @@ main(
 
 	/* The times and sizes, and the menus and titlebar, in English and in Japanese. */
 	test_times();
+	test_days();
 	test_menus();
 
 	/* The cards, questions and headings in every language; Japanese is checked for English left over. */
@@ -306,6 +333,32 @@ test_language(
 	}
 	error = kl_tr_open_directory("userland/desktop/locale", "files", language);
 	check("the catalog is read", error == 0);
+}
+
+/* The days' names over the end of a year, in a leap year and over days of 23 and 25 hours. */
+static void
+test_days(
+	void)
+{
+	char text[96];
+	size_t at;
+	int differs;
+
+	/* Each case in its zone. */
+	test_language("en");
+	for (at = 0; at < sizeof(day_cases) / sizeof(day_cases[0]); at++) {
+		(void)setenv("TZ", day_cases[at].zone, 1);
+		tzset();
+		fm_time_text(day_cases[at].when, day_cases[at].now, text, sizeof(text));
+		differs = strcmp(text, day_cases[at].words);
+		if (differs != 0)
+			printf("  \"%s\", not \"%s\"\n", text, day_cases[at].words);
+		check(day_cases[at].what, differs == 0);
+	}
+
+	/* The zone of the other tests. */
+	(void)setenv("TZ", "UTC0", 1);
+	tzset();
 }
 
 /* The lists' times and sizes, in English and Japanese. */

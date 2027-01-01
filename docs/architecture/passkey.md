@@ -383,11 +383,8 @@ account that Settings adds and the removal of an account's lines. The format is 
 
 ## Tests
 
-- Scenarios run on a system:
-  [the Sign-in page](../../tests/scenarios/apps/settings/security-keys.md),
-  [sign-in methods](../../tests/scenarios/apps/settings/sign-in-methods.md) and
-  [the lock screen's keypad](../../tests/scenarios/desktop/lock/key-keypad.md).
-  The steps with a key need real hardware.
+- The Sign-in page, the sign-in methods and the lock screen's keypad are tried
+  on a running system. The steps with a key need real hardware.
 - [`tests/account-admin-timezone-host-test.sh`](../../tests/account-admin-timezone-host-test.sh)
   compiles the record code of `/etc/passkey`.
 - [`tests/sudo-passkey-host-test.sh`](../../tests/sudo-passkey-host-test.sh)

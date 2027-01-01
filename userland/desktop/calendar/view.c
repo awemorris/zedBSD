@@ -264,6 +264,7 @@ static int view_pill_at(struct cal_view *view, struct kl_ui *ui, const struct kl
 static void view_centred(const struct kl_style *style, int cx, int baseline, const char *text, unsigned pixels, int bold, kl_color color);
 static void view_centred_fit(const struct kl_style *style, int cx, int baseline, const char *text, unsigned pixels, int bold, int max_width, kl_color color);
 static kl_color view_calendar_color(enum cal_list list);
+static int view_day_seen(const struct cal_view *view, const struct cal_date *date);
 
 /*
  * Makes the view's state for a day as today: the day chosen is today, and
@@ -328,6 +329,81 @@ cal_view_init(
 	/* Succeeded: the first frame draws the rest. */
 	cal_log("READY today=%04d-%02d-%02d", today->year, today->month, today->day);
 	return 0;
+}
+
+/*
+ * Finds the day of a moment in the system's local time; nonzero, with the
+ * day left as it is, when the moment has none.
+ */
+int
+cal_view_date_at(
+	time_t moment,
+	struct cal_date *date)
+{
+	const struct tm *found;
+	struct tm local;
+
+	/* The moment in the local time zone. */
+	found = localtime_r(&moment, &local);
+	if (found == NULL)
+		return -1;
+
+	/* Succeeded: its day. */
+	date->year = local.tm_year + 1900;
+	date->month = local.tm_mon + 1;
+	date->day = local.tm_mday;
+	return 0;
+}
+
+/*
+ * Takes the time of the system's clock: today is another day after a
+ * midnight, a clock set, a zone changed or a sleep.  The day chosen goes
+ * along when it was today, unless an event is being edited or dragged; any
+ * other day chosen stays.  Returns 1 when today changed (the window is drawn
+ * again), 0 when it is the same day.
+ */
+int
+cal_view_clock(
+	struct cal_view *view,
+	time_t moment,
+	uint64_t now_us)
+{
+	struct cal_date before;
+	struct cal_date today;
+	int chosen;
+	int error;
+	int same;
+	int seen;
+
+	/* The day of the time, the same one nearly always. */
+	error = cal_view_date_at(moment, &today);
+	if (error != 0)
+		return 0;
+	same = cal_same_day(&today, &view->today);
+	if (same)
+		return 0;
+
+	/* Today is another day. */
+	before = view->today;
+	view->today = today;
+	cal_log("TODAY date=%04d-%02d-%02d", today.year, today.month, today.day);
+
+	/* Another day was chosen, or the one chosen is being worked on: it stays. */
+	chosen = cal_same_day(&view->selected, &before);
+	if (!chosen || view->editing || view->dragging >= 0)
+		return 1;
+
+	/* The new day chosen; the months move only to keep today in view. */
+	cal_view_select(view, &today, now_us);
+	seen = view->mode != CAL_MODE_MONTH || view_day_seen(view, &before);
+	if (seen) {
+		seen = view_day_seen(view, &today);
+		if (!seen)
+			cal_view_reveal(view, &today);
+	}
+
+	/* Succeeded: today is another day. */
+	return 1;
 }
 
 /*
@@ -2862,10 +2938,8 @@ view_drop(
 	uint64_t now_us)
 {
 	struct cal_item item;
-	size_t i;
 	long kept;
 	int seen;
-	int same;
 	int error;
 
 	/* The log the tests read. */
@@ -2881,12 +2955,7 @@ view_drop(
 	(void)snprintf(item.title, sizeof(item.title), "%s", editor_title(list));
 
 	/* Whether a cell of the day itself is drawn (a grey day's own month may not be). */
-	seen = 0;
-	for (i = 0; i < view->cell_count; i++) {
-		same = cal_same_day(&view->cells[i].date, &item.date);
-		if (same && view->cells[i].inside)
-			seen = 1;
-	}
+	seen = view_day_seen(view, &item.date);
 
 	/* Its month brought into view when it is not. */
 	if (!seen)
@@ -2900,6 +2969,26 @@ view_drop(
 	/* Typed over at once after a drag of the mouse; a finger keeps the keyboard down. */
 	if (!view->touch_drag)
 		view->edit_focus = CAL_ID_EDIT_TITLE;
+}
+
+/* Tells whether the last frame drew a day's own cell (not a grey one of another month). */
+static int
+view_day_seen(
+	const struct cal_view *view,
+	const struct cal_date *date)
+{
+	size_t index;
+	int same;
+
+	/* Each cell of the last frame. */
+	for (index = 0; index < view->cell_count; index++) {
+		same = cal_same_day(&view->cells[index].date, date);
+		if (same && view->cells[index].inside)
+			return 1;
+	}
+
+	/* No cell of the day. */
+	return 0;
 }
 
 /*

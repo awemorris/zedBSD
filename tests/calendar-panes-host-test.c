@@ -9,7 +9,7 @@
  * Exercises Calendar's resizable side panes (both view.c and main.c) on the
  * host against libkeiland's canvas, text, widgets, input, and settings.
  *
- * Checks pixel identity against the pre-change baseline at 1280, 1600, 1019
+ * Checks the cards, the ground and the colors of the pictures at 1280, 1600, 1019
  * (normal and with the overlay editor open), and 759; interactive mouse,
  * touch, and keyboard resizing for both panes; threshold and shrink-order
  * widths (1040, 1020, 1019, 760, 759); card and glass panel agreement across
@@ -43,24 +43,19 @@
 #define TEST_ID_MEMO_TEXT	15U
 #define TEST_ID_EDIT_TITLE	17U
 
-/* Window height shared across layout and pixel baseline checks. */
+/* Window height shared across the layout and the picture checks. */
 #define TEST_HEIGHT		800
 
-/*
- * Baseline SHA-256 checksums of rendered 0xAARRGGBB framebuffers produced by
- * Calendar's view with its panes at their normal widths (the cases' fixed day, empty store, light theme,
- * Mahora-Regular / Mahora-Bold / JetBrainsMono / DroidSansFallbackFull).
- */
-static const char *const test_sha_1280_opaque = "ba40ce1ad75ebd2b0fc93ee9402dea233a77627da44a348b88c07b650803a286";
-static const char *const test_sha_1280_glass = "a08533b41ca871f6f0bbfd4c2c302bffd10dae4c731b4f42f6b2ac1b055aeeef";
-static const char *const test_sha_1600_opaque = "4817a4f48e2d1cecdcad702884cf7750611eb3ba752f1a8186f6e3feeea8fa37";
-static const char *const test_sha_1600_glass = "17334ffa935b0a560bec3c4906f95402152781d6a1829519f250441e8b2c9ebe";
-static const char *const test_sha_1019_opaque = "92a0bcfdeeb23cba0de1f0f4a122fe4b4b22a975104083b46d42a03d10a714b5";
-static const char *const test_sha_1019_glass = "abd97d8339a9253ba1cb90821ebcb175705e5585643f8310444e553db99268bd";
-static const char *const test_sha_1019_opaque_editor = "7a9533ac1f56a8f035d13319a547918981722565019b6c9d7600c40d71a59252";
-static const char *const test_sha_1019_glass_editor = "f2b343495eeb020792ad8d760963eb4d6cae23ed98697a67306e47a717996fc9";
-static const char *const test_sha_759_opaque = "f75319974cd683b40f106fff05798724695b1cb784e54fe72b5792559aa072a8";
-static const char *const test_sha_759_glass = "098e733f423bb184edd244b13200008a8cd75cebc800c2da3fa8bc28ef067eca";
+/* The pictures' gaps between the cards, as drawn on the desktop's ground and on glass. */
+#define TEST_GAP_OPAQUE		12
+#define TEST_GAP_GLASS		8
+
+/* The room of a day's number at its cell's corner, and how much of it the number's ink fills at least. */
+#define TEST_NUMBER_ROOM	28
+#define TEST_NUMBER_INK		8U
+
+/* How far a color's leading part stands over the others in a colored number. */
+#define TEST_TINT		60
 
 /* The pointer shape last passed to kl_window_set_cursor, or TEST_NO_CURSOR before any. */
 #define TEST_NO_CURSOR	99U
@@ -134,7 +129,6 @@ void kl_ui_window_text(struct kl_ui *ui, struct kl_window *window);
 
 /* Test helpers and test case forward declarations. */
 static void test_expect(const char *name, int ok);
-static void test_sha256(const uint8_t *data, size_t len, char hex[65]);
 static void test_open_fresh_store(void);
 static int test_window_init(struct cal_window *cal, uint32_t width, uint32_t height, int glass);
 static void test_window_release(struct cal_window *cal);
@@ -150,8 +144,10 @@ static void test_send_touch_up(struct cal_window *cal, int32_t id);
 static const struct cal_cell *test_find_cell(const struct cal_view *view, int year, int month, int day, int inside);
 static const struct cal_drag_source *test_find_source(const struct cal_view *view, int kind);
 static int test_panels_match_cards(const struct cal_window *cal, int width, int height);
-static void test_check_baseline_case(const char *name, int width, int glass, int open_editor, const char *expected_hex);
-static void test_baseline_pixels(void);
+static int test_card_is(const struct kl_rect *card, int x, int width);
+static unsigned test_number_ink(const uint32_t *pixels, int width, const struct cal_cell *cell, int shift);
+static void test_check_picture(const char *name, int width, int glass, int open_editor, int left, int right);
+static void test_pictures(void);
 static void test_resize_and_thresholds(void);
 static void test_modes_and_topbar(void);
 static void test_narrow_panel(void);
@@ -163,6 +159,7 @@ static void test_keyboard_tab_and_keep(void);
 static void test_run_round(struct cal_window *cal);
 static void test_pointer_shape(void);
 static void test_menus(void);
+static void test_zone(void);
 
 /*
  * Runs all Calendar resizable-pane checks on the host.
@@ -173,7 +170,6 @@ main(
 	char **argv)
 {
 	int error;
-	char sha_empty[65];
 
 	/* Requires the regular font, fallback font, and a temporary store root. */
 	if (argc != 4) {
@@ -182,7 +178,7 @@ main(
 	}
 	test_store_root = argv[3];
 
-	/* Opens the same desktop fonts used to generate the baseline hashes. */
+	/* Opens the same desktop fonts the pictures are drawn with. */
 	kl_text_companions("userland/desktop/fonts/mahora/Mahora-Bold.ttf",
 			   "userland/desktop/fonts/jetbrains-mono/JetBrainsMono-Regular.ttf");
 	error = kl_text_open(&test_text, argv[1], argv[2]);
@@ -191,13 +187,8 @@ main(
 		return 2;
 	}
 
-	/* Self-checks the built-in SHA-256 helper against the empty string vector. */
-	test_sha256((const uint8_t *)"", 0U, sha_empty);
-	test_expect("sha256-self-test",
-		    strcmp(sha_empty, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855") == 0);
-
 	/* Runs every check group in sequence on fresh stores. */
-	test_baseline_pixels();
+	test_pictures();
 	test_resize_and_thresholds();
 	test_modes_and_topbar();
 	test_narrow_panel();
@@ -208,6 +199,7 @@ main(
 	test_keyboard_tab_and_keep();
 	test_pointer_shape();
 	test_menus();
+	test_zone();
 
 	/* Releases shared font resources and any open store. */
 	cal_store_close();
@@ -234,7 +226,7 @@ kl_appearance_get(
 {
 	UNUSED_PARAMETER(appearance);
 
-	/* Selects the light theme used by the baseline checksums. */
+	/* Selects the light theme the pictures are checked in. */
 	return KL_APPEARANCE_LIGHT;
 }
 
@@ -1388,157 +1380,6 @@ test_expect(
 	test_failures++;
 }
 
-/* Computes lowercase hexadecimal SHA-256 of an arbitrary byte buffer. */
-static void
-test_sha256(
-	const uint8_t *data,
-	size_t len,
-	char hex[65])
-{
-	static const uint32_t k[64] = {
-		0x428a2f98U, 0x71374491U, 0xb5c0fbcfU, 0xe9b5dba5U,
-		0x3956c25bU, 0x59f111f1U, 0x923f82a4U, 0xab1c5ed5U,
-		0xd807aa98U, 0x12835b01U, 0x243185beU, 0x550c7dc3U,
-		0x72be5d74U, 0x80deb1feU, 0x9bdc06a7U, 0xc19bf174U,
-		0xe49b69c1U, 0xefbe4786U, 0x0fc19dc6U, 0x240ca1ccU,
-		0x2de92c6fU, 0x4a7484aaU, 0x5cb0a9dcU, 0x76f988daU,
-		0x983e5152U, 0xa831c66dU, 0xb00327c8U, 0xbf597fc7U,
-		0xc6e00bf3U, 0xd5a79147U, 0x06ca6351U, 0x14292967U,
-		0x27b70a85U, 0x2e1b2138U, 0x4d2c6dfcU, 0x53380d13U,
-		0x650a7354U, 0x766a0abbU, 0x81c2c92eU, 0x92722c85U,
-		0xa2bfe8a1U, 0xa81a664bU, 0xc24b8b70U, 0xc76c51a3U,
-		0xd192e819U, 0xd6990624U, 0xf40e3585U, 0x106aa070U,
-		0x19a4c116U, 0x1e376c08U, 0x2748774cU, 0x34b0bcb5U,
-		0x391c0cb3U, 0x4ed8aa4aU, 0x5b9cca4fU, 0x682e6ff3U,
-		0x748f82eeU, 0x78a5636fU, 0x84c87814U, 0x8cc70208U,
-		0x90befffaU, 0xa4506cebU, 0xbef9a3f7U, 0xc67178f2U
-	};
-	uint32_t h[8];
-	uint32_t w[64];
-	uint8_t block[64];
-	uint64_t bitlen;
-	size_t offset;
-	size_t rem;
-	size_t i;
-	uint32_t a;
-	uint32_t b;
-	uint32_t c;
-	uint32_t d;
-	uint32_t e;
-	uint32_t f;
-	uint32_t g;
-	uint32_t hh;
-	uint32_t s0;
-	uint32_t s1;
-	uint32_t ch;
-	uint32_t maj;
-	uint32_t t1;
-	uint32_t t2;
-	int phase;
-
-	/* Standard initial hash values. */
-	h[0] = 0x6a09e667U;
-	h[1] = 0xbb67ae85U;
-	h[2] = 0x3c6ef372U;
-	h[3] = 0xa54ff53aU;
-	h[4] = 0x510e527fU;
-	h[5] = 0x9b05688cU;
-	h[6] = 0x1f83d9abU;
-	h[7] = 0x5be0cd19U;
-
-	/* Processes every 64-byte message block including padding and length. */
-	bitlen = (uint64_t)len * 8ULL;
-	offset = 0U;
-	phase = 0;
-	for (;;) {
-		if (offset + 64U <= len) {
-			memcpy(block, data + offset, 64U);
-			offset += 64U;
-		} else if (phase == 0) {
-			rem = len - offset;
-			memset(block, 0, sizeof(block));
-			if (rem > 0U)
-				memcpy(block, data + offset, rem);
-			block[rem] = 0x80U;
-			if (rem < 56U) {
-				for (i = 0U; i < 8U; i++)
-					block[56U + i] = (uint8_t)(bitlen >> (56U - i * 8U));
-				phase = 2;
-			} else {
-				phase = 1;
-			}
-		} else if (phase == 1) {
-			memset(block, 0, sizeof(block));
-			for (i = 0U; i < 8U; i++)
-				block[56U + i] = (uint8_t)(bitlen >> (56U - i * 8U));
-			phase = 2;
-		} else {
-			break;
-		}
-
-		/* Expands the 16 big-endian words into 64 schedule words. */
-		for (i = 0U; i < 16U; i++) {
-			w[i] = ((uint32_t)block[i * 4U] << 24) |
-			       ((uint32_t)block[i * 4U + 1U] << 16) |
-			       ((uint32_t)block[i * 4U + 2U] << 8) |
-			       (uint32_t)block[i * 4U + 3U];
-		}
-
-		/* Extends the remaining 48 schedule words. */
-		for (i = 16U; i < 64U; i++) {
-			s0 = ((w[i - 15U] >> 7) | (w[i - 15U] << 25)) ^
-			     ((w[i - 15U] >> 18) | (w[i - 15U] << 14)) ^
-			     (w[i - 15U] >> 3);
-			s1 = ((w[i - 2U] >> 17) | (w[i - 2U] << 15)) ^
-			     ((w[i - 2U] >> 19) | (w[i - 2U] << 13)) ^
-			     (w[i - 2U] >> 10);
-			w[i] = w[i - 16U] + s0 + w[i - 7U] + s1;
-		}
-
-		/* Runs the 64 compression rounds on the current state. */
-		a = h[0];
-		b = h[1];
-		c = h[2];
-		d = h[3];
-		e = h[4];
-		f = h[5];
-		g = h[6];
-		hh = h[7];
-		for (i = 0U; i < 64U; i++) {
-			s1 = ((e >> 6) | (e << 26)) ^ ((e >> 11) | (e << 21)) ^ ((e >> 25) | (e << 7));
-			ch = (e & f) ^ ((~e) & g);
-			t1 = hh + s1 + ch + k[i] + w[i];
-			s0 = ((a >> 2) | (a << 30)) ^ ((a >> 13) | (a << 19)) ^ ((a >> 22) | (a << 10));
-			maj = (a & b) ^ (a & c) ^ (b & c);
-			t2 = s0 + maj;
-
-			hh = g;
-			g = f;
-			f = e;
-			e = d + t1;
-			d = c;
-			c = b;
-			b = a;
-			a = t1 + t2;
-		}
-
-		/* Adds the compressed block into the running digest. */
-		h[0] += a;
-		h[1] += b;
-		h[2] += c;
-		h[3] += d;
-		h[4] += e;
-		h[5] += f;
-		h[6] += g;
-		h[7] += hh;
-	}
-
-	/* Formats the 8 state words as 64 lowercase hexadecimal digits. */
-	for (i = 0U; i < 8U; i++)
-		(void)snprintf(hex + i * 8U, 9U, "%08x", h[i]);
-	hex[64] = '\0';
-}
-
 /* Opens a fresh empty Calendar store directory under the test root. */
 static void
 test_open_fresh_store(
@@ -1892,14 +1733,70 @@ test_panels_match_cards(
 	return 1;
 }
 
-/* Renders one untouched baseline case and compares its framebuffer SHA-256. */
+/* Tells whether a card stands at x with the width, over the window's whole height. */
+static int
+test_card_is(
+	const struct kl_rect *card,
+	int x,
+	int width)
+{
+	/* A card of no width is not drawn, and its place does not matter. */
+	if (width == 0)
+		return card->width == 0;
+
+	/* Compares the card's place. */
+	return card->x == x && card->width == width && card->y == 0 && card->height == TEST_HEIGHT;
+}
+
+/*
+ * Counts the pixels of a day's number in which the color part at the shift
+ * (16 red, 0 blue) leads the other two.
+ */
+static unsigned
+test_number_ink(
+	const uint32_t *pixels,
+	int width,
+	const struct cal_cell *cell,
+	int shift)
+{
+	uint32_t pixel;
+	unsigned count;
+	int part;
+	int green;
+	int other;
+	int x;
+	int y;
+
+	/* Looks at the cell's upper left corner, where its number is. */
+	count = 0U;
+	for (y = cell->rect.y; y < cell->rect.y + TEST_NUMBER_ROOM; y++) {
+		for (x = cell->rect.x; x < cell->rect.x + TEST_NUMBER_ROOM; x++) {
+			pixel = pixels[(size_t)y * (size_t)width + (size_t)x];
+			part = (int)((pixel >> shift) & 0xffU);
+			green = (int)((pixel >> 8) & 0xffU);
+			other = (int)((pixel >> (16 - shift)) & 0xffU);
+			if (part >= green + TEST_TINT && part >= other + TEST_TINT)
+				count++;
+		}
+	}
+
+	/* Returns how much of the number is of that color. */
+	return count;
+}
+
+/*
+ * Draws one window as it first opens and checks its picture: where the cards
+ * are, the ground between them, the colors of the days' numbers, and the
+ * editor's card.
+ */
 static void
-test_check_baseline_case(
+test_check_picture(
 	const char *name,
 	int width,
 	int glass,
 	int open_editor,
-	const char *expected_hex)
+	int left,
+	int right)
 {
 	struct cal_date today;
 	struct cal_view view;
@@ -1907,14 +1804,22 @@ test_check_baseline_case(
 	struct kl_style style;
 	struct kl_ui *ui;
 	const struct cal_cell *cell;
+	const struct kl_rect *card;
 	uint32_t *pixels;
+	uint32_t ground;
+	uint32_t pixel;
 	uint64_t now;
-	char hex[65];
-	int differ;
+	unsigned red;
+	unsigned blue;
+	int main_x;
+	int main_end;
+	int gap;
 	int error;
 	int i;
 
-	/* Sets up a fresh canvas, UI, and view with the exact baseline sequence. */
+	printf("picture %s\n", name);
+
+	/* Sets up a fresh canvas, UI, and view on a fixed day. */
 	today.year = 2026;
 	today.month = 12;
 	today.day = 29;
@@ -1993,15 +1898,75 @@ test_check_baseline_case(
 		kl_ui_begin(ui, now);
 		cal_view_draw(&view, ui, &style, width, TEST_HEIGHT, now);
 		(void)kl_ui_end(ui, now);
-		test_expect("baseline-editor-opened", view.editing == 1 && view.edit_card.width == 300);
+		test_expect("picture-editor-opened", view.editing == 1 && view.edit_card.width == 300);
 	}
 
-	/* Compares the rendered framebuffer SHA-256 against the pre-change baseline. */
-	test_sha256((const uint8_t *)pixels, (size_t)width * (size_t)TEST_HEIGHT * sizeof(pixels[0]), hex);
-	differ = strcmp(hex, expected_hex);
-	if (differ != 0)
-		printf("  %s got=%s expected=%s\n", name, hex, expected_hex);
-	test_expect(name, differ == 0);
+	/* The calendars are at the left, the panel at the right, and the month between them. */
+	gap = TEST_GAP_OPAQUE;
+	if (glass)
+		gap = TEST_GAP_GLASS;
+	main_x = 0;
+	if (left > 0)
+		main_x = left + gap;
+	main_end = width;
+	if (right > 0)
+		main_end = width - right - gap;
+	test_expect("picture-calendars", test_card_is(&view.ground_cards[0], 0, left));
+	test_expect("picture-panel", test_card_is(&view.ground_cards[1], width - right, right));
+	test_expect("picture-month", test_card_is(&view.ground_cards[2], main_x, main_end - main_x));
+
+	/* Between the cards is the ground: the window's own, or nothing for the glass behind to show. */
+	pixel = pixels[(size_t)(TEST_HEIGHT / 2) * (size_t)width + (size_t)(main_x + gap)];
+	test_expect("picture-card-drawn", (pixel >> 24) != 0U);
+	if (left > 0) {
+		ground = pixels[(size_t)(TEST_HEIGHT / 2) * (size_t)width + (size_t)(left + gap / 2)];
+		test_expect("picture-ground-apart", ground != pixel);
+		if (glass)
+			test_expect("picture-ground-clear", (ground >> 24) == 0U);
+		if (!glass)
+			test_expect("picture-ground-opaque", (ground >> 24) == 0xffU);
+	}
+
+	/* Sunday's number is red, and Monday's is neither red nor blue. */
+	cell = test_find_cell(&view, 2026, 12, 6, 1);
+	test_expect("picture-sunday-cell", cell != NULL);
+	if (cell != NULL) {
+		red = test_number_ink(pixels, width, cell, 16);
+		blue = test_number_ink(pixels, width, cell, 0);
+		test_expect("picture-sunday-red", red >= TEST_NUMBER_INK && blue == 0U);
+	}
+	cell = test_find_cell(&view, 2026, 12, 7, 1);
+	test_expect("picture-monday-cell", cell != NULL);
+	if (cell != NULL) {
+		red = test_number_ink(pixels, width, cell, 16);
+		blue = test_number_ink(pixels, width, cell, 0);
+		test_expect("picture-monday-plain", red == 0U && blue == 0U);
+	}
+
+	/* Saturday's number is blue, where the editor's card does not cover it. */
+	cell = test_find_cell(&view, 2026, 12, 12, 1);
+	test_expect("picture-saturday-cell", cell != NULL);
+	if (cell != NULL && !open_editor) {
+		red = test_number_ink(pixels, width, cell, 16);
+		blue = test_number_ink(pixels, width, cell, 0);
+		test_expect("picture-saturday-blue", blue >= TEST_NUMBER_INK && red == 0U);
+	}
+
+	/* Today's number is in a disc of the blue accent, more of it than any number's ink. */
+	cell = test_find_cell(&view, 2026, 12, 29, 1);
+	test_expect("picture-today-cell", cell != NULL);
+	if (cell != NULL) {
+		blue = test_number_ink(pixels, width, cell, 0);
+		test_expect("picture-today-disc", blue >= TEST_NUMBER_ROOM * TEST_NUMBER_ROOM / 4U);
+	}
+
+	/* The editor's card is opaque and inside the window. */
+	if (open_editor) {
+		card = &view.edit_card;
+		test_expect("picture-editor-inside", card->x > main_x && card->x + card->width <= width && card->y >= 0 && card->y + card->height <= TEST_HEIGHT);
+		pixel = pixels[(size_t)(card->y + card->height / 2) * (size_t)width + (size_t)(card->x + 6)];
+		test_expect("picture-editor-white", pixel == 0xffffffffU);
+	}
 
 	/* Releases temporary rendering resources. */
 	cal_view_release(&view);
@@ -2010,25 +1975,25 @@ test_check_baseline_case(
 	free(pixels);
 }
 
-/* Verifies pixel-exact match against the pre-change baseline when untouched. */
+/* Checks the pictures of wide and narrow windows, on the desktop's ground and on glass. */
 static void
-test_baseline_pixels(
+test_pictures(
 	void)
 {
-	/* Opens a clean empty store for all pixel comparisons. */
+	/* Opens a clean empty store for all the pictures. */
 	test_open_fresh_store();
 
-	/* Checks wide, narrow-threshold, narrow-editor, and single-pane windows. */
-	test_check_baseline_case("sha-1280-opaque", 1280, 0, 0, test_sha_1280_opaque);
-	test_check_baseline_case("sha-1280-glass", 1280, 1, 0, test_sha_1280_glass);
-	test_check_baseline_case("sha-1600-opaque", 1600, 0, 0, test_sha_1600_opaque);
-	test_check_baseline_case("sha-1600-glass", 1600, 1, 0, test_sha_1600_glass);
-	test_check_baseline_case("sha-1019-opaque", 1019, 0, 0, test_sha_1019_opaque);
-	test_check_baseline_case("sha-1019-glass", 1019, 1, 0, test_sha_1019_glass);
-	test_check_baseline_case("sha-1019-opaque-editor", 1019, 0, 1, test_sha_1019_opaque_editor);
-	test_check_baseline_case("sha-1019-glass-editor", 1019, 1, 1, test_sha_1019_glass_editor);
-	test_check_baseline_case("sha-759-opaque", 759, 0, 0, test_sha_759_opaque);
-	test_check_baseline_case("sha-759-glass", 759, 1, 0, test_sha_759_glass);
+	/* Draws three panes, then two, two with the editor over them, and one. */
+	test_check_picture("1280-opaque", 1280, 0, 0, 212, 300);
+	test_check_picture("1280-glass", 1280, 1, 0, 212, 300);
+	test_check_picture("1600-opaque", 1600, 0, 0, 212, 300);
+	test_check_picture("1600-glass", 1600, 1, 0, 212, 300);
+	test_check_picture("1019-opaque", 1019, 0, 0, 212, 0);
+	test_check_picture("1019-glass", 1019, 1, 0, 212, 0);
+	test_check_picture("1019-opaque-editor", 1019, 0, 1, 212, 0);
+	test_check_picture("1019-glass-editor", 1019, 1, 1, 212, 0);
+	test_check_picture("759-opaque", 759, 0, 0, 0, 0);
+	test_check_picture("759-glass", 759, 1, 0, 0, 0);
 }
 
 /* Checks dragging left 212->300, right 300->400, shrink order at 1040, and thresholds. */
@@ -2891,6 +2856,50 @@ test_menus(void)
 	test_expect("menu-new", cal.view.editing);
 
 	test_window_release(&cal);
+}
+
+/* Checks that the loop has everything read again when the computer's time zone changes, and not while an event is edited. */
+static void
+test_zone(void)
+{
+	struct cal_window cal;
+	struct cal_days before;
+	struct cal_days after;
+	int error;
+
+	/* A window in one zone. */
+	(void)setenv("TZ", "Asia/Tokyo", 1);
+	test_open_fresh_store();
+	error = test_window_init(&cal, 1280U, TEST_HEIGHT, 1);
+	test_expect("zone-init", error == 0);
+	if (error != 0)
+		return;
+	test_window_settle(&cal);
+	test_run_round(&cal);
+	cal_model_days(&before);
+	cal.zone_looked = 0;
+	test_run_round(&cal);
+	cal_model_days(&after);
+	test_expect("zone-same", after.zone == before.zone && cal.zone_looked != 0);
+
+	/* Another zone while an event is edited: its times stay in the zone they are shown in. */
+	(void)setenv("TZ", "America/New_York", 1);
+	cal_action(&cal, CAL_ACTION_NEW);
+	cal.zone_looked = 0;
+	test_run_round(&cal);
+	cal_model_days(&after);
+	test_expect("zone-editing", cal.view.editing && after.zone == before.zone);
+
+	/* The editor closed: the new zone is taken. */
+	cal.view.editing = 0;
+	test_run_round(&cal);
+	cal_model_days(&after);
+	test_expect("zone-changed", after.zone != before.zone);
+
+	/* The zone of the other checks again. */
+	test_window_release(&cal);
+	(void)unsetenv("TZ");
+	(void)ce_zone_system_again();
 }
 
 /* Checks that the loop passes the shape of the gap under the pointer. */

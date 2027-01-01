@@ -161,6 +161,7 @@ fm_app_init(
 	app->columns = FM_COLUMNS_DEFAULT;
 	app->column_drag = -1;
 	app->wall = time(NULL);
+	app->hours = fm_home_hours(app->wall);
 	app->focused = 1;
 	app->dirty = 1;
 	app->hover_index = -1;
@@ -384,6 +385,7 @@ fm_ui_tick(
 {
 	struct fm_tab *tab;
 	struct fm_visit *visit;
+	long hours;
 	int made;
 	int stale;
 	int stage;
@@ -458,7 +460,14 @@ fm_ui_tick(
 		return;
 	tab->checked_at = now;
 
-	/* The Today page counts its folders' items again when one of them changed. */
+	/* Another day: the files' dates of today and yesterday are drawn from it. */
+	hours = fm_home_hours(app->wall);
+	if (hours != app->hours) {
+		app->hours = hours;
+		app->dirty = 1;
+	}
+
+	/* The Today page is gathered again when a folder of it changed, or its part of the day has passed. */
 	visit = &tab->history[tab->history_index];
 	if (visit->location.kind == FM_LOCATION_TODAY) {
 		stale = fm_home_stale(app);

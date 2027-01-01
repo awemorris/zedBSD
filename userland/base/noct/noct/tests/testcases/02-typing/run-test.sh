@@ -64,7 +64,8 @@ fi
 
 cp return_unknown.noct "$TMP_DIR/return_checked_roundtrip.noct"
 $NOCT --compile -O2 "$TMP_DIR/return_checked_roundtrip.noct"
-$NOCT -j0 "$TMP_DIR/return_checked_roundtrip.nbc" > "$OUT" 2>&1
+$NOCT -j0 "$TMP_DIR/return_checked_roundtrip.nbc" 2>&1 |
+    sed "s,^$TMP_DIR/return_checked_roundtrip,return_unknown," > "$OUT"
 if ! diff -q return_unknown.noct.out2 "$OUT" > /dev/null 2>&1; then
     echo "FAIL checked return bytecode round trip"
     diff return_unknown.noct.out2 "$OUT" | head -5

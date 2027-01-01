@@ -1,2 +1,2 @@
 3
-:0: Error: take(): local type mismatch (expected int).
+local-annotation-check.noct:0: Error: take(): local type mismatch (expected int).

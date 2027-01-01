@@ -3091,11 +3091,12 @@ void page_set_drag_start(struct page *page, int (*drag_start)(void *context, str
 
 /*
  * The session of a drag (drag.c).  page_drag_start starts one from node at
- * the press, with the selection's forms (NULL: a draggable element's):
- * dragstart, pointercancel, then the program's drag; *started says whether
- * the press became a drag.  page_drag_take keeps the data of the selection a
- * frame of another agent drags out, which fires no event.  page_drag_end ends
- * the drag with the operation done (a BROWSER_DRAG_*) and fires dragend;
+ * the press, with the selection's forms (NULL: a draggable element's or an
+ * image's): dragstart, pointercancel, then the program's drag; *started says
+ * whether the press became a drag.  page_drag_take keeps the data of the
+ * selection a frame of another agent drags out, which fires no event.
+ * page_drag_end ends the drag with the operation done (a BROWSER_DRAG_*) and
+ * fires dragend;
  * page_drag_forget lets the session go without an event.
  * page_pointer_give_up (pointer.c) gives up the mouse's press for a drag,
  * with pointercancel.
@@ -3107,7 +3108,7 @@ void page_drag_forget(struct page *page);
 int page_pointer_give_up(struct page *page, const struct page_pointer *pointer);
 /* How far the pointer may move, in pixels of the view, from a press before it drags what it is on. */
 #define PAGE_DRAG_SLOP	4
-/* The move of a press on a draggable element drags it (drag.c): *taken says whether the press became a drag. */
+/* The move of a press on a draggable element or an image drags it (drag.c): *taken says whether the press became a drag. */
 int page_drag_press(struct page *page, const struct page_pointer *pointer, int *taken);
 void page_compose_marks(struct page *page, struct layout_tree *tree, const struct dom_document *document);
 /* The custom highlights over a tree's texts, made for one painting of it and freed after (highlight.c). */
@@ -3133,6 +3134,8 @@ size_t page_word_before(const struct wb_units *units, size_t offset);
 /* Links (link.c). */
 int page_link_of(struct page *page, const struct dom_node *node, struct wb_buffer *href, int *found);
 int page_image_at(struct page *page, int x, int y, const struct img_bitmap **bitmap, struct wb_buffer *source);
+/* The picture an <img> of the page's own document shows and the absolute URL of its source (link.c): 0, ENOENT for no such picture, or ENOMEM. */
+int page_node_image(struct page *page, struct dom_node *node, const struct img_bitmap **bitmap, struct wb_buffer *source);
 int page_resolve_file(const char *base, const char *href, struct wb_buffer *out);
 int page_resolve_location(const char *base, const char *href, struct wb_buffer *out);
 int page_document_base(struct page *page, const char **base);

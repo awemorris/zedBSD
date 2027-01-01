@@ -99,6 +99,7 @@ struct cal_days {
 	struct cal_date from;
 	struct cal_date to;
 	struct cal_date today;
+	unsigned zone;		/* counts the time zones this computer's clock had, so that another one is another set of days */
 };
 
 /* An event of an account: its series or event, its calendar (an index into the ones given with it), and WAITING and REFUSED. */
@@ -146,6 +147,9 @@ void cal_model_close(void);
 
 /* Asks the thread to read again the files another program changed. */
 void cal_model_rescan(void);
+
+/* Reads everything again, as this computer's time zone is another one now (ce_zone_system_again). */
+void cal_model_zone(void);
 
 /* The newest picture (NULL without memory); the last one taken stays valid until the next take. */
 const struct cal_picture *cal_model_take(void);

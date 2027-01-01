@@ -222,6 +222,21 @@ hit_backdrop_owner(
 }
 
 /*
+ * Gives the element a box stands for by itself: its own, or that of display: contents whose ::before or ::after it is.
+ * NULL for a text, an anonymous block or another generated box, which stands for the element around it.
+ */
+static struct dom_node *
+hit_element(
+	const struct layout_box *box)
+{
+	if (box->contents_of != NULL)
+		return &box->contents_of->node;
+	if (box->node != NULL && box->node_element)
+		return box->node;
+	return NULL;
+}
+
+/*
  * Finds the DOM node under a point in document coordinates (layout
  * units): the text there, or else the topmost block whose border box holds
  * the point (NULL outside the root's box).  A click's target is this
@@ -242,10 +257,14 @@ layout_hit_node(
 
 	/* A ::backdrop stands for its element (the box after it); an anonymous block for its parent's node. */
 	found = hit_backdrop_owner(found);
-	while (found != NULL && found->node == NULL)
+	while (found != NULL && found->node == NULL && found->contents_of == NULL)
 		found = found->parent;
 	if (found == NULL)
 		return NULL;
+
+	/* The element the ::before or ::after is of, which has no box. */
+	if (found->contents_of != NULL)
+		return &found->contents_of->node;
 
 	/* The node. */
 	return found->node;
@@ -296,10 +315,8 @@ layout_hit_elements(
 			/* Text right in a shadow root targets its host. */
 			*target = &dom_shadow_host(box->node->parent)->node;
 		} else {
-			for (around = box; around != NULL && (around->node == NULL || !around->node_element); around = around->parent)
-				;
-			if (around != NULL)
-				*target = around->node;
+			for (around = box; around != NULL && *target == NULL; around = around->parent)
+				*target = hit_element(around);
 		}
 	}
 
@@ -335,7 +352,7 @@ layout_hit_made_summary(
 		return NULL;
 	found = hit_backdrop_owner(hit_ordered(tree, x, y, HIT_ANY));
 	made = 0;
-	while (found != NULL && found->node == NULL) {
+	while (found != NULL && found->node == NULL && found->contents_of == NULL) {
 		made |= found->made_summary;
 		found = found->parent;
 	}
@@ -738,13 +755,13 @@ list_element(
 
 	/* A text, an anonymous block or a generated box stands for the element around it (a ::backdrop for its own). */
 	element = hit_backdrop_owner(box);
-	while (element != NULL && (element->node == NULL || !element->node_element))
-		element = element->parent;
-	if (element == NULL)
+	node = NULL;
+	for (; element != NULL && node == NULL; element = element->parent)
+		node = hit_element(element);
+	if (node == NULL)
 		return 0;
 
 	/* Each element once, where it is first found. */
-	node = element->node;
 	for (index = 0; index < elements->count; index++) {
 		if (*(struct dom_node **)wb_vector_at(elements, index) == node)
 			return 0;

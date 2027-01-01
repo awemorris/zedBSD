@@ -104,9 +104,8 @@ enum networkd_opcode {
 	NETWORKD_OP_WIFI_SESSION_CLOSE = 39,
 
 	/*
-	 * A desktop that shows the networks around asks for fresh scans
-	 * (ws089-p021, the user's request of 2026-10-04).  SCAN_START asks
-	 * for them for NETWORKD_WIFI_SCAN_LEASE_SECONDS, and is sent again
+	 * A desktop that shows the networks around asks for fresh scans.
+	 * SCAN_START asks for them for NETWORKD_WIFI_SCAN_LEASE_SECONDS, and is sent again
 	 * before that runs out while the list is shown; SCAN_STOP ends the
 	 * asking.  The lease is the daemon's guard against a desktop that went
 	 * without saying so.  While it holds and the radios are on but not

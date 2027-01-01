@@ -1,1 +1,1 @@
-:0: Error: fallthrough(): return type mismatch (expected float).
+return_fallthrough_local.noct:0: Error: fallthrough(): return type mismatch (expected float).

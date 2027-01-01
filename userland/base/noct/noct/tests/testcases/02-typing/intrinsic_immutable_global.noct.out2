@@ -1,1 +1,1 @@
-:0: Error: Cannot assign to constant "Float".
+intrinsic_immutable_global.noct:0: Error: Cannot assign to constant "Float".

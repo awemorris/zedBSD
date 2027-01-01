@@ -70,9 +70,9 @@ static const struct touch touches[] = {
 	{ "a scroll in the middle", KWL_TOUCHPAD_GESTURE_NONE },
 	{ "held at the bottom, 3", KWL_TOUCHPAD_GESTURE_BOTTOM2 },
 	{ "held at the bottom, 4", KWL_TOUCHPAD_GESTURE_BOTTOM2 },
-	{ "moved from the top at once, 1", KWL_TOUCHPAD_GESTURE_NONE },
-	{ "moved from the top at once, 2", KWL_TOUCHPAD_GESTURE_NONE },
-	{ "moved from the top at once, 3", KWL_TOUCHPAD_GESTURE_NONE }
+	{ "moved from the top after a short rest, 1", KWL_TOUCHPAD_GESTURE_TOP2 },
+	{ "moved from the top after a short rest, 2", KWL_TOUCHPAD_GESTURE_TOP2 },
+	{ "moved from the top after a short rest, 3", KWL_TOUCHPAD_GESTURE_TOP2 }
 };
 
 /* The places. */

@@ -109,6 +109,14 @@ static unsigned long store_item_serial;
 /* The country code a number written without one belongs to. */
 static char store_country[STORE_COUNTRY_MAX] = PH_COUNTRY_DEFAULT;
 
+/*
+ * The local day the items' days and times were last made as words on
+ * (store_day_number, -1 before ph_store_redate first made them) and how far
+ * east of UTC it was, in seconds.
+ */
+static long store_words_day = -1;
+static long store_words_east;
+
 static int store_load_contacts(void);
 static int store_load_contact(const char *id);
 static int store_load_conversations(void);
@@ -153,6 +161,7 @@ static int store_sync_path(const char *address, char *path, size_t size);
 static int store_is_mark_line(const char *line);
 static int store_key_compare(const void *left, const void *right);
 static void store_words(struct ph_item *item, time_t now);
+static long store_day_number(const struct tm *day);
 static void store_initials(const char *name, char *initials, size_t size);
 static kl_color store_color(const char *name);
 static void store_sort_contacts(void);
@@ -267,6 +276,38 @@ ph_store_sort(
 		if (store_contacts[index].id == id)
 			*selected = (long)index;
 	}
+}
+
+/*
+ * Makes every item's day and time as words again when today is another day
+ * than the one they were made on ("Today" is then "Yesterday"), or the time
+ * zone another.  Returns 1 when they were made, 0 when nothing changed.
+ */
+int
+ph_store_redate(
+	time_t now)
+{
+	struct tm today;
+	size_t contact;
+	size_t item;
+	long day;
+
+	/* The same day in the same zone: nothing changes. */
+	(void)localtime_r(&now, &today);
+	day = store_day_number(&today);
+	if (day == store_words_day && today.tm_gmtoff == store_words_east)
+		return 0;
+	store_words_day = day;
+	store_words_east = today.tm_gmtoff;
+
+	/* Each item's words from today. */
+	for (contact = 0; contact < store_contact_count; contact++) {
+		for (item = 0; item < store_contacts[contact].item_count; item++)
+			store_words(&store_contacts[contact].items[item], now);
+	}
+
+	/* Succeeded: the words are today's. */
+	return 1;
 }
 
 /*
@@ -2540,16 +2581,18 @@ store_words(
 	char clock[16];
 	const char *state;
 	char *copied;
+	long days;
 	int failed;
 
-	/* The date and today in the local time. */
+	/* The date and today in the local time, and how many calendar days lie between them. */
 	(void)localtime_r(&item->date, &when);
 	(void)localtime_r(&now, &today);
+	days = store_day_number(&today) - store_day_number(&when);
 
 	/* The day. */
-	if (when.tm_year == today.tm_year && when.tm_yday == today.tm_yday)
+	if (days == 0)
 		(void)snprintf(day, sizeof(day), "Today");
-	else if (when.tm_year == today.tm_year && today.tm_yday - when.tm_yday == 1)
+	else if (days == 1)
 		(void)snprintf(day, sizeof(day), "Yesterday");
 	else
 		(void)snprintf(day, sizeof(day), "%s, %d %s", store_days[when.tm_wday], when.tm_mday, store_months[when.tm_mon]);
@@ -2581,6 +2624,18 @@ store_words(
 		return;
 	free(item->detail);
 	item->detail = copied;
+}
+
+/* Numbers a calendar day, one more each day also from a year into the next one. */
+static long
+store_day_number(
+	const struct tm *day)
+{
+	long years;
+
+	/* The years before the day's, with their leap days, and the days of its own. */
+	years = (long)day->tm_year + 1899L;
+	return years * 365L + years / 4L - years / 100L + years / 400L + (long)day->tm_yday;
 }
 
 /* Writes a contact's vCard text.  Returns 0, or E2BIG without room. */

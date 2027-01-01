@@ -17,7 +17,7 @@
  * the curve's formulas.
  *
  * Two fingers from the bottom or the top edge are that edge's gesture only
- * when they rested half a second where they landed; others scroll, by the
+ * when they rested a fifth of a second where they landed; others scroll, by the
  * travel held back too.  Contacts that the pad takes for palms do nothing,
  * but the time one rested at the edge counts once it becomes a finger.
  *
@@ -647,7 +647,7 @@ check_edge(
 	check(test_edges == 1U, name, (double)test_edges);
 }
 
-/* Fingers that rested half a second at the bottom or the top edge swipe at any speed; others scroll at any speed. */
+/* Fingers that rested a fifth of a second at the bottom or the top edge swipe at any speed; others scroll at any speed. */
 static void
 test_edge_rests(void)
 {
@@ -664,21 +664,51 @@ test_edge_rests(void)
 		for (index = 0U; index < 4U; index++) {
 			ms = reports[index];
 			for (quick = 0U; quick < 4U; quick++) {
-				/* At once, after 0.4 s, and after 0.6 s. */
+				/* At once, after 0.1 s, and after 0.3 s. */
 				edge_swipe(edge, speeds[quick], 0.0, 0U, ms, 0);
 				check_edge(edge, "moved at once", KWL_TOUCHPAD_GESTURE_NONE);
 				check(test_edge_rest < 100U, "the rest told is short", (double)test_edge_rest);
-				edge_swipe(edge, speeds[quick], 0.0, 400U, ms, 0);
-				check_edge(edge, "rested 0.4 s", KWL_TOUCHPAD_GESTURE_NONE);
-				check(test_edge_rest >= 390U && test_edge_rest < 500U, "the rest told is 0.4 s", (double)test_edge_rest);
-				edge_swipe(edge, speeds[quick], 0.0, 600U, ms, 0);
-				check_edge(edge, "rested 0.6 s", edge->gesture);
-				check(test_edge_rest >= 500U && test_edge_rest <= 620U, "the rest told is at least 0.5 s", (double)test_edge_rest);
+				edge_swipe(edge, speeds[quick], 0.0, 100U, ms, 0);
+				check_edge(edge, "rested 0.1 s", KWL_TOUCHPAD_GESTURE_NONE);
+				check(test_edge_rest >= 90U && test_edge_rest < 200U, "the rest told is under 0.2 s", (double)test_edge_rest);
+				edge_swipe(edge, speeds[quick], 0.0, 300U, ms, 0);
+				check_edge(edge, "rested 0.3 s", edge->gesture);
+				check(test_edge_rest >= 200U && test_edge_rest <= 320U, "the rest told is at least 0.2 s", (double)test_edge_rest);
 			}
 
 			/* Speeding up evenly after the rest. */
-			edge_swipe(edge, 200.0, 200.0, 600U, ms, 0);
-			check_edge(edge, "rested 0.6 s, then to 200 mm/s", edge->gesture);
+			edge_swipe(edge, 200.0, 200.0, 300U, ms, 0);
+			check_edge(edge, "rested 0.3 s, then to 200 mm/s", edge->gesture);
+		}
+	}
+}
+
+/* The least rest: 199 ms is a scroll, 200 ms a swipe. */
+static void
+test_edge_least_rest(void)
+{
+	static const unsigned rests[2] = { 199U, 200U };
+	const struct edge_case *edge;
+	unsigned index;
+	unsigned side;
+	unsigned step;
+
+	for (side = 0U; side < 2U; side++) {
+		edge = &edge_cases[side];
+		for (index = 0U; index < 2U; index++) {
+			/* Nothing is reported while the fingers rest; the first report after it is a move of 3 mm. */
+			begin(1);
+			finger_down(0, 400, edge->start);
+			finger_down(1, 500, edge->start);
+			report();
+			test_now += rests[index] - TEST_REPORT_MS;
+			for (step = 0U; step < 5U; step++)
+				move_both(0, edge->way * 30);
+			lift_two();
+			if (rests[index] < 200U)
+				check(test_begins == 0U && test_scrolls > 0U, "rested 199 ms: a scroll", (double)test_begins);
+			else
+				check(test_begins == 1U && test_gesture == edge->gesture && test_scrolls == 0U, "rested 200 ms: the swipe", (double)test_begins);
 		}
 	}
 }
@@ -728,14 +758,14 @@ test_edge_stays(void)
 	lift_two();
 	check(test_begins == 1U && test_gesture == KWL_TOUCHPAD_GESTURE_BOTTOM2 && test_scrolls == 0U, "a shaking rest: the gesture", (double)test_scrolls);
 
-	/* The rest is counted from the second finger: the first one alone for 0.4 s, both for 0.3 s. */
+	/* The rest is counted from the second finger: the first one alone for 0.4 s, both for 0.1 s. */
 	begin(1);
 	finger_down(0, 400, 600);
 	report();
 	test_now += 400U;
 	finger_down(1, 500, 600);
 	report();
-	test_now += 300U;
+	test_now += 100U;
 	for (step = 0U; step < 5U; step++)
 		move_both(0, -20);
 	lift_two();
@@ -918,18 +948,18 @@ test_palms(void)
 	for (side = 0U; side < 2U; side++) {
 		edge = &edge_cases[side];
 
-		/* Rested 0.6 s as palms; 0.3 s; 0.3 s as palms and 0.3 s as fingers. */
+		/* Rested 0.6 s as palms; 0.1 s; 0.1 s as palms and 0.15 s as fingers. */
 		palm_swipe(edge, 10, 0U, 600U, 0U, 0U);
 		check_edge(edge, "palms for 0.6 s", edge->gesture);
 		check(test_edge_rest >= 600U && test_edge_rest < 650U, "the rest told is the palms'", (double)test_edge_rest);
-		palm_swipe(edge, 10, 0U, 300U, 0U, 0U);
-		check_edge(edge, "palms for 0.3 s", KWL_TOUCHPAD_GESTURE_NONE);
-		palm_swipe(edge, 10, 0U, 300U, 300U, 0U);
-		check_edge(edge, "palms for 0.3 s and fingers for 0.3 s", edge->gesture);
+		palm_swipe(edge, 10, 0U, 100U, 0U, 0U);
+		check_edge(edge, "palms for 0.1 s", KWL_TOUCHPAD_GESTURE_NONE);
+		palm_swipe(edge, 10, 0U, 100U, 150U, 0U);
+		check_edge(edge, "palms for 0.1 s and fingers for 0.15 s", edge->gesture);
 
 		/* The rest is counted from the second palm, and one may become a finger later than the other. */
-		palm_swipe(edge, 10, 400U, 300U, 0U, 0U);
-		check_edge(edge, "the second palm for 0.3 s", KWL_TOUCHPAD_GESTURE_NONE);
+		palm_swipe(edge, 10, 400U, 100U, 0U, 0U);
+		check_edge(edge, "the second palm for 0.1 s", KWL_TOUCHPAD_GESTURE_NONE);
 		palm_swipe(edge, 10, 0U, 300U, 0U, 400U);
 		check_edge(edge, "one a finger 0.4 s before the other", edge->gesture);
 
@@ -1207,6 +1237,7 @@ main(void)
 	test_rest();
 	test_seat();
 	test_edge_rests();
+	test_edge_least_rest();
 	test_edge_stays();
 	test_edge_places();
 	test_edge_home();

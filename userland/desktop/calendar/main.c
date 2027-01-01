@@ -10,9 +10,9 @@
  * application with one window that shows the view (view.c), its menu
  * (File: Quit; View: Today, Previous Month, Next Month, Reduce Motion),
  * and the view's input, a text dropped from another window among it (which
- * makes an event); today is the system's day.  The events and memos
- * are read from ~/Documents/Calendar by the model's thread (model.c, on
- * the store, store.c) at the start, when the window comes to the front and
+ * makes an event); today is the system's day, also after a midnight while
+ * the window is open.  The events and memos are read from
+ * ~/Documents/Calendar by the model's thread (model.c, on the store, store.c) at the start, when the window comes to the front and
  * once a minute.  The events of online accounts are read by the feed's
  * thread (feed.c) from the tables their daemon writes, and shown with the
  * others; which calendars show, and in which color, is kept in the user's
@@ -195,6 +195,9 @@ struct cal_window {
 	/* Whether the store holds what the files say (the alarms are not looked at before). */
 	int loaded;
 
+	/* The second the computer's time zone was last looked at. */
+	time_t zone_looked;
+
 	/* The desktop's settings, for the one that keeps calendarsync running; NULL without them. */
 	struct kl_settings *settings;
 
@@ -286,7 +289,6 @@ static int cal_date_read(const char *text, struct cal_date *date);
 static void cal_handed_over(struct cal_window *calendar);
 static void cal_clicks(struct cal_window *calendar);
 static void cal_troubles(struct cal_window *calendar);
-static void cal_today(struct cal_date *today);
 static int cal_day_first(void);
 static void cal_drop_over(struct cal_window *calendar, const struct kl_window_event *event);
 static void cal_drop_leave(struct cal_window *calendar);
@@ -336,6 +338,7 @@ static void cal_event_open(struct cal_window *calendar, size_t item);
 static void cal_web_open(struct cal_window *calendar, const char *link);
 static void cal_range_note(struct cal_window *calendar);
 static void cal_month_words(int year, int month, char *out, size_t size);
+static void cal_zone_look(struct cal_window *calendar);
 static void cal_remind(struct cal_window *calendar);
 static void cal_background(struct cal_window *calendar, int to_come);
 static struct cal_alarmed *cal_remind_accounts(const struct cal_window *calendar, size_t *count);
@@ -399,7 +402,8 @@ main(
 	cal_store_start(&calendar);
 	calendar.drop_taken = -1;
 	calendar.day_first = cal_day_first();
-	cal_today(&today);
+	memset(&today, 0, sizeof(today));
+	(void)cal_view_date_at(time(NULL), &today);
 	error = cal_view_init(&calendar.view, &today, kl_clock_us());
 	if (error != 0) {
 		cal_log("FAILED operation=view error=%d", error);
@@ -701,6 +705,7 @@ cal_loop(
 	unsigned pane_flags;
 	unsigned cursor;
 	int animating;
+	int changed;
 	int ended;
 	int status;
 	int taken;
@@ -807,6 +812,14 @@ cal_loop(
 			if (status != 0)
 				return -1;
 		}
+
+		/* Another time zone of the computer: the events' times are worked out again. */
+		cal_zone_look(calendar);
+
+		/* Another day on the system's clock: today moves in the view.  The time is only looked at when the loop wakes, which it does each second. */
+		changed = cal_view_clock(&calendar->view, time(NULL), now);
+		if (changed)
+			cal_dirty(calendar, "today");
 
 		/* The view's notice gone: drawn without it. */
 		if (calendar->view.notice[0] != '\0' && now >= calendar->view.notice_until) {
@@ -1767,7 +1780,8 @@ cal_drop(
 	action = 0U;
 	error = kl_window_receive_drop(calendar->window, &text, &length, &type);
 	if (error == 0 && type == KL_DROP_TEXT) {
-		cal_today(&today);
+		today = calendar->view.today;
+		(void)cal_view_date_at(time(NULL), &today);
 		taken = cal_view_text_drop(&calendar->view, text, length, &today, calendar->day_first, kl_clock_us());
 		if (taken)
 			action = KL_DND_COPY;
@@ -1780,27 +1794,6 @@ cal_drop(
 	kl_window_finish_drop(calendar->window, action);
 	free(text);
 	cal_dirty(calendar, "drop");
-}
-
-/*
- * Finds today in the system's local time.
- */
-static void
-cal_today(
-	struct cal_date *today)
-{
-	struct tm local;
-	time_t now;
-
-	/* The time now, in the local time zone. */
-	now = time(NULL);
-	memset(&local, 0, sizeof(local));
-	(void)localtime_r(&now, &local);
-
-	/* Its day. */
-	today->year = local.tm_year + 1900;
-	today->month = local.tm_mon + 1;
-	today->day = local.tm_mday;
 }
 
 /*
@@ -2897,6 +2890,35 @@ cal_feed_days(
 		return;
 	cal_model_days(&days);
 	cf_days(calendar->feed, &days);
+}
+
+/*
+ * Looks, once a second at most, whether the computer has another time zone,
+ * and has everything read again for it.  An editor open and a drag keep the
+ * zone they began in, whose times they hold, until they end.
+ */
+static void
+cal_zone_look(
+	struct cal_window *calendar)
+{
+	time_t now;
+	int changed;
+
+	/* Looked at in this second already, or times of the zone so far being worked on. */
+	now = time(NULL);
+	if (now == calendar->zone_looked || calendar->view.editing || calendar->view.dragging >= 0)
+		return;
+	calendar->zone_looked = now;
+
+	/* The same zone, nearly always. */
+	changed = ce_zone_system_again();
+	if (!changed)
+		return;
+
+	/* The model reads again; the accounts' events follow with the days told at the end of the round. */
+	cal_model_zone();
+	cal_dirty(calendar, "zone");
+	cal_log("ZONE name=%s", ce_zone_name(ce_zone_system()));
 }
 
 /*

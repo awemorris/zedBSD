@@ -136,6 +136,10 @@ static void test_day_card(struct cal_view *view, struct kl_ui *ui, const struct 
 size_t __real_kl_text_fit(struct kl_text *text, const char *string, unsigned pixels, int bold, int width, char *out, size_t size);
 size_t __wrap_kl_text_fit(struct kl_text *text, const char *string, unsigned pixels, int bold, int width, char *out, size_t size);
 static void test_language(const struct kl_style *style, const struct cal_date *today, const char *prefix, const char *language);
+static void test_clock(const struct kl_style *style, const struct cal_date *today);
+static time_t test_moment(int month, int day, int hour, int minute, int second);
+static int test_same(const struct cal_date *date, int year, int month, int day);
+static int test_cell(const struct cal_view *view, int month, int day);
 static void test_cut(struct kl_text *text, const char *string, unsigned pixels, int bold, int width);
 static void test_scaled_parts(const struct kl_style *style, const struct cal_date *today);
 static int test_calendar_data_load(const char *folder, const struct cal_date *today);
@@ -486,6 +490,9 @@ main(
 	/* The parts of a frame drawn again at another scale. */
 	test_scaled_parts(&style, &today);
 
+	/* The clock passing midnight, set, and in another zone. */
+	test_clock(&style, &today);
+
 	/* A repeating and a long event. */
 	test_log_length = 0;
 	test_log[0] = '\0';
@@ -571,6 +578,162 @@ static const struct cal_event data_events[] = {
 	{ 2, 24, CAL_FAMILY, "Christmas Eve", NULL },
 	{ 2, 31, CAL_PERSONAL, "New Year's Eve", NULL }
 };
+
+/*
+ * Drives today from the clock while the view stays open: a midnight, the end
+ * of a month, a clock set back and on, another time zone, another day chosen,
+ * months scrolled away and an event in the editor.
+ */
+static void
+test_clock(
+	const struct kl_style *style,
+	const struct cal_date *today)
+{
+	struct cal_view view;
+	struct kl_ui *ui;
+	time_t moment;
+	int changed;
+	int error;
+	int place;
+	int seen;
+	int x;
+
+	/* A view of its own, nine hours ahead of universal time. */
+	ui = kl_ui_create();
+	error = cal_view_init(&view, today, test_now);
+	if (ui == NULL || error != 0) {
+		test_expect("clock-open", 0);
+		return;
+	}
+	(void)setenv("TZ", "JST-9", 1);
+	tzset();
+	test_frame(&view, ui, style);
+	test_frame(&view, ui, style);
+	test_log_length = 0;
+	test_log[0] = '\0';
+
+	/* The last second of the day changes nothing. */
+	place = view.scroll_to;
+	x = view.today_x;
+	changed = cal_view_clock(&view, test_moment(10, 5, 23, 59, 59), test_now);
+	test_expect("clock-before", !changed && test_same(&view.today, 2026, 10, 5));
+
+	/* Midnight: today, its mark and the day chosen move on, the months stay. */
+	changed = cal_view_clock(&view, test_moment(10, 6, 0, 0, 0), test_now);
+	test_expect("clock-midnight", changed && test_same(&view.today, 2026, 10, 6));
+	test_expect("clock-midnight-chosen", test_same(&view.selected, 2026, 10, 6) && view.scroll_to == place);
+	test_frame(&view, ui, style);
+	test_expect("clock-midnight-mark", view.today_x > x);
+	changed = cal_view_clock(&view, test_moment(10, 6, 0, 0, 1), test_now);
+	test_expect("clock-once", !changed);
+
+	/* Another day chosen stays chosen; Today then goes to the new day. */
+	cal_view_select(&view, today, test_now);
+	changed = cal_view_clock(&view, test_moment(10, 7, 9, 0, 0), test_now);
+	test_expect("clock-other-chosen", changed && test_same(&view.today, 2026, 10, 7) && test_same(&view.selected, 2026, 10, 5));
+	cal_view_action(&view, CAL_ACTION_TODAY, test_now);
+	test_expect("clock-action", test_same(&view.selected, 2026, 10, 7));
+
+	/* The clock set back two days. */
+	changed = cal_view_clock(&view, test_moment(10, 5, 12, 0, 0), test_now);
+	test_expect("clock-back", changed && test_same(&view.today, 2026, 10, 5) && test_same(&view.selected, 2026, 10, 5));
+
+	/* The same moment in a zone where it is the day before. */
+	changed = cal_view_clock(&view, test_moment(10, 6, 3, 0, 0), test_now);
+	test_expect("clock-zone-before", changed && test_same(&view.today, 2026, 10, 6));
+	moment = test_moment(10, 6, 3, 0, 0);
+	(void)setenv("TZ", "UTC0", 1);
+	tzset();
+	changed = cal_view_clock(&view, moment, test_now);
+	test_expect("clock-zone", changed && test_same(&view.today, 2026, 10, 5) && test_same(&view.selected, 2026, 10, 5));
+
+	/* An event in the editor: its day stays chosen. */
+	view.editing = 1;
+	changed = cal_view_clock(&view, test_moment(10, 6, 0, 0, 0), test_now);
+	test_expect("clock-editing", changed && test_same(&view.today, 2026, 10, 6) && test_same(&view.selected, 2026, 10, 5));
+	view.editing = 0;
+
+	/* Slept over the end of the year's months: today's month comes into view. */
+	cal_view_action(&view, CAL_ACTION_TODAY, test_now);
+	test_now += 2000000U;
+	test_frame(&view, ui, style);
+	test_frame(&view, ui, style);
+	changed = cal_view_clock(&view, test_moment(12, 20, 8, 0, 0), test_now);
+	test_expect("clock-month", changed && test_same(&view.selected, 2026, 12, 20));
+	for (place = 0; place < 40; place++) {
+		test_now += 50000U;
+		test_frame(&view, ui, style);
+	}
+	seen = test_cell(&view, 12, 20);
+	test_expect("clock-month-seen", seen);
+
+	/* The months scrolled away by the user stay where they are. */
+	view.scroll_to = 3;
+	view.scroll_glide = 0;
+	test_frame(&view, ui, style);
+	test_frame(&view, ui, style);
+	seen = test_cell(&view, 12, 20);
+	place = view.scroll_to;
+	changed = cal_view_clock(&view, test_moment(12, 21, 0, 0, 0), test_now);
+	test_expect("clock-scrolled", !seen && changed && view.scroll_to == place && test_same(&view.selected, 2026, 12, 21));
+
+	/* Everything goes, and the zone of the machine comes back. */
+	(void)unsetenv("TZ");
+	tzset();
+	cal_view_release(&view);
+	kl_ui_destroy(ui);
+}
+
+/* Gives a moment of 2026 in the local time. */
+static time_t
+test_moment(
+	int month,
+	int day,
+	int hour,
+	int minute,
+	int second)
+{
+	struct tm local;
+
+	memset(&local, 0, sizeof(local));
+	local.tm_year = 126;
+	local.tm_mon = month - 1;
+	local.tm_mday = day;
+	local.tm_hour = hour;
+	local.tm_min = minute;
+	local.tm_sec = second;
+	local.tm_isdst = -1;
+	return mktime(&local);
+}
+
+/* Tells whether a date is the one named. */
+static int
+test_same(
+	const struct cal_date *date,
+	int year,
+	int month,
+	int day)
+{
+	return date->year == year && date->month == month && date->day == day;
+}
+
+/* Tells whether the last frame drew the own cell of a day of 2026. */
+static int
+test_cell(
+	const struct cal_view *view,
+	int month,
+	int day)
+{
+	size_t index;
+	int same;
+
+	for (index = 0; index < view->cell_count; index++) {
+		same = test_same(&view->cells[index].date, 2026, month, day);
+		if (same && view->cells[index].inside)
+			return 1;
+	}
+	return 0;
+}
 
 /*
  * Draws the months at 125 %, then each day's cell and the card of the day

@@ -1104,6 +1104,8 @@ struct layout_box {
 	int fragmented;
 	/* The box of a ::before or ::after pseudo-element (CSS_PSEUDO_ELEMENT_BEFORE or _AFTER), in the element's box; LAYOUT_PSEUDO_CONTENTS for one of an element that has no box. */
 	int pseudo;
+	/* The element of display: contents the box of a ::before or ::after is of (LAYOUT_PSEUDO_CONTENTS), or NULL. */
+	struct dom_element *contents_of;
 	/* A copy of a box that stands for a later part of it (in the next column), with nothing inside it. */
 	int continuation;
 	/*

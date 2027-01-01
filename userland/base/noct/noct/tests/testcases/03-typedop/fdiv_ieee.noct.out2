@@ -10,4 +10,4 @@ nan-lt-false
 nan-gt-false
 nan-lte-false
 nan-gte-false
-:0: Error: Division by zero.
+fdiv_ieee.noct:0: Error: Division by zero.

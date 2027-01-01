@@ -67,7 +67,6 @@
 #include "shell/library.h"
 #include "shell/location.h"
 #include "shell/log.h"
-#include "../../picture/png-write.h"
 #include "../../libbrowser/base/os-error.h"
 #include "userland/desktop/portable.h"
 
@@ -130,10 +129,6 @@
 /* How many keys held on the page are kept track of, and how many of the pointer's buttons the DOM numbers. */
 #define SHELL_HELD_KEYS		16U
 #define SHELL_DOM_BUTTONS	5
-
-/* How far a press moves before the image under it is dragged out of the window, and the picture's longest side. */
-#define SHELL_DRAG_DISTANCE	8
-#define SHELL_DRAG_SIDE		2048
 
 /* The longest reason of a failed load the shell keeps for the page that says why the start page did not open. */
 #define SHELL_FAILURE_MAX	512U
@@ -283,11 +278,6 @@ struct shell_tab {
  * The question about a page that does not respond (prompt.c): its card
  * over the page and the window's input to it while it shows.
  *
- * A left press that may drag a picture out of the window:
- * whether one is held, and where it went down; drag_asked says the view
- * was asked for the image there and the press is still held (its answer,
- * the image callback, starts the drag).
- *
  * The engine's instance the views belong to keeps the cookies and
  * localStorage in the user's data directory (shell_instance; nothing is kept
  * when the directory cannot be used); it outlives the views.  It saves what
@@ -360,10 +350,6 @@ struct shell_state {
 
 	/* The bookmarking of the page in front (bookmark-add.c), whose card is the prompt's. */
 	struct shell_bookmarking bookmarking;
-	int drag_armed;
-	int drag_press_x;
-	int drag_press_y;
-	int drag_asked;
 
 	/* The drag one of the window's pages started (drag.c). */
 	struct shell_drag drag;
@@ -542,10 +528,8 @@ static void shell_show_url(struct shell_state *state, int line);
 static void shell_follow_history(struct shell_state *state);
 static void shell_input(struct shell_state *state, const struct shell_event *event);
 static void shell_button(struct shell_state *state, const struct shell_event *event);
-static void shell_image(void *context, struct browser_view *view, int error, struct browser_image *image);
 static int shell_drag_started(void *context, struct browser_view *view, const struct browser_drag *wanted);
 static void shell_drag_answered(void *context, struct browser_view *view, unsigned action);
-static void shell_drag_image(struct shell_state *state, const struct browser_image *image);
 static void shell_context_menu(void *context, struct browser_view *view, float x, float y, unsigned edits, const char *link);
 static void shell_find_asked(void *context, struct browser_view *view, int step);
 static void shell_close_window(void *context, struct browser_view *view);
@@ -1020,7 +1004,6 @@ shell_tab_create(
 	callbacks.link = shell_link;
 	callbacks.console = shell_console;
 	callbacks.script_error = shell_script_error;
-	callbacks.image = shell_image;
 	callbacks.field = shell_field;
 	callbacks.open_window = shell_open_window;
 	callbacks.fullscreen = shell_fullscreen;
@@ -1584,10 +1567,8 @@ shell_tab_leave(
 	/* So is a file chooser of the page's, which is answered with nothing. */
 	shell_files_abort(&state->files, view);
 
-	/* What is about this page: its question, a press that may drag its picture, its held keys, buttons and fingers, and the field a mail code was asked for. */
+	/* What is about this page: its question, its held keys, buttons and fingers, and the field a mail code was asked for. */
 	shell_prompt_switch(&state->prompt, &state->render);
-	state->drag_armed = 0;
-	state->drag_asked = 0;
 	shell_page_release(state);
 	shell_touch_end(state);
 	if (state == state->program->mail_window)
@@ -4941,8 +4922,6 @@ shell_input(
 	char *urls;
 	const char *url;
 	uint32_t modifiers;
-	int distance_x;
-	int distance_y;
 	int taken;
 	int choosing;
 	int covered;
@@ -5048,18 +5027,6 @@ shell_input(
 		if (taken)
 			break;
 
-		/* A left press moved far enough asks for the image under it, which is dragged out of the window when there is one. */
-		distance_x = abs(page.x - state->drag_press_x);
-		distance_y = abs(page.y - state->drag_press_y);
-		if (state->drag_armed &&
-		    (distance_x > SHELL_DRAG_DISTANCE ||
-		     distance_y > SHELL_DRAG_DISTANCE)) {
-			state->drag_armed = 0;
-			error = browser_view_request_image(state->tab->view, (float)state->drag_press_x, (float)state->drag_press_y);
-			if (error == 0)
-				state->drag_asked = 1;
-		}
-
 		/* The pointer's move, the page's. */
 		error = browser_view_pointer_move(state->tab->view, (float)page.x, (float)page.y, modifiers);
 		break;
@@ -5147,15 +5114,6 @@ shell_button(
 	uint32_t modifiers;
 	int button;
 	int error;
-
-	/* A left press may become a drag of the image under it; any release ends that, and a drag asked for that has not started. */
-	state->drag_armed = 0;
-	state->drag_asked = 0;
-	if (event->pressed && event->button == SHELL_BUTTON_LEFT) {
-		state->drag_armed = 1;
-		state->drag_press_x = event->x;
-		state->drag_press_y = event->y;
-	}
 
 	/* The DOM's number of the button; a button it does not number is not given. */
 	button = shell_key_button(event->button);
@@ -7548,44 +7506,10 @@ shell_touch_page(
 }
 
 /*
- * The view's callback, on the window's thread: the answer to the request
- * for the image under a left press moved far enough.  While
- * the press is still held, an image there is dragged out of the window;
- * no image (or a press let go meanwhile) leaves the motion the page's.
- */
-static void
-shell_image(
-	void *context,
-	struct browser_view *view,
-	int error,
-	struct browser_image *image)
-{
-	struct shell_tab *tab;
-	struct shell_state *state;
-	int front;
-
-	/* Only the answer to a press still held, on the page in front. */
-	UNUSED_PARAMETER(view);
-	tab = context;
-	state = tab->window;
-	front = shell_tab_shown(tab);
-	if (!front || !state->drag_asked)
-		return;
-	state->drag_asked = 0;
-
-	/* No image there. */
-	if (error != 0 || image == NULL)
-		return;
-
-	/* The drag, with the image lent for the call. */
-	shell_drag_image(state, image);
-}
-
-/*
- * The view's callback: the pointer drags a draggable element or the selected
- * text of the page out.  The window starts the system's drag from the press
- * still held on the page in front.  Returns 0, or the errno value the engine
- * takes as the end of the drag.
+ * The view's callback: the pointer drags a draggable element, an image or the
+ * selected text of the page out.  The window starts the system's drag from the
+ * press still held on the page in front.  Returns 0, or the errno value the
+ * engine takes as the end of the drag.
  */
 static int
 shell_drag_started(
@@ -7604,10 +7528,6 @@ shell_drag_started(
 	front = shell_tab_shown(tab);
 	if (!front || (state->held_buttons & 1U) == 0U)
 		return ECANCELED;
-
-	/* A press that drags the page's own drags no image under it. */
-	state->drag_armed = 0;
-	state->drag_asked = 0;
 
 	/* The system's drag. */
 	error = shell_drag_begin(&state->drag, state->window.kui, view, wanted);
@@ -7772,88 +7692,6 @@ shell_find_state(
 
 	/* Succeeded: when to look again. */
 	return timeout;
-}
-
-/*
- * Drags an image out of the window: its picture
- * ("image/png", at most SHELL_DRAG_SIDE on its longer side) and the URL of
- * its source as text, as a copy, with the picture under the pointer, from
- * the last press.  The drag starts first and its PNG is filled in after.
- * The image stays the caller's.
- */
-static void
-shell_drag_image(
-	struct shell_state *state,
-	const struct browser_image *image)
-{
-	struct kl_drag_data data[3];
-	struct kl_drag_icon icon;
-	unsigned char *png;
-	uint32_t *fitted;
-	size_t count;
-	size_t size;
-	int fitted_width;
-	int fitted_height;
-	uint32_t serial;
-	int error;
-	char url_room[SHELL_LOG_URL_ROOM];
-	const char *url_said;
-
-	/* A new drag, which the page's drops do not take. */
-	shell_drag_forget(&state->drag);
-
-	/* The picture, filled in later, and the source's URL as both text types when it has one. */
-	data[0].type = "image/png";
-	data[0].data = NULL;
-	data[0].length = 0;
-	count = 1;
-	if (image->url != NULL && image->url[0] != '\0') {
-		data[1].type = "text/plain;charset=utf-8";
-		data[1].data = image->url;
-		data[1].length = strlen(image->url);
-		data[2].type = "text/plain";
-		data[2].data = image->url;
-		data[2].length = strlen(image->url);
-		count = 3;
-	}
-
-	/* The drag from the press, a copy, the picture under the pointer at its middle. */
-	icon.pixels = image->pixels;
-	icon.width = image->width;
-	icon.height = image->height;
-	icon.hot_x = image->width / 2;
-	icon.hot_y = image->height / 2;
-	serial = kl_window_press_serial(state->window.kui);
-	error = kl_window_start_drag_icon(state->window.kui, data, count, KL_DND_COPY, serial, &icon);
-	if (error != 0) {
-		printf("ZBROWSER DND drag failed errno=%d\n", error);
-		fflush(stdout);
-		return;
-	}
-
-	/* The drag has the pointer now: the release of its button does not come to the window. */
-	shell_held_forget(state, SHELL_FORGET_PAGE_BUTTONS | SHELL_FORGET_ROW_BUTTONS);
-
-	/* The PNG, shrunk, filled in. */
-	png = NULL;
-	size = 0;
-	error = kl_picture_fit(image->pixels, image->width, image->height, (size_t)image->width, SHELL_DRAG_SIDE, &fitted, &fitted_width,
-	    &fitted_height);
-	if (error == 0) {
-		error = kl_picture_png(fitted, fitted_width, fitted_height, (size_t)fitted_width, &png, &size);
-		free(fitted);
-	}
-
-	/* Given to the drag. */
-	if (error == 0)
-		error = kl_window_drag_fill(state->window.kui, "image/png", png, size);
-	free(png);
-
-	/* The log line the tests read; the drag goes on. */
-	url_said = shell_log_url(url_room, shell_string(image->url));
-	printf("ZBROWSER DND drag image size=%dx%d bytes=%lu url=%s errno=%d\n", image->width, image->height, (unsigned long)size,
-	    url_said, error);
-	fflush(stdout);
 }
 
 /*

@@ -81,7 +81,13 @@ addEventListener('pagereveal', function (e) {
 	say('pagereveal ' + vt(e.viewTransition));
 	if (!e.viewTransition) return;
 	watch(e.viewTransition);
-	requestAnimationFrame(function () { say('frame'); });
+	requestAnimationFrame(function () {
+		say('frame');
+		if (here === '/b' && options.indexOf('framegoes') >= 0) setTimeout(requestAnimationFrame, 200, function () {
+			document.body.appendChild(document.createElement('p')).textContent = 'more';
+			if (document.body.offsetHeight > 0) history.back();
+		});
+	});
 	if (options.indexOf('skipreveal') >= 0) e.viewTransition.skipTransition();
 });
 addEventListener('keydown', function (e) {
@@ -179,6 +185,8 @@ old='/a updateCallbackDone,/a ready AbortError,/a finished,/a pagehide,/b pagere
 away="/b pageswap vt,/b finished,/b updateCallbackDone,/b ready AbortError,/b finished,/b pagehide"
 back='/a pagereveal vt,/a updateCallbackDone,/a ready,/a frame,/a finished'
 check back '/a#?watchold' n,b "$start,/a pageswap vt,$old,$away,/a pageshow,$back"
+# A page left by a frame's callback that laid it out, before the painting of it, was seen all the same.
+check back-laid-out '/a#?watchold&framegoes' n "$start,/a pageswap vt,$old,$away,/a pageshow,$back"
 check back-nostore '/a?nostore#?watchold' n,b "$start,/a pageswap vt,$old,/a pageshow,$away,$back"
 
 # The picture held in the new document is the old one: the whole page as it was, with its web font, or as its pageswap

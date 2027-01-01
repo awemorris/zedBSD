@@ -107,6 +107,7 @@ struct model_result {
 	struct cal_data *data;
 	struct cal_picture *picture;
 	uint64_t revision;
+	unsigned zone;
 };
 
 /* The model: the thread's state under the lock, the rest the window thread's. */
@@ -120,6 +121,7 @@ static struct {
 	struct model_span job_span;
 	uint64_t job_revision;
 	uint64_t job_stamp;
+	unsigned job_zone;
 	struct model_result *result;
 	char root[MODEL_ROOT_MAX];
 	void (*notify)(void *context);
@@ -127,6 +129,7 @@ static struct {
 
 	struct cal_picture *picture;
 	struct model_span want;
+	unsigned zone;
 	int ranged;
 	int loaded;
 	struct cal_part *part;
@@ -235,6 +238,18 @@ cal_model_rescan(void)
 {
 	if (model.running)
 		model_ask(MODEL_JOB_RESCAN);
+}
+
+/*
+ * Reads everything again for another time zone of this computer: the times
+ * shown, which were worked out in the one before.
+ */
+void
+cal_model_zone(void)
+{
+	model.zone++;
+	if (model.running)
+		model_ask(MODEL_JOB_LOAD);
 }
 
 /*
@@ -387,6 +402,7 @@ cal_model_days(
 	days->from = model.want.from;
 	days->to = model.want.to;
 	days->today = model.want.today;
+	days->zone = model.zone;
 }
 
 /*
@@ -821,6 +837,7 @@ model_work(
 	struct model_span span;
 	uint64_t revision;
 	uint64_t stamp;
+	unsigned zone;
 	int job;
 
 	UNUSED_PARAMETER(unused);
@@ -837,6 +854,7 @@ model_work(
 		span = model.job_span;
 		revision = model.job_revision;
 		stamp = model.job_stamp;
+		zone = model.job_zone;
 		(void)pthread_mutex_unlock(&model.lock);
 
 		/* Files that did not change are not read again. */
@@ -847,6 +865,7 @@ model_work(
 		if (result == NULL)
 			continue;
 		result->revision = revision;
+		result->zone = zone;
 		result->data = cal_store_read(model.root);
 		if (result->data != NULL)
 			result->picture = model_build(result->data, &span);
@@ -879,18 +898,19 @@ model_ask(
 	model.job_span = model.want;
 	model.job_revision = cal_store_revision();
 	model.job_stamp = cal_store_stamp();
+	model.job_zone = model.zone;
 	(void)pthread_cond_signal(&model.wake);
 	(void)pthread_mutex_unlock(&model.lock);
 }
 
-/* Puts what the thread read into the store and shows its picture, unless the store changed since. */
+/* Puts what the thread read into the store and shows its picture, unless the store or the time zone changed since. */
 static void
 model_install(
 	struct model_result *result)
 {
 	int error;
 
-	if (result->revision != cal_store_revision()) {
+	if (result->revision != cal_store_revision() || result->zone != model.zone) {
 		model_result_free(result);
 		model_ask(MODEL_JOB_LOAD);
 		return;

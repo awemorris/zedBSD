@@ -803,7 +803,9 @@ struct browser_file_request {
  * so the program gives it some type of its own), the operations the source
  * allows (BROWSER_DRAG_* together; 0: it is dropped nowhere), and what to
  * show under the pointer, with the point of it the pointer is at (NULL: the
- * page has none).  Every pointer is valid during the call only.
+ * page has none).  Every pointer is valid during the call only.  A picture
+ * whose url is not NULL is the image the page drags itself: the program offers
+ * it as "image/png" too, and its URL as the text when the items have none.
  */
 struct browser_drag {
 	const struct browser_clipboard_item *items;

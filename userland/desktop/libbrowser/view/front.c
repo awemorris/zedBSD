@@ -208,8 +208,10 @@ struct front_call {
  * pushed_us is when the program queued the entry and stamp_us, for an
  * input, when the input was first made (0 for the rest); an entry that
  * merged with the one before keeps the older times, so that its wait is not
- * shown shorter than it was.  place is the number of a placement (a scroll or
- * a shift past an end) in the order the program made them (0 for the rest).
+ * shown shorter than it was.  made_us is when the last input that merged into
+ * it was queued, the time the page's events of it carry.  place is the
+ * number of a placement (a scroll or a shift past an end) in the order the
+ * program made them (0 for the rest).
  */
 struct front_item {
 	int kind;
@@ -248,6 +250,7 @@ struct front_item {
 	int leaves;
 	int64_t pushed_us;
 	int64_t stamp_us;
+	int64_t made_us;
 };
 
 /*
@@ -431,6 +434,9 @@ struct view_front {
 	int present_seen;
 	/* The view is not seen (front_show writes it under the lock): no frame is committed, so none is owed to a round. */
 	int hidden;
+	/* The round runs a new size, and the end of the full screen that came with it waits for the round after it (the script thread's). */
+	int sized;
+	int leaving;
 	int64_t tick_us;
 	int64_t chance_us;
 	int64_t empty_us;
@@ -461,6 +467,7 @@ static int front_idle(struct view_front *front);
 static int front_free_time(struct view_front *front, int timeout);
 static void front_idle_sweep(struct view_front *front, int *timeout);
 static void front_execute(struct view_front *front, struct front_item *item);
+static void front_fullscreen_left(struct view_front *front);
 static struct browser_drop *front_drop_copy(const struct browser_drop *drop);
 static void front_show(struct view_front *front, int visible);
 static void front_publish(struct view_front *front);
@@ -512,6 +519,7 @@ static int front_resubmit_push(struct browser_view *view, uint64_t id, int numbe
 static void front_focus_left(void *context, struct browser_view *view, int backward);
 static void front_drag_text(void *context, struct browser_view *view, const struct browser_clipboard_item *items, size_t count);
 static int front_drag_start(void *context, struct browser_view *view, const struct browser_drag *drag);
+static struct browser_image *front_picture_copy(const struct browser_image *picture);
 static void front_drag_answer(void *context, struct browser_view *view, unsigned action);
 static void front_context_menu(void *context, struct browser_view *view, float x, float y, unsigned edits, const char *link);
 static void front_zoom(void *context, struct browser_view *view, int step);
@@ -2924,6 +2932,8 @@ front_loop(
 		chain_held = 0.0;
 		chained = 0;
 		answering = 0;
+		front->sized = 0;
+		front_fullscreen_left(front);
 		for (index = 0; index < taken.count; index++) {
 			item = wb_vector_at(&taken, index);
 			ending = portable_atomic_load(&front->ending, PORTABLE_ACQUIRE);
@@ -2944,6 +2954,8 @@ front_loop(
 
 				/* The entry, with when the program made it; what it did with the focus is told as it ends, so that what is typed later is not taken for older. */
 				view_set_input_time(front->view, item->pushed_us);
+				if (front_input_kind(item->kind))
+					bind_event_input_time(item->made_us);
 
 				/* One that leaves the page has waited for the task before it: that is over as the entry's own task begins. */
 				if (item->leaves)
@@ -2953,6 +2965,7 @@ front_loop(
 				unit = vm_agent_unit_begin(&front->agent, 0);
 				front_execute(front, item);
 				vm_agent_unit_end(unit);
+				bind_event_input_time(0);
 				view_set_input_time(front->view, 0);
 				(void)view_focus_settle(front->view);
 
@@ -3100,6 +3113,10 @@ front_loop(
 				view_scroll_deadline(front->view, &timeout);
 			}
 		}
+
+		/* The page hears in the next round, which begins at once, that the window left the full screen. */
+		if (front->leaving)
+			timeout = 0;
 
 		/* Nothing queued: the dead cells the last collection left are finalized now, not by the allocations of the next input. */
 		if (timeout != 0)
@@ -3254,6 +3271,29 @@ front_show(
 	wb_mutex_unlock(&front->lock);
 }
 
+/*
+ * Tells the page, on the script thread, that the window left the full
+ * screen, when that waited for the frame of the window's new size
+ * (front_execute).
+ */
+static void
+front_fullscreen_left(
+	struct view_front *front)
+{
+	struct vm_agent *unit;
+
+	/* Nothing waits. */
+	if (!front->leaving)
+		return;
+	front->leaving = 0;
+
+	/* The view's own call, a task. */
+	unit = vm_agent_unit_begin(&front->agent, 0);
+	view_page_time_sync(front->view);
+	browser_view_set_fullscreen(front->view, BROWSER_FULLSCREEN_NONE);
+	vm_agent_unit_end(unit);
+}
+
 /* Runs one entry of the mailbox on the script thread (the view's calls run as a view of this thread). */
 static void
 front_execute(
@@ -3274,6 +3314,10 @@ front_execute(
 
 	/* The page's clock first: the entry's events read it. */
 	view_page_time_sync(view);
+
+	/* A newer state of the window, and a call the program waits in, come after the end of the full screen that waits. */
+	if (item->kind == FRONT_FULLSCREEN || item->call != NULL)
+		front_fullscreen_left(front);
 
 	/* The lines of the times of the page's loading hear of a load that is asked for. */
 	if (front->watch != NULL && (item->kind == FRONT_LOAD || item->kind == FRONT_FOLLOW || item->kind == FRONT_OPEN || item->kind == FRONT_GO))
@@ -3298,6 +3342,7 @@ front_execute(
 		break;
 	case FRONT_RESIZE:
 		error = browser_view_resize_scaled(view, item->width, item->height, item->x);
+		front->sized = 1;
 		front->dirty = 1;
 		break;
 	case FRONT_SCHEME:
@@ -3305,6 +3350,13 @@ front_execute(
 		front->dirty = 1;
 		break;
 	case FRONT_FULLSCREEN:
+		/* The window left the full screen and has a new size: the element in that size is shown before the page, whose layout may take long. */
+		if (item->number == BROWSER_FULLSCREEN_NONE && front->sized && front->latest != NULL) {
+			front->leaving = 1;
+			break;
+		}
+
+		/* Any other change is told at once. */
 		browser_view_set_fullscreen(view, (enum browser_fullscreen)item->number);
 		break;
 	case FRONT_VISIBLE:
@@ -4283,6 +4335,7 @@ front_push(
 	now = wb_stats_now_us();
 	item->pushed_us = now;
 	item->stamp_us = 0;
+	item->made_us = now;
 	input = front_input_kind(item->kind);
 	if (input)
 		item->stamp_us = now;
@@ -4350,11 +4403,13 @@ front_push(
 			/* The moves of the same gesture add up. */
 			last->dx += item->dx;
 			last->dy += item->dy;
+			last->made_us = item->made_us;
 			merged = 1;
 		} else if ((item->kind == FRONT_WHEEL || item->kind == FRONT_WHEEL_NOTIFY) && last->modifiers == item->modifiers) {
 			/* The turns add up, at the newer place. */
 			last->dx += item->dx;
 			last->dy += item->dy;
+			last->made_us = item->made_us;
 			last->x = item->x;
 			last->y = item->y;
 			merged = 1;
@@ -5606,12 +5661,61 @@ front_drag_start(
 	note.clipboard = view_clipboard_request_copy(&request);
 	if (note.clipboard == NULL)
 		return ENOMEM;
+
+	/* The picture and the point of it under the pointer; one that cannot be copied leaves the drag without. */
+	if (drag->picture != NULL) {
+		note.image = front_picture_copy(drag->picture);
+		note.caret[0] = (float)drag->hot_x;
+		note.caret[1] = (float)drag->hot_y;
+	}
+
+	/* The notification, which lets what it owns go when it cannot be queued. */
 	error = front_note(context, &note);
 	if (error != 0)
 		return error;
 
 	/* Succeeded: the program hears of it on its thread. */
 	return 0;
+}
+
+/* Copies the picture of a drag into a block of its own, with its pixels and URL; NULL for no room. */
+static struct browser_image *
+front_picture_copy(
+	const struct browser_image *picture)
+{
+	struct browser_image *copy;
+	const char *url;
+	size_t size;
+
+	/* The record. */
+	copy = calloc(1, sizeof(*copy));
+	if (copy == NULL)
+		return NULL;
+
+	/* The pixels. */
+	size = (size_t)picture->width * (size_t)picture->height * sizeof(*copy->pixels);
+	copy->pixels = malloc(size);
+	if (copy->pixels == NULL) {
+		free(copy);
+		return NULL;
+	}
+	memcpy(copy->pixels, picture->pixels, size);
+	copy->width = picture->width;
+	copy->height = picture->height;
+
+	/* The URL. */
+	url = picture->url;
+	if (url == NULL)
+		url = "";
+	copy->url = strdup(url);
+	if (copy->url == NULL) {
+		browser_view_image_release(copy);
+		free(copy);
+		return NULL;
+	}
+
+	/* Succeeded: the caller owns the copy. */
+	return copy;
 }
 
 /* The answer about a drag (on the script thread): the program is told on its thread when it changed. */
@@ -5987,6 +6091,11 @@ front_tell(
 		drag.items = note->clipboard->items;
 		drag.count = note->clipboard->item_count;
 		drag.actions = (unsigned)note->state;
+		if (note->image != NULL) {
+			drag.picture = note->image;
+			drag.hot_x = (int)note->caret[0];
+			drag.hot_y = (int)note->caret[1];
+		}
 		error = calls->drag_start(calls->context, view, &drag);
 
 		/* A drag the program did not start is over: the script thread tells the page. */

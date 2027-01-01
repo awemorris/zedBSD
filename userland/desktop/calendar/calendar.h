@@ -35,6 +35,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <time.h>
 
 /* Marks a parameter a function does not use. */
 #ifndef UNUSED_PARAMETER
@@ -628,6 +629,8 @@ struct cal_wish;
 /* The view (view.c). */
 int cal_view_init(struct cal_view *view, const struct cal_date *today, uint64_t now_us);
 void cal_view_release(struct cal_view *view);
+int cal_view_date_at(time_t moment, struct cal_date *date);					/* the day of a moment in the local time; nonzero: it has none */
+int cal_view_clock(struct cal_view *view, time_t moment, uint64_t now_us);		/* 1: today is another day than before */
 void cal_view_action(struct cal_view *view, unsigned action, uint64_t now_us);
 void cal_view_show(struct cal_view *view, const struct cal_date *date, uint64_t now_us);
 void cal_view_key(struct cal_view *view, uint32_t key, unsigned modifiers, uint64_t now_us);

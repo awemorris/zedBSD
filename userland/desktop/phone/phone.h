@@ -370,6 +370,8 @@ void ph_preview_adopt(struct preview_picture *picture, struct kl_image *image);
 int ph_store_open(const char *root);
 /* Sorts the contacts, the latest first; *selected follows its contact. */
 void ph_store_sort(long *selected);
+/* Makes every item's day and time as words again when today is another day, or the time zone another: 1 when they were made (the window is drawn again). */
+int ph_store_redate(time_t now);
 void ph_store_close(void);
 int ph_store_add_contact(const char *name, const char *number, long *index);
 /* Changes a contact's name and number, its file written again; EINVAL without a number, EEXIST when another conversation has the number, or an errno value (nothing changed). */

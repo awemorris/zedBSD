@@ -796,7 +796,7 @@ ce_zone_system_again(
 		ce_system_ready = 1;
 		tzset();
 	} else {
-		if (resolved != ce_system_zone || key[0] == '\0') {
+		if (resolved != ce_system_zone) {
 			changed = 1;
 		} else {
 			cmp = strcmp(key, ce_system_key);
