@@ -87,6 +87,7 @@ media_element_init(
 	media->volume = 1.0;
 	media->preserves_pitch = 1;
 	media->play_from = NAN;
+	media->seek_next = NAN;
 	media->cue_at = NAN;
 	wb_ranges_init(&media->played);
 
@@ -159,6 +160,7 @@ media_element_load(
 		media->ready_state = BIND_MEDIA_HAVE_NOTHING;
 		media->paused = 1;
 		media->seeking = 0;
+		media->seek_next = NAN;
 		media->seek_carried_us = 0U;
 		media->ended_seen = 0;
 		media->play_from = NAN;
@@ -465,6 +467,7 @@ media_element_seek(
 	/* What was played is kept up to here, and the seek is under way. */
 	media_poster_end(media);
 	media_element_stop_playing(media, media->current_time);
+	media->seek_next = NAN;
 	media->seeking = 1;
 	media->seek_carried_us = 0U;
 	media->current_time = seconds;
@@ -641,6 +644,10 @@ media_element_follow(
 		media->seeking = 0;
 		media_element_timeupdate(media);
 		media_element_queue(media, "seeked");
+
+		/* A drag of the controls' track went on meanwhile: the seek to where it is now. */
+		if (!isnan(media->seek_next))
+			media_element_seek(media, media->seek_next, 0);
 	}
 
 	/* Whether the position has moved since the engine began to play. */

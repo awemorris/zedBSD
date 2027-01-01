@@ -931,6 +931,7 @@ page_trace(
 	page_trace_slot(heap, (struct vm_cell **)&page->list_anchor);
 	page_trace_slot(heap, (struct vm_cell **)&page->list_end);
 	page_trace_slot(heap, (struct vm_cell **)&page->range_pressed);
+	page_trace_slot(heap, (struct vm_cell **)&page->media_pressed);
 	page_trace_slot(heap, (struct vm_cell **)&page->picker.owner);
 	page_trace_slot(heap, (struct vm_cell **)&page->picker.highlight);
 	page_trace_slot(heap, (struct vm_cell **)&page->picker.pending);

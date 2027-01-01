@@ -388,6 +388,10 @@ static size_t media_audio_overlay(const struct page_media *media, int width, int
 static int media_audio_click(struct page *page, struct page_media *media, struct dom_element *element, int x, int y);
 static int media_audio_point_at(struct page *page, const struct dom_element *element, int x, int y, struct media_audio_point *point);
 static int media_track_at(struct page *page, const struct page_media *media, int x, int y, int inside, double *fraction);
+static void media_track_take(struct page_media *media, double fraction);
+static void media_track_move(struct page_media *media, double fraction);
+static void media_track_leave(struct page_media *media);
+static double media_shown_time(const struct page_media *media);
 static int media_audio_box_size(struct page_media *media, int *width, int *height);
 static size_t media_overlay_add_rounded(struct layout_overlay_rect *rects, size_t count, size_t capacity, int x, int y, int width, int height, uint32_t color, int radius);
 static int media_origin_clean(const struct page_media *media);
@@ -2055,6 +2059,12 @@ page_media_click(
 	if (controls == NULL)
 		return 0;
 
+	/* The click that ends a press on the track did its work at the press. */
+	if (page->media_sought) {
+		page->media_sought = 0;
+		return 1;
+	}
+
 	/* Looks up the page's media record for the element. */
 	media = media_find(page, element);
 
@@ -2096,6 +2106,131 @@ page_media_click(
 		page->media_generation++;
 
 	/* Succeeded: the video controls consumed the click. */
+	return 1;
+}
+
+/*
+ * Begins to seek with the mouse on the track of a media element's controls.
+ *
+ * The element goes to the time under the press, and is the mouse's until the
+ * release; one that plays stands still meanwhile.  A press elsewhere on the
+ * element, and a finger's tap, are left to the click.
+ */
+void
+page_media_track_press(
+	struct page *page,
+	struct dom_element *element,
+	const struct page_pointer *pointer)
+{
+	struct page_media *media;
+	double fraction;
+	int found;
+
+	/* A tap has no drag: its click seeks. */
+	if (pointer->contact != 0U)
+		return;
+
+	/* The element's media, and the place on its track. */
+	media = media_find(page, element);
+	if (media == NULL)
+		return;
+	(void)page_layout_current(page);
+	found = media_track_at(page, media, pointer->x, pointer->y, 1, &fraction);
+	if (!found)
+		return;
+
+	/* The press is the track's: the mouse is captured, and the click at its end does nothing more. */
+	page->media_pressed = element;
+	page->media_sought = 1;
+	page_pointer_drag(page, element);
+
+	/* The time under the press. */
+	media_track_take(media, fraction);
+}
+
+/*
+ * Follows the mouse along the track of the media element it was pressed on.
+ *
+ * The time is that of the place on the track nearest to the pointer, wherever
+ * the pointer is.
+ */
+void
+page_media_track_drag(
+	struct page *page,
+	const struct page_pointer *pointer)
+{
+	struct page_media *media;
+	double fraction;
+	int found;
+
+	/* The media pressed, and the place on its track nearest to the pointer. */
+	media = media_find(page, page->media_pressed);
+	if (media == NULL)
+		return;
+	(void)page_layout_current(page);
+	found = media_track_at(page, media, pointer->x, pointer->y, 0, &fraction);
+	if (!found)
+		return;
+
+	/* The time there. */
+	media_track_move(media, fraction);
+}
+
+/*
+ * Ends the press on the track of a media element's controls.
+ *
+ * One that played before goes on from where it was sought.
+ */
+void
+page_media_track_release(
+	struct page *page)
+{
+	struct dom_element *element;
+	struct page_media *media;
+
+	/* No track is held. */
+	element = page->media_pressed;
+	if (element == NULL)
+		return;
+
+	/* The mouse is no longer the track's. */
+	page->media_pressed = NULL;
+	page_pointer_drag(page, NULL);
+
+	/* Its media is let go, when it still has one. */
+	media = media_find(page, element);
+	if (media != NULL)
+		media_track_leave(media);
+}
+
+/*
+ * Tells whether a media element whose track was taken can still be dragged.
+ *
+ * A script may have taken it out, or its controls or its media away.
+ */
+int
+page_media_track_held(
+	const struct page *page,
+	const struct dom_element *element)
+{
+	const struct page_media *media;
+	const struct vm_string *controls;
+	int connected;
+
+	/* It has a media. */
+	media = media_find(page, element);
+	if (media == NULL)
+		return 0;
+
+	/* It is in a document, with its controls. */
+	connected = dom_is_connected(&element->node);
+	if (!connected)
+		return 0;
+	controls = dom_attribute_ascii(element, "controls");
+	if (controls == NULL)
+		return 0;
+
+	/* Succeeded: the drag goes on. */
 	return 1;
 }
 
@@ -5689,6 +5824,91 @@ media_track_at(
 	return 1;
 }
 
+/*
+ * Takes the track of a media's controls at a fraction of it: the media seeks
+ * there, and one that plays stands still until the track is let go.
+ */
+static void
+media_track_take(
+	struct page_media *media,
+	double fraction)
+{
+	int moved;
+
+	/* It stands still meanwhile. */
+	media->track_resumes = 0;
+	if (!media->paused) {
+		media->track_resumes = 1;
+		media_element_pause(media);
+	}
+
+	/* The time there, and the controls as they show it. */
+	media_element_seek(media, fraction * media->duration, 0);
+	moved = media_overlay_moved(media);
+	if (moved)
+		media->page->media_generation++;
+}
+
+/*
+ * Moves the track of a media's controls to a fraction of it.  While a seek is
+ * under way the next one waits for its end, and only the last place is kept:
+ * each seek shows its picture.
+ */
+static void
+media_track_move(
+	struct page_media *media,
+	double fraction)
+{
+	int moved;
+
+	/* The time there, at once or when the seek under way ends. */
+	if (media->seeking) {
+		media->seek_next = fraction * media->duration;
+	} else {
+		media_element_seek(media, fraction * media->duration, 0);
+	}
+
+	/* The controls show the new place. */
+	moved = media_overlay_moved(media);
+	if (moved)
+		media->page->media_generation++;
+}
+
+/*
+ * Lets go of the track of a media's controls: the last place it was moved to
+ * is sought, and a media that played goes on.
+ */
+static void
+media_track_leave(
+	struct page_media *media)
+{
+	/* The last place is sought now, whatever seek is under way. */
+	if (!isnan(media->seek_next))
+		media_element_seek(media, media->seek_next, 0);
+
+	/* It plays again. */
+	if (media->track_resumes)
+		(void)page_media_play(media->page, media->element, 1);
+	media->track_resumes = 0;
+}
+
+/* The time a <video>'s controls show: where a drag of their track or a seek is going, else where the engine is. */
+static double
+media_shown_time(
+	const struct page_media *media)
+{
+	/* A drag ahead of the seek under way. */
+	if (!isnan(media->seek_next))
+		return media->seek_next;
+
+	/* A seek under way, whose end the element stands at already. */
+	if (media->seeking)
+		return media->current_time;
+
+	/* Otherwise it is where the engine is. */
+	return media->status.position;
+}
+
 /* The height of the controls' bar for a video of a height (pixels of the video). */
 static int
 media_bar_height(
@@ -6490,13 +6710,18 @@ media_overlay_played(
 	int width,
 	int bar)
 {
+	double position;
 	int track_width;
 	int played;
 
+	/* A bar with no room for a track, or a media of no known length, shows none. */
 	track_width = width - bar - bar / 2;
 	if (track_width <= 0 || !(media->status.duration > 0.0))
 		return 0;
-	played = (int)((double)track_width * media->status.position / media->status.duration);
+
+	/* The part up to the time shown, within the track. */
+	position = media_shown_time(media);
+	played = (int)((double)track_width * position / media->status.duration);
 	if (played < 0)
 		played = 0;
 	if (played > track_width)
@@ -6564,7 +6789,7 @@ media_overlay_moved(
 		usable = shown;
 		width = media->bitmap.width;
 		height = media->bitmap.height;
-		quarter = (int)(media->status.position * 4.0);
+		quarter = (int)(media_shown_time(media) * 4.0);
 		played = 0;
 		if (shown)
 			played = media_overlay_played(media, width, media_bar_height(height));
