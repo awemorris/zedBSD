@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<!-- A page that stays busy while a frame of another origin posts to it, and counts what comes.
+     Copyright (C) 2027 Awe Morris; SPDX-License-Identifier: Zlib -->
+<meta charset="utf-8">
+<iframe id="frame"></iframe>
+<script>
+var count = 0, last = -1, ordered = true;
+onmessage = function (event) {
+	if (event.data === "ready") {
+		frame.contentWindow.postMessage("go", "*");
+		for (var until = Date.now() + 6000; Date.now() < until;) { }
+	} else if (event.data === "after") {
+		console.log("SAID came " + (count > 60000 && count <= 65536) + " ordered " + ordered + " after true");
+	} else {
+		ordered = ordered && event.data > last;
+		last = event.data;
+		count++;
+	}
+};
+frame.src = "http://localhost:" + location.port + "/inner.html";
+</script>
