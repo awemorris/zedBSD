@@ -2401,6 +2401,12 @@ and the right edges: a fingertip laid on a pad's edge is told as several
 millimetres in. Only fingers that landed at the edge count: a scroll stays a
 scroll until the fingers lift, also when it stops at an edge or comes to one
 from elsewhere. After the rest a move that does not go inward scrolls as usual.
+Some pads take a fingertip that rests at the top edge for a palm until it moves,
+which the kernel tells by the slot's `ABS_MT_TOOL_TYPE`
+([evdev](../specs/evdev.md)): such a contact moves, taps and scrolls nothing,
+but the time it lay there is its rest once it becomes a finger within 8 mm of
+where it came.  A tap is measured from there too, so one that lifts soon after
+it became a finger clicks nothing.
 The left and the right edges' swipes, three fingers and the touch screen ask no
 rest (`touchpad.c`).
 

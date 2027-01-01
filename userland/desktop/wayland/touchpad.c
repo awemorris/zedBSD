@@ -63,6 +63,10 @@
  *     them apart.  Fingers that came to the edge from elsewhere, or stop
  *     there while they scroll, did not land in the band.  The other
  *     gestures ask no rest;
+ *   - some pads take a fingertip resting at the top edge for a palm until it
+ *     moves.  A palm moves, taps and scrolls nothing, but the time it lay
+ *     there counts as the finger's rest once it becomes a finger within
+ *     EDGE_PALM_UM of where it came;
  *   - while the shell asks for it (kwl_touchpad_set_down: App Home shows,
  *     whose swipe down closes it), two fingers that move down, mostly down, and are not
  *     TOP2 are DOWN2 wherever they landed, also from the top edge without a rest; such a touch away from the edges
@@ -104,7 +108,11 @@
 #define TOUCHPAD_ABS_MT_SLOT		0x2fU
 #define TOUCHPAD_ABS_MT_POSITION_X	0x35U
 #define TOUCHPAD_ABS_MT_POSITION_Y	0x36U
+#define TOUCHPAD_ABS_MT_TOOL_TYPE	0x37U
 #define TOUCHPAD_ABS_MT_TRACKING_ID	0x39U
+
+/* The tool of a contact that the pad does not take for a finger. */
+#define TOUCHPAD_MT_TOOL_PALM		0x02
 
 /* A tap: at most this long (of one finger, and of more) and this far (micrometres), and the time a drag may start after it. */
 #define TAP_ONE_MS			250U
@@ -179,6 +187,14 @@
 #define EDGE_REST_UM			2000
 
 /*
+ * How far from where it came a palm may become a finger and have rested
+ * until then (micrometres).  A contact that comes over the edge is first told
+ * on the edge itself: as the fingertip lies down its place shifts in by 4 mm
+ * and sideways by up to 2 mm without the finger moving.
+ */
+#define EDGE_PALM_UM			8000
+
+/*
  * The pointer's gain in pixels per millimetre, in 1/256: the level's slow
  * gain up to SPEED_SLOW millimetres per second, rising to its fast gain at
  * SPEED_FAST and above.  None keeps one gain at every speed.
@@ -195,6 +211,9 @@ static const int64_t gain_fast[ACCELERATION_LEVELS] = { 8 * 256, 11 * 256, 15 * 
 #define FRAME_MS_LEAST			1U
 #define FRAME_MS_MOST			50U
 
+static int finger_present(const struct kwl_touchpad_finger *finger);
+static void finger_follow(const struct kwl_touchpad *pad, struct kwl_touchpad_finger *finger, uint64_t now_ms);
+static int64_t finger_distance_um(const struct kwl_touchpad *pad, const struct kwl_touchpad_finger *finger, int32_t from_x, int32_t from_y);
 static unsigned active_fingers(const struct kwl_touchpad *pad);
 static void take_button(struct kwl_touchpad *pad, unsigned fingers, struct kwl_touchpad_actions *actions);
 static void touch_begin(struct kwl_touchpad *pad, uint64_t now_ms, unsigned fingers, struct kwl_touchpad_actions *actions);
@@ -217,6 +236,8 @@ static void gesture_sample(struct kwl_touchpad *pad, uint64_t now_ms);
 static int64_t gesture_speed_at(const struct kwl_touchpad *pad, uint64_t now_ms);
 static int64_t gesture_along(uint32_t gesture, int64_t dx_um, int64_t dy_um);
 static void push_gesture(struct kwl_touchpad_actions *actions, uint32_t gesture, uint32_t phase, int64_t travel_um, int64_t speed);
+static uint64_t fingers_came_ms(const struct kwl_touchpad *pad, uint64_t now_ms);
+static void rest_take(struct kwl_touchpad *pad, uint64_t now_ms);
 static void edge_rest(struct kwl_touchpad *pad, uint64_t now_ms, struct kwl_touchpad_actions *actions);
 static void push_edge(struct kwl_touchpad_actions *actions, uint32_t edge, uint32_t became, int64_t travel_um, uint32_t rest_ms);
 static void push_button(struct kwl_touchpad_actions *actions, uint32_t button, uint32_t pressed);
@@ -385,8 +406,21 @@ kwl_touchpad_event(
 	if (code == TOUCHPAD_ABS_MT_TRACKING_ID) {
 		finger->tracking = value;
 		finger->fresh = 0;
-		if (value >= 0)
+		finger->contact_new = 0;
+		if (value >= 0) {
 			finger->fresh = 1;
+			finger->contact_new = 1;
+		}
+
+		/* The finger's place follows. */
+		return;
+	}
+
+	/* A finger, or a contact the pad does not take for one. */
+	if (code == TOUCHPAD_ABS_MT_TOOL_TYPE) {
+		finger->palm = 0;
+		if (value == TOUCHPAD_MT_TOOL_PALM)
+			finger->palm = 1;
 		return;
 	}
 
@@ -416,21 +450,18 @@ kwl_touchpad_frame(
 	uint64_t now_ms,
 	struct kwl_touchpad_actions *actions)
 {
+	uint64_t came_ms;
 	unsigned fingers;
 	unsigned index;
+	int present;
 
 	/* Nothing to do yet; the fingers now on the pad. */
 	actions->count = 0;
 	fingers = active_fingers(pad);
 
-	/* A finger that came in this report landed here and now. */
-	for (index = 0; index < KWL_TOUCHPAD_SLOTS; index++) {
-		if (pad->fingers[index].tracking >= 0 && pad->fingers[index].fresh) {
-			pad->fingers[index].start_x = pad->fingers[index].x;
-			pad->fingers[index].start_y = pad->fingers[index].y;
-			pad->fingers[index].start_ms = now_ms;
-		}
-	}
+	/* Each contact's landing, and how long it rests there. */
+	for (index = 0; index < KWL_TOUCHPAD_SLOTS; index++)
+		finger_follow(pad, &pad->fingers[index], now_ms);
 
 	/* The pad pressed or let go. */
 	if (pad->button_changed)
@@ -443,6 +474,11 @@ kwl_touchpad_frame(
 	/* The most fingers the touch had. */
 	if (fingers > pad->touch_fingers)
 		pad->touch_fingers = fingers;
+
+	/* The touch is as old as its oldest contact, which may have been a palm until now. */
+	came_ms = fingers_came_ms(pad, now_ms);
+	if (came_ms < pad->touch_start_ms)
+		pad->touch_start_ms = came_ms;
 
 	/* A finger came or went during the touch: a gesture under way ends or is given up, a new count starts deciding. */
 	if (fingers != 0U &&
@@ -463,6 +499,13 @@ kwl_touchpad_frame(
 		pad->fingers[index].last_x = pad->fingers[index].x;
 		pad->fingers[index].last_y = pad->fingers[index].y;
 		pad->fingers[index].fresh = 0;
+		pad->fingers[index].contact_new = 0;
+
+		/* Whether the next report finds a finger here already. */
+		present = finger_present(&pad->fingers[index]);
+		pad->fingers[index].counted = 0;
+		if (present)
+			pad->fingers[index].counted = 1;
 	}
 
 	/* Succeeded: the next report starts from these fingers. */
@@ -542,6 +585,102 @@ kwl_touchpad_release_all(
 	swipe_finish(pad, actions);
 }
 
+/* Tells whether a slot holds a finger: a contact that is no palm. */
+static int
+finger_present(
+	const struct kwl_touchpad_finger *finger)
+{
+	/* No contact at all. */
+	if (finger->tracking < 0)
+		return 0;
+
+	/* One that the pad does not take for a finger. */
+	if (finger->palm)
+		return 0;
+
+	/* Succeeded: it is a finger. */
+	return 1;
+}
+
+/*
+ * Follows one slot at a report's end: where and when its contact came, where
+ * and when its finger landed (a palm that became a finger lands now), and
+ * when the contact left the place it came to.
+ */
+static void
+finger_follow(
+	const struct kwl_touchpad *pad,
+	struct kwl_touchpad_finger *finger,
+	uint64_t now_ms)
+{
+	int64_t away_um;
+	int present;
+
+	/* A slot without a contact has nothing to follow. */
+	if (finger->tracking < 0)
+		return;
+
+	/* A contact that came in this report rests where it came. */
+	if (finger->contact_new) {
+		finger->contact_x = finger->x;
+		finger->contact_y = finger->y;
+		finger->contact_ms = now_ms;
+		finger->left_ms = 0;
+		finger->came_ms = now_ms;
+	}
+
+	/* A palm is not followed further. */
+	present = finger_present(finger);
+	if (!present)
+		return;
+
+	/* A palm that became a finger has no motion yet; far from where it came, it has not rested. */
+	if (!finger->counted && !finger->contact_new) {
+		finger->fresh = 1;
+		finger->last_x = finger->x;
+		finger->last_y = finger->y;
+		away_um = finger_distance_um(pad, finger, finger->contact_x, finger->contact_y);
+		if (away_um > EDGE_PALM_UM) {
+			finger->contact_x = finger->x;
+			finger->contact_y = finger->y;
+			finger->contact_ms = now_ms;
+			finger->left_ms = 0;
+		}
+	}
+
+	/* A finger that came in this report landed here and now. */
+	if (finger->fresh) {
+		finger->start_x = finger->x;
+		finger->start_y = finger->y;
+		finger->start_ms = now_ms;
+		return;
+	}
+
+	/* One that has gone further than a resting finger shakes has left. */
+	away_um = finger_distance_um(pad, finger, finger->start_x, finger->start_y);
+	if (finger->left_ms == 0U && away_um > EDGE_REST_UM)
+		finger->left_ms = now_ms;
+}
+
+/* Measures how far a finger is from a place, across and down together (micrometres). */
+static int64_t
+finger_distance_um(
+	const struct kwl_touchpad *pad,
+	const struct kwl_touchpad_finger *finger,
+	int32_t from_x,
+	int32_t from_y)
+{
+	int64_t across;
+	int64_t down;
+
+	/* Each way in micrometres. */
+	across = magnitude((int64_t)(finger->x - from_x) * 1000 / pad->resolution_x);
+	down = magnitude((int64_t)(finger->y - from_y) * 1000 / pad->resolution_y);
+
+	/* Succeeded: both together. */
+	return across + down;
+}
+
 /* Counts the fingers on the pad. */
 static unsigned
 active_fingers(
@@ -549,11 +688,13 @@ active_fingers(
 {
 	unsigned count;
 	unsigned index;
+	int present;
 
-	/* Every slot with a tracking identifier holds a finger. */
+	/* Every slot with a contact that is no palm holds a finger. */
 	count = 0;
 	for (index = 0; index < KWL_TOUCHPAD_SLOTS; index++) {
-		if (pad->fingers[index].tracking >= 0)
+		present = finger_present(&pad->fingers[index]);
+		if (present)
 			count++;
 	}
 
@@ -631,13 +772,16 @@ touch_begin(
 	unsigned fingers,
 	struct kwl_touchpad_actions *actions)
 {
+	uint64_t came_ms;
+
 	/* A tap whose time ran out waits no more before this touch counts. */
 	if (pad->tap == KWL_TOUCHPAD_TAP_PENDING && now_ms >= pad->tap_deadline_ms)
 		tap_finish(pad);
 
-	/* One finger within the time may be the tap's drag or second tap: its motion is held back until it shows which. */
+	/* One finger within the time may be the tap's drag or second tap, unless it lay there as a palm before the tap: its motion is held back until it shows which. */
+	came_ms = fingers_came_ms(pad, now_ms);
 	if (pad->tap == KWL_TOUCHPAD_TAP_PENDING) {
-		if (fingers == 1U) {
+		if (fingers == 1U && came_ms + TAP_DRAG_MS >= pad->tap_deadline_ms) {
 			pad->tap = KWL_TOUCHPAD_TAP_SECOND;
 			pad->tap_held_x = 0;
 			pad->tap_held_y = 0;
@@ -673,6 +817,7 @@ touch_begin(
 	pad->rested_at_edge = 0U;
 	if (fingers == 2U) {
 		pad->edges = edges_of_fingers(pad);
+		rest_take(pad, now_ms);
 		push_rest(pad, actions);
 	}
 }
@@ -700,6 +845,7 @@ take_motion(
 	int64_t size;
 	unsigned moving;
 	unsigned index;
+	int present;
 
 	/* Measures each finger that was on the pad at the last report too. */
 	best_dx_um = 0;
@@ -711,7 +857,8 @@ take_motion(
 	for (index = 0; index < KWL_TOUCHPAD_SLOTS; index++) {
 		/* A slot without a finger, or with one that came in this report, has no motion. */
 		finger = &pad->fingers[index];
-		if (finger->tracking < 0 || finger->fresh)
+		present = finger_present(finger);
+		if (!present || finger->fresh)
 			continue;
 
 		/* Its motion in micrometres. */
@@ -1123,6 +1270,10 @@ fingers_changed(
 	if (together || pad->touch_travel_um < TAP_TRAVEL_UM)
 		pad->edges = edges_of_fingers(pad);
 
+	/* A second finger may have rested as a palm until now; a finger that went leaves two that start to rest. */
+	if (pad->fingers_before < 2U)
+		rest_take(pad, now_ms);
+
 	/* Two fingers have come to the pad. */
 	push_rest(pad, actions);
 }
@@ -1152,6 +1303,7 @@ edges_of_fingers(
 	unsigned top;
 	unsigned bottom;
 	unsigned index;
+	int present;
 
 	/* Without the size there is no edge. */
 	if (pad->x_max <= 0 || pad->y_max <= 0)
@@ -1170,7 +1322,8 @@ edges_of_fingers(
 	for (index = 0; index < KWL_TOUCHPAD_SLOTS; index++) {
 		/* Each finger. */
 		finger = &pad->fingers[index];
-		if (finger->tracking < 0)
+		present = finger_present(finger);
+		if (!present)
 			continue;
 
 		/* An edge it landed near is the touch's. */
@@ -1210,7 +1363,8 @@ edges_of_fingers(
 
 /*
  * Tells whether the fingers on the pad landed together: the last of them
- * at most STAGGER_MS after the first.
+ * at most STAGGER_MS after the first.  One that was a palm landed when its
+ * contact came.
  */
 static int
 fingers_landed_together(
@@ -1221,6 +1375,7 @@ fingers_landed_together(
 	uint64_t latest;
 	unsigned found;
 	unsigned index;
+	int present;
 
 	/* The first and the last landing among the fingers on the pad. */
 	earliest = 0;
@@ -1229,18 +1384,19 @@ fingers_landed_together(
 	for (index = 0; index < KWL_TOUCHPAD_SLOTS; index++) {
 		/* Each finger. */
 		finger = &pad->fingers[index];
-		if (finger->tracking < 0)
+		present = finger_present(finger);
+		if (!present)
 			continue;
 
 		/* The first finger seen sets both ends; the others widen them. */
 		if (!found) {
-			earliest = finger->start_ms;
-			latest = finger->start_ms;
+			earliest = finger->contact_ms;
+			latest = finger->contact_ms;
 			found = 1;
-		} else if (finger->start_ms < earliest) {
-			earliest = finger->start_ms;
-		} else if (finger->start_ms > latest) {
-			latest = finger->start_ms;
+		} else if (finger->contact_ms < earliest) {
+			earliest = finger->contact_ms;
+		} else if (finger->contact_ms > latest) {
+			latest = finger->contact_ms;
 		}
 	}
 
@@ -1389,6 +1545,79 @@ gesture_motion(
 
 	/* The gesture begins with the travel so far. */
 	gesture_begin(pad, now_ms, gesture, fingers, actions);
+}
+
+/* Tells when the oldest contact among the fingers on the pad came (now when there is none). */
+static uint64_t
+fingers_came_ms(
+	const struct kwl_touchpad *pad,
+	uint64_t now_ms)
+{
+	uint64_t earliest;
+	unsigned index;
+	int present;
+
+	/* The first coming of them all. */
+	earliest = now_ms;
+	for (index = 0; index < KWL_TOUCHPAD_SLOTS; index++) {
+		present = finger_present(&pad->fingers[index]);
+		if (present && pad->fingers[index].came_ms < earliest)
+			earliest = pad->fingers[index].came_ms;
+	}
+
+	/* Succeeded: when it came. */
+	return earliest;
+}
+
+/*
+ * Takes how long the two fingers now on the pad have rested already, which
+ * is more than nothing only when a contact was a palm before: from the later
+ * contact's coming until the first of them left its place, or still.
+ */
+static void
+rest_take(
+	struct kwl_touchpad *pad,
+	uint64_t now_ms)
+{
+	const struct kwl_touchpad_finger *finger;
+	uint64_t from_ms;
+	uint64_t until_ms;
+	unsigned index;
+	unsigned left;
+	int present;
+
+	/* The later coming, and the first leaving. */
+	from_ms = 0;
+	until_ms = now_ms;
+	left = 0;
+	for (index = 0; index < KWL_TOUCHPAD_SLOTS; index++) {
+		/* Each finger. */
+		finger = &pad->fingers[index];
+		present = finger_present(finger);
+		if (!present)
+			continue;
+
+		/* The rest begins with the later one and ends with the first to go. */
+		if (finger->contact_ms > from_ms)
+			from_ms = finger->contact_ms;
+		if (finger->left_ms != 0U) {
+			left = 1;
+			if (finger->left_ms < until_ms)
+				until_ms = finger->left_ms;
+		}
+	}
+
+	/* Both still rest: the rest goes on from when it began. */
+	if (!left) {
+		pad->rest_from_ms = from_ms;
+		return;
+	}
+
+	/* One has gone: a rest that was long enough before counts, a shorter one does not. */
+	if (until_ms < from_ms + EDGE_REST_MS)
+		return;
+	pad->rest_ms = (uint32_t)(until_ms - from_ms);
+	pad->rested_at_edge = 1U;
 }
 
 /*

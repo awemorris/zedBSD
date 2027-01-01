@@ -47,7 +47,7 @@ publication; the clock cannot be selected.
 | --- | --- |
 | `EV_KEY` | 0 release, 1 press, 2 repeat. Keys and buttons (`BTN_*`). |
 | `EV_REL` | A delta (`REL_X`, `REL_Y`, `REL_WHEEL`, `REL_HWHEEL`). |
-| `EV_ABS` | A current value in the range given by `EVIOCGABS` (`ABS_X`, `ABS_Y`, pressure, tilt, distance, multitouch slot, position and tracking id). |
+| `EV_ABS` | A current value in the range given by `EVIOCGABS` (`ABS_X`, `ABS_Y`, pressure, tilt, distance, multitouch slot, position, tracking id and tool). On a touch pad `ABS_MT_TOOL_TYPE` says whether a slot holds a finger (`MT_TOOL_FINGER`) or a contact the pad does not take for one (`MT_TOOL_PALM`): a resting palm, and on some pads a fingertip resting at an edge. A palm's slot tells where it landed and that it lifted; `BTN_TOUCH`, `BTN_TOOL_*`, `ABS_X` and `ABS_Y` leave it out, and a reader that does not know the tool must not take the slot for a finger. A contact may turn from a palm into a finger and back. A touch screen does not publish its palms. |
 | `EV_MSC` | `MSC_TIMESTAMP`: a touch screen's own scan time in microseconds, sent before the `SYN_REPORT` of a frame of a screen that reports one. |
 | `EV_SYN` | `SYN_REPORT` ends one logical update; `SYN_DROPPED` marks lost records. |
 
