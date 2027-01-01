@@ -1518,6 +1518,8 @@ struct css_keyframes_rule {
 	const struct css_media *media;
 	/* Whether a keyframe has a range name. */
 	int ranged;
+	/* The cascade layer the rule is in, by its number in the sheet (0: in none). */
+	int layer;
 };
 
 /* The kinds of value the syntax of a registered custom property takes (an @property rule's syntax descriptor). */
@@ -1562,6 +1564,8 @@ struct css_property_rule {
 	const struct css_token *initial;
 	size_t initial_count;
 	const struct css_media *media;
+	/* The cascade layer the rule is in, by its number in the sheet (0: in none). */
+	int layer;
 };
 
 /* What the selectors of a sheet look at (found once, when the sheet is indexed), which decides what a change of an attribute or a state can restyle. */

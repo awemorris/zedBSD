@@ -2893,6 +2893,7 @@ parser_keyframes(
 	if (rule.name == NULL)
 		return ENOMEM;
 	rule.media = media;
+	rule.layer = state->layer;
 
 	/* Each keyframe rule: its offsets, then its block. */
 	wb_vector_init(&frames, sizeof(struct css_keyframe));
@@ -9424,6 +9425,7 @@ parser_property(
 	if (error != 0 || !valid)
 		return error;
 	parsed.rule.media = media;
+	parsed.rule.layer = state->layer;
 	if (parsed.have_initial && parsed.initial.count > 0U) {
 		error = parser_keep_raw(&state->sheet->arena, parsed.initial, &kept);
 		if (error != 0)
