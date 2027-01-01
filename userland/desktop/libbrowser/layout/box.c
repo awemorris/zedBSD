@@ -4236,7 +4236,7 @@ box_build_element(
 	scoped_style = 0;
 
 	/* Boxes past the depth limit are dropped. */
-	if (depth > LAYOUT_DEPTH_MAX)
+	if (depth > LAYOUT_ELEMENT_DEPTH_MAX)
 		return 0;
 
 	/* A block the previous tree made, with nothing changed in it, goes under its parent as it is. */
