@@ -1508,12 +1508,15 @@ fs_getcwd(
 	return 0;
 }
 
+/* The time of day a scenario has reached, in seconds. */
+static __attribute__((unused)) time_t harness_seconds = 1700000000;
+
 void
 clock_realtime(
 	time_t *seconds,
 	long *nanoseconds)
 {
-	*seconds = 1700000000;
+	*seconds = harness_seconds;
 	*nanoseconds = 0;
 }
 

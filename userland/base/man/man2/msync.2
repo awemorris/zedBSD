@@ -43,14 +43,14 @@ With
 returns 0 only after the stores made through the mappings of the file in
 the range are on the device, including those the system had already
 written back by itself.
-Stores made through a mapping that was removed before the file was mapped
-again are covered only while the system has kept the file's inode in memory,
-and data written with
+That includes the stores made through a mapping that was removed before the
+file was mapped again.
+Data written with
 .BR write (2)
 is not covered;
 use
 .BR fsync (2)
-for those.
+for it.
 A failure to make written data durable is returned by the call that finds
 it, and the data may then be lost even if a later call succeeds.
 .SH RETURN VALUE

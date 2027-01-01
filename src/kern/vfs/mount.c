@@ -1125,6 +1125,8 @@ mount_sync_buffer(
 	size_t capacity)
 {
 	int error;
+	int file_system_error;
+	int stopped;
 	int observed;
 	int passes;
 	struct io_error_snapshot snapshot;
@@ -1157,8 +1159,21 @@ mount_sync_buffer(
 	if (vm_object_sync_mount_buffer != NULL)
 		error = vm_object_sync_mount_buffer(mountp, scratch, capacity);
 	pages_done = clock_ticks();
-	if (error == 0 && mountp->m_type->sync != NULL)
-		error = mountp->m_type->sync(mountp);
+
+	/*
+	 * A file whose pages could not be written fails the sync, and does not
+	 * keep the names and attributes of every other file from the disk.  A
+	 * volume that stopped takes nothing more.
+	 */
+	stopped = 0;
+	if (error != 0)
+		stopped = mount_stopped(mountp);
+	if (!stopped && mountp->m_type->sync != NULL) {
+		file_system_error = mountp->m_type->sync(mountp);
+		if (error == 0)
+			error = file_system_error;
+	}
+
 	finished = clock_ticks();
 
 	/* A volume that stopped is told of, where no background writer looks at it. */

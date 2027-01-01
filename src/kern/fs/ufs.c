@@ -1292,6 +1292,13 @@ struct ufs_inode_info {
 	uint32_t generation;
 	uint8_t shortlink[120];
 	/*
+	 * The seconds of the modification and change times that the inode was
+	 * last written with, or read with from the disk (ufs_touched()); under
+	 * the inode's lock.
+	 */
+	time_t disk_mtime;
+	time_t disk_ctime;
+	/*
 	 * The file's sequential reader, for read-ahead: where its last read
 	 * ended, how far ahead blocks were asked for, and how many reads in a
 	 * row were near the last; under the mount's readahead_lock.
@@ -1877,6 +1884,7 @@ static int ufs_getattr(struct inode *inode, struct stat *status);
 static int valid_disk_time(time_t seconds, long nanoseconds);
 static int ufs_setattr(struct inode *inode, const struct stat *status, unsigned mask);
 static int ufs_inode_sync(struct inode *inode);
+static void ufs_touched(struct inode *inode);
 static int retire_inode_locked(struct inode *inode, struct ufs_release_group *group);
 static int retire_inode_group(struct inode *inode, int *handled);
 static void ufs_reclaim(struct inode *inode);
@@ -2098,6 +2106,7 @@ static uint32_t digest(const void *buffer, size_t length);
 static size_t hash_sector(uint64_t sector, size_t count);
 static struct ufs_snapshot_entry *map_find(struct ufs_snapshot *snapshot, uint64_t sector, int insert);
 static void map_clear(struct ufs_snapshot *snapshot);
+static int snapshot_give_up(struct ufs_snapshot *snapshot);
 static int write_control(struct ufs_snapshot *snapshot, unsigned active, uint32_t next);
 static int power2(uint32_t value);
 
@@ -2120,6 +2129,7 @@ static const struct inode_ops ufs_inode_ops = {
 	.setattr = ufs_setattr,
 	.truncate = ufs_truncate,
 	.sync = ufs_inode_sync,
+	.touched = ufs_touched,
 	.getxattr = ufs_getxattr,
 	.setxattr = ufs_setxattr_retry,
 	.listxattr = ufs_listxattr,
@@ -3422,8 +3432,10 @@ ufs_snapshot_preserve(
 		 * free.
 		 */
 		entry = map_find(snapshot, target, 1);
-		if (entry == NULL)
-			return ENOSPC;
+		if (entry == NULL) {
+			error = snapshot_give_up(snapshot);
+			return error;
+		}
 
 		/*
 		 * Succeeded: a sector already preserved is not preserved twice.
@@ -3435,8 +3447,10 @@ ufs_snapshot_preserve(
 		 * A snapshot with no records left cannot preserve another
 		 * sector.
 		 */
-		if (snapshot->next_record >= snapshot->max_records)
-			return ENOSPC;
+		if (snapshot->next_record >= snapshot->max_records) {
+			error = snapshot_give_up(snapshot);
+			return error;
+		}
 		record = snapshot->next_record;
 
 		/*
@@ -9166,6 +9180,10 @@ encode_inode_locked(
 	ufs_put32(raw, UFS_DI_CTIMENSEC, (uint32_t)inode->i_ctime.tv_nsec,
 		  ms->super.swapped);
 
+	/* Notes the times written, for ufs_touched(). */
+	ui->disk_mtime = inode->i_mtime.tv_sec;
+	ui->disk_ctime = inode->i_ctime.tv_sec;
+
 	/* How many bytes of extended attributes the inode carries. */
 	ufs_put32(raw, UFS_DI_EXTSIZE, ui->extattr_size, ms->super.swapped);
 
@@ -14265,6 +14283,10 @@ decode_inode_raw(
 	/* And when the inode itself last changed. */
 	inode->i_ctime.tv_sec = (time_t)ufs_get64(raw, UFS_DI_CTIME, s->swapped);
 	inode->i_ctime.tv_nsec = ufs_get32(raw, UFS_DI_CTIMENSEC, s->swapped);
+
+	/* Notes the times read, for ufs_touched(). */
+	ui->disk_mtime = inode->i_mtime.tv_sec;
+	ui->disk_ctime = inode->i_ctime.tv_sec;
 
 	/* How many bytes of extended attributes the inode carries. */
 	ui->extattr_size = ufs_get32(raw, UFS_DI_EXTSIZE, s->swapped);
@@ -20989,6 +21011,51 @@ ufs_inode_sync(
 	return 0;
 }
 
+/*
+ * Writes an inode whose modification or change time moved on in memory after
+ * its last write, which nothing else would write before the inode leaves
+ * memory or the volume is unmounted: a write over a file's own bytes changes
+ * nothing else of it, and a change of names writes the directory before its
+ * time is set.
+ *
+ * The times on the disk stay behind by less than a second, so that a file
+ * written again and again has its inode written once a second.  A failure is
+ * not the caller's, whose own change is made, and it does not wait while the
+ * commits get no memory: the next change writes the time.
+ */
+static void
+ufs_touched(
+	struct inode *inode)
+{
+	struct ufs_mount_state *ms;
+	struct ufs_inode_info *ui;
+	struct ufs_j3_op op;
+	int relocked;
+	int error;
+
+	ms = state(inode->i_mount);
+	ui = info(inode);
+
+	mutex_lock(&inode->i_lock);
+
+	/* Leaves an inode without an identity, one written in this second, and a volume that takes no write. */
+	if (inode->i_ino == 0 || !ms->writable ||
+	    (ui->disk_mtime == inode->i_mtime.tv_sec && ui->disk_ctime == inode->i_ctime.tv_sec)) {
+		mutex_unlock(&inode->i_lock);
+		return;
+	}
+
+	/* Writes the inode in an operation of its own; the wait for it may have let the lock go. */
+	error = j3_op_begin_relock(ms, inode->i_mount, J3_OP_INODE, J3_BEGIN_NOSHORT, &op, inode, &relocked);
+	if (error == 0) {
+		if (inode->i_ino != 0 && ms->writable)
+			(void)persist_inode(inode);
+		j3_op_end(ms, &op);
+	}
+
+	mutex_unlock(&inode->i_lock);
+}
+
 /* Retires an empty zero-link inode and its allocation accounting together. */
 static int
 retire_inode_locked(
@@ -25338,8 +25405,8 @@ create_finished:
 		if (!ms->writable)
 			return EROFS;
 
-		/* A snapshot that is not active has nothing to delete. */
-		if (!ms->snapshot.active)
+		/* Nothing is left to delete without a snapshot and without the disk of a lost one. */
+		if (!ms->snapshot.active && ms->snapshot_disk == NULL)
 			return ENOENT;
 
 		/*
@@ -25349,7 +25416,8 @@ create_finished:
 		if (error != 0)
 			return error;
 		mutex_lock(&ms->snapshot_lock);
-		error = ufs_snapshot_delete(&ms->snapshot);
+		if (ms->snapshot.active)
+			error = ufs_snapshot_delete(&ms->snapshot);
 		mutex_unlock(&ms->snapshot_lock);
 		if (error != 0)
 			(void)snapshot_disk_publish(ms);
@@ -25398,11 +25466,12 @@ ufs_prepare_unmount(
 	 * A snapshot in service keeps a volume that takes writes mounted until
 	 * it is deleted.  One that takes none cannot delete it, so its device
 	 * goes with the mount, unless it is in use; the snapshot stays on the
-	 * disk, for the next mount.
+	 * disk, for the next mount.  So does the device of a snapshot that was
+	 * lost.
 	 */
 	if (ms != NULL && ms->snapshot_disk != NULL) {
 		writable = j3_writable(ms);
-		if (writable)
+		if (writable && ms->snapshot.active)
 			return EBUSY;
 		error = snapshot_disk_remove(ms);
 		if (error != 0)
@@ -26799,6 +26868,37 @@ map_clear(
 		snapshot->map[n].sector = UFS_SNAPSHOT_EMPTY;
 		snapshot->map[n].record = 0;
 	}
+}
+
+/*
+ * Ends a snapshot whose storage is full, so that the volume's own write goes
+ * on: the volume's data comes before the snapshot of it.
+ *
+ * The control record says that there is no snapshot before the caller
+ * overwrites a sector nothing keeps, so that no mount takes what is left for
+ * one.  A record that cannot be written leaves the snapshot as it was, and
+ * the caller's write fails.
+ */
+static int
+snapshot_give_up(
+	struct ufs_snapshot *snapshot)
+{
+	int error;
+
+	/* Publishes the control record that makes the snapshot inactive. */
+	error = write_control(snapshot, 0, 0);
+	if (error != 0)
+		return error;
+
+	/* Nothing is preserved, and nothing can be read from it, from here on. */
+	snapshot->active = 0;
+	map_clear(snapshot);
+	kern_logf("ufs: the snapshot's storage is full (%u sectors); the snapshot is lost, and the volume goes on\n",
+		  snapshot->next_record);
+	snapshot->next_record = 0;
+
+	/* Succeeded: the caller may write. */
+	return 0;
 }
 
 /* Writes the control sector that describes a snapshot. */
