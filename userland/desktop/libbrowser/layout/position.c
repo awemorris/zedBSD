@@ -873,7 +873,7 @@ layout_shrink_to_fit(
 	    (box->turned || (box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB) != (tree->logical_mode == CSS_WRITING_HORIZONTAL_TB)))
 		orthogonal = 1;
 	if (orthogonal) {
-		error = layout_block(tree, box, room);
+		error = layout_block_kept(tree, box, room);
 		return error;
 	}
 

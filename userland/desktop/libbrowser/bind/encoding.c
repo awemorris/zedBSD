@@ -571,7 +571,6 @@ encoding_decode(
 	vm_value *result)
 {
 	struct encoding_decoder *decoder;
-	struct vm_string *text;
 	struct wb_buffer bytes;
 	struct wb_units out;
 	vm_value option;
@@ -616,13 +615,12 @@ encoding_decode(
 	}
 
 	/* As a string. */
-	text = vm_string_from_units(realm->heap, out.data, out.length);
+	status = vm_value_from_units(realm, out.data, out.length, result);
 	wb_units_release(&out);
-	if (text == NULL)
-		return ENOMEM;
+	if (status != 0)
+		return status;
 
 	/* Succeeded: the string. */
-	*result = vm_value_cell(text);
 	return 0;
 }
 

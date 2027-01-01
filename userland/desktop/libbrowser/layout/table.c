@@ -2520,7 +2520,7 @@ table_lay_cell(
 	}
 
 	/* The layout in the column. */
-	error = layout_block(tree, cell, width);
+	error = layout_block_kept(tree, cell, width);
 
 	/* The style is the cell's own again. */
 	style->box_sizing = saved.box_sizing;

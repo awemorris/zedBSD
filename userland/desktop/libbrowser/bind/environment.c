@@ -9579,6 +9579,7 @@ environment_btoa(
 	uint16_t unit;
 	unsigned char third;
 	unsigned char fourth;
+	size_t length;
 	size_t index;
 	size_t left;
 	size_t take;
@@ -9595,6 +9596,12 @@ environment_btoa(
 		if (unit > 0xffU)
 			return bind_throw_dom(realm, "InvalidCharacterError", "The string contains a character outside of the Latin1 range.");
 	}
+
+	/* A result longer than a string may be is refused before it is made: four characters for each three, or the rest of them. */
+	length = ((size_t)input->length + 2U) / 3U * 4U;
+	status = vm_string_room(realm, length, 0);
+	if (status != 0)
+		return status;
 
 	/* Encodes three bytes into four alphabet characters. */
 	wb_buffer_init(&text);

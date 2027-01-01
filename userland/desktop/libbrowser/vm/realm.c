@@ -1021,9 +1021,9 @@ vm_incumbent_leave(
  *
  * A job that throws is reported to report (with the realm it ran in and
  * context) and the rest still run.  A job that ends with any other error but
- * running out of memory or a request to end is told to failure (when given)
- * and the rest still run too.  Returns 0, ENOMEM when a job ran out of memory,
- * or VM_TERMINATED when the task was asked to end (the rest are dropped); with
+ * a request to end is told to failure (when given) and the rest still run
+ * too.  Returns 0, ENOMEM when a job ran out of memory (after the rest), or
+ * VM_TERMINATED when the task was asked to end (the rest are dropped); with
  * no failure, any other error also drops the rest and is returned.  A
  * checkpoint that is running already does nothing.
  */
@@ -1086,6 +1086,7 @@ realm_run_jobs(
 	size_t index;
 	size_t mark;
 	int is_promise_job;
+	int short_of_memory;
 	int status;
 
 	/* One checkpoint at a time: a job's own call for one waits. */
@@ -1108,6 +1109,7 @@ realm_run_jobs(
 
 	/* Takes the jobs from the front while there are any (a job may queue more at the end). */
 	next = 0;
+	short_of_memory = 0;
 	while (next < heap->jobs.count) {
 		/* A task asked to end runs no more of them: the queue is dropped. */
 		status = vm_termination_poll(heap);
@@ -1155,15 +1157,19 @@ realm_run_jobs(
 		vm_incumbent_leave(heap, &saved);
 		heap->task_state = outer_state;
 
-		/* An exception is reported and cleared; running out of memory or a request to end ends the checkpoint. */
+		/* An exception is reported and cleared; a request to end ends the checkpoint. */
 		if (status == VM_THROWN) {
 			if (report != NULL)
 				report(owner, owner->exception, context);
 			owner->exception = VM_VALUE_UNDEFINED;
-		} else if (status != 0 && status != ENOMEM && status != VM_TERMINATED && failure != NULL) {
+		} else if (status != 0 && status != VM_TERMINATED && failure != NULL) {
 			/* An error the engine could not raise as an exception: said, and the rest still run. */
 			owner->exception = VM_VALUE_UNDEFINED;
 			failure(owner, status, context);
+
+			/* The caller hears at the end that memory ran out. */
+			if (status == ENOMEM)
+				short_of_memory = 1;
 		} else if (status != 0) {
 			realm_jobs_drop(heap);
 			goto cleanup;
@@ -1179,6 +1185,8 @@ realm_run_jobs(
 	}
 	wb_vector_clear(&heap->rejecting);
 	status = 0;
+	if (short_of_memory)
+		status = ENOMEM;
 
 cleanup:
 	/* The next checkpoint may begin. */
@@ -1189,7 +1197,7 @@ cleanup:
 	if (heap->script_depth == 0U)
 		vm_kept_clear(heap);
 
-	/* Reports what ended the checkpoint before its queue was empty. */
+	/* Reports what ended the checkpoint before its queue was empty, or that a job ran out of memory. */
 	if (status != 0)
 		return status;
 
