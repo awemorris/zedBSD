@@ -426,6 +426,10 @@ shell_present_frame(
 	/* The semaphore is signaled until the submission below waits for it. */
 	present->acquire_stale = 1;
 
+	/* The scroll the fingers or a glide have now: this frame is drawn at it. */
+	if (present->render != NULL)
+		shell_render_scroll_ask(present->render);
+
 	/* The frame's command buffer, started over. */
 	present->operation = "vkResetCommandBuffer";
 	error = vkResetCommandBuffer(present->command, 0U);
