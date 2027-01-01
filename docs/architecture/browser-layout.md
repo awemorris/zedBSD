@@ -81,6 +81,33 @@ While a width is measured, the room is `LAYOUT_MEASURE_ROOM` or more. It is not
 a size: a percentage of it bounds nothing. Code that reads the width of a parent
 compares it with `LAYOUT_MEASURE_ROOM` first.
 
+## The width of the content
+
+There is no separate calculation of the narrowest and the widest width of a
+content. The content is laid out in no room (`layout_narrowest()`) or in
+`LAYOUT_MEASURE_ROOM`, and the boxes are walked for how wide they came out
+(`position_measured_width()`). The items of a grid and the cells of a table are
+measured in the same way, one by one. So what a percentage does is decided
+where the width is read, and after such a measurement the box's frame has to be
+made again (`layout_box_model()`): its percentages were of no room.
+
+What a percentage is of, while a width is measured:
+
+| Percentage | In the narrowest width | In the widest width |
+| --- | --- | --- |
+| A width of a picture, a text field, a list or a slider | makes the box nothing | as if there were none |
+| A maximum width of a picture | makes the box nothing | as if there were none |
+| A maximum width of a control, any of a button or a check box | as if there were none | as if there were none |
+| A padding of a table cell | nothing | nothing |
+| A width of a table's column | as if there were none | the table is as wide as the share asks for |
+
+`layout_replaced_compressed()` answers the first three rows, and
+`layout_replaced_basis()` gives the width to take the percentages of. The
+percentages of a table's columns count from the left until they come to a
+hundred; where they leave nothing to a column that has content, the table wants
+`TABLE_WIDEST`. When the cells are laid out, a percentage of their padding is of
+the width of the table.
+
 ## Checking a change
 
 Three settings of the environment compare the kept layouts with new ones, and

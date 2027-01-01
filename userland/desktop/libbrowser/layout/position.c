@@ -3463,6 +3463,10 @@ position_limited_width(
 			width = limit;
 	}
 
+	/* A table's columns are as wide as they have to be, whatever its maximum. */
+	if (box->style->display == CSS_DISPLAY_TABLE && box->style->max_width.unit == CSS_UNIT_PX && width < box->width)
+		width = box->width;
+
 	/* The width between them. */
 	return width;
 }
