@@ -58,6 +58,9 @@ struct event_legacy {
 	const char *legacy;
 };
 
+/* When the input whose events the thread fires was made, in the monotonic clock's microseconds (0: none waited). */
+static PORTABLE_THREAD_LOCAL int64_t event_input_us;
+
 static void event_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static void listeners_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 #if VM_HEAP_NEW
@@ -69,6 +72,7 @@ static void event_window_mark(struct bind_window *window, int activates, int tou
 static void event_window_press(struct bind_window *window, int button);
 static int event_dispatch_run(struct vm_cover cover, struct bind_window *window, vm_value target, vm_value event_value, int counted, int *canceled);
 static int event_plain_input(const struct bind_event *event);
+static double event_input_stamp(struct bind_window *window, double now);
 static int event_target_construct(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static struct dom_element *event_popover_invoker(const struct bind_event *event, vm_value target);
 static int event_popover_activate(struct dom_element *invoker);
@@ -2662,6 +2666,42 @@ bind_event_set_mouse(
 	event->movement_y = (int32_t)(floor(mouse->client_y / zoom) - floor((mouse->client_y - mouse->movement_y) / zoom));
 }
 
+/* Tells when the input whose events this thread fires from now on was made, in the monotonic clock's microseconds (0: it did not wait). */
+void
+bind_event_input_time(
+	int64_t input_us)
+{
+	event_input_us = input_us;
+}
+
+/* The time in a window when the input that runs was made; now is the window's time. */
+static double
+event_input_stamp(
+	struct bind_window *window,
+	double now)
+{
+	int64_t ticks;
+	double stamp;
+
+	/* No input waited, or the window's clock leaps and knows no wait. */
+	if (event_input_us == 0 || window->base_ns == 0 || window->clock_origin != 0)
+		return now;
+
+	/* The window's time at the input, in the clock's tenths of a millisecond, and never after now. */
+	ticks = event_input_us / 100 - (int64_t)(window->base_ns / 100000U);
+	stamp = window->base_now + (double)ticks / 10.0;
+	if (stamp > now)
+		stamp = now;
+
+	/* Nor before the window began or an input before this one. */
+	if (stamp < window->input_seen)
+		stamp = window->input_seen;
+	window->input_seen = stamp;
+
+	/* Succeeded: the input's own time. */
+	return stamp;
+}
+
 /*
  * Makes a trusted event of an interface for the browser to fire at a
  * node, or at the window for NULL, with the flags asked for (bubbles,
@@ -2718,6 +2758,10 @@ bind_event_prepare(
 		(*event)->cancelable = 1;
 	if ((flags & BIND_EVENT_COMPOSED) != 0)
 		(*event)->composed = 1;
+
+	/* The pointer's and the keys' events carry when the input was made, however long the page kept it waiting. */
+	if (interface == BIND_KEYBOARD_EVENT || bind_event_is_mouse(interface))
+		(*event)->time_stamp = event_input_stamp(window, (*event)->time_stamp);
 
 	/*
 	 * The view of the user's pointer, keys and focus is the window of the target's document (none when it has no window).

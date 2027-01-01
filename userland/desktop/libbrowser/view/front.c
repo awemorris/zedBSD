@@ -208,8 +208,10 @@ struct front_call {
  * pushed_us is when the program queued the entry and stamp_us, for an
  * input, when the input was first made (0 for the rest); an entry that
  * merged with the one before keeps the older times, so that its wait is not
- * shown shorter than it was.  place is the number of a placement (a scroll or
- * a shift past an end) in the order the program made them (0 for the rest).
+ * shown shorter than it was.  made_us is when the last input that merged into
+ * it was queued, the time the page's events of it carry.  place is the
+ * number of a placement (a scroll or a shift past an end) in the order the
+ * program made them (0 for the rest).
  */
 struct front_item {
 	int kind;
@@ -248,6 +250,7 @@ struct front_item {
 	int leaves;
 	int64_t pushed_us;
 	int64_t stamp_us;
+	int64_t made_us;
 };
 
 /*
@@ -2944,6 +2947,8 @@ front_loop(
 
 				/* The entry, with when the program made it; what it did with the focus is told as it ends, so that what is typed later is not taken for older. */
 				view_set_input_time(front->view, item->pushed_us);
+				if (front_input_kind(item->kind))
+					bind_event_input_time(item->made_us);
 
 				/* One that leaves the page has waited for the task before it: that is over as the entry's own task begins. */
 				if (item->leaves)
@@ -2953,6 +2958,7 @@ front_loop(
 				unit = vm_agent_unit_begin(&front->agent, 0);
 				front_execute(front, item);
 				vm_agent_unit_end(unit);
+				bind_event_input_time(0);
 				view_set_input_time(front->view, 0);
 				(void)view_focus_settle(front->view);
 
@@ -4283,6 +4289,7 @@ front_push(
 	now = wb_stats_now_us();
 	item->pushed_us = now;
 	item->stamp_us = 0;
+	item->made_us = now;
 	input = front_input_kind(item->kind);
 	if (input)
 		item->stamp_us = now;
@@ -4350,11 +4357,13 @@ front_push(
 			/* The moves of the same gesture add up. */
 			last->dx += item->dx;
 			last->dy += item->dy;
+			last->made_us = item->made_us;
 			merged = 1;
 		} else if ((item->kind == FRONT_WHEEL || item->kind == FRONT_WHEEL_NOTIFY) && last->modifiers == item->modifiers) {
 			/* The turns add up, at the newer place. */
 			last->dx += item->dx;
 			last->dy += item->dy;
+			last->made_us = item->made_us;
 			last->x = item->x;
 			last->y = item->y;
 			merged = 1;
