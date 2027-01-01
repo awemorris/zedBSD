@@ -45,11 +45,15 @@ _Static_assert((VM_FAULT_AROUND_PAGES & (VM_FAULT_AROUND_PAGES - 1U)) == 0,
 _Static_assert((uint64_t)VM_FAULT_AROUND_PAGES * PAGE_SIZE <=
     VM_SPACE_MAP_RUN_SPAN, "the fault-around window must fit in one run of maps");
 
+/* Optional: a build without the background writer holds no store back. */
+extern void writeback_store_wait(struct writeback_budget *budget) __attribute__((weak));
+
 static int fault_begin(struct vmspace *vm, uint32_t required);
-static int fault_attempt(struct vmspace *vm, uintptr_t address, uint32_t required);
-static int vmspace_fault_once(struct vmspace *vm, uintptr_t address, uint32_t required);
+static int fault_attempt(struct vmspace *vm, uintptr_t address, uint32_t required, struct writeback_budget **charged);
+static int vmspace_fault_once(struct vmspace *vm, uintptr_t address, uint32_t required, struct writeback_budget **charged);
+static void store_note(struct vm_object_page *page, struct writeback_budget **charged);
 static int store_prepare(const struct vm_object_store_target *target, off_t offset);
-static int shared_store_locked(struct vmspace *vm, struct vm_region *region, struct vm_page *page);
+static int shared_store_locked(struct vmspace *vm, struct vm_region *region, struct vm_page *page, struct writeback_budget **charged);
 static int map_error(int status);
 static void vmspace_fault_around_locked(struct vmspace *vm, struct vm_region *region, uintptr_t address, int copy_on_write);
 static int vmspace_fault_around_page_locked(struct vmspace *vm, struct vm_region *region, uintptr_t address, uint32_t prot, int copy_on_write, struct vm_space_map_run *run);
@@ -162,6 +166,9 @@ vm_private_page_is_resident(
  * it is made again from the start after a short wait, until memory comes
  * back or the wait gives up; the path then gets ENOMEM, having kept what it
  * holds itself for a bounded time only.
+ *
+ * A store into a shared file page is counted as dirty data here too, but the
+ * path is not held back for it, since it may hold what the write-back needs.
  */
 int
 vmspace_fault(
@@ -169,6 +176,7 @@ vmspace_fault(
 	uintptr_t address,
 	uint32_t required)
 {
+	struct writeback_budget *charged;
 	uint64_t started;
 	int error;
 	int waited;
@@ -180,8 +188,9 @@ vmspace_fault(
 
 	/* Tries until the fault has its memory or the wait for it gives up. */
 	started = 0;
+	charged = NULL;
 	for (;;) {
-		error = fault_attempt(vm, address, required);
+		error = fault_attempt(vm, address, required, &charged);
 		if (error != ENOMEM)
 			break;
 		waited = vm_reclaim_wait_retry(&started, VM_STALL_ANON_FRAME, 0);
@@ -205,6 +214,9 @@ vmspace_fault(
  * signals, stops and a kill cut the wait.  When the wait is cut or reaches
  * its time limit, this reports 0 without having mapped anything: the return
  * to user mode takes what is pending, and the instruction faults again.
+ *
+ * A store that made a shared file page dirty is held back for a short time
+ * while the file's device holds too much dirty data.
  */
 int
 vmspace_fault_user(
@@ -212,6 +224,7 @@ vmspace_fault_user(
 	uintptr_t address,
 	uint32_t required)
 {
+	struct writeback_budget *charged;
 	uint64_t started;
 	int error;
 	int waited;
@@ -223,8 +236,9 @@ vmspace_fault_user(
 
 	/* Tries until the fault has its memory or the thread has to return. */
 	started = 0;
+	charged = NULL;
 	for (;;) {
-		error = fault_attempt(vm, address, required);
+		error = fault_attempt(vm, address, required, &charged);
 		if (error != ENOMEM)
 			break;
 		waited = vm_reclaim_wait_retry(&started, VM_STALL_ANON_FRAME,
@@ -236,6 +250,13 @@ vmspace_fault_user(
 	/* Reports why the fault was not resolved. */
 	if (error != 0)
 		return error;
+
+	/*
+	 * Holds the thread back when its store added to more dirty data than
+	 * the file's device keeps up with.  It holds nothing here.
+	 */
+	if (charged != NULL && writeback_store_wait != NULL)
+		writeback_store_wait(charged);
 
 	/* Succeeded: the address is mapped. */
 	return 0;
@@ -407,13 +428,15 @@ fault_begin(
 /*
  * Makes one attempt at a fault with the thread marked as inside it, so that a
  * wait for memory made below (a file read of the fault, say) gives up instead
- * of sleeping while the attempt holds its mapping.
+ * of sleeping while the attempt holds its mapping.  *charged names the budget
+ * a store of the fault was charged to, and is left alone when none was.
  */
 static int
 fault_attempt(
 	struct vmspace *vm,
 	uintptr_t address,
-	uint32_t required)
+	uint32_t required,
+	struct writeback_budget **charged)
 {
 	struct thread *thread;
 	unsigned active;
@@ -428,7 +451,7 @@ fault_attempt(
 	}
 
 	/* Resolves the fault. */
-	error = vmspace_fault_once(vm, address, required);
+	error = vmspace_fault_once(vm, address, required, charged);
 
 	/* Puts back what the outer fault had. */
 	if (thread != NULL)
@@ -456,7 +479,8 @@ static int
 vmspace_fault_once(
 	struct vmspace *vm,
 	uintptr_t address,
-	uint32_t required)
+	uint32_t required,
+	struct writeback_budget **charged)
 {
 	struct vm_private_page *reserved_backing;
 	struct vm_object_page *object_page;
@@ -491,6 +515,7 @@ vmspace_fault_once(
 	int snapshot_cached;
 	int may_store;
 	int storable;
+	int store_faults;
 	int reserve_store;
 	int cow_object;
 	int swapped;
@@ -610,7 +635,7 @@ retry:
 		if (!cow_object &&
 		    required == HAL_SPACE_WRITE &&
 		    (page->flags & VM_MAPPING_COW) != 0)
-			error = shared_store_locked(vm, region, page);
+			error = shared_store_locked(vm, region, page, charged);
 
 		/* Readies the page with nothing held and faults again. */
 		if (error == EAGAIN) {
@@ -1039,6 +1064,19 @@ retry:
 		}
 
 		/*
+		 * A store is counted as dirty data before it is let through.
+		 * Any other access maps the page marked while it is not
+		 * counted, so that the first store faults.
+		 */
+		if (may_store && required == HAL_SPACE_WRITE) {
+			store_note(object_page, charged);
+		} else if (may_store) {
+			store_faults = vm_object_page_store_faults(object_page);
+			if (store_faults)
+				page->flags |= VM_MAPPING_COW;
+		}
+
+		/*
 		 * A snapshot keeps the page its offset is first mapped with,
 		 * and maps that page every later time.
 		 */
@@ -1380,6 +1418,24 @@ store_prepare(
 }
 
 /*
+ * Counts a store into an object page, which the caller holds or keeps with
+ * the VM metadata lock, and names the budget when this fault charged one.
+ * An earlier attempt's charge stays named, since the page keeps it.
+ */
+static void
+store_note(
+	struct vm_object_page *page,
+	struct writeback_budget **charged)
+{
+	struct writeback_budget *budget;
+
+	/* Charges the page unless its last store is still counted. */
+	budget = vm_object_store_note(page);
+	if (budget != NULL)
+		*charged = budget;
+}
+
+/*
  * Lets a present page of a shared mapping take stores.  The caller holds the
  * VM locks.  Reports 0 when it does now, EFAULT when the HAL refused, or
  * EAGAIN when the page has to be made ready first (store_prepare()).
@@ -1388,7 +1444,8 @@ static int
 shared_store_locked(
 	struct vmspace *vm,
 	struct vm_region *region,
-	struct vm_page *page)
+	struct vm_page *page,
+	struct writeback_budget **charged)
 {
 	int storable;
 	int busy;
@@ -1402,6 +1459,9 @@ shared_store_locked(
 	storable = vm_object_page_storable(page->object_page, &busy);
 	if (busy || !storable)
 		return EAGAIN;
+
+	/* Counts the page as dirty before a store can reach it. */
+	store_note(page->object_page, charged);
 
 	/* Lets the entry take stores; the mark stays when the HAL refuses. */
 	status = hal_space_prot(vm->space, (void *)page->address, PAGE_SIZE, region->prot);
@@ -1752,9 +1812,9 @@ vmspace_exec_cache_fault(
  * copies on write; nothing is read and nothing waits, so a neighbour that is
  * not ready simply takes its own fault later.
  *
- * A shared writable region is left alone: whether a page of it may take
- * stores, and the storage a store needs, are settled by the page's own
- * fault, so no neighbour is mapped ahead.
+ * A neighbour that a shared region could store into is mapped without write
+ * and marked: whether the page may take stores, the storage a store needs
+ * and its count as dirty data are settled by the fault of its first store.
  *
  * The window is aligned and mapped as one run, so on a HAL with leaf tables
  * the tables its maps may take are claimed once for the whole window, at its
@@ -1776,12 +1836,8 @@ vmspace_fault_around_locked(
 	uint32_t prot;
 	int mapped;
 
-	/* Leaves a shared writable region and an inaccessible one alone. */
-	prot = region->prot;
-	if (!copy_on_write && (prot & HAL_SPACE_WRITE) != 0)
-		return;
-	if (copy_on_write)
-		prot = vm_prot_without_store(prot);
+	/* Maps no neighbour with write, and leaves an inaccessible region alone. */
+	prot = vm_prot_without_store(region->prot);
 	if ((prot & (HAL_SPACE_READ | HAL_SPACE_EXEC)) == 0)
 		return;
 
@@ -1843,7 +1899,6 @@ vmspace_fault_around_page_locked(
 	uint32_t map_attr;
 	unsigned isync_stamp;
 	int store;
-	int storable;
 	int error;
 
 	/* Skips an address that already has a mapping of its own. */
@@ -1881,8 +1936,7 @@ vmspace_fault_around_page_locked(
 	object_page = NULL;
 	store = !copy_on_write &&
 	    ((region->prot | region->max_prot) & HAL_SPACE_WRITE) != 0;
-	storable = 1;
-	error = vm_object_fault_resident(object, offset, store, &storable, &object_page);
+	error = vm_object_fault_resident(object, offset, store, NULL, &object_page);
 	if (error != 0)
 		return 0;
 	if (region->snapshot != NULL) {
@@ -1907,11 +1961,9 @@ vmspace_fault_around_page_locked(
 	page->address = address;
 	page->object_page = object_page;
 	page->flags = VM_PAGE_RESIDENT;
-	if (copy_on_write)
-		page->flags |= VM_MAPPING_COW;
 
-	/* A page with no storage takes no store before its own fault has the storage taken. */
-	if (store && !storable)
+	/* The first store into a neighbour faults, also after a protection change adds write. */
+	if (copy_on_write || store)
 		page->flags |= VM_MAPPING_COW;
 
 	/* Installs the translation, with the hint where the page has it. */
