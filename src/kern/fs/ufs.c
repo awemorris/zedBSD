@@ -937,6 +937,17 @@ struct ufs_j3 {
 	uint64_t short_logged;
 
 	/*
+	 * How many times in a row, and when last, a commit failed for a reason
+	 * that passes by itself other than a want of memory: the disk was
+	 * busy, or did not answer in time.  The transaction is then kept and
+	 * committed again as in a shortage, but disk_failure_next()'s last
+	 * try stops the volume.  Zero once a commit went through.  Both under
+	 * the journal lock.
+	 */
+	unsigned busy_failures;
+	uint64_t busy_failed_at;
+
+	/*
 	 * The pace of the flusher's interval (ufs-j3-pace.h): the tick at
 	 * which the last commit ended and the microseconds it took, valid
 	 * once a commit has ended.  Under the journal lock.
@@ -1986,6 +1997,7 @@ static void j3_unpin_ranges(struct mount *mountp, const struct ufs_j3_range *ran
 static int j3_home_direct(struct mount *mountp, struct ufs_j3 *j3, const struct ufs_j3_range *range, uint64_t cursor);
 static int j3_close_transaction(struct ufs_mount_state *ms, struct mount *mountp, int *closed);
 static int j3_finish_commit(struct ufs_mount_state *ms, struct mount *mountp);
+static int j3_error_passes(int error);
 static void j3_commit_failed(struct mount *mountp, struct ufs_j3 *j3, const char *reason, int error);
 static void j3_commit_went_through(struct mount *mountp, struct ufs_j3 *j3);
 static void j3_commit_wait(struct ufs_j3 *j3);
@@ -29672,16 +29684,17 @@ j3_finish_commit(
 	}
 
 	/*
-	 * A home that memory was too short to write keeps the transaction
-	 * closed, as a seal that failed does: the next commit seals it again,
-	 * which writes the same descriptor and record once more, and sends its
-	 * homes again before anything new closes.  Its slot, which the
-	 * transaction after the next one reuses, is then not written over
-	 * before those homes are on the device.
+	 * A home that could not be written for a reason that passes, such as
+	 * a want of memory or a busy disk, keeps the transaction closed, as a
+	 * seal that failed does: the next commit seals it again, which writes
+	 * the same descriptor and record once more, and sends its homes again
+	 * before anything new closes.  Its slot, which the transaction after
+	 * the next one reuses, is then not written over before those homes are
+	 * on the device.
 	 */
 	redo = 0;
-	if (error == 0 && home_error == ENOMEM)
-		redo = 1;
+	if (error == 0)
+		redo = j3_error_passes(home_error);
 	homed = clock_ticks();
 	buf_reserve_leave(&use);
 
@@ -29744,7 +29757,7 @@ j3_finish_commit(
 		else if (!any_kept)
 			j3->home_owed = 0;
 
-		/* Ends a shortage of memory the commits were waiting out. */
+		/* Ends a shortage of memory, or a busy disk, the commits were waiting out. */
 		j3_commit_went_through(mountp, j3);
 	}
 
@@ -29786,20 +29799,48 @@ j3_finish_commit(
 }
 
 /*
+ * Tells whether a commit step's failure passes by itself, so that the same
+ * step may be made once more: a want of memory, a busy disk, an interrupted
+ * request, or one the disk did not answer in time, which its driver has ended.
+ * Returns 1 when it does, 0 for success and every other failure.
+ */
+static int
+j3_error_passes(
+	int error)
+{
+	int passes;
+
+	/* A request that ended for want of time says nothing of the bytes either. */
+	if (error == ETIMEDOUT)
+		return 1;
+
+	/* The errors that pass for every caller. */
+	passes = io_error_passes(error);
+
+	/* Reports whether the step is worth another try. */
+	return passes;
+}
+
+/*
  * Decides what a commit step that failed means for the volume's writes;
  * the journal lock is held.
  *
- * A step refused memory -- the buffer cache could not get a line, or the
- * kernel a buffer -- never reached the device with anything replay would
- * take wrongly, and every write it did make is one the next try makes
- * again with the same bytes: a close leaves the transaction running and
- * its slot without a record that seals it, and a seal or a home leaves the
- * transaction closed, to be sealed again and its homes sent again before
- * anything new closes.  The next commit then simply tries again, however
- * long memory stays short, and the volume goes on taking writes; the begins
- * that wait for the commits give up after a while (j3_begin_shortage).
- * Any other failure, a device's error above all, leaves the disk in a state
- * no later write may build on, and stops the volume's writes at once.
+ * A step that failed for a reason that passes (j3_error_passes()) left the
+ * device with nothing replay would take wrongly, and every write it did
+ * make is one the next try makes again with the same bytes: a close leaves
+ * the transaction running and its slot without a record that seals it, and
+ * a seal or a home leaves the transaction closed, to be sealed again and
+ * its homes sent again before anything new closes.  The next commit then
+ * simply tries again, and the volume goes on taking writes.  A flush that
+ * may have lost what the disk had taken is not such a step: bio_flush()
+ * answers EROFS from then on, and the next try ends here.
+ *
+ * Memory is waited for as long as it stays short; the begins that wait for
+ * the commits give up after a while (j3_begin_shortage).  A busy disk, or
+ * one that does not answer in time, is given the tries disk_failure_next()
+ * counts, and begins wait them out as they do a slow disk.  The last of
+ * them, and any other failure, a device's error above all, stops the
+ * volume's writes at once: no later write may build on what the disk holds.
  */
 static void
 j3_commit_failed(
@@ -29811,9 +29852,13 @@ j3_commit_failed(
 	uint64_t now;
 	uint64_t waited;
 	const char *volume;
+	unsigned before;
+	int passes;
+	int last;
 
-	/* Anything but a want of memory stops the volume's writes. */
-	if (error != ENOMEM) {
+	/* A failure that does not pass stops the volume's writes. */
+	passes = j3_error_passes(error);
+	if (!passes) {
 		stop_writing(mountp, reason, error);
 		return;
 	}
@@ -29823,8 +29868,24 @@ j3_commit_failed(
 	if (mountp->m_disk != NULL)
 		volume = mountp->m_disk->d_name;
 
-	/* Notes when memory first ran short, once, for the begins' bounds, and says why commits lag. */
+	/* Counts a try of a busy disk, whose last one stops the volume's writes, and says the first. */
 	now = clock_ticks();
+	if (error != ENOMEM) {
+		before = j3->busy_failures;
+		last = disk_failure_next(&j3->busy_failures, &j3->busy_failed_at, now);
+		if (last) {
+			stop_writing(mountp, reason, error);
+		} else if (before == 0) {
+			kern_logf("ufs: %s: %s for now (error %d); the commit is tried again\n",
+				  volume,
+				  reason,
+				  error);
+		}
+
+		return;
+	}
+
+	/* Notes when memory first ran short, once, for the begins' bounds, and says why commits lag. */
 	if (j3->short_since == 0) {
 		j3->short_since = now + 1U;
 		j3->short_logged = now;
@@ -29845,7 +29906,7 @@ j3_commit_failed(
 	}
 }
 
-/* Ends a shortage of memory the commits were waiting out, now that one went through; the journal lock is held. */
+/* Ends what the commits were waiting out, now that one went through; the journal lock is held. */
 static void
 j3_commit_went_through(
 	struct mount *mountp,
@@ -29854,14 +29915,20 @@ j3_commit_went_through(
 	const char *volume;
 	uint64_t waited;
 
-	/* Nothing was being waited out. */
-	if (j3->short_since == 0)
-		return;
-
 	/* Names the disk the volume lives on. */
 	volume = "(no disk)";
 	if (mountp->m_disk != NULL)
 		volume = mountp->m_disk->d_name;
+
+	/* Starts the count of a busy disk's tries over. */
+	if (j3->busy_failures != 0) {
+		j3->busy_failures = 0;
+		kern_logf("ufs: %s: a j3 commit went through again after the disk could not take one\n", volume);
+	}
+
+	/* No want of memory was being waited out. */
+	if (j3->short_since == 0)
+		return;
 
 	/* Says that the commits caught up, and ends the wait the begins' bounds are counted from. */
 	waited = kern_ticks_to_us(clock_ticks() + 1U - j3->short_since) / 1000000U;
@@ -30328,6 +30395,7 @@ j3_op_begin_flags(
 	uint64_t observed;
 	int short_before;
 	int queued;
+	int passes;
 	int error;
 
 #ifdef KERN_TEST_CHECKPOINTS
@@ -30520,7 +30588,7 @@ j3_op_begin_flags(
 		 */
 		j3->head_budget = waiter.budget;
 
-		/* After a want of memory the next try waits its turn, woken or not. */
+		/* After a commit whose failure passes the next try waits its turn, woken or not. */
 		if (retry_at != 0 && clock_ticks() < retry_at) {
 			error = j3_begin_sleep(j3, &waiter.wake, retry_at, flags, op, start, &slept);
 			if (error != 0)
@@ -30535,11 +30603,15 @@ j3_op_begin_flags(
 		mutex_lock(&j3->lock);
 
 		/*
-		 * A commit that could not get memory waited for it; the begin may
-		 * give up, else the next try waits longer than this one did.
+		 * A commit that could not get memory waited for it, and the begin
+		 * may give up.  One the disk was too busy for is waited out as a
+		 * slow one is, until the commits go through or their last try
+		 * stops the volume.  The next try waits longer than this one did.
 		 */
-		if (error == ENOMEM) {
-			slept += clock_ticks() - before;
+		passes = j3_error_passes(error);
+		if (passes) {
+			if (error == ENOMEM)
+				slept += clock_ticks() - before;
 			error = j3_begin_shortage(j3, flags, op, start, slept);
 			if (error != 0)
 				break;
@@ -33117,6 +33189,7 @@ j3_open(
 	j3->closing = 0;
 	j3->home_owed = 0;
 	j3->short_since = 0;
+	j3->busy_failures = 0;
 
 	/* Works out the budgets, with nothing in flight. */
 	j3_gate_setup(ms);
@@ -34164,8 +34237,9 @@ j3_discard(
  * Writes every committed home and records every commit as applied, with the
  * journal still in service, for an unmount; *sequence is the running
  * transaction's, which holds nothing yet.  EBUSY when something is pending.
- * A header that could not be written or made durable, but for want of
- * memory, stops the volume: the one on disk may be behind the commits.
+ * A header that could not be written or made durable is a failed commit
+ * step (j3_commit_failed): one that passes leaves the mount as it was, and
+ * any other stops the volume, as the one on disk may be behind the commits.
  */
 static int
 j3_record_applied(
@@ -34200,8 +34274,13 @@ j3_record_applied(
 	if (error == 0)
 		error = j3_durable(mountp);
 	if (error != 0) {
-		if (error != ENOMEM)
-			stop_writing(mountp, "the journal could not be recorded as applied", error);
+		/* Memory is the next unmount's to wait for: no commit is waiting. */
+		if (error != ENOMEM) {
+			mutex_lock(&j3->lock);
+			j3_commit_failed(mountp, j3, "the journal could not be recorded as applied", error);
+			mutex_unlock(&j3->lock);
+		}
+
 		return error;
 	}
 

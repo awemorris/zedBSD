@@ -85,6 +85,16 @@
  *   short-home       home stage ENOMEM for ten minutes with reserve intact
  *   short-stages     each write or allocation of a commit getting ENOMEM
  *   short-then-eio   a device error after ENOMEM stops the volume at once
+ *   busy-stages      each request of a commit answering once that the disk is
+ *                    busy or late: the next commit goes through, a cut leaves
+ *                    what was synced, and only a lost flush stops the volume
+ *   busy-gives-up    a disk that stays busy or late stops the volume at the
+ *                    third try, and not before ten seconds
+ *   busy-recovers    a commit that goes through starts the tries over
+ *   busy-begin       a begin short of room waits a busy disk out
+ *   busy-begin-stop  and answers EROFS once the volume stopped
+ *   busy-unmount     each request of an unmount answering once that the disk is
+ *                    busy: the unmount can be made again and nothing is lost
  *   short-retry-gap  a begin waits two seconds with exponential retry gaps
  *   short-writeback  a page write-back allocation does not wait for memory
  *   short-truncate   a truncate waits ten seconds before returning ENOMEM
@@ -263,6 +273,18 @@ static void scenario_short_seal(void);
 static void scenario_short_home(void);
 static void scenario_short_stages(void);
 static void scenario_short_then_eio(void);
+static void scenario_busy_stages(void);
+static void scenario_busy_gives_up(void);
+static void scenario_busy_recovers(void);
+static void scenario_busy_begin(void);
+static void scenario_busy_begin_stop(void);
+static void scenario_busy_unmount(void);
+static int busy_stage(const uint8_t *base, uint8_t *cut, int error, unsigned place);
+static int busy_unmount_at(const uint8_t *base, int error, unsigned place);
+static void busy_ends(void);
+static void busy_log(const char *line);
+static void busy_passes(void);
+static int fill_until_slept(void);
 static void scenario_short_retry_gap(void);
 static void scenario_short_writeback(void);
 static void scenario_short_truncate(void);
@@ -514,6 +536,12 @@ static const struct scenario scenarios[] = {
 	{ "short-home", scenario_short_home },
 	{ "short-stages", scenario_short_stages },
 	{ "short-then-eio", scenario_short_then_eio },
+	{ "busy-stages", scenario_busy_stages },
+	{ "busy-gives-up", scenario_busy_gives_up },
+	{ "busy-recovers", scenario_busy_recovers },
+	{ "busy-begin", scenario_busy_begin },
+	{ "busy-begin-stop", scenario_busy_begin_stop },
+	{ "busy-unmount", scenario_busy_unmount },
 	{ "short-retry-gap", scenario_short_retry_gap },
 	{ "short-writeback", scenario_short_writeback },
 	{ "short-truncate", scenario_short_truncate },
@@ -2464,6 +2492,392 @@ scenario_short_then_eio(void)
 	write_error = EIO;
 	CHECK(mount_sync_all() != 0);
 	CHECK(stops_said == 1U);
+}
+
+/* The most requests a commit or an unmount of the busy scenarios makes. */
+#define BUSY_REQUESTS		200U
+
+/* How many journal waits the busy scenario lets pass before its disk works again. */
+#define BUSY_SLEEPS		8U
+
+/* The errors that say that the disk could not take a request now. */
+static const int busy_errors[] = { EBUSY, EAGAIN, EINTR, ETIMEDOUT };
+
+/* The lines that say that a commit is tried again, and that one went through. */
+static unsigned busy_said;
+static unsigned busy_over_said;
+
+/* Counts the lines of the log about a busy disk. */
+static void
+busy_log(
+	const char *line)
+{
+	if (strstr(line, "the commit is tried again") != NULL)
+		busy_said++;
+	if (strstr(line, "after the disk could not take one") != NULL)
+		busy_over_said++;
+}
+
+/*
+ * Syncs a volume, its disk answering one request, by its number, with an
+ * error that passes.  Returns whether the sync made that many requests.
+ */
+static int
+busy_stage(
+	const uint8_t *base,
+	uint8_t *cut,
+	int error,
+	unsigned place)
+{
+	struct inode *file;
+	int answer;
+	int hit;
+	int lost;
+
+	/* The volume as it was, with new changes to commit. */
+	disk_restarts();
+	kern_memcpy(image, base, image_bytes);
+	stops_said = 0;
+	volume_mount(0);
+	file = make_unwritten("unwritten", 65536);
+	inode_release(file);
+	file = make_pattern("during", 16384);
+	inode_release(file);
+	make_directory("made");
+
+	/* The sync meets the failure, and the power goes. */
+	fail_once = error;
+	fail_after = (int)place;
+	answer = mount_sync_all();
+	hit = fail_after < 0;
+	fail_after = -1;
+	lost = disk_lost();
+	if (!lost)
+		CHECK(stops_said == 0U);
+	kern_memcpy(cut, image, image_bytes);
+
+	/* Without a loss the next sync writes everything, and the volume goes on. */
+	if (lost) {
+		CHECK(error == ETIMEDOUT);
+		(void)mount_sync_all();
+		CHECK(stops_said == 1U);
+		CHECK(try_mkdir("after") == EROFS);
+		unmount_ends();
+	} else {
+		if (answer == 0)
+			ANSWER(mount_sync_all(), 0);
+		else
+			(void)mount_sync_all();
+		ANSWER(mount_sync_all(), 0);
+		CHECK(stops_said == 0U);
+		make_directory("after");
+		ANSWER(unmount("/vol", 0), 0);
+		volume_mount(0);
+		CHECK(have_directory("made"));
+		CHECK(have_directory("after"));
+		file = find_file("during");
+		check_pattern(file, 16384);
+		inode_release(file);
+		file = find_file("unwritten");
+		check_bytes(file, 0, 65536, 0, 0);
+		inode_release(file);
+		ANSWER(unmount("/vol", 0), 0);
+	}
+
+	/* What the cut left still has what was synced before, and what this sync said it wrote. */
+	disk_restarts();
+	kern_memcpy(image, cut, image_bytes);
+	volume_mount(0);
+	CHECK(have_directory("before"));
+	file = find_file("kept");
+	check_pattern(file, 65536);
+	inode_release(file);
+	if (answer == 0)
+		CHECK(have_directory("made"));
+	ANSWER(unmount("/vol", 0), 0);
+
+	return hit;
+}
+
+/*
+ * Every request of a commit answers once that the disk cannot take it now:
+ * the commit is made again, and nothing stops unless a flush was lost.
+ */
+static void
+scenario_busy_stages(void)
+{
+	struct inode *file;
+	uint8_t *base;
+	uint8_t *cut;
+	unsigned each;
+	unsigned k;
+	int hit;
+
+	/* The volume every try starts from. */
+	volume_mount(0);
+	make_directory("before");
+	file = make_pattern("kept", 65536);
+	inode_release(file);
+	ANSWER(mount_sync_all(), 0);
+	ANSWER(unmount("/vol", 0), 0);
+	base = malloc(image_bytes);
+	cut = malloc(image_bytes);
+	CHECK(base != NULL);
+	CHECK(cut != NULL);
+	kern_memcpy(base, image, image_bytes);
+
+	/* Fails each request of the sync in turn, with each error. */
+	for (each = 0; each < sizeof(busy_errors) / sizeof(busy_errors[0]); each++) {
+		for (k = 0; k < BUSY_REQUESTS; k++) {
+			hit = busy_stage(base, cut, busy_errors[each], k);
+			if (!hit)
+				break;
+		}
+		printf("busy-stages: error %d: %u requests failed in turn\n", busy_errors[each], k);
+		CHECK(k >= 6U);
+		CHECK(k < BUSY_REQUESTS);
+	}
+	free(base);
+	free(cut);
+	dump_volume();
+}
+
+/* A disk that stays busy or late is given three tries, five seconds apart. */
+static void
+scenario_busy_gives_up(void)
+{
+	char name[16];
+	uint64_t start;
+	unsigned each;
+	unsigned n;
+
+	for (each = 0; each < sizeof(busy_errors) / sizeof(busy_errors[0]); each++) {
+		volume_mount(0);
+		ANSWER(mount_sync_all(), 0);
+		number_name(name, 'd', each);
+		make_directory(name);
+		stops_said = 0;
+		write_error = busy_errors[each];
+
+		/* Tries in a burst are one, and the third counted one stops the volume. */
+		start = ticks;
+		for (n = 0; n < 40U && stops_said == 0U; n++) {
+			CHECK(mount_sync_all() != 0);
+			ticks += 1000U;
+		}
+		printf("busy-gives-up: error %d: stopped after %llu ms, %u syncs\n",
+		       busy_errors[each], (unsigned long long)(ticks - start), n);
+		CHECK(stops_said == 1U);
+		CHECK(ticks - start >= 10000U && ticks - start <= 14000U);
+		CHECK(try_mkdir("after") == EROFS);
+		disk_works();
+		busy_ends();
+	}
+}
+
+/* Ends the mount of a stopped volume, and finds the disk anew. */
+static void
+busy_ends(void)
+{
+	unmount_ends();
+	disk_restarts();
+}
+
+/* A commit that goes through between the failures starts the tries over, and is said once. */
+static void
+scenario_busy_recovers(void)
+{
+	char name[16];
+	unsigned round;
+
+	volume_mount(0);
+	ANSWER(mount_sync_all(), 0);
+	during_log = busy_log;
+	for (round = 0; round < 3U; round++) {
+		number_name(name, 'r', round);
+		make_directory(name);
+		write_error = EBUSY;
+		ANSWER(mount_sync_all(), EBUSY);
+		ticks += 6000U;
+		ANSWER(mount_sync_all(), EBUSY);
+		ticks += 6000U;
+		write_error = 0;
+		ANSWER(mount_sync_all(), 0);
+		CHECK(busy_said == round + 1U);
+		CHECK(busy_over_said == round + 1U);
+	}
+	during_log = NULL;
+	CHECK(stops_said == 0U);
+	ANSWER(unmount("/vol", 0), 0);
+	volume_mount(0);
+	for (round = 0; round < 3U; round++) {
+		number_name(name, 'r', round);
+		CHECK(have_directory(name));
+	}
+	ANSWER(unmount("/vol", 0), 0);
+	dump_volume();
+}
+
+/* Lets the disk work again once a begin has waited a while. */
+static void
+busy_passes(void)
+{
+	if (journal_sleeps >= BUSY_SLEEPS)
+		flush_error = 0;
+}
+
+/* Changes files until a begin had to wait for room, and returns what the last change answered. */
+static int
+fill_until_slept(void)
+{
+	static uint8_t value[8000];
+	struct inode *file;
+	char name[16];
+	unsigned pass;
+	unsigned n;
+	int error;
+
+	for (pass = 0; pass < 64U; pass++) {
+		kern_memset(value, (int)('a' + pass % 26U), sizeof(value));
+		for (n = 0; n < spread_count; n++) {
+			number_name(name, 's', n);
+			file = find_file(name);
+			error = file->i_op->setxattr(file, "user.fill", value, sizeof(value), 0);
+			inode_release(file);
+			if (error != 0 || journal_sleeps != 0U)
+				return error;
+		}
+	}
+	CHECK(!"the transaction never filled");
+	return 0;
+}
+
+/* A begin that needs a commit for room waits a busy disk out, and goes on. */
+static void
+scenario_busy_begin(void)
+{
+	uint64_t start;
+
+	volume_mount(0);
+	make_spread();
+	sleeps_move_clock = 1;
+	journal_sleeps = 0;
+	in_journal_sleep = busy_passes;
+	flush_error = EBUSY;
+	start = ticks;
+	ANSWER(fill_until_slept(), 0);
+	printf("busy-begin: %u waits, %llu ms\n", journal_sleeps, (unsigned long long)(ticks - start));
+	CHECK(journal_sleeps >= BUSY_SLEEPS);
+	CHECK(stops_said == 0U);
+	in_journal_sleep = NULL;
+	make_directory("after");
+	ANSWER(mount_sync_all(), 0);
+	ANSWER(unmount("/vol", 0), 0);
+	volume_mount(0);
+	CHECK(have_directory("after"));
+	ANSWER(unmount("/vol", 0), 0);
+	dump_volume();
+}
+
+/* A begin whose disk stays busy waits for the last try, and is refused as on any stopped volume. */
+static void
+scenario_busy_begin_stop(void)
+{
+	uint64_t start;
+	uint64_t waited;
+
+	volume_mount(0);
+	make_spread();
+	sleeps_move_clock = 1;
+	journal_sleeps = 0;
+	flush_error = EBUSY;
+	start = ticks;
+	ANSWER(fill_until_slept(), EROFS);
+	waited = ticks - start;
+	printf("busy-begin-stop: %llu ms, %u flushes\n", (unsigned long long)waited, flushes);
+	CHECK(waited >= 10000U && waited <= 16000U);
+	CHECK(stops_said == 1U);
+}
+
+/*
+ * Unmounts a changed volume, its disk answering one request, by its number,
+ * with an error that passes.  Returns whether the unmount made that many.
+ */
+static int
+busy_unmount_at(
+	const uint8_t *base,
+	int error,
+	unsigned place)
+{
+	struct inode *file;
+	int answer;
+	int hit;
+
+	/* The volume as it was, with a change. */
+	disk_restarts();
+	kern_memcpy(image, base, image_bytes);
+	stops_said = 0;
+	volume_mount(0);
+	make_directory("made");
+
+	/* The unmount meets the failure, and can be made again. */
+	fail_once = error;
+	fail_after = (int)place;
+	answer = unmount("/vol", 0);
+	hit = fail_after < 0;
+	fail_after = -1;
+	if (answer != 0) {
+		CHECK(answer == error);
+		ANSWER(unmount("/vol", 0), 0);
+	}
+	if (stops_said != 0U)
+		printf("busy-unmount: request %u stopped the volume: %s\n", place, stop_reason_said);
+	CHECK(stops_said == 0U);
+
+	/* The next mount has everything. */
+	disk_restarts();
+	volume_mount(0);
+	CHECK(have_directory("before"));
+	CHECK(have_directory("made"));
+	file = find_file("kept");
+	check_pattern(file, 65536);
+	inode_release(file);
+	ANSWER(unmount("/vol", 0), 0);
+
+	return hit;
+}
+
+/* Every request of an unmount answers once that the disk is busy. */
+static void
+scenario_busy_unmount(void)
+{
+	struct inode *file;
+	uint8_t *base;
+	unsigned each;
+	unsigned k;
+	int hit;
+
+	volume_mount(0);
+	make_directory("before");
+	file = make_pattern("kept", 65536);
+	inode_release(file);
+	ANSWER(mount_sync_all(), 0);
+	ANSWER(unmount("/vol", 0), 0);
+	base = malloc(image_bytes);
+	CHECK(base != NULL);
+	kern_memcpy(base, image, image_bytes);
+	for (each = 0; each < 3U; each++) {
+		for (k = 0; k < BUSY_REQUESTS; k++) {
+			hit = busy_unmount_at(base, busy_errors[each], k);
+			if (!hit)
+				break;
+		}
+		printf("busy-unmount: error %d: %u requests failed in turn\n", busy_errors[each], k);
+		CHECK(k >= 6U);
+		CHECK(k < BUSY_REQUESTS);
+	}
+	free(base);
+	dump_volume();
 }
 
 /* A begin waits out the want of memory for two seconds, trying a commit ever less often. */

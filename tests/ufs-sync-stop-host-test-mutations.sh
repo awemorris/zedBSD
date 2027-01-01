@@ -205,8 +205,28 @@ mutate close-no-discard $U 's/\t\t\tif \(j3_discard\(mountp, ms\) != 0\) \{\n\t\
     close-fail-remount close-fail-busy
 mutate close-busy-down $U 's/if \(j3_discard\(mountp, ms\) != 0\) \{\n\t\t\t\tbuf_reserve_leave\(&use\);\n\t\t\t\treturn error;\n\t\t\t\}/(void)j3_discard(mountp, ms);/' \
     close-fail-busy
-mutate record-no-stop $U 's/if \(error != ENOMEM\)\n\t\t\tstop_writing\(mountp, "the journal could not be recorded as applied", error\);/;/' \
+mutate record-no-stop $U 's/\t\t\tj3_commit_failed\(mountp, j3, "the journal could not be recorded as applied", error\);/\t\t\t;/' \
     record-applied-eio
+# A busy disk stops an unmount's volume at once.
+mutate record-busy-stops $U 's/\t\t\tj3_commit_failed\(mountp, j3, ("the journal could not be recorded as applied"), error\);/\t\t\tstop_writing(mountp, $1, error);/' \
+    busy-unmount
+# A home that a busy disk refused stops the volume.
+mutate busy-home-stops $U 's/redo = j3_error_passes\(home_error\);/redo = home_error == ENOMEM;/' \
+    busy-stages
+# A busy disk, and one that is late, stop the volume at the first try.
+mutate busy-stops $U 's/(\tpasses = )j3_error_passes\(error\);(\n\tif \(!passes\) \{\n\t\tstop_writing)/$1error == ENOMEM;$2/' \
+    busy-stages busy-gives-up busy-recovers busy-begin busy-begin-stop busy-unmount
+mutate late-stops $U 's/\tif \(error == ETIMEDOUT\)\n\t\treturn 1;\n//' \
+    busy-stages busy-gives-up
+# The tries have no end.
+mutate busy-for-ever $U 's/\t\tif \(last\) \{\n\t\t\tstop_writing\(mountp, reason, error\);/\t\tif (last) {\n\t\t\t;/' \
+    busy-gives-up
+# A commit that goes through leaves the count as it was.
+mutate busy-count-kept $U 's/\t\tj3->busy_failures = 0;\n(\t\tkern_logf)/$1/' \
+    busy-recovers
+# A begin gives up with the first commit a busy disk refused.
+mutate busy-begin-ends $U 's/\t\tpasses = j3_error_passes\(error\);/\t\tpasses = error == ENOMEM;/' \
+    busy-begin busy-begin-stop
 mutate hook-fail-commits $U 's/(error = buf_flusher_hook\(j3_hook, ms, 1\);\n\tif \(error != 0\) \{\n\t\t\(void\)j3_close\(mountp, ms, )0\)/${1}1)/' \
     open-hook-fail
 mutate append-size-kept $U 's/\tinode->i_size = old_size;\n(\n\t\/\* Zeroes)/$1/' \
