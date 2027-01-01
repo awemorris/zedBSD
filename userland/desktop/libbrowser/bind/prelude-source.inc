@@ -29488,7 +29488,7 @@ static const char prelude_source_100[] =
 	"    // op 0: the program told the window's state (0 not fullscreen, 1 fullscreen by itself, 2 fullscreen for the page, 3 the\n"
 	"    // request refused); 1: the rendering update's events; 2: the document is left; 3: a fullscreen element left the document;\n"
 	"    // 4: a frame's document in the element went fullscreen; 5: that document left it (whether no element is left);\n"
-	"    // 6: whether none would be left.\n"
+	"    // 6: whether none would be left; 7: the person pressed the full screen button of a media element's controls.\n"
 	"    function hook(op, state, element) {\n"
 	"      var ask = running, list, index, target, why;\n"
 	"      if (op === 0) {\n"
@@ -29511,10 +29511,10 @@ static const char prelude_source_100[] =
 	"        }\n"
 	"        next();\n"
 	"      } else if (op === 1) {\n"
-	"        list = events;\n"
-	"        events = [];\n"
-	"        for (index = 0; index < list.length; index++) {\n";
+	"        list = events;\n";
 static const char prelude_source_101[] =
+	"        events = [];\n"
+	"        for (index = 0; index < list.length; index++) {\n"
 	"          target = inDocument(list[index][1]) ? list[index][1] : g.document;\n"
 	"          native.fire(target, new SAFE_EVENT(list[index][0], { __proto__: null, bubbles: true, composed: true }), list[index][0]);\n"
 	"        }\n"
@@ -29526,6 +29526,9 @@ static const char prelude_source_101[] =
 	"        return frameLeave(element);\n"
 	"      } else if (op === 6) {\n"
 	"        return frameAlone(element);\n"
+	"      } else if (op === 7) {\n"
+	"        if (top() === element) quiet(exit(g.document));\n"
+	"        else quiet(request(element, false));\n"
 	"      } else {\n"
 	"        while (stack.length !== 0) native.setFullscreen(ARRAY_POP(stack).element, false);\n"
 	"        asks = [];\n"
@@ -29755,11 +29758,11 @@ static const char prelude_source_101[] =
 	"      // A File the page made of the prototype alone has no contents, and no name.\n"
 	"      first = files.length === 0 ? null : native.shared.clone.readBlob(files[0]);\n"
 	"      native.setInputFiles(this, value, files.length, first === null ? '' : first.name);\n"
-	"    });\n"
+	"    });\n";
+static const char prelude_source_102[] =
 	"    // The Files a file input holds, as an array (empty for none): what a form sends of it.\n"
 	"    native.shared.inputFiles = function (element) {\n"
-	"      var list = native.inputFiles(element), files = [], file;\n";
-static const char prelude_source_102[] =
+	"      var list = native.inputFiles(element), files = [], file;\n"
 	"      if (list !== null) while ((file = own(list, files.length)) !== undefined) push(files, file);\n"
 	"      return files;\n"
 	"    };\n"
@@ -30038,11 +30041,11 @@ static const char prelude_source_102[] =
 	"    function addDragFile(s, chosen) {\n"
 	"      var one, file;\n"
 	"      if (chosen === null) { append(s, { kind: 'file', type: '', text: '', file: null, item: null }); return; }\n"
-	"      one = chosen[0];\n"
+	"      one = chosen[0];\n";
+static const char prelude_source_103[] =
 	"      file = native.shared.clone.makeFile(one.bytes, one.name, one.type, one.modified, one.path);\n"
 	"      append(s, { kind: 'file', type: STRING_TO_LOWER_CASE(one.type), text: '', file: file, item: null });\n"
-	"    }\n";
-static const char prelude_source_103[] =
+	"    }\n"
 	"    // What a copy of the selection puts on the clipboard: its text and its HTML.  A selection that shows no text is copied only for a\n"
 	"    // picture in it, and one whose text the clipboard does not take gives no HTML either.\n"
 	"    function leaveSelection(doc) {\n"
@@ -30314,11 +30317,11 @@ static const char prelude_source_103[] =
 	"    function itemsOf(value) {\n"
 	"      var prefix = \"Failed to execute 'write' on 'Clipboard': \", items = [], item, state;\n"
 	"      if (value === null || (typeof value !== 'object' && typeof value !== 'function'))\n"
-	"        throw new SAFE_TYPE_ERROR(prefix + 'The provided value cannot be converted to a sequence.');\n"
+	"        throw new SAFE_TYPE_ERROR(prefix + 'The provided value cannot be converted to a sequence.');\n";
+static const char prelude_source_104[] =
 	"      if (typeof value[ITERATOR] !== 'function') throw new SAFE_TYPE_ERROR(prefix + 'The object must have a callable @@iterator property.');\n"
 	"      for (item of value) {\n"
-	"        state = WEAK_MAP_GET(CLIPS, item);\n";
-static const char prelude_source_104[] =
+	"        state = WEAK_MAP_GET(CLIPS, item);\n"
 	"        if (state === undefined) throw new SAFE_TYPE_ERROR(prefix + \"Failed to convert value to 'ClipboardItem'.\");\n"
 	"        push(items, state);\n"
 	"      }\n"
@@ -30612,10 +30615,10 @@ static const char prelude_source_104[] =
 	"      return new SAFE_PROMISE(function (resolve, reject) { rsReadWith(reader, resolve, reject); });\n"
 	"    }\n"
 	"    function rsReleaseReader(reader) {\n"
-	"      var s = reader.stream, e, requests;\n"
-	"      if (!s) return;\n"
-	"      if (s.bytes) bytes().releaseSteps(s.controller);\n";
+	"      var s = reader.stream, e, requests;\n";
 static const char prelude_source_105[] =
+	"      if (!s) return;\n"
+	"      if (s.bytes) bytes().releaseSteps(s.controller);\n"
 	"      e = new TypeError(reader.byob ? 'Releasing BYOB reader' : 'This reader has released its stream, and no longer learns when it closes');\n"
 	"      if (s.state === 'readable') reader.closedReject(e);\n"
 	"      else { reader.closedPromise = PROMISE_REJECT(e); PROMISE_THEN(reader.closedPromise, undefined, noop); }\n"
@@ -30909,10 +30912,10 @@ static const char prelude_source_105[] =
 	"        s.inFlightWriteRequest = null;\n"
 	"        wsDealWithRejection(s, e);\n"
 	"      });\n"
-	"    }\n"
-	"    function wcProcessClose(c) {\n"
-	"      var s = c.stream;\n";
+	"    }\n";
 static const char prelude_source_106[] =
+	"    function wcProcessClose(c) {\n"
+	"      var s = c.stream;\n"
 	"      s.inFlightCloseRequest = s.closeRequest;\n"
 	"      s.closeRequest = null;\n"
 	"      wcDequeue(c);\n"
@@ -31254,10 +31257,10 @@ static const char prelude_source_106[] =
 	"      return d.promise;\n"
 	"    }\n"
 	"\n"
-	"    // tsEnqueue for the controller object that the callbacks of a transformer are given.\n"
-	"    function tsEnqueueInto(controller, chunk) { tsEnqueue(TSC_SLOT.get(controller), chunk); }\n"
-	"\n";
+	"    // tsEnqueue for the controller object that the callbacks of a transformer are given.\n";
 static const char prelude_source_107[] =
+	"    function tsEnqueueInto(controller, chunk) { tsEnqueue(TSC_SLOT.get(controller), chunk); }\n"
+	"\n"
 	"    class TransformStreamDefaultController {\n"
 	"      constructor(token = undefined, stream) {\n"
 	"        if (token !== TOKEN) throw new TypeError('Illegal constructor');\n"
@@ -31573,10 +31576,10 @@ static const char prelude_source_107[] =
 	"      disturb: function (v) { RS_SLOT.get(v).disturbed = true; },\n"
 	"      // Errors a stream that can still be read.\n"
 	"      error: function (v, e) {\n"
-	"        var s = RS_SLOT.get(v);\n"
-	"        if (s.state !== 'readable') return;\n"
-	"        if (s.bytes) bytes().error(s.controller, e);\n";
+	"        var s = RS_SLOT.get(v);\n";
 static const char prelude_source_108[] =
+	"        if (s.state !== 'readable') return;\n"
+	"        if (s.bytes) bytes().error(s.controller, e);\n"
 	"        else rcError(s.controller, e);\n"
 	"      },\n"
 	"      readAll: rsReadAllBytes,\n"
@@ -31856,9 +31859,9 @@ static const char prelude_source_108[] =
 	"    })();\n"
 	"  })();\n"
 	"  // ---- HTMLMediaElement, HTMLVideoElement, TimeRanges, MediaError and Audio().  The text tracks are text-track.js's.\n"
-	"  // The element's state is the host's (the page's media): mediaState reads it, mediaCall asks for a play, a seek, a load, a rate, the volume;\n"
-	"  // the host's news (events to queue, play() promises to settle) comes to one hook, which only queues work behind a timer of this window.\n";
+	"  // The element's state is the host's (the page's media): mediaState reads it, mediaCall asks for a play, a seek, a load, a rate, the volume;\n";
 static const char prelude_source_109[] =
+	"  // the host's news (events to queue, play() promises to settle) comes to one hook, which only queues work behind a timer of this window.\n"
 	"  var MEDIA_STATE = 0, MEDIA_PLAY = 1, MEDIA_PAUSE = 2, MEDIA_SEEK = 3, MEDIA_LOAD = 4, MEDIA_RATE = 5, MEDIA_DEFAULT_RATE = 6;\n"
 	"  var MEDIA_VOLUME = 7, MEDIA_MUTED = 8, MEDIA_PRESERVES_PITCH = 9, MEDIA_CUE_AT = 10, MEDIA_FRAMES = 11;\n"
 	"  var MEDIA_BUFFERED = 0, MEDIA_SEEKABLE = 1, MEDIA_PLAYED = 2;\n"
@@ -32152,10 +32155,10 @@ static const char prelude_source_109[] =
 	"    mediaAccessor(V, 'videoWidth', function () { return mediaState(this)[14]; });\n"
 	"    mediaAccessor(V, 'videoHeight', function () { return mediaState(this)[15]; });\n"
 	"    mediaMethod(V, 'getVideoPlaybackQuality', function getVideoPlaybackQuality() {\n"
-	"      var state = mediaState(this);\n"
-	"      return new VideoPlaybackQuality(mediaQualityToken, PERFORMANCE_NOW ? PERFORMANCE_NOW() : Date.now() - mediaStart, state[16], state[17]);\n"
-	"    });\n";
+	"      var state = mediaState(this);\n";
 static const char prelude_source_110[] =
+	"      return new VideoPlaybackQuality(mediaQualityToken, PERFORMANCE_NOW ? PERFORMANCE_NOW() : Date.now() - mediaStart, state[16], state[17]);\n"
+	"    });\n"
 	"    mediaMethod(V, 'requestVideoFrameCallback', function requestVideoFrameCallback(callback) {\n"
 	"      var element = videoReceiver(this), frames, state, handle;\n"
 	"      if (arguments.length < 1) throw new TypeError(\"Failed to execute 'requestVideoFrameCallback' on 'HTMLVideoElement': 1 argument required, but only 0 present.\");\n"
@@ -32456,9 +32459,9 @@ static const char prelude_source_110[] =
 	"  var cueMarches = new SAFE_WEAK_MAP();\n"
 	"  // The captions of a video: whether a task to pass them on waits, and the list the host was last given.\n"
 	"  var captionQueued = new SAFE_WEAK_MAP(), captionGiven = new SAFE_WEAK_MAP();\n"
-	"  var cueSequence = 0, cueLook = 0;\n"
-	"  // HTMLTrackElement's text track, the media elements whose <track> children are watched or wait to be looked at, and those a script\n";
+	"  var cueSequence = 0, cueLook = 0;\n";
 static const char prelude_source_111[] =
+	"  // HTMLTrackElement's text track, the media elements whose <track> children are watched or wait to be looked at, and those a script\n"
 	"  // has shown a track of (their later subtitles are shown without a default).\n"
 	"  var elementTracks = new SAFE_WEAK_MAP(), trackObserved = new SAFE_WEAK_MAP(), trackSyncQueued = new SAFE_WEAK_MAP(),\n"
 	"      captionsForced = new SAFE_WEAK_MAP();\n"
@@ -32796,11 +32799,11 @@ static const char prelude_source_111[] =
 	"      cueCheckEnd(n, \"Failed to set the 'endTime' property on 'TextTrackCue': \");\n"
 	"      if (n !== c.end) cueRetime(this, c, c.start, n);\n"
 	"    }\n"
-	"    get pauseOnExit() { return trackStateOf(this, cueStates).pause; }\n"
+	"    get pauseOnExit() { return trackStateOf(this, cueStates).pause; }\n";
+static const char prelude_source_112[] =
 	"    set pauseOnExit(value) { trackStateOf(this, cueStates).pause = !!value; }\n"
 	"  }\n"
-	"  handlerAttributes(TextTrackCue, ['enter', 'exit']);\n";
-static const char prelude_source_112[] =
+	"  handlerAttributes(TextTrackCue, ['enter', 'exit']);\n"
 	"  function cueCheckEnd(n, context) {\n"
 	"    if (n !== n) throw new SAFE_TYPE_ERROR(context + 'The endTime is not a number.');\n"
 	"    if (n === -Infinity) throw new SAFE_TYPE_ERROR(context + 'The endTime is infinite.');\n"
@@ -33143,10 +33146,10 @@ static const char prelude_source_112[] =
 	"    if (WEAK_MAP_GET(trackObserved, media) === true || SAFE_MUTATION_OBSERVER === undefined) return;\n"
 	"    WEAK_MAP_SET(trackObserved, media, true);\n"
 	"    observer = new SAFE_MUTATION_OBSERVER(function (records) {\n"
-	"      var i, track;\n"
-	"      for (i = 0; i < records.length; i++) {\n"
-	"        track = WEAK_MAP_GET(elementTracks, MUTATION_RECORD_TARGET(records[i]));\n";
+	"      var i, track;\n";
 static const char prelude_source_113[] =
+	"      for (i = 0; i < records.length; i++) {\n"
+	"        track = WEAK_MAP_GET(elementTracks, MUTATION_RECORD_TARGET(records[i]));\n"
 	"        if (track !== undefined) trackLoadSoon(track);\n"
 	"      }\n"
 	"      syncTracks(media);\n"
@@ -33486,9 +33489,9 @@ static const char prelude_source_113[] =
 	"    }\n"
 	"    get timestampOffset() { return this._offset; }\n"
 	"    set timestampOffset(value) {\n"
-	"      var offset = Number(value), ms = this._parent;\n"
-	"      if (!isFinite(offset)) throw new TypeError(\"Failed to set the 'timestampOffset' property on 'SourceBuffer': The provided double value is non-finite.\");\n";
+	"      var offset = Number(value), ms = this._parent;\n";
 static const char prelude_source_114[] =
+	"      if (!isFinite(offset)) throw new TypeError(\"Failed to set the 'timestampOffset' property on 'SourceBuffer': The provided double value is non-finite.\");\n"
 	"      if (this._id === 0 || this._updating) throw mseDOM(\"Failed to set the 'timestampOffset' property on 'SourceBuffer': This SourceBuffer is still processing an 'appendBuffer' or 'remove' operation, or has been removed.\", 'InvalidStateError');\n"
 	"      if (ms._state === 'ended') {\n"
 	"        ms._state = 'open';\n"
@@ -33776,9 +33779,9 @@ static const char prelude_source_114[] =
 	"    }\n"
 	"    mseFire(ms, 'sourceclose');\n"
 	"  };\n"
-	"  // ---- Web Authentication: navigator.credentials and PublicKeyCredential\n"
-	"  // The program's authenticators answer (the natives webauthnAvailable, webauthnBegin and webauthnCancel); a program\n";
+	"  // ---- Web Authentication: navigator.credentials and PublicKeyCredential\n";
 static const char prelude_source_115[] =
+	"  // The program's authenticators answer (the natives webauthnAvailable, webauthnBegin and webauthnCancel); a program\n"
 	"  // without any has neither navigator.credentials nor the interfaces.  The request and the answer travel as records of\n"
 	"  // items (a tag byte, four bytes of length, the bytes): see bind/webauthn.c for the tags.\n"
 	"  var waSetTimeout = SET_TIMEOUT, waClearTimeout = CLEAR_TIMEOUT;\n"
@@ -34081,12 +34084,12 @@ static const char prelude_source_115[] =
 	"    if (a[0] & 128) a.unshift(0);\n"
 	"    return waDer(2, a);\n"
 	"  }\n"
-	"  function waPublicKey(authData) {\n"
+	"  function waPublicKey(authData) {\n";
+static const char prelude_source_116[] =
 	"    var at, length, key, alg, spki;\n"
 	"    try {\n"
 	"      length = (authData[53] << 8) | authData[54];\n"
-	"      at = { i: 55 + length };\n";
-static const char prelude_source_116[] =
+	"      at = { i: 55 + length };\n"
 	"      key = waCbor(authData, at);\n"
 	"      alg = key[3];\n"
 	"      if (key[1] === 2 && key[-1] === 1) {\n"
@@ -34376,9 +34379,9 @@ static const char prelude_source_116[] =
 	"  var SCHEDULER_LISTEN = UNCURRY(EventTarget.prototype.addEventListener);\n"
 	"  var SCHEDULER_UNLISTEN = UNCURRY(EventTarget.prototype.removeEventListener);\n"
 	"  // A TaskSignal's onprioritychange is a handler like the others, defined on a holder and reached through its accessors.\n"
-	"  var SCHEDULER_HANDLERS = {};\n"
-	"  ownHandler(SCHEDULER_HANDLERS, 'prioritychange');\n";
+	"  var SCHEDULER_HANDLERS = {};\n";
 static const char prelude_source_117[] =
+	"  ownHandler(SCHEDULER_HANDLERS, 'prioritychange');\n"
 	"  var SCHEDULER_HANDLER = REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(SCHEDULER_HANDLERS, 'onprioritychange');\n"
 	"  // The script group \"web-audio\" also takes from here what its events need: the handlers of the on… members of its\n"
 	"  // objects, on a holder as TaskSignal's is.\n"

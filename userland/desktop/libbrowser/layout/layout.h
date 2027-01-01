@@ -1465,7 +1465,7 @@ struct layout_overlay_text {
 };
 
 /* The most rectangles drawn over one picture. */
-#define LAYOUT_OVERLAY_RECTS	32U
+#define LAYOUT_OVERLAY_RECTS	40U
 
 /*
  * Gives the rectangles drawn over the picture of a replaced element whose picture is of a size in pixels (a video's
