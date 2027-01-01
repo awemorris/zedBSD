@@ -14,8 +14,9 @@
  * late: queued when the window's 6 ms and the frame fit in 1 blank (6000 +
  * 5800 + 3000 = 14800), slow with 14 ms (14000 + 5800 + 3000 = 22800 need 2).
  * An answer of two intervals (33332) or more is not counted.  Three slow of
- * the last eight are told once.  A frame's cost leaves the interval less itself
- * and 2000 us to spare.
+ * the last eight begin the early pace, which ends when fewer than three of the
+ * last 32 would be slow without it, or with an answer a second after the last.
+ * A frame's cost leaves the interval less itself and 2000 us to spare.
  */
 
 #include "userland/desktop/wayland/frame-pace.h"
@@ -50,6 +51,12 @@ static void case_long_frame(void);
 static void case_refresh(void);
 static void case_early_commit(void);
 static void case_spare(void);
+static void early_frame(struct kwl_frame_pace *pace, struct kwl_frame_pace_counts *counts, unsigned app_us, unsigned commit_us, unsigned cost_us);
+static void case_early_goes_on(void);
+static void case_early_ends(void);
+static void case_early_sum(void);
+static void case_early_rest(void);
+static void case_early_other_pace(void);
 
 /* Runs every case and reports. */
 int
@@ -65,6 +72,11 @@ main(void)
 	case_refresh();
 	case_early_commit();
 	case_spare();
+	case_early_goes_on();
+	case_early_ends();
+	case_early_sum();
+	case_early_rest();
+	case_early_other_pace();
 
 	if (failures != 0U) {
 		printf("wayland-frame-pace-host-test: FAIL (%u of %u)\n", failures, checks);
@@ -160,26 +172,25 @@ case_queued(void)
 	check(counts.slow, 0U, "queued slow");
 }
 
-/* Ten slow answers: entered at the third, the sixth and the ninth. */
+/* Ten slow answers: the third begins the early pace, whose answers are not counted as late. */
 static void
 case_slow(void)
 {
 	struct kwl_frame_pace pace;
 	struct kwl_frame_pace_counts counts;
 	unsigned index;
-	unsigned entered;
 
 	memset(&pace, 0, sizeof(pace));
 	memset(&counts, 0, sizeof(counts));
-	entered = 0U;
 	for (index = 1U; index <= 10U; index++) {
 		frame(&pace, &counts, 14000U, 2U, COST, REFRESH);
-		if (index == 3U || index == 6U || index == 9U)
-			entered++;
-		check(counts.entered, entered, "slow entered at");
+		check(counts.entered, index < 3U ? 0U : 1U, "slow entered at");
+		check(pace.early, index < 3U ? 0U : 1U, "slow early from");
 	}
 
-	check(counts.slow, 10U, "slow slow");
+	check(counts.samples, 10U, "slow samples");
+	check(counts.slow, 3U, "slow slow");
+	check(counts.early, 7U, "slow early");
 	check(counts.queued, 0U, "slow queued");
 }
 
@@ -201,7 +212,7 @@ case_alternate(void)
 		check(counts.entered, index < 5U ? 0U : 1U, "alternate entered");
 	}
 
-	check(counts.slow, 4U, "alternate slow");
+	check(counts.slow, 3U, "alternate slow");
 }
 
 /* An answer of two intervals or more is not an answer. */
@@ -371,4 +382,169 @@ case_spare(void)
 	check(kwl_frame_pace_spare(&pace), 0U, "spare with the refresh lost");
 	kwl_frame_pace_cost(&pace, 3000U, REFRESH);
 	check(kwl_frame_pace_spare(&pace), INTERVAL - 2000U - 3000U, "spare with the refresh back");
+}
+
+/* One frame at a pace already early: its answer, told as the frame before was drawn, is shown two blanks later. */
+static void
+early_frame(
+	struct kwl_frame_pace *pace,
+	struct kwl_frame_pace_counts *counts,
+	unsigned app_us,
+	unsigned commit_us,
+	unsigned cost_us)
+{
+	struct kwl_frame_pace_sample sample;
+
+	answer(pace, app_us, commit_us, REFRESH);
+	kwl_frame_pace_take(pace, &sample);
+	kwl_frame_pace_shown(pace, &sample, cost_us, TOLD + 2U * INTERVAL, REFRESH, counts);
+}
+
+/* Times that do not fit one after the other stay early, however many frames come. */
+static void
+case_early_goes_on(void)
+{
+	struct kwl_frame_pace pace;
+	struct kwl_frame_pace_counts counts;
+	unsigned index;
+
+	/* The window's 10.5 ms and the frame's 9.1 ms need two blanks: early at the third. */
+	memset(&pace, 0, sizeof(pace));
+	memset(&counts, 0, sizeof(counts));
+	for (index = 0U; index < 3U; index++)
+		frame(&pace, &counts, 10500U, 2U, 9100U, REFRESH);
+	check(pace.early, 1U, "goes on: begins");
+
+	/* A commit after 6 ms and an image after 14: 14000 + 6000 + 3000 need two blanks at the ordinary pace. */
+	for (index = 0U; index < 200U; index++)
+		early_frame(&pace, &counts, 14000U, 6000U, 9000U);
+	check(pace.early, 1U, "goes on: early");
+	check(counts.early, 200U, "goes on: frames");
+	check(counts.entered, 1U, "goes on: entered once");
+
+	/* Another refresh, or none, ends it. */
+	kwl_frame_pace_cost(&pace, COST, 120000U);
+	check(pace.early, 0U, "goes on: another refresh");
+}
+
+/* Times that fit end the early pace after the thirtieth frame, a slow one or two among them or not. */
+static void
+case_early_ends(void)
+{
+	struct kwl_frame_pace pace;
+	struct kwl_frame_pace_counts counts;
+	unsigned index;
+
+	memset(&pace, 0, sizeof(pace));
+	memset(&counts, 0, sizeof(counts));
+	for (index = 0U; index < 3U; index++)
+		frame(&pace, &counts, 14000U, 2U, COST, REFRESH);
+
+	/* An image after 6 ms, its commit after 3: 6000 + 3000 + 3000 fit in one blank. */
+	for (index = 0U; index < 29U; index++)
+		early_frame(&pace, &counts, 6000U, 3000U, COST);
+	check(pace.early, 1U, "ends: not yet");
+	early_frame(&pace, &counts, 6000U, 3000U, COST);
+	check(pace.early, 0U, "ends: after thirty");
+
+	/* The eight start anew: two slow do not begin it again. */
+	frame(&pace, &counts, 14000U, 2U, COST, REFRESH);
+	frame(&pace, &counts, 14000U, 2U, COST, REFRESH);
+	check(pace.early, 0U, "ends: two slow");
+	frame(&pace, &counts, 14000U, 2U, COST, REFRESH);
+	check(pace.early, 1U, "ends: three slow");
+
+	/* One that would be slow in every sixteen does not keep it. */
+	for (index = 1U; index <= 32U; index++)
+		early_frame(&pace, &counts, index % 16U == 0U ? 14000U : 6000U, 3000U, COST);
+	check(pace.early, 0U, "ends: two slow of the last 32");
+}
+
+/* What the two would take one after the other: the longer of the answer and the frame, and the shorter of the commit's time and the frame. */
+static void
+case_early_sum(void)
+{
+	struct kwl_frame_pace pace;
+	struct kwl_frame_pace_counts counts;
+	unsigned index;
+
+	/* An answer of 6 ms in a frame of 11, its commit after 5: 11000 + 5000 + 3000 do not fit. */
+	memset(&pace, 0, sizeof(pace));
+	memset(&counts, 0, sizeof(counts));
+	pace.refresh_mhz = REFRESH;
+	pace.early = 1U;
+	pace.slow = ~0U;
+	pace.answered_us = TOLD;
+	for (index = 0U; index < 64U; index++)
+		early_frame(&pace, &counts, 6000U, 5000U, 11000U);
+	check(pace.early, 1U, "sum: the frame is the longer");
+
+	/* An answer of 7.5 ms, its commit after 7, in a frame of 4: 7500 + 4000 + 3000 fit. */
+	for (index = 0U; index < 32U; index++)
+		early_frame(&pace, &counts, 7500U, 7000U, 4000U);
+	check(pace.early, 0U, "sum: the frame is the shorter");
+}
+
+/* An answer a second after the last one ends the early pace, also one too long to count; a shorter rest does not. */
+static void
+case_early_rest(void)
+{
+	struct kwl_frame_pace pace;
+	struct kwl_frame_pace_counts counts;
+	struct kwl_frame_pace_sample sample;
+	unsigned index;
+
+	memset(&pace, 0, sizeof(pace));
+	memset(&counts, 0, sizeof(counts));
+	for (index = 0U; index < 3U; index++)
+		frame(&pace, &counts, 14000U, 2U, COST, REFRESH);
+
+	/* Told once at the last frame, answered 0.9 s after the last answer: too long to count, and still early. */
+	memset(&sample, 0, sizeof(sample));
+	sample.told_us = TOLD + 2U * INTERVAL;
+	sample.committed_us = TOLD + 14000U + 900000U;
+	sample.ready_us = sample.committed_us;
+	kwl_frame_pace_answered(&pace, &sample, REFRESH);
+	check(pace.early, 1U, "rest: 0.9 s");
+
+	/* A second. */
+	sample.committed_us = TOLD + 14000U + 1000000U;
+	sample.ready_us = sample.committed_us;
+	kwl_frame_pace_answered(&pace, &sample, REFRESH);
+	check(pace.early, 0U, "rest: a second");
+	check(pace.slow, 0U, "rest: the eight anew");
+}
+
+/* A frame drawn at the other pace than the one it is shown at is counted, and judges neither. */
+static void
+case_early_other_pace(void)
+{
+	struct kwl_frame_pace pace;
+	struct kwl_frame_pace_counts counts;
+	struct kwl_frame_pace_sample before;
+	struct kwl_frame_pace_sample during;
+	unsigned index;
+
+	/* Two slow, and a frame drawn before the third is shown. */
+	memset(&pace, 0, sizeof(pace));
+	memset(&counts, 0, sizeof(counts));
+	frame(&pace, &counts, 14000U, 2U, COST, REFRESH);
+	frame(&pace, &counts, 14000U, 2U, COST, REFRESH);
+	answer(&pace, 14000U, 3000U, REFRESH);
+	kwl_frame_pace_take(&pace, &before);
+	frame(&pace, &counts, 14000U, 2U, COST, REFRESH);
+	check(pace.early, 1U, "other: begins");
+	kwl_frame_pace_shown(&pace, &before, COST, TOLD + 2U * INTERVAL, REFRESH, &counts);
+	check(counts.early, 0U, "other: not an early frame");
+	check(pace.slow, ~0U, "other: judges nothing");
+
+	/* A frame drawn early and shown after the pace ended. */
+	answer(&pace, 14000U, 3000U, REFRESH);
+	kwl_frame_pace_take(&pace, &during);
+	for (index = 0U; index < 32U; index++)
+		early_frame(&pace, &counts, 6000U, 3000U, COST);
+	check(pace.early, 0U, "other: ends");
+	kwl_frame_pace_shown(&pace, &during, COST, TOLD + 2U * INTERVAL, REFRESH, &counts);
+	check(pace.slow & 1U, 0U, "other: not slow");
+	check(counts.slow, 3U, "other: slow");
 }

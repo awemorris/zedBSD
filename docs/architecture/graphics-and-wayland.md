@@ -565,10 +565,11 @@ window's image is ready.  Both have to be done before the next blank for the
 window to show a new image at each one.
 
 - The callbacks of a frame are sent when its present is done (its present fence
-  is signaled).  Where the display scans the drawn image out itself, that is the
-  blank the frame is shown at, so a window starts right after a blank.  Where
-  the present copies the image, it is when the display has taken the flip: after
-  the copy and after the blank of the frame before, and before the frame's own.
+  is signaled), except at the early pace below.  Where the display scans the
+  drawn image out itself, that is the blank the frame is shown at, so a window
+  starts right after a blank.  Where the present copies the image, it is when
+  the display has taken the flip: after the copy and after the blank of the
+  frame before, and before the frame's own.
 - After that the compositor waits for the windows it told.  When all have
   committed it draws at once; otherwise it draws at the last moment a frame
   still makes the next blank: the refresh interval less what a frame costs and
@@ -591,9 +592,43 @@ window to show a new image at each one.
   compositor's own animations end the wait for the windows, but not the wait
   for the frame before.
 
+So far a window and the compositor work one after the other, and when their times
+together exceed an interval the window shows an image at every other blank.  Then
+the pace becomes **early**: the callbacks of a frame are sent as soon as its
+drawing was given to the render thread (`compose_tell_early()` in `compose.c`),
+and the window draws its next image while the compositor draws this one.
+
+```
+ordinary  blank 0: callback -> window 10 ms -> compositor 9 ms -> misses blank 1, shown at blank 2
+early     blank 0: callback and frame n drawn; meanwhile the window draws image n + 1
+          blank 1: frame n shown; callback and frame n + 1 drawn
+```
+
+- It begins when three of the last eight frames with an answer came out a blank
+  late, and the times of the window and the compositor (with a margin of 3 ms)
+  do not fit.  It costs an interval of delay from a window's drawing to the
+  screen, so it is not used while the times fit.
+- It ends when fewer than three of the last 32 would be slow at the ordinary
+  pace, and with the first commit that comes a second or more after the last
+  answer.  The second rule is needed where a window's submission returns only
+  when the GPU is done: its answer then always holds the wait for the
+  compositor's work, and its own time cannot be told from that.
+- No frame is drawn before the last one is shown, however little time is left:
+  the windows, told earlier, would otherwise run ahead of the display.
+- The callbacks are not sent as the drawing ends: the two would then still work
+  one after the other.
+- A window whose committed image is still being drawn is not told by the frames
+  that do not show it.  Told, it would commit another image in place of the
+  waiting one, and a window slow enough would never have one shown.
+- Each callback is sent once: what was sent early leaves nothing in the frame's
+  record for the moment it is shown.  Without present fences, and with no
+  refresh, the pace is never early.
+
 `KWL PERF pace` in the log counts the windows' images that came late: `queued`
 by the order of the frames, `slow` by the time the window and the compositor
-needed together.
+needed together.  `enter` counts how often the early pace began, and `early` the
+images shown by frames drawn at it; `app_ms` of those may hold the wait for the
+compositor's work.
 
 ---
 

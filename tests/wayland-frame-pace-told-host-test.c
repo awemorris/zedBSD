@@ -6,9 +6,11 @@
  */
 
 /*
- * The host check of which telling a window's commit answers (compose_tell,
- * compose_completed, compose_shown and kwl_compose_answered in
- * userland/desktop/wayland/compose.c), with made-up times and two windows.
+ * The host check of which telling a window's commit answers, and that each
+ * frame callback is sent once (compose_tell, compose_tell_early,
+ * compose_completed, compose_shown, kwl_compose_client_gone and
+ * kwl_compose_answered in userland/desktop/wayland/compose.c), with made-up
+ * times and two windows.
  *
  * At 60 Hz the interval is 16666 us, and every frame takes 5800 us.  A window
  * whose image still waits when a frame takes its callbacks keeps its earlier
@@ -16,6 +18,10 @@
  * can be measured against is counted as lost.  An answer of 14000 us shown
  * two blanks after its telling is slow (14000 + 5800 + 3000 need two blanks,
  * the frame alone one), and one of 5000 us shown after one is on time.
+ *
+ * At the early pace a frame's callbacks go as it is given, and none when it is
+ * shown, whatever the pace has become by then; a window whose image still waits
+ * keeps its callbacks for the frame that shows it.
  */
 
 #include "userland/desktop/wayland/compose.c"
@@ -41,6 +47,10 @@ static struct kwl_object test_fast;
 static struct kwl_object test_callbacks[CALLBACKS];
 static unsigned test_used;
 
+/* The callbacks sent, and those retired with their client, by their place above. */
+static unsigned test_sent[CALLBACKS];
+static unsigned test_retired[CALLBACKS];
+
 /* The time the faked clock says. */
 static uint64_t test_now;
 
@@ -60,6 +70,13 @@ static void case_pending(void);
 static void case_still_pending(void);
 static void case_taken_before_telling(void);
 static void case_replaced_before_telling(void);
+static unsigned sent_once(void);
+static void early_frames(void);
+static void case_early(void);
+static void case_early_image_waits(void);
+static void case_early_ends_on_the_way(void);
+static void case_early_begins_on_the_way(void);
+static void case_early_client_gone(void);
 
 /* The functions compose.c calls on these paths, faked. */
 uint64_t kwl_microseconds(void) { return test_now; }
@@ -75,7 +92,10 @@ void kwl_shot_complete(struct kwl_server *server) { (void)server; }
 void kwl_screenshot_complete(struct kwl_server *server) { (void)server; }
 void kwl_heads_presented(struct kwl_server *server, const struct kwl_render_outcome *outcome) { (void)server; (void)outcome; }
 
-/* Sends the callbacks: the list is emptied. */
+void kwl_buffers_client_gone(struct kwl_server *server, struct kwl_client *client) { (void)server; (void)client; }
+void kwl_object_destroy(struct kwl_object *object) { test_retired[object - test_callbacks]++; }
+
+/* Sends the callbacks: each is counted, and the list is emptied. */
 void
 kwl_callbacks_done(
 	struct kwl_object **list)
@@ -85,6 +105,7 @@ kwl_callbacks_done(
 	while (*list != NULL) {
 		next = (*list)->callback_next;
 		(*list)->callback_next = NULL;
+		test_sent[*list - test_callbacks]++;
 		*list = next;
 	}
 }
@@ -97,6 +118,11 @@ main(void)
 	case_still_pending();
 	case_taken_before_telling();
 	case_replaced_before_telling();
+	case_early();
+	case_early_image_waits();
+	case_early_ends_on_the_way();
+	case_early_begins_on_the_way();
+	case_early_client_gone();
 
 	if (failures != 0U) {
 		printf("wayland-frame-pace-told-host-test: FAIL (%u of %u)\n", failures, checks);
@@ -131,6 +157,8 @@ start(void)
 	memset(&test_slow, 0, sizeof(test_slow));
 	memset(&test_fast, 0, sizeof(test_fast));
 	memset(test_callbacks, 0, sizeof(test_callbacks));
+	memset(test_sent, 0, sizeof(test_sent));
+	memset(test_retired, 0, sizeof(test_retired));
 	test_used = 0U;
 	test_now = 1000000U;
 	test_server.compose = &test_compose;
@@ -138,6 +166,8 @@ start(void)
 	test_server.clients = &test_client;
 	test_client.objects = &test_slow;
 	test_slow.next = &test_fast;
+	test_slow.client = &test_client;
+	test_fast.client = &test_client;
 	test_slow.kind = KWL_SURFACE;
 	test_fast.kind = KWL_SURFACE;
 	test_compose.shown_started = 1U;
@@ -150,6 +180,8 @@ commit(
 {
 	surface->commit_us = test_now;
 	surface->ready = 1U;
+	test_callbacks[test_used].client = surface->client;
+	test_callbacks[test_used].callback_next = surface->committed_callbacks;
 	surface->committed_callbacks = &test_callbacks[test_used];
 	test_used++;
 }
@@ -163,7 +195,7 @@ adopt(
 	kwl_compose_answered(&test_server, surface);
 }
 
-/* A frame of both windows is given. */
+/* A frame of both windows is given, as kwl_compose_draw does. */
 static void
 draw(
 	uint64_t number)
@@ -179,6 +211,7 @@ draw(
 	test_compose.slots[0].start_ms = test_now / 1000U;
 	test_compose.in_flight = 1U;
 	compose_tell(&test_server, windows, 2U, &job);
+	compose_tell_early(&test_server);
 }
 
 /* A frame's drawing completes. */
@@ -356,4 +389,175 @@ case_replaced_before_telling(void)
 	test_now += INTERVAL;
 	shown(2U);
 	check(test_slow.pace_told_us, test_now, "replaced: told by the newer");
+}
+
+/* Counts the callbacks sent, and checks that none was sent twice. */
+static unsigned
+sent_once(void)
+{
+	unsigned index;
+	unsigned count;
+
+	count = 0U;
+	for (index = 0U; index < CALLBACKS; index++) {
+		if (test_sent[index] > 1U)
+			check(test_sent[index], 1U, "a callback sent twice");
+		count += test_sent[index];
+	}
+
+	return count;
+}
+
+/* Starts a case at the early pace, long before it is judged. */
+static void
+early_frames(void)
+{
+	start();
+	test_compose.pace.refresh_mhz = 60000U;
+	test_compose.pace.early = 1U;
+	test_compose.pace.slow = ~0U;
+	test_compose.pace.answered_us = test_now;
+}
+
+/* The callbacks go as the frame is given, once; the answer is measured from there. */
+static void
+case_early(void)
+{
+	uint64_t told;
+
+	early_frames();
+	commit(&test_slow);
+	commit(&test_fast);
+	adopt(&test_slow);
+	adopt(&test_fast);
+	told = test_now;
+	draw(1U);
+	check(sent_once(), 2U, "early: sent as given");
+	check(test_slow.pace_told_us, told, "early: told as given");
+	check(kwl_compose_holds(&test_server), 1U, "early: the next is held");
+	test_now += COST;
+	done(1U);
+
+	/* The answer comes before the frame is shown. */
+	test_now = told + 9000U;
+	commit(&test_slow);
+	adopt(&test_slow);
+	test_now = told + INTERVAL;
+	shown(1U);
+	check(sent_once(), 2U, "early: none when shown");
+	check(test_slow.pace_told_us, 0U, "early: not told again");
+	check(kwl_compose_holds(&test_server), 0U, "early: not held");
+	draw(2U);
+	check(sent_once(), 3U, "early: the next frame's");
+	test_now += COST;
+	done(2U);
+	test_now = told + 2U * INTERVAL;
+	shown(2U);
+	check(sent_once(), 3U, "early: the next frame's once");
+	check(test_server.perf.pace.early, 1U, "early: counted");
+	check(test_server.perf.pace.slow, 0U, "early: not slow");
+	check(test_compose.showing, 0U, "early: all shown");
+}
+
+/* A window whose image still waits is told by the frame that shows it, not by the one before. */
+static void
+case_early_image_waits(void)
+{
+	early_frames();
+	commit(&test_slow);
+	commit(&test_fast);
+	adopt(&test_fast);
+	draw(1U);
+	check(test_sent[0], 0U, "waits: not sent");
+	check(test_sent[1], 1U, "waits: the other sent");
+	check(test_slow.awaited, 1U, "waits: awaited");
+	test_now += COST;
+	done(1U);
+	test_now += INTERVAL;
+	shown(1U);
+	check(test_sent[0], 0U, "waits: not sent when shown");
+
+	/* Another commit takes its place, and both callbacks go with the image shown. */
+	commit(&test_slow);
+	adopt(&test_slow);
+	draw(2U);
+	check(test_sent[0], 1U, "waits: sent with its image");
+	check(test_sent[2], 1U, "waits: and the later one");
+	check(sent_once(), 3U, "waits: each once");
+}
+
+/* The pace ends (the output lost its refresh) between a frame's giving and its showing. */
+static void
+case_early_ends_on_the_way(void)
+{
+	early_frames();
+	commit(&test_slow);
+	adopt(&test_slow);
+	commit(&test_fast);
+	draw(1U);
+	check(sent_once(), 1U, "ends: sent as given");
+	test_server.refresh = 0U;
+	test_now += COST;
+	done(1U);
+	check(test_compose.pace.early, 0U, "ends: ordinary");
+	test_now += INTERVAL;
+	shown(1U);
+	check(sent_once(), 1U, "ends: none when shown");
+
+	/* The window kept for its image is told at the ordinary pace: once shown. */
+	adopt(&test_fast);
+	draw(2U);
+	check(sent_once(), 1U, "ends: not as given");
+	shown(2U);
+	check(sent_once(), 2U, "ends: once shown");
+}
+
+/* The pace becomes early between a frame's giving and its showing. */
+static void
+case_early_begins_on_the_way(void)
+{
+	start();
+	commit(&test_slow);
+	adopt(&test_slow);
+	draw(1U);
+	check(sent_once(), 0U, "begins: not as given");
+	test_compose.pace.refresh_mhz = 60000U;
+	test_compose.pace.early = 1U;
+	test_compose.pace.answered_us = test_now;
+	test_now += INTERVAL;
+	shown(1U);
+	check(sent_once(), 1U, "begins: once shown");
+	commit(&test_slow);
+	adopt(&test_slow);
+	draw(2U);
+	check(sent_once(), 2U, "begins: the next as given");
+
+	/* The records go with the render thread: nothing is sent again. */
+	compose_told_flush(&test_server);
+	check(sent_once(), 2U, "begins: none at the end");
+	check(test_compose.showing, 0U, "begins: none showing");
+}
+
+/* A client goes while a frame of its own is on the way: what was sent stays sent, what was not is retired. */
+static void
+case_early_client_gone(void)
+{
+	early_frames();
+	commit(&test_slow);
+	adopt(&test_slow);
+	draw(1U);
+	kwl_compose_client_gone(&test_server, &test_client);
+	shown(1U);
+	check(test_sent[0], 1U, "gone: sent");
+	check(test_retired[0], 0U, "gone: not retired after");
+
+	/* At the ordinary pace its callback is still in the record. */
+	start();
+	commit(&test_slow);
+	adopt(&test_slow);
+	draw(1U);
+	kwl_compose_client_gone(&test_server, &test_client);
+	shown(1U);
+	check(test_sent[0], 0U, "gone: not sent");
+	check(test_retired[0], 1U, "gone: retired");
 }
