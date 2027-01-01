@@ -572,8 +572,8 @@ test_frames(void)
 	start();
 	check(seen.presented > 0U, "shown");
 	check(waits() == -1, "nothing is waited for");
-	check(seen.panels == 2U && seen.panel[0].x == 8 && seen.panel[0].width == 252 && seen.panel[0].height == 544, "the list's glass");
-	check(seen.panel[1].x == 268 && seen.panel[1].width == 584, "the details' glass");
+	check(seen.panels == 2U && seen.panel[0].x == 0 && seen.panel[0].y == 0 && seen.panel[0].width == 260 && seen.panel[0].height == 560, "the list's glass");
+	check(seen.panel[1].x == 268 && seen.panel[1].width == 592, "the details' glass");
 
 	/* The client's next step bounds the wait. */
 	fake_client.wake_ms = window_now_ms() + 5000;
@@ -619,7 +619,7 @@ test_frames(void)
 	seen.width = 1290U;
 	seen.height = 840U;
 	start();
-	check(seen.panel[0].x == 12 && seen.panel[0].width == 378 && seen.panel[0].radius == 24, "the glass at 150 percent");
+	check(seen.panel[0].x == 0 && seen.panel[0].width == 390 && seen.panel[0].radius == 24, "the glass at 150 percent");
 	stop();
 }
 

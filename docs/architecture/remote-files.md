@@ -1110,7 +1110,8 @@ closes.
 
 - Two panels apart, the list of servers (`view-list.c`) and the one chosen
   (`view-detail.c`, or the form of `form.c`); under 680 units wide one panel
-  at a time.  The width of the list is the user's (`remotefiles.pane.servers`,
+  at a time.  The panels reach the window's edges, in line with the title bar
+  above it.  The width of the list is the user's (`remotefiles.pane.servers`,
   "Panes whose widths the user chooses" in [keiland.md](keiland.md)).
 - What a frame chooses is returned as a wish, carried out by `act.c`.  When the
   daemon did not start, the list and the detail say so, and the client looks

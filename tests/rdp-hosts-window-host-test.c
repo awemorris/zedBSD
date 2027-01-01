@@ -543,14 +543,14 @@ test_open(
 	check(seen.presented > 0U, "a frame is shown");
 	check(rdp_hosts_window_wait(&app) == -1, "nothing is waited for when drawn");
 	check(seen.panels == 2U, "two panels of glass");
-	check(seen.panel[0].x == 12 && seen.panel[0].y == 12 && seen.panel[0].width == 270 && seen.panel[0].height == 596 && seen.panel[0].radius == 16, "the list's glass");
-	check(seen.panel[1].x == 294 && seen.panel[1].width == 634 && seen.panel[1].height == 596, "the card's glass");
+	check(seen.panel[0].x == 0 && seen.panel[0].y == 0 && seen.panel[0].width == 270 && seen.panel[0].height == 620 && seen.panel[0].radius == 16, "the list's glass");
+	check(seen.panel[1].x == 282 && seen.panel[1].y == 0 && seen.panel[1].width == 658 && seen.panel[1].height == 620, "the card's glass");
 	check(rdp_hosts_window_of(&app, NULL) == NULL, "another window is not it");
 
 	/* At 150 % the glass is in pixels. */
 	seen.scale = 144U;
 	reopen();
-	check(seen.panel[0].x == 18 && seen.panel[0].width == 405 && seen.panel[0].radius == 24, "the glass at 150 percent");
+	check(seen.panel[0].x == 0 && seen.panel[0].width == 405 && seen.panel[0].radius == 24, "the glass at 150 percent");
 	rdp_hosts_window_close(&app);
 	check(app.hosts == NULL, "closed");
 }
