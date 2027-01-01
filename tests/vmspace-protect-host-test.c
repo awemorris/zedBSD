@@ -387,6 +387,9 @@ static void run_counted_read_then_store(void);
 static void run_counted_again(void);
 static void run_counted_user_waits(void);
 static void run_counted_hole(void);
+static void run_counted_neighbour(void);
+static void run_uncounted_neighbour(void);
+static void run_revoke_stored(void);
 
 /* The cases by the name the command line gives. */
 static const struct test_case cases[] = {
@@ -442,6 +445,9 @@ static const struct test_case cases[] = {
 	{ "counted-again", run_counted_again },
 	{ "counted-user-waits", run_counted_user_waits },
 	{ "counted-hole", run_counted_hole },
+	{ "counted-neighbour", run_counted_neighbour },
+	{ "uncounted-neighbour", run_uncounted_neighbour },
+	{ "revoke-stored", run_revoke_stored },
 	{ "stored-as-before", run_stored_as_before },
 };
 
@@ -3760,6 +3766,105 @@ run_counted_hole(
 	CHECK(error == 0);
 	CHECK(store_charges == 2);
 	CHECK(store_waits == 2);
+	store_clean_check();
+}
+
+/* A read maps the cached neighbour without write, and the first store into it is charged with one change of its entry. */
+static void
+run_counted_neighbour(
+	void)
+{
+	struct vmspace *vm;
+	uint32_t prot;
+
+	vm = counted_new();
+	pages_resident = 1;
+	fault(vm, BASE, HAL_SPACE_READ);
+	CHECK(store_charges == 0);
+	prot = pte_prot(vm, BASE + PAGE_SIZE);
+	CHECK((prot & HAL_SPACE_READ) != 0);
+	CHECK((prot & HAL_SPACE_WRITE) == 0);
+
+	/* The neighbour is read with no fault of its own, and stored into after one. */
+	log_start();
+	fault(vm, BASE + PAGE_SIZE, HAL_SPACE_WRITE);
+	recording = 0;
+	CHECK(call_count == 1);
+	log_expect(0, CALL_PROT, vm->space, BASE + PAGE_SIZE, PAGE_SIZE, HAL_SPACE_READ | HAL_SPACE_WRITE);
+	CHECK(store_charges == 1);
+	CHECK(charged_before_store);
+
+	/* The page of the fault itself is still to be charged. */
+	prot = pte_prot(vm, BASE);
+	CHECK((prot & HAL_SPACE_WRITE) == 0);
+	store_clean_check();
+}
+
+/* A neighbour over a hole of a file that nothing counts is mapped the same way, and has its storage taken first. */
+static void
+run_uncounted_neighbour(
+	void)
+{
+	struct vmspace *vm;
+	uint32_t prot;
+
+	vm = counted_new();
+	stores_counted = 0;
+	hole_pages[1] = 1;
+	pages_resident = 1;
+	fault(vm, BASE, HAL_SPACE_READ);
+	prot = pte_prot(vm, BASE);
+	CHECK(prot == (HAL_SPACE_READ | HAL_SPACE_WRITE));
+	prot = pte_prot(vm, BASE + PAGE_SIZE);
+	CHECK((prot & HAL_SPACE_READ) != 0);
+	CHECK((prot & HAL_SPACE_WRITE) == 0);
+	CHECK(store_reserves == 0);
+
+	/* The store takes the storage and is charged to nothing. */
+	fault(vm, BASE + PAGE_SIZE, HAL_SPACE_WRITE);
+	CHECK(store_reserves == 1);
+	CHECK(store_charges == 0);
+	prot = pte_prot(vm, BASE + PAGE_SIZE);
+	CHECK(prot == (HAL_SPACE_READ | HAL_SPACE_WRITE));
+	store_clean_check();
+}
+
+/* A page already known to be stored into is only unmapped, and reported dirty; any other is looked at. */
+static void
+run_revoke_stored(
+	void)
+{
+	struct vmspace *vm;
+	uint32_t observed;
+	int error;
+
+	/* A page whose entry alone could tell of a store. */
+	vm = counted_new();
+	fault(vm, BASE, HAL_SPACE_WRITE);
+	file_page.flags |= VM_OBJECT_PAGE_BUSY;
+	log_start();
+	error = vmspace_object_page_revoke(&file_page, &observed);
+	recording = 0;
+	CHECK(error == 0);
+	CHECK(call_count == 2);
+	log_expect(0, CALL_QUERY, vm->space, BASE, PAGE_SIZE, HAL_SPACE_READ);
+	log_expect(1, CALL_UNMAP, vm->space, BASE, PAGE_SIZE, 0);
+
+	/* The same page once its store is on record. */
+	file_page.writeback_budget = NULL;
+	file_page.flags &= ~(VM_OBJECT_PAGE_BUSY | VM_OBJECT_PAGE_DIRTY);
+	fault(vm, BASE, HAL_SPACE_WRITE);
+	file_page.flags |= VM_OBJECT_PAGE_BUSY | VM_OBJECT_PAGE_STORED;
+	log_start();
+	error = vmspace_object_page_revoke(&file_page, &observed);
+	recording = 0;
+	CHECK(error == 0);
+	CHECK(call_count == 1);
+	log_expect(0, CALL_UNMAP, vm->space, BASE, PAGE_SIZE, 0);
+	CHECK((observed & HAL_SPACE_PAGE_DIRTY) != 0);
+	CHECK(file_page.mapping_count == 0);
+	file_page.writeback_budget = NULL;
+	file_page.flags &= ~(VM_OBJECT_PAGE_BUSY | VM_OBJECT_PAGE_DIRTY | VM_OBJECT_PAGE_STORED);
 	store_clean_check();
 }
 

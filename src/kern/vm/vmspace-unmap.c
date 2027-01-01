@@ -74,7 +74,9 @@ static void vmspace_data_uncount(struct vmspace *vm, const struct vm_region *reg
  * returns A/D state only after the remote TLB acknowledgement, closing
  * the late-store window between a dirty snapshot and unmap.  A mapping
  * marked to fault on a store has stored nothing into the page, so it is
- * only unmapped.
+ * only unmapped.  So is one of a page already known to be stored into: the
+ * page is reported dirty without a look, and the unmap's own
+ * acknowledgement ends the stores.
  */
 int
 vmspace_object_page_revoke(
@@ -90,6 +92,7 @@ vmspace_object_page_revoke(
 	unsigned long irq;
 	int error;
 	int stores;
+	int stored;
 	int was_mapped;
 	int acquired;
 	uint64_t sequence;
@@ -220,6 +223,7 @@ vmspace_object_page_revoke(
 		region->hold_count++;
 		readonly = vm_prot_without_store(region->prot);
 		stores = (mapping->flags & VM_MAPPING_COW) == 0;
+		stored = (object_page->flags & VM_OBJECT_PAGE_STORED) != 0;
 		was_mapped = (mapping->flags & VM_MAPPING_MAPPED) != 0;
 
 		spin_unlock_irqrestore(&object->lock, irq);
@@ -228,9 +232,11 @@ vmspace_object_page_revoke(
 
 		/* Revokes the hardware mapping with no lock held. */
 		if (was_mapped) {
-			/* A mapping a store faults on has nothing to report. */
+			/* A mapping a store faults on has nothing to report, and a stored page nothing new. */
 			flags = 0;
-			if (stores) {
+			if (stores && stored) {
+				flags = HAL_SPACE_PAGE_DIRTY;
+			} else if (stores) {
 				error = hal_space_prot_query(vm->space,
 							    (void *)mapping->address,
 							    PAGE_SIZE,
