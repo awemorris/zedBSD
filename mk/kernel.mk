@@ -62,6 +62,7 @@ KERN_SOURCES := \
 	src/kern/block/block-identity.c \
 	src/kern/block/block-table.c \
 	src/kern/vfs/vfs.c \
+	src/kern/vfs/disk-summary.c \
 	src/kern/vfs/file.c \
 	src/kern/vfs/namei.c \
 	src/kern/vfs/path-buffer.c \

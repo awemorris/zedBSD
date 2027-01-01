@@ -1287,7 +1287,7 @@ gpt_scan(
 	} else if (primary_error == 0) {
 		/* Handles the primary only condition. */
 		if (primary_only != 0) {
-			kern_logf(
+			kern_logf_debug(KERN_LOG_CLASS_STORAGE,
 				"gpt: %s intentional primary-only GPT accepted "
 				"read-only\n",
 				disk->d_name);
@@ -1342,7 +1342,8 @@ selected_copy:
 		decimal_u64(declared_sectors_text, logical_last + 1U);
 		decimal_u64(physical_sectors_text, physical_last + 1U);
 		decimal_u64(ignored_tail_text, physical_last - logical_last);
-		kern_logf("gpt: %s bounded extent accepted: logical-last=%s "
+		kern_logf_debug(KERN_LOG_CLASS_STORAGE,
+			   "gpt: %s bounded extent accepted: logical-last=%s "
 			   "physical-last=%s declared-sectors=%s "
 			   "physical-sectors=%s "
 			   "ignored-tail-sectors=%s\n",
