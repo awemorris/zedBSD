@@ -36,7 +36,7 @@
  * a create and an unlink fail in between.  So is the dot-dot record of a moved
  * directory, and the move is taken back.  When that record still cannot be
  * written while a replaced name has to be put back, the volume stops and
- * reports the loss once.
+ * reports the loss once.  Each volume that stops taking writes is logged once.
  *
  * The power is also cut in the middle of renames, truncates and removals, and
  * of a growth whose record the disk says it could not write: after every flush
@@ -155,6 +155,9 @@ static int recording;
 /* Whether the counts of the power cuts are printed. */
 static int verbose;
 
+/* How many times the driver has logged that a volume takes no more writes. */
+static unsigned stop_reports;
+
 /* What is tested now, and how many checks did not hold. */
 static const char *width;
 static unsigned failures;
@@ -190,7 +193,7 @@ int disk_sector_supported(const struct disk *disk) { (void)disk; return 0; }
 void io_stats_record(unsigned kind, uint64_t bytes) { (void)kind; (void)bytes; }
 void *kern_malloc(size_t size) { return malloc(size); }
 void kern_free(void *memory) { free(memory); }
-void kern_logf(const char *format, ...) { (void)format; }
+void kern_logf(const char *format, ...) { stop_reports += strstr(format, "the volume refuses writes until") != NULL; }
 int mutex_init(struct mutex *mutex, enum lock_rank rank, const char *name) { (void)mutex; (void)rank; (void)name; return 0; }
 void mutex_lock(struct mutex *mutex) { (void)mutex; }
 void mutex_unlock(struct mutex *mutex) { (void)mutex; }
@@ -967,6 +970,7 @@ failing_truncate(const struct layout *layout, size_t old_size, size_t new_size)
 				mounted = mount_volume();
 				file = open_file("cut.bin", 0);
 				other = open_file("other.bin", 0);
+				stop_reports = 0;
 				fail_steps(from, counts[count], lands);
 				error = truncate_file(file, (off_t)new_size);
 				if (injected == 0)
@@ -988,9 +992,10 @@ failing_truncate(const struct layout *layout, size_t old_size, size_t new_size)
 				inode_release(other->f_inode);
 				free(other);
 
-				/* One failure alone never stops the volume. */
+				/* One failure alone never stops the volume, and a stop is logged once. */
 				if (counts[count] == 1)
 					check_number("failing disk: volume stopped", written == -EROFS, 0);
+				check_number("failing disk: stops logged", stop_reports, written == -EROFS);
 
 				/* A volume that does has equal tables, and the open file is whole. */
 				if (written != -EROFS) {
@@ -1184,6 +1189,7 @@ failing_rename(const struct layout *layout, enum rename_kind kind, int lands)
 			if (kind == RENAME_DIRECTORY)
 				target = find(mounted, "sub");
 			source = find(mounted, from.cn_nameptr);
+			stop_reports = 0;
 			fail_steps(first, 1, lands);
 			fail_later = second;
 			count_reads = 1;
@@ -1204,6 +1210,7 @@ failing_rename(const struct layout *layout, enum rename_kind kind, int lands)
 				stopped = mounted->m_root->i_op->create(mounted->m_root, &probe, &request, &made) == EROFS;
 				if (made != NULL)
 					inode_release(made);
+				check_number("failing rename: stops logged", stop_reports, (uint64_t)stopped);
 				if (!stopped)
 					check_number("failing rename: sync", (uint64_t)error, 0);
 				if (injected == 1)
@@ -1540,7 +1547,9 @@ test_rename_dotdot_stops(const struct layout *layout)
 	fail_steps(0, 0, 0);
 	failing_sector = dots;
 	failing_sector_writes = 3;
+	stop_reports = 0;
 	error = root->i_op->rename(root, &from, sub, &to, 0);
+	check_number("dot-dot stops: stops logged", stop_reports, 1);
 	check_number("dot-dot stops: rename", (uint64_t)error, EIO);
 	check_number("dot-dot stops: injected", injected, 3);
 	fail_steps(0, 0, 0);

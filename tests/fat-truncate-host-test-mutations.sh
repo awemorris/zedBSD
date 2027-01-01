@@ -100,11 +100,11 @@ mutate M8 '	result = fat_raw_flush_file(file);
 # M9: a rename whose destination could not be taken back leaves the volume on.
 mutate M9 '	 * removing either would free the clusters the other still points at.
 	 */
-	filesystem->read_only = 1;' '	 * removing either would free the clusters the other still points at.
+	fat_stop_locked(filesystem, "the new name of a rename could not be taken back", error);' '	 * removing either would free the clusters the other still points at.
 	 */'
 # M10: so does one whose dot-dot record could not be put back.
 mutate M10 '		if (rollback != 0)
-			filesystem->read_only = 1;
+			fat_stop_locked(filesystem, "the parent of a directory could not be put back after a rename", rollback);
 	} else if (renamed != NULL) {' '		(void)rollback;
 	} else if (renamed != NULL) {'
 # M11: a target that was put back in memory stops the volume.
@@ -165,6 +165,8 @@ mutate M24 '			 * freed, so that no record names a free cluster.
 			 */' '			 * freed, so that no record names a free cluster.
 			 */
 			(void)fat_raw_free_chain(fat, old_first == 0 ? state->first_cluster : 0);'
+# M25: a volume that stops because a change could not be taken back is not logged.
+mutate M25 'fat_stop_locked(filesystem, "a change of the volume'"'"'s own sectors could not be taken back", rollback);' 'filesystem->read_only = 1;'
 
 echo "fat-truncate-host-test-mutations: $((n - survived)) of $n killed"
 [ "$survived" -eq 0 ]
