@@ -116,7 +116,7 @@ page_window_fetch_now(
 		error = page_resolve_href_url(page, href, &location);
 		if (error == 0) {
 			net_http_set_kind(kind);
-			error = page_fetch(page_cookies(page), page->base, wb_buffer_string(&location), bytes, final_url);
+			error = page_fetch(page_cookies(page), page_window_fetch_base(page, window), wb_buffer_string(&location), bytes, final_url);
 			net_http_set_kind(NET_FETCH_DOCUMENT);
 			if (error == 0 && status != NULL)
 				*status = 200;

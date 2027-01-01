@@ -4141,8 +4141,11 @@ fonts_start(
 	} else {
 		/* Local or data: location is read directly. */
 		wb_buffer_init(&bytes);
+		window = fonts_window(page, font);
 		net_http_set_kind(NET_FETCH_FONT);
-		error = page_fetch(page_cookies(page), page->base, location, &bytes, NULL);
+		error = EACCES;
+		if (window != NULL || !font->framed)
+			error = page_fetch(page_cookies(page), page_window_fetch_base(page, window), location, &bytes, NULL);
 		net_http_set_kind(NET_FETCH_DOCUMENT);
 		if (error == 0) {
 			fonts_read(font, (const unsigned char *)bytes.data, bytes.length);

@@ -7413,7 +7413,7 @@ script_prepare_external(
 		else if (strncmp(entry->location, "blob:", 5U) == 0)
 			error = page_script_fetch_blob(page, window, entry->location, &bytes, &final, &content_type, &status);
 		else
-			error = page_window_fetch_now(page, NULL, entry->location, NET_FETCH_SCRIPT, entry->rules, &bytes, &final, &content_type, &status,
+			error = page_window_fetch_now(page, window, entry->location, NET_FETCH_SCRIPT, entry->rules, &bytes, &final, &content_type, &status,
 			    &entry->origin_changes);
 
 		/* A redirect the policies do not allow is a script they refused; one its response fails still tells of its redirect. */

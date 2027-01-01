@@ -4014,6 +4014,8 @@ int page_media_captions_host(void *context, struct dom_element *element, const s
 extern const struct bind_mse_calls page_mse_calls;
 /* The cookies of an http or https fetch go to and come from a jar (page_cookies; NULL for none). */
 int page_fetch(struct net_cookie_jar *jar, const char *base, const char *href, struct wb_buffer *bytes, struct wb_buffer *final_url);
+/* The base page_fetch is given for what the document of a window of the page (NULL: the page's own) loads. */
+const char *page_window_fetch_base(const struct page *page, const struct bind_window *window);
 /* Fresh response storage receives owned metadata/body, or an empty response on failure. */
 int page_fetch_response(struct net_cookie_jar *jar, const char *base, const char *href, struct net_response *response);
 int page_fetch_now(struct page *page, const char *href, int kind, struct wb_buffer *bytes, struct wb_buffer *final_url, struct wb_buffer *content_type, int *status);

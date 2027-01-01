@@ -1,0 +1,8 @@
+SAID local sandboxed: sheet false import false data true font false picture false sound false script false
+SAID local string sandboxed: sheet false import false data true font false picture false sound false script false
+SAID local string: sheet true import true data true font true picture true sound true script true
+SAID local: sheet true import true data true font true picture true sound true script true
+SAID web sandboxed: sheet false import false data true font false picture false sound false script false
+SAID web string sandboxed: sheet false import false data true font false picture false sound false script false
+SAID web string: sheet false import false data true font false picture false sound false script false
+SAID web: sheet false import false data true font false picture false sound false script false

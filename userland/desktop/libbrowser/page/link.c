@@ -371,6 +371,31 @@ page_reference_local(
 }
 
 /*
+ * Names the location by which page_fetch judges what the document of a window of the page reads: the page's own for the
+ * page's document (window NULL, or the page's) and for a frame's that is of the local files' origin too, and about:blank
+ * for any other frame's (a web page's, or a sandboxed one's), which reads no local file even in a local page.
+ */
+const char *
+page_window_fetch_base(
+	const struct page *page,
+	const struct bind_window *window)
+{
+	const struct bind_origin *origin;
+
+	/* The page's own document. */
+	if (window == NULL || window == page->window)
+		return page->base;
+
+	/* A frame's that is not of the local files' origin. */
+	origin = bind_window_origin(window);
+	if (origin->kind != BIND_ORIGIN_FILE)
+		return "about:blank";
+
+	/* Succeeded: a frame's that reads what the page does. */
+	return page->base;
+}
+
+/*
  * Reads what a URL (resolved against a page's location) names, as a
  * script, a stylesheet or an image would: a data: URL's body, a file:
  * URL's file, or an http: URL's response body.  The final URL (after

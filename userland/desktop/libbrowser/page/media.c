@@ -3010,7 +3010,7 @@ media_fetch_start(
 	} else if (remote) {
 		error = page_fetch_response(page_cookies(page), page->base, media->location, &response);
 	} else {
-		error = page_fetch(page_cookies(page), page->base, media->location, &response.body, NULL);
+		error = page_fetch(page_cookies(page), page_window_fetch_base(page, media_window(media)), media->location, &response.body, NULL);
 	}
 	net_http_set_kind(NET_FETCH_DOCUMENT);
 
