@@ -178,6 +178,8 @@ static int object_lookup_half(struct vm_realm *realm, vm_value this_value, const
 static int object_own_keys(struct vm_realm *realm, struct vm_object *object, int symbols, struct wb_vector *keys);
 static int object_list(struct vm_realm *realm, vm_value value, int what, vm_value *result);
 static int object_set_integrity(struct vm_realm *realm, struct vm_object *object, int level);
+static int object_integrity_at_once(struct vm_heap *heap, struct vm_object *object, int level);
+static uint32_t object_integrity_attributes(void *context, vm_value key, uint32_t attributes);
 static int object_test_integrity(struct vm_realm *realm, struct vm_object *object, int level, int *holds);
 static int object_to_descriptor(struct vm_realm *realm, vm_value value, struct vm_descriptor *descriptor);
 static int object_from_descriptor(struct vm_realm *realm, const struct vm_descriptor *descriptor, vm_value *result);
@@ -2267,6 +2269,11 @@ object_set_integrity(
 	/* A function's default name stays the default one (V8 changes no name's accessor for an integrity level). */
 	default_name = vm_object_now(vm_object_of(object_value))->flags & VM_OBJECT_DEFAULT_NAME;
 
+	/* A plain object's named properties change together, and the definitions below find them as they are to be. */
+	status = object_integrity_at_once(realm->heap, vm_object_of(object_value), level);
+	if (status != 0)
+		goto cleanup;
+
 	/* Sealing defines configurable:false directly; only freezing first asks each key for its current descriptor. */
 	status = object_own_keys(realm, vm_object_of(object_value), 1, &keys);
 	if (status != 0)
@@ -2314,6 +2321,65 @@ cleanup:
 
 	/* Succeeded: every actual own property has the requested integrity level. */
 	return vm_pin_return(realm->heap, mark, 0);
+}
+
+/*
+ * Gives a plain object's named properties the attributes of an integrity level
+ * in one step: each one changed by itself would make the layout of all those
+ * after it again, which is the square of their number.  No script can tell, for
+ * an object that has no operations of its own refuses none of the changes.  Any
+ * other object, and the elements, are left to the definitions one by one.  0,
+ * or ENOMEM with the object as it was.
+ */
+static int
+object_integrity_at_once(
+	struct vm_heap *heap,
+	struct vm_object *object,
+	int level)
+{
+	int error;
+
+	/* Only an object or a function whose properties are all in its own storage, and made already. */
+	object = vm_object_now(object);
+	if (object->kind != VM_KIND_OBJECT && object->kind != VM_KIND_FUNCTION)
+		return 0;
+	if (object->native_operations != NULL || (object->flags & (VM_OBJECT_ARRAY | VM_OBJECT_LAZY_SLOTS)) != 0U)
+		return 0;
+
+	/* All the changes are made at once. */
+	error = vm_object_map_attributes(heap, object, object_integrity_attributes, &level);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the named properties have the level. */
+	return 0;
+}
+
+/* Gives a property's attributes at an integrity level, which the context points to: fixed, and a frozen value read-only. */
+static uint32_t
+object_integrity_attributes(
+	void *context,
+	vm_value key,
+	uint32_t attributes)
+{
+	const int *level;
+	struct vm_cell *cell;
+	int is_cell;
+
+	/* A private name, which is a marked symbol, is no property, and no level changes what it names. */
+	is_cell = vm_value_is_cell(key);
+	if (is_cell) {
+		cell = vm_value_as_cell(key);
+		if (cell->type == &vm_symbol_type && ((struct vm_symbol *)cell)->private_name)
+			return attributes;
+	}
+
+	/* An accessor has no value to write, so freezing changes it as sealing does. */
+	level = context;
+	attributes &= ~VM_PROPERTY_CONFIGURABLE;
+	if (*level == OBJECT_FROZEN && (attributes & VM_PROPERTY_ACCESSOR) == 0U)
+		attributes &= ~VM_PROPERTY_WRITABLE;
+	return attributes;
 }
 
 /* Tells whether an object is sealed or frozen. */
