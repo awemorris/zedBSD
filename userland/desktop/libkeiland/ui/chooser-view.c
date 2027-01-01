@@ -56,9 +56,9 @@
 #define VIEW_TEXT_LOCATION	14U
 
 /* The warning's colours (a refusal's message). */
-#define VIEW_WARNING_TEXT	KL_RGB(0xc8313a)
+#define VIEW_WARNING_TEXT	kl_theme_choose(KL_RGB(0xc8313a), KL_RGB(0xee999f))
 #define VIEW_WARNING_GROUND	kl_theme_choose(KL_RGB(0xfff1f1), KL_RGB(0x3a2326))
-#define VIEW_WARNING_EDGE	KL_RGB(0xf6c9cb)
+#define VIEW_WARNING_EDGE	kl_theme_choose(KL_RGB(0xf6c9cb), KL_RGB(0x5a3437))
 
 /* The item icons' colours: a folder's body and tab, a page's edge and lines. */
 #define VIEW_FOLDER		KL_RGB(0x5aa2f5)

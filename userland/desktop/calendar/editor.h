@@ -27,7 +27,7 @@
 #define CAL_NEW_END		(10 * 60)
 
 /* The cards' surface. */
-#define CAL_COLOR_SURFACE	kl_theme_choose(KL_RGB(0xffffff), KL_RGB(0x23272f))
+#define CAL_COLOR_SURFACE	(kl_theme_default()->panel)
 
 /* The editor's pages. */
 #define CAL_PAGE_MAIN		0

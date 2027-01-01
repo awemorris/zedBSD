@@ -49,9 +49,9 @@
 #define VIEW_TEXT_BADGE		12U
 
 /* The warning's colours (a refusal's message), the file chooser's. */
-#define VIEW_WARNING_TEXT	KL_RGB(0xc8313a)
+#define VIEW_WARNING_TEXT	kl_theme_choose(KL_RGB(0xc8313a), KL_RGB(0xee999f))
 #define VIEW_WARNING_GROUND	kl_theme_choose(KL_RGB(0xfff1f1), KL_RGB(0x3a2326))
-#define VIEW_WARNING_EDGE	KL_RGB(0xf6c9cb)
+#define VIEW_WARNING_EDGE	kl_theme_choose(KL_RGB(0xf6c9cb), KL_RGB(0x5a3437))
 
 /* The ground of an item still without a picture, and the dark chip of a video's mark. */
 #define VIEW_EMPTY_GROUND	kl_theme_follow(KL_RGB(0xe9edf2), KL_RGB(0x343a45))

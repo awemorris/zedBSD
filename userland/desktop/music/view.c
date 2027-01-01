@@ -87,8 +87,8 @@
 #define VIEW_ID_PANES		0xfd00U
 
 /* The ground of an opaque window, and the cover of All Songs (yamabuki like the app's icon). */
-#define VIEW_COLOR_SURFACE	kl_theme_choose(KL_RGB(0xffffff), KL_RGB(0x23272f))
-#define VIEW_COLOR_SIDEBAR	kl_theme_choose(KL_RGB(0xf4f6f9), KL_RGB(0x1f232a))
+#define VIEW_COLOR_SURFACE	(kl_theme_default()->panel)
+#define VIEW_COLOR_SIDEBAR	kl_theme_follow(KL_RGB(0xf4f6f9), KL_RGB(0x1f232a))
 #define VIEW_COLOR_TILE		KL_RGB(0xf2a900)
 #define VIEW_COLOR_TILE_LIGHT	KL_RGB(0xffc933)
 #define VIEW_COLOR_WHITE	KL_RGB(0xffffff)
