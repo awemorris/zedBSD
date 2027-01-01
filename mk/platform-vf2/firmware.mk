@@ -37,7 +37,7 @@ vf2_dtb_field = $(word $(2),$(subst |, ,$(filter $(1)|%,$(VF2_DTB_FILES))))
 # Each device tree is fetched to a temporary name, checked, and then renamed.
 $(VF2_DTB_DIR)/%.dtb:
 	@mkdir -p $(dir $@)
-	curl --fail --location --silent --show-error --retry 3 --retry-all-errors --retry-delay 5 \
+	$(ZEDBSD_FIRMWARE_FETCH) \
 		-o $@.tmp '$(VF2_DTB_URL)/$*.dtb'
 	@set -eu; \
 	size=$$(wc -c < $@.tmp | tr -d '[:space:]'); \
