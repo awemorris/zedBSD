@@ -63,6 +63,8 @@
 
   // ---- Records
 
+  // A stream here is the record that streams.js keeps of it, and a reader the record of the reader; io.objectOf gives the
+  // object a page has.
   function recordOf(object) {
     return isObject(object) ? call(weakMapGet, records, object) : undefined;
   }
@@ -85,21 +87,21 @@
 
   // The controller's record of a byte stream.
   function controllerOf(stream) {
-    return call(weakMapGet, records, stream._controller);
+    return call(weakMapGet, records, stream.controller);
   }
 
   function hasDefaultReader(stream) {
-    return stream._reader !== null && stream._reader !== undefined && !stream._reader._byob;
+    return stream.reader !== null && !stream.reader.byob;
   }
 
   function hasByobReader(stream) {
-    return stream._reader !== null && stream._reader !== undefined && !!stream._reader._byob;
+    return stream.reader !== null && stream.reader.byob;
   }
 
   // ---- The controller
 
   function getDesiredSize(c) {
-    var state = c.stream._state;
+    var state = c.stream.state;
     if (state === 'errored') return null;
     if (state === 'closed') return 0;
     return c.hwm - c.total;
@@ -107,8 +109,8 @@
 
   function shouldCallPull(c) {
     var stream = c.stream;
-    if (stream._state !== 'readable' || c.closeRequested || !c.started) return false;
-    if ((hasDefaultReader(stream) || hasByobReader(stream)) && io.numRequests(stream._reader) > 0) return true;
+    if (stream.state !== 'readable' || c.closeRequested || !c.started) return false;
+    if ((hasDefaultReader(stream) || hasByobReader(stream)) && io.numRequests(stream.reader) > 0) return true;
     return getDesiredSize(c) > 0;
   }
 
@@ -168,14 +170,14 @@
   }
 
   function error(c, e) {
-    if (c.stream._state !== 'readable') return;
+    if (c.stream.state !== 'readable') return;
     errorSteps(c);
     io.error(c.stream, e);
   }
 
   function closeController(c) {
     var first, e;
-    if (c.closeRequested || c.stream._state !== 'readable') return;
+    if (c.closeRequested || c.stream.state !== 'readable') return;
     if (c.total > 0) {
       c.closeRequested = true;
       return;
@@ -237,9 +239,9 @@
 
   function processReadRequestsFromQueue(c) {
     var stream = c.stream;
-    while (hasDefaultReader(stream) && io.numRequests(stream._reader) > 0) {
+    while (hasDefaultReader(stream) && io.numRequests(stream.reader) > 0) {
       if (c.total === 0) return;
-      fillReadRequestFromQueue(c, function (view) { io.fulfill(stream._reader, view, false); });
+      fillReadRequestFromQueue(c, function (view) { io.fulfill(stream.reader, view, false); });
     }
   }
 
@@ -293,9 +295,9 @@
   }
 
   function commitPullInto(stream, descriptor) {
-    var done = stream._state === 'closed';
+    var done = stream.state === 'closed';
     var view = convertPullInto(descriptor);
-    if (stream._reader !== null && stream._reader !== undefined && io.numRequests(stream._reader) > 0) io.fulfill(stream._reader, view, done);
+    if (stream.reader !== null && stream.reader !== undefined && io.numRequests(stream.reader) > 0) io.fulfill(stream.reader, view, done);
   }
 
   function commitAll(stream, filled) {
@@ -308,7 +310,7 @@
     var count;
     if (first.readerType === 'none') shiftPullInto(c);
     if (!hasByobReader(stream)) return;
-    count = io.numRequests(stream._reader);
+    count = io.numRequests(stream.reader);
     while (filled.length < count && c.pending.length > 0) queuePush(filled, shiftPullInto(c));
     commitAll(stream, filled);
   }
@@ -337,7 +339,7 @@
   function respondInternal(c, written) {
     var first = c.pending.head.value;
     invalidateRequest(c);
-    if (c.stream._state === 'closed') respondInClosedState(c, first);
+    if (c.stream.state === 'closed') respondInClosedState(c, first);
     else respondInReadableState(c, written, first);
     callPullIfNeeded(c);
   }
@@ -359,11 +361,11 @@
     }
     if (hasDefaultReader(c.stream)) {
       processReadRequestsFromQueue(c);
-      if (io.numRequests(c.stream._reader) === 0) {
+      if (io.numRequests(c.stream.reader) === 0) {
         enqueueChunk(c, buffer, info.byteOffset, info.byteLength);
       } else {
         if (c.pending.length > 0) shiftPullInto(c);
-        io.fulfill(c.stream._reader, io.make(io.Uint8Array, buffer, info.byteOffset, info.byteLength), false);
+        io.fulfill(c.stream.reader, io.make(io.Uint8Array, buffer, info.byteOffset, info.byteLength), false);
       }
     } else if (hasByobReader(c.stream)) {
       enqueueChunk(c, buffer, info.byteOffset, info.byteLength);
@@ -402,7 +404,7 @@
       }
       queuePush(c.pending, { __proto__: null, buffer: buffer, capacity: size, offset: 0, length: size, filled: 0, minimum: 1, elementSize: 1, ctor: io.Uint8Array, readerType: 'default' });
     }
-    io.addRequest(c.stream._reader, resolve, reject);
+    io.addRequest(c.stream.reader, resolve, reject);
     callPullIfNeeded(c);
   }
 
@@ -422,10 +424,10 @@
     };
     if (c.pending.length > 0) {
       queuePush(c.pending, descriptor);
-      io.addRequest(c.stream._reader, resolve, reject);
+      io.addRequest(c.stream.reader, resolve, reject);
       return;
     }
-    if (c.stream._state === 'closed') {
+    if (c.stream.state === 'closed') {
       resolve({ value: io.make(info.ctor, descriptor.buffer, descriptor.offset, 0), done: true });
       return;
     }
@@ -444,15 +446,15 @@
       }
     }
     queuePush(c.pending, descriptor);
-    io.addRequest(c.stream._reader, resolve, reject);
+    io.addRequest(c.stream.reader, resolve, reject);
     callPullIfNeeded(c);
   }
 
   // The [[CancelSteps]]; what the source's cancel gives (streams.js has closed the stream).
   function cancelSteps(c, reason) {
-    var reader = c.stream._reader;
+    var reader = c.stream.reader;
     var cancel = c.cancel;
-    if (reader !== null && reader !== undefined && reader._byob) {
+    if (reader !== null && reader !== undefined && reader.byob) {
       while (io.numRequests(reader) > 0) io.fulfill(reader, undefined, true);
     }
     clearPendingPullIntos(c);
@@ -497,7 +499,7 @@
   // The prelude's own chunks (a fetch's or a Blob's bytes), with nothing a page replaced between.
   function controllerEnqueue(controller, chunk) {
     var c = recordOf(controller);
-    if (c.closeRequested || c.stream._state !== 'readable') throw new TypeError('The stream is not readable');
+    if (c.closeRequested || c.stream.state !== 'readable') throw new TypeError('The stream is not readable');
     enqueue(c, chunk);
   }
 
@@ -505,7 +507,7 @@
   function controllerClose(c) {
     var first;
     closeController(c);
-    if (c.stream._state !== 'closed' || c.pending.length === 0) return;
+    if (c.stream.state !== 'closed' || c.pending.length === 0) return;
     first = c.pending.head.value;
     first.buffer = io.transfer(first.buffer);
     respondInternal(c, 0);
@@ -524,10 +526,10 @@
 
   // ReadableStreamBYOBReaderRead: the reader's record (streams.js's), a view's facts, the minimum in elements.
   function readInto(reader, info, minimum, resolve, reject) {
-    var stream = reader._stream;
-    stream._disturbed = true;
-    if (stream._state === 'errored') {
-      reject(stream._storedError);
+    var stream = reader.stream;
+    stream.disturbed = true;
+    if (stream.state === 'errored') {
+      reject(stream.storedError);
       return;
     }
     pullInto(controllerOf(stream), info, minimum, resolve, reject);
@@ -559,7 +561,7 @@
       throw new TypeError(failed('read', READER_NAME) + 'This readable stream reader cannot be used to read as the viewed array buffer has 0 byte length or is detached');
     if (minimum === 0) throw new TypeError(failed('read', READER_NAME) + 'min cannot be 0');
     if (minimum > info.length) throw new RangeError(failed('read', READER_NAME) + 'min cannot be larger than view\'s length');
-    if (record._stream === null || record._stream === undefined)
+    if (record.stream === null || record.stream === undefined)
       throw new TypeError(failed('read', READER_NAME) + 'This reader has released its stream, and cannot read from it');
     readInto(record, info, minimum, resolve, reject);
   }
@@ -578,7 +580,7 @@
     if (c === null) throw new TypeError(failed('respond', REQUEST_NAME) + 'Cannot respond to an invalidated ReadableStreamBYOBRequest');
     if (io.detached(io.view(record.view).buffer)) throw new TypeError(failed('respond', REQUEST_NAME) + 'The buffer of the view is detached');
     first = c.pending.head.value;
-    if (c.stream._state === 'closed') {
+    if (c.stream.state === 'closed') {
       if (n !== 0) throw new TypeError(failed('respond', REQUEST_NAME) + 'bytes written must be 0 when the stream is closed');
     } else {
       if (n === 0) throw new TypeError(failed('respond', REQUEST_NAME) + 'bytes written is 0');
@@ -604,7 +606,7 @@
   // ReadableByteStreamControllerRespondWithNewView.
   function newViewRespond(c, info, method) {
     var first = c.pending.head.value;
-    if (c.stream._state === 'closed') {
+    if (c.stream.state === 'closed') {
       if (info.byteLength !== 0) throw new TypeError(method + 'The view\'s length must be 0 when the stream is closed');
     } else if (info.byteLength === 0) {
       throw new TypeError(method + 'The view\'s length must be greater than 0');
@@ -636,7 +638,7 @@
     }
 
     function forwardReaderError(thisReader) {
-      io.then(thisReader._closedPromise, undefined, function (e) {
+      io.then(thisReader.closedPromise, undefined, function (e) {
         if (thisReader !== current()) return;
         error(controllers[0], e);
         error(controllers[1], e);
@@ -776,7 +778,7 @@
     controllers[0] = controllerOf(branches[0]);
     controllers[1] = controllerOf(branches[1]);
     forwardReaderError(reader);
-    return [branches[0], branches[1]];
+    return [io.objectOf(branches[0]), io.objectOf(branches[1])];
   }
 
   // ---- The members of the interfaces
@@ -806,7 +808,7 @@
       get_desiredSize: function (receiver) { return getDesiredSize(need(receiver, CONTROLLER)); },
       close: function (receiver) {
         var c = need(receiver, CONTROLLER);
-        if (c.closeRequested || c.stream._state !== 'readable')
+        if (c.closeRequested || c.stream.state !== 'readable')
           throw new TypeError(failed('close', CONTROLLER_NAME) + 'The stream is not in a state that permits close');
         closeController(c);
       },
@@ -818,22 +820,23 @@
         info = io.view(chunk);
         if (info === null) throw new TypeError(method + 'parameter 1 is not of type \'ArrayBufferView\'.');
         if (info.byteLength === 0 || io.bufferLength(info.buffer) === 0) throw new TypeError(method + 'chunk is empty');
-        if (c.closeRequested || c.stream._state !== 'readable') throw new TypeError(method + 'stream is not readable');
+        if (c.closeRequested || c.stream.state !== 'readable') throw new TypeError(method + 'stream is not readable');
         enqueue(c, chunk);
       },
       error: function (receiver, e) { error(need(receiver, CONTROLLER), e); }
     },
     ReadableStreamBYOBReader: {
       construct: function (object, stream) {
-        var method = 'Failed to construct \'ReadableStreamBYOBReader\': ';
+        var method = 'Failed to construct \'ReadableStreamBYOBReader\': ', s;
         if (arguments.length < 2) throw new TypeError(method + '1 argument required, but only 0 present.');
-        if (!io.isStream(stream)) throw new TypeError(method + 'parameter 1 is not of type \'ReadableStream\'.');
-        if (!stream._bytes) throw new TypeError(method + 'Cannot use a BYOB reader with a non-byte stream');
-        if (stream._reader) throw new TypeError(method + 'The stream is locked: another reader holds it');
-        newReader(object, stream);
+        s = io.streamOf(stream);
+        if (s === undefined) throw new TypeError(method + 'parameter 1 is not of type \'ReadableStream\'.');
+        if (!s.bytes) throw new TypeError(method + 'Cannot use a BYOB reader with a non-byte stream');
+        if (s.reader !== null) throw new TypeError(method + 'The stream is locked: another reader holds it');
+        newReader(object, s);
       },
       get_closed: function (receiver) {
-        return promised(function (resolve) { resolve(need(receiver, READER).record._closedPromise); });
+        return promised(function (resolve) { resolve(need(receiver, READER).record.closedPromise); });
       },
       read: function (receiver, view, options) {
         var given = arguments.length - 1;
@@ -841,14 +844,14 @@
       },
       releaseLock: function (receiver) {
         var record = need(receiver, READER).record;
-        if (record._stream !== null && record._stream !== undefined) io.release(record);
+        if (record.stream !== null && record.stream !== undefined) io.release(record);
       },
       cancel: function (receiver, reason) {
         return promised(function (resolve) {
           var record = need(receiver, READER).record;
-          if (record._stream === null || record._stream === undefined)
+          if (record.stream === null || record.stream === undefined)
             throw new TypeError(failed('cancel', READER_NAME) + 'This reader has released its stream, and cannot cancel it');
-          resolve(io.cancel(record._stream, reason));
+          resolve(io.cancel(record.stream, reason));
         });
       }
     },
