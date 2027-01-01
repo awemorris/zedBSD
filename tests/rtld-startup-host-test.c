@@ -293,6 +293,7 @@ static void test_free_thread(unsigned number, const char *name);
 static void test_replace_object(void);
 static int test_open_flags(char command);
 static void test_list(void);
+static int test_visit(struct dl_phdr_info *info, size_t size, void *argument);
 static void test_scope(void);
 static void test_letter(const struct rtld_object *object);
 static void test_get(void *handle);
@@ -694,6 +695,12 @@ test_hook(
 		return;
 	} else if (name[0] == '~') {
 		test_destructor(name[1]);
+		return;
+	}
+
+	/* A destructor lists the objects, as an unwinder does for an exception thrown in it. */
+	if (name[0] == ':') {
+		(void)__rtld_dl_iterate_phdr(test_visit, NULL);
 		return;
 	}
 
@@ -1102,6 +1109,31 @@ test_list(
 			continue;
 		test_letter(object);
 	}
+}
+
+/* Writes the letter of one object the loader reports, when it is one of the libraries. */
+static int
+test_visit(
+	struct dl_phdr_info *info,
+	size_t size,
+	void *argument)
+{
+	const char *name;
+	char letter[2];
+
+	(void)size;
+	(void)argument;
+
+	/* The libraries are named lib and a letter; the program and the loader are not. */
+	name = object_basename(info->dlpi_name);
+	if (name[0] == 'l' && name[1] == 'i' && name[2] == 'b') {
+		letter[0] = name[3];
+		letter[1] = '\0';
+		test_write(letter);
+	}
+
+	/* Goes on to the next object. */
+	return 0;
 }
 
 /* Writes the letters of the global scope in its order. */

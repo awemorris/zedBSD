@@ -235,7 +235,7 @@ struct rtld_object {
 
 	/*
 	 * Set while the dlopen() that maps the object has not succeeded;
-	 * dl_iterate_phdr, which takes no lock, passes the object over.
+	 * dl_iterate_phdr passes the object over.
 	 */
 	unsigned loading;
 
@@ -313,8 +313,7 @@ typedef void (*rtld_exit_finalizer)(void *);
  * A chunk of the object table (WS140): the first is static, the others
  * are mapped when the objects before them are all in use.  A chunk is
  * never released before the process ends, so an object's address never
- * changes, and the readers that take no lock (dl_iterate_phdr) may walk
- * the chain while it grows.
+ * changes.
  */
 struct rtld_object_chunk {
 	struct rtld_object_chunk *next;
@@ -335,9 +334,8 @@ struct rtld_object_tables {
 
 /*
  * The head of an object's program table (object_set_programs), before its
- * headers and mapping records.  dl_iterate_phdr reads the headers without
- * the loader lock, so a table is never unmapped: once its object goes it
- * is kept on a list for a later object to use again.
+ * headers and mapping records.  A table is never unmapped: once its object
+ * goes it is kept on a list for a later object to use again.
  */
 struct rtld_program_table {
 	struct rtld_program_table *next;
@@ -2033,7 +2031,12 @@ __rtld_dlvsym(
  *
  * Reports every loaded object to the callback, oldest first, stopping at the
  * first non-zero return and passing it back.  An unwinder uses this to find
- * the exception tables of whichever object a frame belongs to.
+ * the exception tables of whichever object a frame belongs to, so an object
+ * whose destructors run is reported too: they may throw and catch.
+ *
+ * The loader lock is held from the first object to the last, callbacks
+ * included: another thread neither unmaps an object the callback reads nor
+ * fills in the slot being reported.  A callback may use the loader itself.
  */
 int
 __rtld_dl_iterate_phdr(
@@ -2042,41 +2045,31 @@ __rtld_dl_iterate_phdr(
 {
 	struct dl_phdr_info information;
 	struct rtld_object *object;
-	const Elf_Phdr *phdr;
 	unsigned index;
 	unsigned count;
-	unsigned active;
-	unsigned loading;
 	int result;
 
 	/* Handles the callback availability. */
 	if (callback == NULL)
 		return 0;
 
-	/* The objects counted now; their chunks are linked before the count is (WS140). */
-	count = __atomic_load_n(&object_count, __ATOMIC_ACQUIRE);
+	loader_lock();
+
+	/* The objects counted now: one that a callback opens is not reported. */
+	result = 0;
+	count = object_count;
 	for (index = 0; index < count; index++) {
 		object = object_at(index);
 
-		/* Skips an object that is not part of the process now. */
-		active = __atomic_load_n(&object->active, __ATOMIC_ACQUIRE);
-		if (!active || object->unloading)
+		/* Skips a free slot, and an object a dlopen() has not finished loading. */
+		if (!object->active || object->loading)
 			continue;
 
-		/* Skips one a dlopen() has not finished loading. */
-		loading = __atomic_load_n(&object->loading, __ATOMIC_ACQUIRE);
-		if (loading)
-			continue;
-
-		/* The headers' pointer, read once; NULL only while the slot clears. */
-		phdr = __atomic_load_n(&object->phdr, __ATOMIC_RELAXED);
-		if (phdr == NULL)
-			continue;
-
+		/* What the callback is told of the object. */
 		rtld_memset(&information, 0, sizeof(information));
 		information.dlpi_addr = (ElfW_Addr)object->base;
 		information.dlpi_name = object->path;
-		information.dlpi_phdr = (const ElfW_Phdr *)(const void *)phdr;
+		information.dlpi_phdr = (const ElfW_Phdr *)(const void *)object->phdr;
 		information.dlpi_phnum = (ElfW_Half)object->phnum;
 		information.dlpi_adds = rtld_object_generation;
 		information.dlpi_subs = rtld_object_removals;
@@ -2084,11 +2077,13 @@ __rtld_dl_iterate_phdr(
 		/* Stops at the first callback that asks to. */
 		result = callback(&information, sizeof(information), argument);
 		if (result != 0)
-			return result;
+			break;
 	}
 
-	/* Reports that every object was visited. */
-	return 0;
+	loader_unlock();
+
+	/* What the last callback returned: 0 when every object was visited. */
+	return result;
 }
 
 /*
@@ -4785,8 +4780,6 @@ object_reserve_needed(
 
 /*
  * Clears an object's slot and points its tables at the room inside it.
- * The headers' pointer is never left NULL, since dl_iterate_phdr may read
- * the slot without the loader lock.
  */
 static void
 object_clear(
@@ -8229,7 +8222,7 @@ release_object(
 	intptr_t result;
 	unsigned i;
 
-	/* dl_iterate_phdr, which takes no lock, passes it over from now on. */
+	/* It is no object of the process from now on. */
 	__atomic_store_n(&object->active, 0U, __ATOMIC_RELEASE);
 
 	/* Frees each thread's block of its TLS module, and the module. */
