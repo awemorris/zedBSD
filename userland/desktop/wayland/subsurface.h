@@ -19,6 +19,8 @@ int kwl_subcompositor_request(struct kwl_object *subcompositor, uint32_t opcode,
 int kwl_subsurface_request(struct kwl_object *subsurface, uint32_t opcode, const unsigned char *bytes, size_t size);
 int kwl_subsurface_commit(struct kwl_object *surface);
 void kwl_subsurface_applied(struct kwl_object *surface);
+void kwl_subsurface_adopted(struct kwl_object *surface);
+int kwl_subsurface_waits(const struct kwl_object *surface);
 void kwl_subsurface_object_gone(struct kwl_object *object);
 void kwl_subsurface_draw(struct kwl_server *server, struct kwl_list *command, struct kwl_object *parent, float x, float y, float scale_x, float scale_y, unsigned above);
 unsigned kwl_subsurface_collect(struct kwl_server *server, struct kwl_object **surfaces, unsigned capacity);

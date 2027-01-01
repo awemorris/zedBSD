@@ -21,6 +21,11 @@
  * is set, else the source's size when that is whole units, else the
  * buffer's divided by the buffer scale (kwl_surface_size); the source is
  * where the drawing samples the buffer (kwl_viewport_source).
+ *
+ * A sub-surface's commit may wait (for its parent's commit, and for the
+ * image of that one): what it set goes with its buffer, is kept until the
+ * scheduler takes it (kwl_viewport_take, kwl_viewport_adopted), and the
+ * picture shown meanwhile keeps its own source and size.
  */
 
 #include "extras.h"
@@ -49,6 +54,7 @@
 static int viewport_create(struct kwl_object *viewporter, const unsigned char *bytes, size_t size);
 static int viewport_source(struct kwl_object *viewport, struct kwl_object *surface, const unsigned char *bytes, size_t size);
 static int viewport_destination(struct kwl_object *viewport, struct kwl_object *surface, const unsigned char *bytes, size_t size);
+static void viewport_apply(struct kwl_object *surface, const int32_t *source, const int32_t *destination, uint32_t buffer_scale);
 static uint32_t viewport_word(const unsigned char *bytes, size_t offset);
 static void viewport_size(const struct kwl_object *surface, const struct kwl_object *buffer, uint32_t *width, uint32_t *height);
 static void viewport_map(const struct kwl_object *surface, const struct kwl_object *buffer, double *source, uint32_t *buffer_width, uint32_t *buffer_height, uint32_t *width, uint32_t *height);
@@ -118,26 +124,93 @@ kwl_viewport_request(
 }
 
 /*
- * Applies a surface's pending viewport state with its commit.
+ * Applies a surface's pending viewport state with its commit; a
+ * sub-surface's goes with the commit, which may have to wait.
  */
 void
 kwl_viewport_commit(
 	struct kwl_object *surface)
 {
+	struct kwl_viewport_kept *kept;
+
 	/* Nothing changed since the last commit. */
 	if (!surface->viewport_changed)
 		return;
 	surface->viewport_changed = 0;
 
-	if (memcmp(surface->source, surface->pending_source, sizeof(surface->source)) == 0 &&
-	    memcmp(surface->destination, surface->pending_destination, sizeof(surface->destination)) == 0 &&
-	    surface->buffer_scale == surface->pending_buffer_scale)
+	/* A sub-surface's is kept with its commit. */
+	if (surface->sub_role != NULL) {
+		kept = &surface->viewport_cached;
+		memcpy(kept->source, surface->pending_source, sizeof(kept->source));
+		memcpy(kept->destination, surface->pending_destination, sizeof(kept->destination));
+		kept->buffer_scale = surface->pending_buffer_scale;
+		kept->set = 1;
+		return;
+	}
+
+	/* Any other surface's applies now. */
+	viewport_apply(surface, surface->pending_source, surface->pending_destination, surface->pending_buffer_scale);
+}
+
+/* Moves what a sub-surface's commit set along with the commit, as it is queued for the scheduler (kwl_surface_queue). */
+void
+kwl_viewport_take(
+	struct kwl_object *surface)
+{
+	/* The commit changed nothing. */
+	if (!surface->viewport_cached.set)
 		return;
 
-	/* The pending source, destination and buffer scale become the surface's. */
-	memcpy(surface->source, surface->pending_source, sizeof(surface->source));
-	memcpy(surface->destination, surface->pending_destination, sizeof(surface->destination));
-	surface->buffer_scale = surface->pending_buffer_scale;
+	/* It replaces what a queued commit not taken yet had set. */
+	surface->viewport_queued = surface->viewport_cached;
+	surface->viewport_cached.set = 0;
+}
+
+/* Applies what a sub-surface's commit set, as the scheduler takes the commit's image (display.c). */
+void
+kwl_viewport_adopted(
+	struct kwl_object *surface)
+{
+	const struct kwl_viewport_kept *kept;
+
+	/* The commit changed nothing. */
+	kept = &surface->viewport_queued;
+	if (!kept->set)
+		return;
+	surface->viewport_queued.set = 0;
+	viewport_apply(surface, kept->source, kept->destination, kept->buffer_scale);
+}
+
+/* Lets go of what a cached commit that is dropped set: the surface's next commit applies the pending state. */
+void
+kwl_viewport_drop(
+	struct kwl_object *surface)
+{
+	/* Nothing was cached. */
+	if (!surface->viewport_cached.set)
+		return;
+	surface->viewport_cached.set = 0;
+	surface->viewport_changed = 1;
+}
+
+/* Makes a source, a destination and a buffer scale the surface's; the output is drawn again when one differs. */
+static void
+viewport_apply(
+	struct kwl_object *surface,
+	const int32_t *source,
+	const int32_t *destination,
+	uint32_t buffer_scale)
+{
+	/* The same as it has. */
+	if (memcmp(surface->source, source, sizeof(surface->source)) == 0 &&
+	    memcmp(surface->destination, destination, sizeof(surface->destination)) == 0 &&
+	    surface->buffer_scale == buffer_scale)
+		return;
+
+	/* They become the surface's. */
+	memcpy(surface->source, source, sizeof(surface->source));
+	memcpy(surface->destination, destination, sizeof(surface->destination));
+	surface->buffer_scale = buffer_scale;
 	surface->client->server->dirty = 1;
 	printf("KWL VIEWPORT surface=%u source=%d,%d,%d,%d destination=%d,%d buffer_scale=%u\n", surface->id,
 	       surface->source[0], surface->source[1], surface->source[2], surface->source[3],
@@ -299,6 +372,15 @@ kwl_viewport_damage_buffer(
 	    buffer_width == 0U ||
 	    buffer_height == 0U)
 		return 0;
+
+	/* A commit that waits with another source or size: the surface has the one before it, so the whole buffer counts. */
+	if (surface->viewport_queued.set) {
+		pixels[0] = 0;
+		pixels[1] = 0;
+		pixels[2] = viewport_clamp((int64_t)buffer_width, 0, INT32_MAX);
+		pixels[3] = viewport_clamp((int64_t)buffer_height, 0, INT32_MAX);
+		return 1;
+	}
 
 	/* The rectangle kept inside the surface: what lies outside shows no pixel. */
 	left = viewport_clamp(units[0], 0, (int64_t)width);

@@ -1415,7 +1415,7 @@ surface_commit(
 	if (surface->resized_ms != 0U)
 		surface->resized_commit_ms = kwl_milliseconds();
 
-	/* The viewport's pending source and destination apply with the commit (viewport.c). */
+	/* The viewport's pending source and destination apply with the commit, a sub-surface's when that is shown (viewport.c). */
 	kwl_viewport_commit(surface);
 
 	/* So does the content type (content-type.c). */
@@ -1648,7 +1648,8 @@ kwl_surface_queue(
 		kwl_buffer_get(surface->queued);
 	}
 
-	/* The content, its damage and its acquire fence are committed. */
+	/* A sub-surface's source and size go with the content, its damage and its acquire fence, which are committed. */
+	kwl_viewport_take(surface);
 	surface->attached = 0;
 	surface->ready = 1;
 	if (surface->queued != NULL)

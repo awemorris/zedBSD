@@ -562,6 +562,14 @@ struct kwl_input_device {
 	char path[KWL_INPUT_PATH_MAX];
 };
 
+/* The viewport and the buffer scale of a sub-surface's commit that is not shown yet, and whether there is one (viewport.c). */
+struct kwl_viewport_kept {
+	int32_t source[4];
+	int32_t destination[2];
+	uint32_t buffer_scale;
+	unsigned set;
+};
+
 /* One acquire fence: a fence fd and the payload generation the image waits for. */
 #define KWL_FENCE_MAX 4U
 struct kwl_fence {
@@ -926,11 +934,13 @@ struct kwl_object {
 	 * its wl_subsurface (whose own surface field names the surface back)
 	 * and its parent; a parent has its children, bottom to top, linked by
 	 * sub_next, each below or above the parent.  The position applied, the
-	 * one set for the parent's next commit and whether one was set, and the
-	 * synchronized mode.  A synchronized sub-surface's commit is cached
-	 * (the buffer and whether one was attached, the frame callbacks) until
-	 * its parent's state is applied.  Each link is cleared from both ends
-	 * when either object goes.
+	 * one set for the parent's next commit and whether one was set, the one
+	 * the parent's commit took and whether it waits for that commit's image
+	 * to be taken, and the synchronized mode.  A synchronized sub-surface's
+	 * commit is cached (the buffer and whether one was attached, the frame
+	 * callbacks) until its parent's state is applied; sub_joined says that
+	 * the commit queued now came so, and is taken with the parent's image.
+	 * Each link is cleared from both ends when either object goes.
 	 */
 	struct kwl_object *sub_role;
 	struct kwl_object *sub_parent;
@@ -942,6 +952,10 @@ struct kwl_object {
 	int32_t sub_pending_x;
 	int32_t sub_pending_y;
 	unsigned sub_moved;
+	int32_t sub_taken_x;
+	int32_t sub_taken_y;
+	unsigned sub_taken;
+	unsigned sub_joined;
 	unsigned sub_sync;
 	unsigned sub_cached;
 	struct kwl_object *sub_cached_buffer;
@@ -1027,6 +1041,9 @@ struct kwl_object {
 	 */
 	uint32_t pending_buffer_scale;
 	uint32_t buffer_scale;
+	/* A sub-surface's: those of a commit it caches, and those of the commit queued, which are the surface's once its image is taken. */
+	struct kwl_viewport_kept viewport_cached;
+	struct kwl_viewport_kept viewport_queued;
 	/*
 	 * A surface's wp_fractional_scale_v1 (whose own surface field names it
 	 * back; each cleared from both ends when either goes,

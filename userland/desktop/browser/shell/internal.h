@@ -157,6 +157,9 @@ struct shell_tab;
 /* How many layers one frame of the page tells of (the view keeps this many). */
 #define SHELL_VIDEO_LAYERS	8U
 
+/* How many fences the presenter has for its presents: more than a swapchain's images, each of which may wait in a present. */
+#define SHELL_PRESENT_FENCES	8
+
 /*
  * What a frame of the CPU's way tells of the video under the window: the
  * layers the view reported after the frame was drawn (their pictures are
@@ -297,15 +300,19 @@ struct shell_present {
 	/*
 	 * Whether the device has present fences (swapchain maintenance),
 	 * whether the surface takes premultiplied alpha, whether the
-	 * swapchain is made with it, and the two fences a present that places
-	 * the video signals (busy: one is attached to a present that has not
-	 * been seen done).
+	 * swapchain is made with it, and the fences the presents signal while
+	 * the window has a video under it (busy: one is attached to a present
+	 * that has not been seen done).  fence_next is the one looked at first
+	 * for the next present, and fence_last the one of the present made last
+	 * (-1 when that one has none).
 	 */
 	int fences_ok;
 	int premultiply_ok;
 	int premultiplied;
-	VkFence video_fence[2];
-	int video_busy[2];
+	VkFence video_fence[SHELL_PRESENT_FENCES];
+	int video_busy[SHELL_PRESENT_FENCES];
+	int fence_next;
+	int fence_last;
 
 	/*
 	 * Whether the instance has the two extensions that reading images made
@@ -830,8 +837,8 @@ struct shell_stats {
  * made with premultiplied alpha); fruitless that no layer was placed since
  * the allowance was given (the video that asked for it is out of sight: the
  * allowance stays, as it would only be asked for again); sync that the video
- * still waits for the window's commit; await is the fence (of the presenter's
- * two) whose signal says that commit was sent (-1 for none); used says a
+ * still waits for the window's commit; await is the fence (of the presenter's)
+ * whose signal says that commit was sent (-1 for none); used says a
  * place was made since the video was made; shown and place are what was
  * placed last; identity and area those of the last picture and of the hole it
  * was placed in; seen_us when a layer was last shown (the allowance is taken
@@ -1499,6 +1506,7 @@ VkResult shell_present_frame(struct shell_present *present, struct browser_view 
 int shell_present_fence_take(struct shell_present *present);
 int shell_present_fence_signaled(struct shell_present *present, int index);
 int shell_present_fence_wait(struct shell_present *present, int index, uint64_t nanoseconds);
+void shell_present_commit_wait(struct shell_present *present, uint64_t nanoseconds);
 void shell_present_close(struct shell_present *present, struct browser_view *view);
 void shell_present_detach(struct shell_present *present, struct browser_view *view);
 VkResult shell_present_attach(struct shell_present *present, struct browser_view *view);

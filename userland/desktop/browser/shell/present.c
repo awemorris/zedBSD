@@ -400,7 +400,7 @@ shell_present_frame(
 	uint64_t acquire_waited;
 	double drawn;
 	int scrolled;
-	int wanted;
+	int carried;
 	int slot;
 	int status;
 
@@ -468,15 +468,6 @@ shell_present_frame(
 	if (present->has_drawn && drawn != present->drawn_y)
 		scrolled = 1;
 
-	/* The video under the window, placed before the present whose commit shows the hole it fills; a fence tells when that commit was sent. */
-	slot = -1;
-	if (video != NULL) {
-		video->top = (int)target.offset_y;
-		wanted = shell_video_gpu_layers(video);
-		if (wanted)
-			slot = shell_present_fence_take(present);
-	}
-
 	/* The row of tabs, when the page was drawn below it, the bar and the picture over the page (the question's card), copied into the image. */
 	error = present_pictures(present, target.offset_y != 0U ? strip : NULL, bar, overlay, target.image);
 	if (error != VK_SUCCESS) {
@@ -527,6 +518,21 @@ shell_present_frame(
 	present->flight_scrolled = scrolled;
 	present->submit_us = kl_clock_us();
 
+	/*
+	 * The video under the window, placed before the present whose commit
+	 * shows the hole it fills.  A new place waits for the commit of the
+	 * present before this one (video.c), which the GPU's work does not wait
+	 * for: it was submitted above.  The fence tells when this present's
+	 * commit was sent.
+	 */
+	slot = -1;
+	if (video != NULL) {
+		video->top = (int)target.offset_y;
+		carried = shell_video_gpu_layers(video);
+		if (carried)
+			slot = shell_present_fence_take(present);
+	}
+
 	/* Presents the image to the window. */
 	memset(&info, 0, sizeof(info));
 	info.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
@@ -547,6 +553,9 @@ shell_present_frame(
 	}
 	present->operation = "vkQueuePresentKHR";
 	error = vkQueuePresentKHR(present->queue, &info);
+
+	/* The commit the next present's video waits for is this one's, when it has a fence. */
+	present->fence_last = slot;
 
 	/* A present that failed signals its fence too, so the fence stays out of use until it is seen done; the video does not wait for it. */
 	if (slot >= 0)
@@ -1030,8 +1039,9 @@ present_commands(
 	if (error != VK_SUCCESS)
 		return error;
 
-	/* The two fences a present that places the video signals (unsignaled until one is attached). */
-	for (index = 0U; present->fences_ok && index < 2U; index++) {
+	/* The fences the presents signal while the window has a video (unsignaled until one is attached). */
+	present->fence_last = -1;
+	for (index = 0U; present->fences_ok && index < SHELL_PRESENT_FENCES; index++) {
 		present->operation = "vkCreateFence";
 		error = vkCreateFence(present->device, &fence, NULL, &present->video_fence[index]);
 		if (error != VK_SUCCESS)
@@ -1397,35 +1407,45 @@ present_copy_free(
 }
 
 /*
- * Takes one of the two fences for a present that places the video: one
- * not attached to a present that was not seen done (a fence seen
- * signaled is reset first).  Returns its index, or -1 when both wait
- * (the present then goes without, and the video stays in step with the
- * window's commits).
+ * Takes a fence for a present of a window that has a video: one not
+ * attached to a present that was not seen done (a fence seen signaled is
+ * reset first).  Returns its index, or -1 when all of them wait (the
+ * present then goes without, and the video stays in step with the window's
+ * commits).
  */
 int
 shell_present_fence_take(
 	struct shell_present *present)
 {
+	VkResult status;
+	int step;
 	int index;
 
 	/* A device without present fences has none. */
 	if (!present->fences_ok)
 		return -1;
 
-	/* The first of the two that is free. */
-	for (index = 0; index < 2; index++) {
-		if (present->video_busy[index] && vkGetFenceStatus(present->device, present->video_fence[index]) == VK_SUCCESS) {
+	/* Looks at them in turn from the one after the last taken, so that the one the video waits for is used again as late as can be. */
+	for (step = 0; step < SHELL_PRESENT_FENCES; step++) {
+		index = (present->fence_next + step) % SHELL_PRESENT_FENCES;
+
+		/* One attached to a present is free again once that is done. */
+		if (present->video_busy[index]) {
+			status = vkGetFenceStatus(present->device, present->video_fence[index]);
+			if (status != VK_SUCCESS)
+				continue;
+
+			/* Unsignaled, for the present that takes it now. */
 			(void)vkResetFences(present->device, 1U, &present->video_fence[index]);
-			present->video_busy[index] = 0;
 		}
-		if (!present->video_busy[index]) {
-			present->video_busy[index] = 1;
-			return index;
-		}
+
+		/* The present's from now on. */
+		present->video_busy[index] = 1;
+		present->fence_next = (index + 1) % SHELL_PRESENT_FENCES;
+		return index;
 	}
 
-	/* Both wait. */
+	/* All wait. */
 	return -1;
 }
 
@@ -1440,7 +1460,7 @@ shell_present_fence_signaled(
 	int index)
 {
 	/* A fence that is not named, or was given up. */
-	if (index < 0 || index >= 2 || !present->video_busy[index])
+	if (index < 0 || index >= SHELL_PRESENT_FENCES || !present->video_busy[index])
 		return -1;
 	if (vkGetFenceStatus(present->device, present->video_fence[index]) == VK_SUCCESS)
 		return 1;
@@ -1458,11 +1478,31 @@ shell_present_fence_wait(
 	uint64_t nanoseconds)
 {
 	/* A fence that is not named, or was given up. */
-	if (index < 0 || index >= 2 || !present->video_busy[index])
+	if (index < 0 || index >= SHELL_PRESENT_FENCES || !present->video_busy[index])
 		return -1;
 	if (vkWaitForFences(present->device, 1U, &present->video_fence[index], VK_TRUE, nanoseconds) == VK_SUCCESS)
 		return 1;
 	return 0;
+}
+
+/*
+ * Waits until the commit of the present made last was sent, up to some time
+ * in nanoseconds (not at all when that present has no fence).  What the
+ * window's video is told after that goes with the commit of the next present:
+ * told earlier, it would go with the one before, whose frame has its hole in
+ * another place.
+ */
+void
+shell_present_commit_wait(
+	struct shell_present *present,
+	uint64_t nanoseconds)
+{
+	/* No present yet on this swapchain, or one without a fence. */
+	if (present->fence_last < 0)
+		return;
+
+	/* A commit that does not come in time is not waited for any longer. */
+	(void)shell_present_fence_wait(present, present->fence_last, nanoseconds);
 }
 
 /*
@@ -1504,7 +1544,7 @@ shell_present_premultiply(
 }
 
 /*
- * Frees the two fences once the swapchain their presents were made on is
+ * Frees the fences once the swapchain their presents were made on is
  * destroyed: a present of it has signaled its fence by then, or was never
  * made (its fence is unsignaled and no longer waited for).
  */
@@ -1514,8 +1554,11 @@ present_fences_clear(
 {
 	int index;
 
+	/* No present of the next swapchain was made yet. */
+	present->fence_last = -1;
+
 	/* Each fence in use, reset when it signaled. */
-	for (index = 0; index < 2; index++) {
+	for (index = 0; index < SHELL_PRESENT_FENCES; index++) {
 		if (!present->video_busy[index] || present->video_fence[index] == VK_NULL_HANDLE)
 			continue;
 		if (vkGetFenceStatus(present->device, present->video_fence[index]) == VK_SUCCESS)
@@ -1532,7 +1575,7 @@ present_fences_free(
 	int index;
 
 	/* Each fence made. */
-	for (index = 0; index < 2; index++) {
+	for (index = 0; index < SHELL_PRESENT_FENCES; index++) {
 		if (present->video_fence[index] != VK_NULL_HANDLE)
 			vkDestroyFence(present->device, present->video_fence[index], NULL);
 		present->video_fence[index] = VK_NULL_HANDLE;

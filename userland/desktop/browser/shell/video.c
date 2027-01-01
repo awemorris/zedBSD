@@ -12,10 +12,13 @@
  * the shell shows the picture in the window's video of libkeiland's
  * (kl_video_*), a surface under the window's own.
  *
- * The GPU's way places the video on the drawing thread: after the view drew
- * a frame and before it is presented (shell_video_gpu_layers); the place
- * waits, in step with the window's commit, until the present's fence says the
- * commit was sent (the presenter's two fences), when the video is told
+ * The GPU's way places the video on the drawing thread: after the frame the
+ * view drew was submitted and before it is presented (shell_video_gpu_layers).
+ * A present's commit is sent later, by a thread of the system's Vulkan, so a
+ * new place first waits until the commit of the present before was sent: the
+ * place is taken by the window's next commit, which must be the one of its own
+ * frame.  The place then waits, in step with the window's commit, until the
+ * present's fence says the commit was sent, when the video is told
  * (kl_video_placed) and shows each new picture at once.  A frame whose hole
  * is made needs a swapchain with premultiplied alpha, made when the first
  * picture waits for a hole and given back after a while without one.  The
@@ -39,6 +42,9 @@
 /* How long a picture that waits for the window's commit waits for the fence of it, in nanoseconds (two frames of a 60 Hz window). */
 #define VIDEO_WAIT_NS		33000000ULL
 
+/* How long a new place waits for the commit of the present before its own, in nanoseconds (the drawing thread looks at its stop as often). */
+#define VIDEO_COMMIT_NS		100000000ULL
+
 /* How many errors of the video are said. */
 #define VIDEO_TOLD_MAX		4U
 
@@ -53,6 +59,7 @@ static int video_same(const struct kl_video_place *left, const struct kl_video_p
 static void video_error(struct shell_video *video, int error);
 static void video_placed(struct shell_video *video);
 static void video_poll(struct shell_video *video);
+static void video_commit_wait(struct shell_video *video);
 static void video_show(struct shell_video *video, struct browser_video_layer *layer, int *redraw);
 
 /*
@@ -215,10 +222,10 @@ shell_video_wake(
 }
 
 /*
- * The GPU's way, on the drawing thread, after the view drew a frame and
- * before it is presented: takes the frame's layers, places the video and
- * returns nonzero when the present should carry a fence (a place waits for
- * the window's commit and none is known to be coming).
+ * The GPU's way, on the drawing thread, after the frame the view drew was
+ * submitted and before it is presented: takes the frame's layers, places the
+ * video and returns nonzero when the present should carry a fence (from the
+ * first place on: the next new place waits for this present's commit).
  */
 int
 shell_video_gpu_layers(
@@ -249,14 +256,15 @@ shell_video_gpu_layers(
 	if (changed)
 		video->await = -1;
 
-	/* A fence is wanted while the video waits for a commit and none is awaited. */
-	return video->used && video->sync && video->await < 0;
+	/* Every present carries a fence once the video was placed. */
+	return video->used;
 }
 
 /*
  * The GPU's way: the present that carried the fence (the presenter's
  * fence index) was queued, and whether it was.  A present that was queued
- * tells the commit's end with the fence.
+ * tells the commit's end with the fence, which the video waits for when its
+ * last place goes with that commit.
  */
 void
 shell_video_gpu_sent(
@@ -264,9 +272,12 @@ shell_video_gpu_sent(
 	int fence,
 	int presented)
 {
+	/* Nothing waits, or an earlier present's commit has the place. */
+	if (!presented || !video->sync || video->await >= 0)
+		return;
+
 	/* The commit the fence reports is the one the video waits for. */
-	if (presented)
-		video->await = fence;
+	video->await = fence;
 }
 
 /*
@@ -619,6 +630,9 @@ video_place(
 		}
 		if (count == 0 || !video->shown)
 			return 0;
+
+		/* It goes with the frame that has no hole. */
+		video_commit_wait(video);
 		memset(&place, 0, sizeof(place));
 		error = kl_video_place(video->kl, &place, NULL);
 		if (error != 0)
@@ -686,6 +700,10 @@ video_place(
 	/* Nothing to tell: the same place, and no new picture. */
 	if (!changed && !have)
 		return 0;
+
+	/* A new place goes with this frame's commit, not with the one before it. */
+	if (changed)
+		video_commit_wait(video);
 
 	/* The place, and the picture (the video's from the call on). */
 	error = kl_video_place(video->kl, &place, have ? &picture : NULL);
@@ -769,6 +787,19 @@ video_poll(
 		video_placed(video);
 	else if (status < 0)
 		video->await = -1;
+}
+
+/* The GPU's way: waits until the window's commits so far were sent, before the video is told a new place. */
+static void
+video_commit_wait(
+	struct shell_video *video)
+{
+	/* The CPU's way commits the window on this thread: nothing is left to be sent. */
+	if (video->present == NULL)
+		return;
+
+	/* The present before the one about to be made. */
+	shell_present_commit_wait(video->present, VIDEO_COMMIT_NS);
 }
 
 /*

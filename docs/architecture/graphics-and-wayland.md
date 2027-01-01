@@ -181,6 +181,14 @@ global interface in the compositor.
    taken as a commit without attach: the surface keeps its earlier content,
    the buffer is released at once, and the acquire fences that came for it are
    not waited for.
+   While a commit's acquire fence is not done, the surface's earlier image is
+   shown.  What goes with the commit waits with it: the positions of its
+   sub-surfaces and the commits its synchronized sub-surfaces cached are taken
+   in the pass that takes the image (`kwl_subsurface_adopted`,
+   `kwl_subsurface_waits` in `userland/desktop/wayland/subsurface.c`), so a
+   picture under a hole of the window never moves before the hole does.  The
+   source and the size (`wp_viewport`, the buffer scale) a sub-surface's commit
+   set go with its buffer in the same way (`viewport.c`).
 
 ---
 
@@ -202,6 +210,12 @@ zedBSD's Vulkan implementation integrates natively with Wayland through
    - If `kl_gpu_buffer_v1` revision 2+ is available, passes the acquire fence
      descriptor to the compositor via `kl_gpu_buffer_v1_set_acquire_fence()`.
    - Attaches the swapchain buffer and commits the surface.
+   - The commit is sent by the swapchain's own thread, after the frame before
+     it was shown, so `vkQueuePresentKHR` returns earlier.  A program that
+     moves a sub-surface with its frame (a video under a hole) waits for the
+     present fence (`VK_EXT_swapchain_maintenance1`) of the present before,
+     tells the sub-surface its place, and presents: told earlier, the place
+     would go with the earlier frame (the browser's `shell/video.c`).
 3. **Hardware Video Acceleration via Vulkan Video**:
    - Hardware decode (e.g. H.264 playback) submits bitstreams directly to the
      GPU's video decode queue (`VK_QUEUE_VIDEO_DECODE_BIT_KHR`).
