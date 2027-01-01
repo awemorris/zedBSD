@@ -1361,6 +1361,15 @@ disk_close(
 	(void)disk;
 }
 
+/* No flush of a disk here failed before its mount. */
+unsigned
+disk_flush_lost(
+	struct disk *disk)
+{
+	(void)disk;
+	return 0;
+}
+
 int
 disk_resolve_range(
 	struct disk *disk,

@@ -1210,7 +1210,8 @@ mount_sync_buffer(
 }
 
 /*
- * Flushes every live non-bind mount, reporting the first error.
+ * Flushes every live non-bind mount, the private ones included, reporting
+ * the first error.
  */
 int
 mount_sync_all(
@@ -3122,7 +3123,7 @@ mount_sync_target(
 	return source;
 }
 
-/* Flushes every live non-bind mount; a final flush forgives a medium that is gone. */
+/* Flushes every live non-bind mount, private or not; a final flush forgives a medium that is gone. */
 static int
 mount_sync_every(
 	int final)
@@ -3146,21 +3147,21 @@ mount_sync_every(
 	irq = spin_lock_irqsave(&namespace_lock);
 
 	/*
-	 * A shutdown also writes the private mounts no bind shows, whose writers
-	 * hold pages all the same.  They come first, so that a volume on a loop
-	 * disk is written before the volume that holds its image.
+	 * The private mounts no bind shows are written too.  The pages of an
+	 * overlay's files and the record of their failures are its upper
+	 * volume's, which the overlay's own sync does not write or read.  They
+	 * come first, so that a volume on a loop disk is written before the
+	 * volume that holds its image.
 	 */
-	if (final) {
-		for (index = 0; index < MOUNT_MAX; index++) {
-			mountp = &mounts[index];
-			if (!mount_used[index] || mountp->m_state != MOUNT_STATE_LIVE)
-				continue;
-			private = mount_is_private(mountp);
-			if (!private)
-				continue;
-			mount_ref(mountp);
-			snapshot[count++] = mountp;
-		}
+	for (index = 0; index < MOUNT_MAX; index++) {
+		mountp = &mounts[index];
+		if (!mount_used[index] || mountp->m_state != MOUNT_STATE_LIVE)
+			continue;
+		private = mount_is_private(mountp);
+		if (!private)
+			continue;
+		mount_ref(mountp);
+		snapshot[count++] = mountp;
 	}
 
 	/* References keep the snapshot valid while slow filesystem sync runs. */
