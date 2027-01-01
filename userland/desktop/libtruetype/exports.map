@@ -35,6 +35,9 @@
 		truetype_indic_signs;
 		truetype_tone_raised;
 		truetype_tone_vowel;
+		truetype_bidi_runs;
+		truetype_bidi_mirror;
+		truetype_arabic_form;
 		truetype_find_axis;
 		truetype_set_axis;
 		truetype_axis_coordinate;
