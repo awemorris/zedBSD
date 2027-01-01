@@ -12,6 +12,7 @@
  */
 
 #include "child-wake.h"
+#include "resident.h"
 #include "root-check.h"
 #include "userland/base/service/service-config.h"
 #include "userland/base/service/rcconf.h"
@@ -403,6 +404,9 @@ main(
 
 	/* Takes the signals init answers. */
 	install_signals();
+
+	/* Stays in memory from before the swap is on, so that the machine can be stopped once the disk is gone. */
+	stay_resident();
 
 	/*
 	 * An end of a child wakes the loops (BUG-715): the processes handed down

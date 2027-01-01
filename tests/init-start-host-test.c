@@ -873,6 +873,13 @@ child_wake_wait(
 	return 0;
 }
 
+/* Nothing of this test is locked in memory. */
+void
+stay_resident(
+	void)
+{
+}
+
 /* The root is not checked by this test. */
 void
 root_check(
