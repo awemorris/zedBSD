@@ -650,19 +650,16 @@ kern_snprintf(
 	return written;
 }
 
-/* The kernel log. */
-void
-kern_logf(
+/* Keeps one formatted line of the kernel log. */
+static void
+log_keep(
 	const char *format,
-	...)
+	va_list arguments)
 {
-	va_list arguments;
 	char line[FAKE_LOG_LINE_MAX];
 	size_t length;
 
-	va_start(arguments, format);
 	vsnprintf(line, sizeof(line), format, arguments);
-	va_end(arguments);
 
 	/* Drops the line's newline. */
 	length = strlen(line);
@@ -672,6 +669,34 @@ kern_logf(
 		memcpy(fake.log[fake.log_count], line, sizeof(line));
 		fake.log_count++;
 	}
+}
+
+/* The kernel log. */
+void
+kern_logf(
+	const char *format,
+	...)
+{
+	va_list arguments;
+
+	va_start(arguments, format);
+	log_keep(format, arguments);
+	va_end(arguments);
+}
+
+/* A diagnostic line is kept as every line is. */
+void
+kern_logf_debug(
+	enum kern_log_class log_class,
+	const char *format,
+	...)
+{
+	va_list arguments;
+
+	(void)log_class;
+	va_start(arguments, format);
+	log_keep(format, arguments);
+	va_end(arguments);
 }
 
 /* Spin locks. */

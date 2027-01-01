@@ -973,7 +973,7 @@ bcm43455_device_restart(
 	}
 
 	/* Succeeded: scans and joins are admitted again. */
-	kern_logf("bcm43455: chip restarted\n");
+	kern_logf_debug(KERN_LOG_CLASS_NET, "bcm43455: chip restarted\n");
 	return 0;
 }
 

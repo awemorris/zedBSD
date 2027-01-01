@@ -243,13 +243,14 @@ usb_audio_attach(
 	}
 
 	/* Records what was bound. */
-	kern_logf("usb-audio: %s: %s (UAC %u.0, playback=%u, capture=%u, formats=%u)\n",
-		  audio->tag,
-		  audio->product,
-		  (unsigned)audio->version,
-		  audio->playback.available,
-		  audio->capture.available,
-		  audio->format_count + audio->capture_format_count);
+	kern_logf_debug(KERN_LOG_CLASS_USB,
+		"usb-audio: %s: %s (UAC %u.0, playback=%u, capture=%u, formats=%u)\n",
+		audio->tag,
+		audio->product,
+		(unsigned)audio->version,
+		audio->playback.available,
+		audio->capture.available,
+		audio->format_count + audio->capture_format_count);
 
 	/* Succeeded: /dev/dspN and /dev/mixerN published. */
 	return 0;

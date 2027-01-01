@@ -4480,7 +4480,7 @@ check_link(
 
 	/* A link that went down has nothing more to tell. */
 	if (!carrier) {
-		kern_logf("intel-gbe: %s link down\n", device->name);
+		kern_logf_debug(KERN_LOG_CLASS_NET, "intel-gbe: %s link down\n", device->name);
 		return;
 	}
 
@@ -4495,11 +4495,12 @@ check_link(
 		pause_name = ", pause rx";
 
 	/* Tells the new link state. */
-	kern_logf("intel-gbe: %s link up %u Mbit/s %s%s\n",
-		  device->name,
-		  (unsigned)mbps,
-		  duplex_name,
-		  pause_name);
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+		"intel-gbe: %s link up %u Mbit/s %s%s\n",
+		device->name,
+		(unsigned)mbps,
+		duplex_name,
+		pause_name);
 }
 
 /*

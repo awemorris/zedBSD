@@ -754,8 +754,15 @@ iwifi_boot_stop_and_release(
 		handshake_result = drv_intel_wifi_trans_gen2_reset_handshake(
 			drv_intel_wifi_trans_gen2_of(boot->trans),
 			INTEL_WIFI_BOOT_RESET_HANDSHAKE_TIMEOUT_US);
-		kern_logf("intel-wifi: reset handshake result=%d\n",
-			   handshake_result);
+		/* Only a wait that failed is told on the console. */
+		if (handshake_result != 0) {
+			kern_logf("intel-wifi: reset handshake result=%d\n",
+				   handshake_result);
+		} else {
+			kern_logf_debug(KERN_LOG_CLASS_NET,
+				"intel-wifi: reset handshake result=%d\n",
+				handshake_result);
+		}
 	}
 
 	/* Resets the device, which stops its DMA; bus mastering is still on. */
@@ -1034,8 +1041,16 @@ iwifi_boot_top_reset_pass(
 	wait_result = drv_intel_wifi_trans_gen2_wait_reset_done(
 		transport, INTEL_WIFI_BOOT_TOP_RESET_TIMEOUT_US, &state);
 	boot->top_reset_state = state;
-	kern_logf("intel-wifi: TOP reset result=%d state=%u\n", wait_result,
-		   (unsigned)state);
+	/* A reset that did not end as it should is told on the console. */
+	if (wait_result != INTEL_WIFI_TRANS_OK ||
+	    state != INTEL_WIFI_TRANSPORT_IPC_RESET_TOP_READY) {
+		kern_logf("intel-wifi: TOP reset result=%d state=%u\n", wait_result,
+			   (unsigned)state);
+	} else {
+		kern_logf_debug(KERN_LOG_CLASS_NET,
+			"intel-wifi: TOP reset result=%d state=%u\n", wait_result,
+			(unsigned)state);
+	}
 
 	/*
 	 * A reset that did not end in the TOP-ready state is refused; the

@@ -434,8 +434,9 @@ usb_hub_clear_hub_changes(
 
 	/* Clears the change of the hub's local power supply. */
 	if ((status & (1U << (16U + USB_HUB_C_HUB_LOCAL_POWER))) != 0) {
-		kern_logf("usb-hub: hub %u local power changed\n",
-		    drv_usb_device_address(hub->device));
+		kern_logf_debug(KERN_LOG_CLASS_USB,
+			"usb-hub: hub %u local power changed\n",
+			drv_usb_device_address(hub->device));
 		(void)drv_usb_control(hub->device,
 		    DRV_USB_DIR_OUT | DRV_USB_REQUEST_CLASS | DRV_USB_RECIP_DEVICE,
 		    USB_HUB_CLEAR_FEATURE, USB_HUB_C_HUB_LOCAL_POWER, 0, NULL, 0,

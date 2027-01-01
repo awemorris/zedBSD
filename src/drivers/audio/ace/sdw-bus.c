@@ -657,9 +657,10 @@ sdw_bus_enumerate_set(
 			return error;
 
 		/* Reports the enumeration and hands the device number to the caller. */
-		kern_logf("sdw: dev%u attached id %04x:%04x version %u unique %u class %u gen %u\n",
-			  device, id.manufacturer, id.part, id.version, id.unique,
-			  id.class_code, generation);
+		kern_logf_debug(KERN_LOG_CLASS_AUDIO,
+			"sdw: dev%u attached id %04x:%04x version %u unique %u class %u gen %u\n",
+			device, id.manufacturer, id.part, id.version, id.unique,
+			id.class_code, generation);
 		found |= 1U << device;
 		dev_num[matched] = device;
 	}

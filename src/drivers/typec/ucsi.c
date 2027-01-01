@@ -705,7 +705,7 @@ ucsi_recover(
 	}
 
 	/* Succeeded: the PPM answers and every connector was read again. */
-	drv_typec_os_log("ucsi: the PPM answers again\n");
+	drv_typec_os_log_debug("ucsi: the PPM answers again\n");
 	return 0;
 }
 

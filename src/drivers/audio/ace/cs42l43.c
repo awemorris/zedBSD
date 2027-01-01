@@ -1796,8 +1796,9 @@ cs42l43_soft_reset(
 	codec->state = CS42L43_BOOTING;
 
 	finished = io->now_us(io->context);
-	kern_logf("cs42l43: soft reset gen %u -> %u in %u ms\n", before, after,
-		  (unsigned)((finished - started) / 1000U));
+	kern_logf_debug(KERN_LOG_CLASS_AUDIO,
+		"cs42l43: soft reset gen %u -> %u in %u ms\n", before, after,
+		(unsigned)((finished - started) / 1000U));
 
 	/* Succeeded: the codec is back. */
 	return 0;
@@ -2292,7 +2293,7 @@ cs42l43_jack_type(
 			return error;
 
 		*jack = CS42L43_PLUG_HEADSET;
-		kern_logf("cs42l43: jack headset type %u\n", type);
+		kern_logf_debug(KERN_LOG_CLASS_AUDIO, "cs42l43: jack headset type %u\n", type);
 
 		return 0;
 	}
@@ -2300,13 +2301,13 @@ cs42l43_jack_type(
 	/* A plug of three poles is a headphone, and an open circuit is no plug. */
 	if (type == CS42L43_HS_TYPE_3POLE) {
 		*jack = CS42L43_PLUG_HEADPHONE;
-		kern_logf("cs42l43: jack headphone type %u\n", type);
+		kern_logf_debug(KERN_LOG_CLASS_AUDIO, "cs42l43: jack headphone type %u\n", type);
 
 		return 0;
 	}
 
 	*jack = CS42L43_PLUG_NONE;
-	kern_logf("cs42l43: jack none type %u\n", type);
+	kern_logf_debug(KERN_LOG_CLASS_AUDIO, "cs42l43: jack none type %u\n", type);
 
 	/* Succeeded: the plug is known. */
 	return 0;

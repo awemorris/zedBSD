@@ -4838,7 +4838,7 @@ check_link(
 			duplex = " full duplex";
 
 		/* Tells the new link state. */
-		kern_logf("rtl8125: %s link %s %u Mbit/s%s\n", device->name, state, (unsigned)mbps, duplex);
+		kern_logf_debug(KERN_LOG_CLASS_NET, "rtl8125: %s link %s %u Mbit/s%s\n", device->name, state, (unsigned)mbps, duplex);
 	}
 }
 

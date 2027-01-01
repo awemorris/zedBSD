@@ -55,6 +55,13 @@ bytes is cut.
 A null
 .I format
 logs nothing.
+It is for what a person at the machine needs without asking for it, above all
+a failure; an ordinary event of a running machine (a link, a plugged device, a
+sleep) is logged with
+.B kern_logf_debug
+and its class, which the console draws only when
+.B kmsg.debug=
+names it.
 .TP
 .B kern_log_write
 Logs the

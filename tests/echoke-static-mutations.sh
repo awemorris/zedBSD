@@ -57,24 +57,26 @@ mutate TERMIOS_H "$TERMIOS" E1 '#define ECHOKE	0x00000400U' '#define ECHOKE	0x00
 # E2: the rubout is done without ECHO.
 mutate TTY_C "$TTY" E2 '(lflag & (ECHO | ECHOKE)) == (ECHO | ECHOKE)' '(lflag & ECHOKE) != 0'
 # E3: the rubout is done for a line of any length.
-mutate TTY_C "$TTY" E3 'edit_length <= TTY_ECHO_KILL_RUBOUT_MAX' '1'
+mutate TTY_C "$TTY" E3 'columns <= TTY_ECHO_RUBOUT_MAX' '1'
 # E4: the bound is larger than the echo can hold.
-mutate TTY_C "$TTY" E4 '((TTY_ECHO_MAX - 4U) / 6U)' '((TTY_ECHO_MAX - 4U) / 5U)'
+mutate TTY_C "$TTY" E4 '((TTY_ECHO_MAX - 4U) / 3U)' '((TTY_ECHO_MAX - 4U) / 2U)'
 # E5: the rubout takes the line back without echoing it.
-mutate TTY_C "$TTY" E5 '			erased = tty_edit_remove_last_locked(tty);
-			tty_echo_erase(tty, result, erased);' '			erased = tty_edit_remove_last_locked(tty);
-			(void)erased;'
+mutate TTY_C "$TTY" E5 '		tty_echo_rub_out(result, columns);
+	} else if' '		(void)columns;
+	} else if'
 # E6: ECHOK no longer ends the line with a new line.
-mutate TTY_C "$TTY" E6 '	if ((lflag & ECHOK) != 0)
+mutate TTY_C "$TTY" E6 '	} else if ((lflag & ECHOK) != 0) {
 		tty_echo_append(result, '"'"'\n'"'"');
-}' '}'
-# E7: the rubout leaves a byte of the line behind.
-mutate TTY_C "$TTY" E7 '		while (tty->input_used != tty->line_used) {
-			erased' '		while (tty->input_used > tty->line_used + 1U) {
-			erased'
-# E8: the line is no longer taken back whole when the rubout is not done.
+	}' '	}'
+# E7: the columns of the line are not counted.
+mutate TTY_C "$TTY" E7 'column = tty_edit_column(tty);
+	columns = 0;' 'column = 0;
+	columns = 0;'
+# E8: the line is no longer taken back whole.
 mutate TTY_C "$TTY" E8 '	tty->input_used = tty->line_used;
-	if ((lflag & ECHOK) != 0)' '	if ((lflag & ECHOK) != 0)'
+
+	/* Wipes' '
+	/* Wipes'
 # E9: the kill character does not go through the function that wipes.
 mutate TTY_C "$TTY" E9 '		tty_kill_line_locked(tty, result);
 		break;' '		tty->input_used = tty->line_used;

@@ -2196,14 +2196,15 @@ usb_hid_set_device_mode(
 
 	/* The kernel's log says what the device was asked and how it answered. */
 	usb_hid_location(hid, &bus, &address, &interface_number);
-	kern_logf("usb-hid: usb%u device %u interface %u device-mode=%u report=%u bytes=%u error=%d\n",
-		  bus,
-		  address,
-		  interface_number,
-		  (unsigned)mode,
-		  (unsigned)feature.report_id,
-		  (unsigned)length,
-		  error);
+	kern_logf_debug(KERN_LOG_CLASS_USB,
+		"usb-hid: usb%u device %u interface %u device-mode=%u report=%u bytes=%u error=%d\n",
+		bus,
+		address,
+		interface_number,
+		(unsigned)mode,
+		(unsigned)feature.report_id,
+		(unsigned)length,
+		error);
 	if (error != 0)
 		return error;
 
@@ -2276,14 +2277,15 @@ usb_hid_contact_maximum(
 
 	/* The kernel's log says what the device answered. */
 	usb_hid_location(hid, &bus, &address, &interface_number);
-	kern_logf("usb-hid: usb%u device %u interface %u contact-count-maximum=%u report=%u fingers-per-report=%u error=%d\n",
-		  bus,
-		  address,
-		  interface_number,
-		  (unsigned)maximum,
-		  (unsigned)feature.report_id,
-		  (unsigned)touch.contacts,
-		  error);
+	kern_logf_debug(KERN_LOG_CLASS_USB,
+		"usb-hid: usb%u device %u interface %u contact-count-maximum=%u report=%u fingers-per-report=%u error=%d\n",
+		bus,
+		address,
+		interface_number,
+		(unsigned)maximum,
+		(unsigned)feature.report_id,
+		(unsigned)touch.contacts,
+		error);
 
 	/* That many slots, when the device said a number. */
 	if (error == 0 && maximum != 0U)

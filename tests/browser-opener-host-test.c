@@ -2123,6 +2123,7 @@ static void test_allocation_failures(void);
 static size_t test_openers_row_count(struct view_openers *openers);
 static size_t test_openers_total_bytes(struct view_openers *openers);
 static void test_internal_closing_and_group_filter(void);
+static void test_internal_bridge_parcels(void);
 static size_t test_openers_post_volume(struct view_openers *openers, const struct test_view_ctx *view, size_t *count);
 static void test_internal_navigation_bytes(void);
 static void test_arrival_fill(struct opener_arrival *arrival, enum opener_policy policy, const char *origin);
@@ -2235,6 +2236,7 @@ main(
 #elif defined(OPENER_TEST_INTERNALS)
 	/* Runs internal state, CLOSING, and group-mismatch delivery checks. */
 	test_internal_closing_and_group_filter();
+	test_internal_bridge_parcels();
 
 	/* Runs the checks of the bytes a remembered navigation holds against the instance limit. */
 	test_internal_navigation_bytes();
@@ -3833,6 +3835,83 @@ test_internal_closing_and_group_filter(void)
 	    "internal: zero rows and zero bytes after all leave",
 	    "rows=%zu bytes=%zu", test_openers_row_count(openers), test_openers_total_bytes(openers));
 
+	test_release_probe = NULL;
+	view_openers_destroy(openers);
+}
+
+/* Checks that a bridge's parcels outlive a new document where posts do not, and that the bridges' numbers are never the same. */
+static void
+test_internal_bridge_parcels(void)
+{
+	struct view_openers *openers;
+	struct test_view_ctx parent;
+	struct test_view_ctx child;
+	struct test_token t[5];
+	struct opener_parcel parcel;
+	struct opener_parcel out;
+	uint64_t num_child;
+	uint64_t first;
+	uint64_t second;
+	size_t i;
+	int took;
+
+	/* Two shown windows of one group. */
+	memset(&parent, 0, sizeof(parent));
+	memset(&child, 0, sizeof(child));
+	for (i = 0U; i < 5U; i++)
+		test_token_init(&t[i], (int)(900U + i), 1);
+	(void)view_openers_create(&openers);
+	test_release_probe = openers;
+	(void)opener_enter(openers, 0U, test_fake_ring, &parent);
+	opener_publish(openers, &parent, NULL);
+	opener_shown(openers, &parent);
+	(void)opener_reserve(openers, &parent, &num_child);
+	(void)opener_enter(openers, num_child, test_fake_ring, &child);
+	opener_publish(openers, &child, NULL);
+	opener_shown(openers, &child);
+
+	/* The numbers of bridges are never 0 and never the same. */
+	first = opener_bridge(openers);
+	second = opener_bridge(openers);
+	test_check(first != 0U && second != 0U && first != second, "bridge: two numbers differ",
+	    "first=%llu second=%llu", (unsigned long long)first, (unsigned long long)second);
+
+	/* A post, a bridge's parcel, a post and a bridge's parcel wait; the next document drops the posts only. */
+	parcel = test_make_parcel(&t[0], 10U);
+	(void)opener_post(openers, &parent, num_child, &parcel);
+	parcel = test_make_parcel(&t[1], 20U);
+	parcel.kind = OPENER_PARCEL_PORT;
+	(void)opener_post(openers, &parent, num_child, &parcel);
+	parcel = test_make_parcel(&t[2], 30U);
+	(void)opener_post(openers, &parent, num_child, &parcel);
+	parcel = test_make_parcel(&t[3], 40U);
+	parcel.kind = OPENER_PARCEL_PORT;
+	(void)opener_post(openers, &parent, num_child, &parcel);
+	opener_publish(openers, &child, NULL);
+	test_check(t[0].releases == 1 && t[2].releases == 1 && t[1].releases == 0 && t[3].releases == 0 &&
+	    test_openers_total_bytes(openers) == 60U, "bridge: a new document drops the posts only",
+	    "rel=%d,%d,%d,%d bytes=%zu", t[0].releases, t[1].releases, t[2].releases, t[3].releases, test_openers_total_bytes(openers));
+
+	/* A document that never showed leaves them too; they come in order once a page shows. */
+	opener_lost(openers, &child, 1);
+	took = opener_take(openers, &child, &out);
+	test_check(took == 1 && out.kind == OPENER_PARCEL_PORT && out.payload == &t[1], "bridge: the first parcel stays first",
+	    "took=%d kind=%d", took, (int)out.kind);
+	out.release(out.payload);
+	took = opener_take(openers, &child, &out);
+	test_check(took == 1 && out.kind == OPENER_PARCEL_PORT && out.payload == &t[3] && test_openers_total_bytes(openers) == 0U,
+	    "bridge: the second follows it", "took=%d kind=%d bytes=%zu", took, (int)out.kind, test_openers_total_bytes(openers));
+	out.release(out.payload);
+
+	/* A window that leaves takes them with it. */
+	parcel = test_make_parcel(&t[4], 50U);
+	parcel.kind = OPENER_PARCEL_PORT;
+	(void)opener_post(openers, &parent, num_child, &parcel);
+	opener_leave(openers, &child);
+	test_check(t[4].releases == 1 && test_openers_total_bytes(openers) == 0U, "bridge: leaving drops the parcels",
+	    "rel=%d bytes=%zu", t[4].releases, test_openers_total_bytes(openers));
+
+	opener_leave(openers, &parent);
 	test_release_probe = NULL;
 	view_openers_destroy(openers);
 }

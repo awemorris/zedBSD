@@ -224,12 +224,18 @@ console:
 .BR net ,
 .BR input ,
 .BR acpi ,
+.BR audio ,
+.BR power ,
 .B gpu
 (the nine graphics drivers),
 .B all
 or
 .BR off .
 All records are in the message buffer whatever is given.
+The ordinary events of a running machine, such as a network link going up or
+down, a device plugged in or removed and a sleep and its wake, are diagnostic
+records, so they do not scroll the login prompt off a text console; failures
+are always drawn.
 .TP
 .BI display= "auto|hdmi|edp|panel"
 Accepted, but it no longer chooses the display: the Intel driver lights the

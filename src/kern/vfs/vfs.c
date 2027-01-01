@@ -47,6 +47,7 @@
 #include "kern/swap-boot.h"
 #include "kern/swap-control.h"
 #include "kern/swap-source.h"
+#include "disk-summary.h"
 #ifdef INPUT_TEST_INJECT
 #include <drivers/generic/input-inject.h>
 #endif
@@ -70,6 +71,11 @@
 #define VFS_HIGH __attribute__((section(".hightext")))
 /* kern_logf() reaches both the console and the ring buffer. */
 #define VFS_LOG(...) kern_logf(__VA_ARGS__)
+/*
+ * The ordinary progress of the bring-up: kept in the ring, and drawn on the
+ * console only when kmsg.debug= names storage.
+ */
+#define VFS_LOG_DEBUG(...) kern_logf_debug(KERN_LOG_CLASS_STORAGE, __VA_ARGS__)
 
 /*
  * How many times the root volume is mounted read-write while the mount
@@ -145,6 +151,16 @@ static struct mount *vfs_efi_mount
 static struct disk *vfs_scan_disks[DISK_MAX]
 	__attribute__((section(".vfs_bss")));
 
+/*
+ * The summary line of the disk the boot-time scan has just read.
+ *
+ * Only the thread that brings the file systems up writes and reads it, one
+ * disk at a time.  It is here rather than on the stack, where the scan's
+ * partition entries already take several kilobytes.
+ */
+static char vfs_disk_summary_text[VFS_DISK_SUMMARY_MAX]
+	__attribute__((section(".vfs_bss")));
+
 struct vfs_disk_range {
 	struct disk *leaf;
 	uint64_t first;
@@ -203,6 +219,7 @@ static void vfs_swap_source_added(void *opaque, const char *selector);
 static int vfs_bind_boot_mount(struct mount *mountp, const struct path *directory, const char *name);
 static void vfs_log_boot_handoff(const struct kern_boot_handoff *handoff, unsigned device_count);
 static void vfs_scan_physical_disks(const struct kern_boot_handoff *handoff, struct disk *boot_physical, struct disk **loader_boot_partition);
+static void vfs_log_disk_summary(struct disk *disk, const struct partition *entries, int count);
 #if defined(VFS_LEGACY_NULL_AUTOROOT)
 static VFS_HIGH int ufs_root_marker_matches(struct disk *disk, int *matches);
 #if defined(HAL_ARCH_ARM64)
@@ -618,7 +635,7 @@ kern_vfs_init(
 		boot_text = kern_boot_parameters_boot(parameters, i);
 		if (boot_text == NULL)
 			boot_text = "<loader-origin>";
-		VFS_LOG("vfs: boot%u %s -> /dev/%s (private FAT)\n", i, boot_text,
+		VFS_LOG_DEBUG("vfs: boot%u %s -> /dev/%s (private FAT)\n", i, boot_text,
 		    boot_sources.slot[i].disk->d_name);
 	}
 
@@ -785,7 +802,7 @@ root_ready:
 	process_attach_boot_cwd(&kern_cwdinfo);
 
 	/* Mounts /tmp, /run, and /dev, creating their directories when possible. */
-	VFS_LOG("vfs: mounting runtime filesystems...\n");
+	VFS_LOG_DEBUG("vfs: mounting runtime filesystems...\n");
 	error = vfs_ensure_root_directory(&root_path, "shm", 01777U);
 	if (error != 0 && error != EROFS && error != EOPNOTSUPP)
 		goto out_root;
@@ -831,7 +848,7 @@ root_ready:
 	path_release(&dev_path);
 	if (error != 0)
 		goto out_root;
-	VFS_LOG("vfs: runtime filesystems mounted\n");
+	VFS_LOG_DEBUG("vfs: runtime filesystems mounted\n");
 
 	/* Shows the boot slots that boot files use at /boot/boot0 to /boot/boot3. */
 	vfs_publish_boot_filesystems(parameters);
@@ -1263,7 +1280,7 @@ vfs_publish_boot_slot(
 		kind = "ESP";
 	else
 		kind = "BOOT";
-	VFS_LOG("vfs: boot%u (%s) published at /boot/%s\n", index, kind,
+	VFS_LOG_DEBUG("vfs: boot%u (%s) published at /boot/%s\n", index, kind,
 	    names[index]);
 }
 
@@ -1408,9 +1425,9 @@ vfs_publish_efi_system_partition(
 
 	/* Records where the ESP went in the log. */
 	if (mountp == vfs_efi_mount)
-		VFS_LOG("vfs: ESP published at /boot/efi\n");
+		VFS_LOG_DEBUG("vfs: ESP published at /boot/efi\n");
 	else
-		VFS_LOG("vfs: ESP (boot%u) published at /boot/efi\n", index);
+		VFS_LOG_DEBUG("vfs: ESP (boot%u) published at /boot/efi\n", index);
 #endif
 }
 
@@ -1488,7 +1505,7 @@ vfs_log_boot_handoff(
 	if (handoff->version == KERN_HANDOFF_VERSION_MULTIBOOT &&
 	    handoff->boot_partition_scheme == KERN_PARTITION_SCHEME_SUN) {
 		/* The loader named a slice of a Sun-labelled disk. */
-		VFS_LOG("vfs: boot BIOS=%02x Sun slice=%u devices=%u\n",
+		VFS_LOG_DEBUG("vfs: boot BIOS=%02x Sun slice=%u devices=%u\n",
 			handoff->boot_bios_id, handoff->boot_partition_index,
 			device_count);
 	} else if (handoff->version == KERN_HANDOFF_VERSION_MULTIBOOT &&
@@ -1498,12 +1515,12 @@ vfs_log_boot_handoff(
 		    KERN_PARTITION_SCHEME_MBR &&
 		    handoff->boot_partition_index ==
 		    KERN_PARTITION_INDEX_UNKNOWN)
-			VFS_LOG(
+			VFS_LOG_DEBUG(
 			    "vfs: boot BIOS=%02x MBR partition=unknown devices=%u\n",
 			    handoff->boot_bios_id, device_count);
 		else if (handoff->boot_partition_scheme ==
 		    KERN_PARTITION_SCHEME_MBR)
-			VFS_LOG(
+			VFS_LOG_DEBUG(
 			    "vfs: boot BIOS=%02x MBR partition=%u devices=%u\n",
 			    handoff->boot_bios_id,
 			    handoff->boot_partition_index, device_count);
@@ -1511,22 +1528,22 @@ vfs_log_boot_handoff(
 		    KERN_PARTITION_SCHEME_GPT &&
 		    handoff->boot_partition_index ==
 		    KERN_PARTITION_INDEX_UNKNOWN)
-			VFS_LOG(
+			VFS_LOG_DEBUG(
 			    "vfs: boot BIOS=%02x GPT partition=unknown devices=%u\n",
 			    handoff->boot_bios_id, device_count);
 		else
-			VFS_LOG(
+			VFS_LOG_DEBUG(
 			    "vfs: boot BIOS=%02x scheme=%u partition=%u devices=%u\n",
 			    handoff->boot_bios_id,
 			    handoff->boot_partition_scheme,
 			    handoff->boot_partition_index, device_count);
 	} else if (handoff->version == KERN_HANDOFF_VERSION_X68K) {
-		VFS_LOG("vfs: boot SCSI=%u X68k partition=%u devices=%u\n",
+		VFS_LOG_DEBUG("vfs: boot SCSI=%u X68k partition=%u devices=%u\n",
 			handoff->boot_bios_id, handoff->boot_partition_index,
 			device_count);
 	} else {
 		/* The loader named its partition by a whole-disk LBA. */
-		VFS_LOG("vfs: boot BIOS=%02X partition LBA=%u devices=%u\n",
+		VFS_LOG_DEBUG("vfs: boot BIOS=%02X partition LBA=%u devices=%u\n",
 			handoff->boot_bios_id, handoff->boot_partition_lba,
 			device_count);
 	}
@@ -1595,7 +1612,7 @@ vfs_scan_physical_disks(
 		boot_name = boot_physical->d_name;
 	else
 		boot_name = "none";
-	VFS_LOG("vfs: native boot disk=%s physical disks=%u\n", boot_name,
+	VFS_LOG_DEBUG("vfs: native boot disk=%s physical disks=%u\n", boot_name,
 		physical_count);
 
 	/* Says how many disks the scan could not hold. */
@@ -1608,15 +1625,17 @@ vfs_scan_physical_disks(
 		    disk_ioctl(physical[i], DISK_IOCTL_GET_GEOMETRY, &geometry);
 		count = partition_scan(physical[i], entries, PARTITION_MAX);
 		if (geometry_error == 0)
-			VFS_LOG(
+			VFS_LOG_DEBUG(
 			    "vfs: scan %s H/S=%u/%u blocks=%u: %d entries\n",
 			    physical[i]->d_name, geometry.heads,
 			    geometry.sectors_per_track,
 			    (uint32_t)physical[i]->d_block_count, count);
 		else
-			VFS_LOG("vfs: scan %s geometry error=%d: %d entries\n",
-				physical[i]->d_name, geometry_error, count);
+			VFS_LOG_DEBUG("vfs: scan %s: %d entries\n",
+				physical[i]->d_name, count);
 		if (count < 0) {
+			/* The console still says what the disk is, and why. */
+			vfs_log_disk_summary(physical[i], entries, count);
 			disk_release(physical[i]);
 			physical[i] = NULL;
 			continue;
@@ -1630,6 +1649,12 @@ vfs_scan_physical_disks(
 		 */
 		empty = 0;
 		for (slot = 0; slot < count; slot++) {
+			/*
+			 * The entries are reused from disk to disk; only a
+			 * publication below may leave a disk in one, which is
+			 * what the summary takes for a partition.
+			 */
+			entries[slot].p_disk = NULL;
 			if (entries[slot].p_block_count == 0) {
 				empty++;
 				continue;
@@ -1643,7 +1668,7 @@ vfs_scan_physical_disks(
 				continue;
 			}
 
-			VFS_LOG(
+			VFS_LOG_DEBUG(
 			    "vfs: %s partition %u start=%08X:%08X "
 			    "data=%08X:%08X blocks=%08X:%08X\n",
 			    physical[i]->d_name, entries[slot].p_index + 1U,
@@ -1694,12 +1719,31 @@ vfs_scan_physical_disks(
 
 		/* Says how many entries held no blocks and were not published. */
 		if (empty != 0)
-			VFS_LOG("vfs: %s: %u partition entries have zero blocks; "
+			VFS_LOG_DEBUG("vfs: %s: %u partition entries have zero blocks; "
 			    "not published\n", physical[i]->d_name, empty);
 
+		/* Says on the console what the disk is and what it holds. */
+		vfs_log_disk_summary(physical[i], entries, count);
 		disk_release(physical[i]);
 		physical[i] = NULL;
 	}
+}
+
+/* Writes on the console the one line that tells what a scanned disk is. */
+static void
+vfs_log_disk_summary(
+	struct disk *disk,
+	const struct partition *entries,
+	int count)
+{
+	char table[8];
+
+	/* Takes the kind of table the scan recorded. */
+	disk_copy_table(disk, table, sizeof(table));
+
+	/* Writes the line. */
+	vfs_disk_summary(vfs_disk_summary_text, sizeof(vfs_disk_summary_text), disk, table, entries, count);
+	VFS_LOG("%s\n", vfs_disk_summary_text);
 }
 
 #if defined(VFS_LEGACY_NULL_AUTOROOT)
@@ -1889,9 +1933,9 @@ vfs_mount_legacy_arm_overlay(
 	path_release(&boot_root);
 	if (error != 0)
 		goto fail;
-	VFS_LOG("vfs: %s <- legacy rootfs image (private, read-only)\n",
+	VFS_LOG_DEBUG("vfs: %s <- legacy rootfs image (private, read-only)\n",
 	    setup.lower_loop->d_name);
-	VFS_LOG("vfs: %s <- legacy data image (private, read-write)\n",
+	VFS_LOG_DEBUG("vfs: %s <- legacy data image (private, read-write)\n",
 	    setup.upper_loop->d_name);
 
 	/* Mounts both images and stacks the overlay as the root. */
@@ -1917,7 +1961,7 @@ vfs_mount_legacy_arm_overlay(
 	error = mount_root_create("overlay", 0, &args, root_out);
 	if (error != 0)
 		goto fail;
-	VFS_LOG("vfs: root=legacy-overlay lower=%s upper=%s\n",
+	VFS_LOG_DEBUG("vfs: root=legacy-overlay lower=%s upper=%s\n",
 	    setup.lower_loop->d_name, setup.upper_loop->d_name);
 
 	/* Keeps the boot partition's mount so that it can be shown at /boot. */
@@ -2223,9 +2267,9 @@ vfs_mount_overlay_root(
 	    &setup.upper_loop);
 	if (error != 0)
 		goto fail;
-	VFS_LOG("vfs: %s <- %s (private, read-only)\n",
+	VFS_LOG_DEBUG("vfs: %s <- %s (private, read-only)\n",
 	    setup.lower_loop->d_name, lower_text);
-	VFS_LOG("vfs: %s <- %s (private, read-write)\n",
+	VFS_LOG_DEBUG("vfs: %s <- %s (private, read-write)\n",
 	    setup.upper_loop->d_name, upper_text);
 
 	/* Mounts both loop disks privately. */
@@ -2270,7 +2314,7 @@ vfs_mount_overlay_root(
 	error = mount_root_create("overlay", 0, &args, root_out);
 	if (error != 0)
 		goto fail;
-	VFS_LOG("vfs: root=overlay lower=%s upper=%s\n", lower_text,
+	VFS_LOG_DEBUG("vfs: root=overlay lower=%s upper=%s\n", lower_text,
 	    upper_text);
 	vfs_overlay_setup_release_transient(&setup);
 	return 0;
@@ -2341,7 +2385,7 @@ vfs_resolve_native_root(
 		return error;
 	}
 
-	VFS_LOG("vfs: rootpart selector %s resolved to /dev/%s\n", selector,
+	VFS_LOG_DEBUG("vfs: rootpart selector %s resolved to /dev/%s\n", selector,
 	    disk->d_name);
 	*root_disk_out = disk;
 	return 0;
@@ -2445,7 +2489,7 @@ vfs_mount_native_root(
 			return error;
 		}
 
-		VFS_LOG("vfs: rootpart reuses boot%u FAT mount\n", boot_slot);
+		VFS_LOG_DEBUG("vfs: rootpart reuses boot%u FAT mount\n", boot_slot);
 	} else {
 		error = kern_boot_source_release_unused(&boot_sources);
 		if (error != 0) {
