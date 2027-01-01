@@ -97,6 +97,7 @@ static void send_open(struct engine_window *window, uint64_t number, uint64_t co
 static void send_plain(struct engine_window *window, int kind, uint64_t connection, uint64_t transaction);
 static void send_begin(struct engine_window *window, uint64_t transaction, uint64_t connection, uint32_t store, int write);
 static void send_store_new(struct engine_window *window, uint64_t number, uint64_t connection, uint64_t transaction, uint32_t id, const char *name, int auto_increment);
+static void send_index_new(struct engine_window *window, uint64_t number, uint64_t connection, uint64_t transaction, uint32_t id, const char *name);
 static void send_put(struct engine_window *window, uint64_t number, uint64_t connection, uint64_t transaction, uint32_t store, unsigned key, size_t length);
 static void send_get(struct engine_window *window, uint64_t number, uint64_t connection, uint64_t transaction, uint32_t store, unsigned key);
 static struct wb_idb_answer *take(struct engine_rig *rig, struct engine_window *window);
@@ -104,6 +105,7 @@ static int expect(struct engine_window *window, int kind, uint64_t number, int f
 static int expect_upgrade(struct engine_window *window, uint64_t number, uint64_t from, uint64_t to);
 static int expect_key(struct engine_window *window, uint64_t number, double key);
 static int expect_closed(struct engine_window *window, uint64_t connection);
+static void expect_aborted_and_closed(struct engine_window *window);
 static void expect_later(struct engine_rig *rig, struct engine_window *window, int kind, uint64_t number, int failure);
 static void quiet(struct engine_window *window);
 static void estimate(struct engine_window *window, uint64_t number, uint64_t *usage, uint64_t *quota);
@@ -120,6 +122,9 @@ static void test_lost_get(void);
 static void test_lost_checkpoint(void);
 static void test_lost_upgrade(void);
 static void test_lost_commit(void);
+static void test_lost_write(void);
+static void test_lost_index(void);
+static void test_lost_build(void);
 static void test_room(void);
 static void test_disk_full(void);
 
@@ -148,6 +153,12 @@ main(void)
 	printf("lost in a change of version: done\n");
 	test_lost_commit();
 	printf("lost during a commit: done\n");
+	test_lost_write();
+	printf("lost in a write: done\n");
+	test_lost_index();
+	printf("lost in an index build: done\n");
+	test_lost_build();
+	printf("lost in writing a version: done\n");
 	test_room();
 	printf("room made: done\n");
 	test_disk_full();
@@ -333,6 +344,29 @@ send_store_new(
 	send(window, request);
 }
 
+/* Sends the making of an index of the store STORE on the value itself. */
+static void
+send_index_new(
+	struct engine_window *window,
+	uint64_t number,
+	uint64_t connection,
+	uint64_t transaction,
+	uint32_t id,
+	const char *name)
+{
+	struct wb_idb_request *request;
+	struct wb_units part;
+
+	request = request_of(WB_IDB_REQUEST_INDEX_NEW, number, connection, transaction);
+	units_of(&request->name, name);
+	request->store = STORE;
+	request->id = id;
+	request->path.kind = WB_IDB_PATH_ONE;
+	units_of(&part, "");
+	CHECK(wb_vector_push(&request->path.strings, &part) == 0);
+	send(window, request);
+}
+
 /* Puts a string of length units at a number key, or at a generated key (0). */
 static void
 send_put(
@@ -485,6 +519,32 @@ expect_closed(
 	good = answer->kind == WB_IDB_ANSWER_CLOSED && answer->connection == connection;
 	wb_idb_answer_free(answer);
 	return good;
+}
+
+/* Takes the result of the open 1, aborted, and CLOSED for connection 1, in either order. */
+static void
+expect_aborted_and_closed(
+	struct engine_window *window)
+{
+	struct wb_idb_answer *answer;
+	int opened;
+	int closed;
+	unsigned i;
+
+	opened = 0;
+	closed = 0;
+	for (i = 0; i < 2U; i++) {
+		answer = engine_window_next(window);
+		CHECK(answer != NULL);
+		if (answer == NULL)
+			break;
+		if (answer->kind == WB_IDB_ANSWER_RESULT && answer->number == 1U && answer->failure == WB_IDB_FAILURE_ABORTED)
+			opened++;
+		if (answer->kind == WB_IDB_ANSWER_CLOSED && answer->connection == 1U)
+			closed++;
+		wb_idb_answer_free(answer);
+	}
+	CHECK(opened == 1 && closed == 1);
 }
 
 /* As expect, for what the clock brings. */
@@ -848,10 +908,6 @@ test_lost_upgrade(void)
 {
 	struct engine_window window;
 	struct engine_rig rig;
-	struct wb_idb_answer *answer;
-	int opened;
-	int closed;
-	unsigned i;
 
 	CHECK(engine_rig_open(&rig, 0, 0) == 0);
 	build_leaf(&rig, "x", 0);
@@ -863,21 +919,7 @@ test_lost_upgrade(void)
 	CHECK(expect(&window, WB_IDB_ANSWER_RESULT, 20, WB_IDB_FAILURE_UNKNOWN));
 	CHECK(expect(&window, WB_IDB_ANSWER_ENDED, 1, WB_IDB_FAILURE_UNKNOWN));
 
-	/* The open's result and CLOSED, in either order. */
-	opened = 0;
-	closed = 0;
-	for (i = 0; i < 2U; i++) {
-		answer = engine_window_next(&window);
-		CHECK(answer != NULL);
-		if (answer == NULL)
-			break;
-		if (answer->kind == WB_IDB_ANSWER_RESULT && answer->number == 1U && answer->failure == WB_IDB_FAILURE_ABORTED)
-			opened++;
-		if (answer->kind == WB_IDB_ANSWER_CLOSED && answer->connection == 1U)
-			closed++;
-		wb_idb_answer_free(answer);
-	}
-	CHECK(opened == 1 && closed == 1);
+	expect_aborted_and_closed(&window);
 	quiet(&window);
 	wb_crash_store_read_faults_clear(rig.store);
 	check_emptied(&window, "x");
@@ -936,6 +978,153 @@ test_lost_commit(void)
 	engine_window_destroy(&first);
 	engine_window_leave(&second);
 	engine_window_destroy(&second);
+	engine_rig_close(&rig);
+}
+
+/*
+ * A put that replaces a record reads what the index held of it.  Values the
+ * transaction wrote itself and cannot read are only that request's trouble;
+ * those of a record committed earlier, not yet checkpointed, that are damaged
+ * lose the database.
+ */
+static void
+test_lost_write(void)
+{
+	struct engine_window window;
+	struct engine_rig rig;
+	unsigned i;
+
+	/* "k": a store indexed on its value, one long value committed. */
+	CHECK(engine_rig_open(&rig, 0, 0) == 0);
+	CHECK(engine_window_open(&rig, &window, KEY, 0) == 0);
+	send_open(&window, 1, 1, 2, "k", 1);
+	CHECK(expect_upgrade(&window, 1, 0, 1));
+	send_store_new(&window, 3, 1, 2, STORE, "s", 0);
+	send_index_new(&window, 4, 1, 2, 1, "whole");
+	send_put(&window, 5, 1, 2, STORE, 1, LONG_UNITS);
+	CHECK(expect(&window, WB_IDB_ANSWER_RESULT, 3, WB_IDB_FAILURE_NONE));
+	CHECK(expect(&window, WB_IDB_ANSWER_RESULT, 4, WB_IDB_FAILURE_NONE));
+	CHECK(expect(&window, WB_IDB_ANSWER_RESULT, 5, WB_IDB_FAILURE_NONE));
+	send_plain(&window, WB_IDB_REQUEST_COMMIT, 1, 2);
+	CHECK(expect(&window, WB_IDB_ANSWER_ENDED, 1, WB_IDB_FAILURE_NONE));
+	CHECK(expect(&window, WB_IDB_ANSWER_RESULT, 1, WB_IDB_FAILURE_NONE));
+	send_plain(&window, WB_IDB_REQUEST_CLOSE, 1, 0);
+	quiet(&window);
+	engine_window_leave(&window);
+	engine_window_destroy(&window);
+	CHECK(engine_rig_reboot(&rig) == 0);
+
+	/* The transaction's own values, damaged once written: only that put fails. */
+	CHECK(engine_window_open(&rig, &window, KEY, 0) == 0);
+	send_open(&window, 1, 1, 2, "k", 0);
+	CHECK(expect(&window, WB_IDB_ANSWER_RESULT, 1, WB_IDB_FAILURE_NONE));
+	send_begin(&window, 10, 1, STORE, 1);
+	quiet(&window);
+	snapshot(&rig, &names_before);
+	send_put(&window, 11, 1, 10, STORE, 2, LONG_UNITS);
+	CHECK(expect(&window, WB_IDB_ANSWER_RESULT, 11, WB_IDB_FAILURE_NONE));
+	quiet(&window);
+	snapshot(&rig, &names_after);
+	for (i = 0; i < names_after.count; i++) {
+		if (strncmp(names_after.text[i], "e-", 2) == 0 && !holds(&names_before, names_after.text[i]))
+			CHECK(wb_crash_store_read_fault(rig.store, names_after.text[i], EINVAL, 0) == 0);
+	}
+	send_put(&window, 12, 1, 10, STORE, 2, 10);
+	CHECK(expect(&window, WB_IDB_ANSWER_RESULT, 12, WB_IDB_FAILURE_UNREADABLE));
+
+	send_plain(&window, WB_IDB_REQUEST_ABORT, 1, 10);
+	CHECK(expect(&window, WB_IDB_ANSWER_ENDED, 10, WB_IDB_FAILURE_ABORTED));
+
+	/*
+	 * Those of the committed record, damaged, lose the database, read by the
+	 * first change of a transaction.
+	 */
+	wb_crash_store_read_faults_clear(rig.store);
+	damage(&rig, "e-");
+	send_begin(&window, 13, 1, STORE, 1);
+	send_put(&window, 14, 1, 13, STORE, 1, 10);
+	CHECK(expect(&window, WB_IDB_ANSWER_RESULT, 14, WB_IDB_FAILURE_UNKNOWN));
+	CHECK(expect(&window, WB_IDB_ANSWER_ENDED, 13, WB_IDB_FAILURE_UNKNOWN));
+	CHECK(expect_closed(&window, 1));
+	wb_crash_store_read_faults_clear(rig.store);
+	quiet(&window);
+	engine_window_leave(&window);
+	engine_window_destroy(&window);
+	engine_rig_close(&rig);
+}
+
+/*
+ * An index built over a value committed earlier, not yet checkpointed, that
+ * is damaged loses the database: the change of version ends and the
+ * connection is told CLOSED.
+ */
+static void
+test_lost_index(void)
+{
+	struct engine_window window;
+	struct engine_rig rig;
+
+	CHECK(engine_rig_open(&rig, 0, 0) == 0);
+	CHECK(engine_window_open(&rig, &window, KEY, 0) == 0);
+	make_database(&window, "x", 0);
+	send_plain(&window, WB_IDB_REQUEST_CLOSE, 1, 0);
+	quiet(&window);
+	engine_window_leave(&window);
+	engine_window_destroy(&window);
+	CHECK(engine_rig_reboot(&rig) == 0);
+	damage(&rig, "e-");
+	CHECK(engine_window_open(&rig, &window, KEY, 0) == 0);
+	send_open(&window, 1, 1, 2, "x", 2);
+	CHECK(expect_upgrade(&window, 1, 1, 2));
+	send_index_new(&window, 20, 1, 2, 1, "whole");
+	CHECK(expect(&window, WB_IDB_ANSWER_RESULT, 20, WB_IDB_FAILURE_UNKNOWN));
+	CHECK(expect(&window, WB_IDB_ANSWER_ENDED, 1, WB_IDB_FAILURE_UNKNOWN));
+
+	expect_aborted_and_closed(&window);
+	quiet(&window);
+	wb_crash_store_read_faults_clear(rig.store);
+	check_emptied(&window, "x");
+	quiet(&window);
+	engine_window_leave(&window);
+	engine_window_destroy(&window);
+	engine_rig_close(&rig);
+}
+
+/*
+ * The commit of a change of version reads the leaves the log changes to write
+ * the new version: a damaged one ends it, and the database is set aside.
+ */
+static void
+test_lost_build(void)
+{
+	struct engine_window window;
+	struct engine_rig rig;
+
+	/* A log over the leaf that no checkpoint took, short of one by itself. */
+	CHECK(engine_rig_open(&rig, 0, 0) == 0);
+	build_leaf(&rig, "x", 0);
+	CHECK(engine_window_open(&rig, &window, KEY, 0) == 0);
+	send_open(&window, 1, 1, 2, "x", 0);
+	CHECK(expect(&window, WB_IDB_ANSWER_RESULT, 1, WB_IDB_FAILURE_NONE));
+	commit_puts(&window, 1, HALF_COMMITS);
+	send_plain(&window, WB_IDB_REQUEST_CLOSE, 1, 0);
+	quiet(&window);
+	engine_window_leave(&window);
+	engine_window_destroy(&window);
+	CHECK(engine_rig_reboot(&rig) == 0);
+	damage(&rig, "d-");
+	CHECK(engine_window_open(&rig, &window, KEY, 0) == 0);
+	send_open(&window, 1, 1, 2, "x", 2);
+	CHECK(expect_upgrade(&window, 1, 1, 2));
+	send_plain(&window, WB_IDB_REQUEST_COMMIT, 1, 2);
+	CHECK(expect(&window, WB_IDB_ANSWER_ENDED, 1, WB_IDB_FAILURE_UNKNOWN));
+	expect_aborted_and_closed(&window);
+	quiet(&window);
+	wb_crash_store_read_faults_clear(rig.store);
+	check_emptied(&window, "x");
+	quiet(&window);
+	engine_window_leave(&window);
+	engine_window_destroy(&window);
 	engine_rig_close(&rig);
 }
 

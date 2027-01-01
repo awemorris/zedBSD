@@ -331,12 +331,17 @@ sessions_end_finished(
 				continue;
 
 			/*
-			 * A damaged database is forced shut by the next round; a commit
-			 * that found the disk full makes room before the page hears.
+			 * A damaged database is forced shut before this transaction ends,
+			 * while its connection is there; that ends only transactions not
+			 * asked to commit.  A commit that found the disk full makes room
+			 * before the page hears.
 			 */
 			engine->serving = session->connection->client;
-			if (session->result == WB_IDB_LOST)
+			if (session->result == WB_IDB_LOST) {
 				session->connection->database->lost = 1;
+				idb_door_lose(door);
+				next = session->next;
+			}
 			if (session->result == WB_IDB_FULL)
 				session_room_for_full_disk(session);
 			session_end(session, wb_idb_failure_of(session->result));
@@ -606,6 +611,7 @@ session_step(
 	int fatal;
 	int lost;
 	int full;
+	int aborted;
 
 	/* The answer, made with the request; one done in steps kept it. */
 	request = session->waiting_head->request;
@@ -666,6 +672,19 @@ session_step(
 	idb_engine_done(mail);
 
 	/*
+	 * A damaged database forces its connections shut, after the result and
+	 * before a failure ends this transaction, so that the connection of a
+	 * change of version is told too.  That ends this transaction as well,
+	 * unless its commit was asked or the engine only finishes.
+	 */
+	if (lost != 0) {
+		aborted = session->commit == 0 && client->engine->finishing == 0;
+		idb_door_lose(door);
+		if (aborted != 0)
+			return;
+	}
+
+	/*
 	 * The end of the transaction tells the same failure; a full disk is made
 	 * room on before it, for what comes after.
 	 */
@@ -675,10 +694,6 @@ session_step(
 	} else if (fatal != 0) {
 		idb_session_abort(session, failure);
 	}
-
-	/* A damaged database forces its connections shut, after the result. */
-	if (lost != 0)
-		idb_door_lose(door);
 }
 
 /*
