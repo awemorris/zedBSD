@@ -696,6 +696,9 @@ static int nvme_wait_ready(struct nvme_controller *controller, int expected_read
 static int nvme_wait_shutdown_complete(struct nvme_controller *controller);
 static int nvme_bus_master_disable(struct nvme_controller *controller);
 static int nvme_dma_settle(struct nvme_controller *controller);
+static int nvme_upstream_stop(struct nvme_controller *controller);
+static int nvme_upstream_is_off(struct drv_pci_device *bridge);
+static int nvme_count_function(struct drv_pci_device *function, void *argument);
 static int nvme_pci_quiesce(struct nvme_controller *controller);
 static int nvme_message_irq_mask(struct nvme_controller *controller);
 static int nvme_message_irq_save_and_mask(struct nvme_controller *controller);
@@ -3008,6 +3011,146 @@ nvme_dma_settle(
 	}
 
 	/* Succeeded: no access of the controller is left on the way. */
+	return 0;
+}
+
+/*
+ * Closes the bridge above a controller that shows nothing by itself, and
+ * waits until no access the bridge had taken from it can still be on the way.
+ * Called without command_lock.
+ *
+ * A bridge whose bus master bit is clear passes no memory request from below
+ * it upstream, and the completion of a configuration read does not pass a
+ * posted write of the same traffic class sent before it.
+ *
+ * This driver assumes further that a write the bridge had already taken when
+ * the bit was cleared has left it within NVME_DMA_SETTLE_MS.
+ *
+ * Only a bridge with this one function below it is closed, and it stays
+ * closed whatever the result is.
+ */
+static int
+nvme_upstream_stop(
+	struct nvme_controller *controller)
+{
+	struct drv_pci_address address;
+	struct drv_pci_device *bridge;
+	struct drv_pci_bus *bus;
+	uint64_t started;
+	uint64_t now;
+	uint64_t minimum;
+	uint32_t spins;
+	unsigned count;
+	int error;
+
+	/* Finds the bridge; a root bus has none. */
+	bus = drv_pci_device_bus(controller->pci);
+	bridge = drv_pci_bus_bridge(bus);
+	if (bridge == NULL)
+		return EIO;
+
+	/* Counts the functions below it. */
+	count = 0;
+	error = drv_pci_bus_foreach_device(bus, nvme_count_function, &count);
+	if (error != 0)
+		return error;
+
+	/* Another function still needs the bridge. */
+	if (count != 1U)
+		return EIO;
+
+	/* Closes the bridge. */
+	error = drv_pci_device_set_bus_master(bridge, false);
+	if (error != 0)
+		return error;
+
+	/* Reads the bit back. */
+	error = nvme_upstream_is_off(bridge);
+	if (error != 0)
+		return error;
+
+	/* Starts the clock. */
+	minimum = nvme_timeout_ticks(NVME_DMA_SETTLE_MS);
+	spins = 0;
+	started = clock_ticks();
+
+	/* Gives the writes the bridge had taken their time. */
+	for (;;) {
+		now = clock_ticks();
+		if (now - started >= minimum)
+			break;
+
+		/* A clock that stands still must not keep the loop for ever. */
+		if (now == started) {
+			spins++;
+			if (spins >= NVME_DMA_SETTLE_SPINS)
+				return ETIMEDOUT;
+		}
+
+		/* Lets other threads run meanwhile. */
+		kern_thread_yield();
+	}
+
+	/* Sees that the bridge stayed closed all the time. */
+	error = nvme_upstream_is_off(bridge);
+	if (error != 0)
+		return error;
+
+	/* Names the bridge, which stays closed until the next boot. */
+	drv_pci_device_address(bridge, &address);
+	kern_logf("nvme: the bridge %04x:%02x:%02x.%u above the controller no longer passes its accesses\n",
+		  address.segment, address.bus, address.device, address.function);
+
+	/* Succeeded: no access of the controller is left on the way. */
+	return 0;
+}
+
+/* Reports 0 when the bridge answers for itself and its bus master bit is clear. */
+static int
+nvme_upstream_is_off(
+	struct drv_pci_device *bridge)
+{
+	uint16_t vendor;
+	uint16_t expected_vendor;
+	uint16_t command;
+	int error;
+
+	/* Reads the vendor, which a bridge that no longer answers does not give. */
+	expected_vendor = drv_pci_device_vendor(bridge);
+	error = drv_pci_device_config_read16(bridge, NVME_PCI_VENDOR, &vendor);
+	if (error != 0)
+		return error;
+
+	/* Something else that answers for the bridge proves nothing. */
+	if (vendor != expected_vendor)
+		return EIO;
+
+	/* Reads the command register. */
+	error = drv_pci_device_config_read16(bridge, NVME_PCI_COMMAND, &command);
+	if (error != 0)
+		return error;
+
+	/* A set bit lets accesses pass. */
+	if ((command & NVME_PCI_COMMAND_MASTER) != 0U)
+		return EIO;
+
+	/* Succeeded: the bridge passes nothing. */
+	return 0;
+}
+
+/* Counts one function of a bus in the unsigned behind the argument. */
+static int
+nvme_count_function(
+	struct drv_pci_device *function,
+	void *argument)
+{
+	unsigned *count;
+
+	(void)function;
+	count = argument;
+	(*count)++;
+
+	/* Succeeded: the walk goes on. */
 	return 0;
 }
 
@@ -7395,6 +7538,7 @@ nvme_io_recover(
 	int disable_error = 0;
 	int master_error;
 	int settle_error;
+	int upstream_error;
 	int drain_error;
 	unsigned index_for;
 	unsigned quarantined;
@@ -7554,8 +7698,9 @@ fail:
 	 * still have accesses of its own on the way: taking it off the bus stops
 	 * new ones, and nvme_dma_settle() then waits until none is left before
 	 * the pages go back.  A controller that is gone reads as all ones, so the
-	 * bus master bit reads set and nothing is proven.  Only
-	 * nvme_controller_enable() sets the bit again, after a disable that
+	 * bus master bit reads set and nothing is proven by itself; then the
+	 * bridge above it is closed instead, when it has one of its own.  Only
+	 * nvme_controller_enable() sets the bits again, after a disable that
 	 * succeeded, so the old commands never run on.
 	 */
 	if (controller->controller_owned) {
@@ -7570,6 +7715,15 @@ fail:
 		settle_error = 0;
 		if (disable_error != 0 && master_error == 0)
 			settle_error = nvme_dma_settle(controller);
+
+		/* A controller that shows nothing by itself is cut off at its own bridge. */
+		if (master_error != 0 || settle_error != 0) {
+			upstream_error = nvme_upstream_stop(controller);
+			if (upstream_error == 0) {
+				master_error = 0;
+				settle_error = 0;
+			}
+		}
 
 		/* Checks the operation status. */
 		drain_error = nvme_irq_drain(controller);
