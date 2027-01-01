@@ -33,9 +33,6 @@
 #include <string.h>
 #include <time.h>
 
-/* How many seconds a day has, for the short date's "Yesterday" and the days of the week. */
-#define STORE_DAY_SECONDS	86400L
-
 /* The folders' names. */
 static const char *const store_folders[ML_FOLDERS] = { "Inbox", "Sent", "Drafts", "Archive", "Trash" };
 
@@ -63,11 +60,13 @@ static size_t store_message_count;
 static size_t store_message_capacity;
 
 /*
- * The local day the short dates were written for (the year times 1000
- * and the day of the year), -1 before ml_store_redate first wrote them;
- * when today is another day they are written again.
+ * The local day the dates were written for (store_day_number), -1 before
+ * ml_store_redate first wrote them, and how far east of UTC the local time
+ * was then; when today is another day or the time zone another they are
+ * written again.
  */
 static long store_dates_day = -1;
+static long store_dates_east;
 
 /* The accounts of the resident, in the order shown; the first store_online_count are set and owned. */
 static struct ml_shown *store_online[ML_ONLINE_MAX];
@@ -79,7 +78,8 @@ static char store_chosen_stream[17];
 
 static char *store_copy(const char *text, int *failed);
 static void store_drop(int account, int renumber);
-static long store_day(time_t now);
+static int store_today_moved(time_t now);
+static long store_day_number(const struct tm *day);
 static void store_redate_all(time_t now);
 static void store_redate(struct ml_message *message, time_t now);
 static void store_redetail(struct ml_message *message);
@@ -231,20 +231,20 @@ ml_store_drop_messages(
 
 /*
  * Writes the dates of every message again when today is another day
- * than the one they were written for.  Returns 1 when they were
- * written (the list is drawn again), 0 when today is the same day.
+ * than the one they were written for, or the time zone another.  Returns
+ * 1 when they were written (the list is drawn again), 0 when nothing
+ * changed.
  */
 int
 ml_store_redate(
 	time_t now)
 {
-	long day;
+	int moved;
 
-	/* The same day: nothing changes. */
-	day = store_day(now);
-	if (day == store_dates_day)
+	/* The same day in the same zone: nothing changes. */
+	moved = store_today_moved(now);
+	if (!moved)
 		return 0;
-	store_dates_day = day;
 
 	/* Each message's dates from today. */
 	store_redate_all(now);
@@ -266,7 +266,7 @@ ml_store_words(
 	size_t index;
 
 	/* The dates, written for today. */
-	store_dates_day = store_day(now);
+	(void)store_today_moved(now);
 	store_redate_all(now);
 
 	/* The lines of the files, of the messages by hand and of the resident's. */
@@ -812,25 +812,27 @@ ml_message_dates(
 	(void)localtime_r(&date, &when);
 	(void)localtime_r(&now, &today);
 
+	/* How many calendar days ago. */
+	days = store_day_number(&today) - store_day_number(&when);
+
 	/* The long form. */
 	(void)snprintf(long_text, long_size, "%s, %d %s %d at %02d:%02d",
 	    store_days[when.tm_wday], when.tm_mday, store_months[when.tm_mon], when.tm_year + 1900, when.tm_hour, when.tm_min);
 
 	/* Today: the time. */
-	if (when.tm_year == today.tm_year && when.tm_yday == today.tm_yday) {
+	if (days == 0) {
 		(void)snprintf(short_text, short_size, "%02d:%02d", when.tm_hour, when.tm_min);
 		return;
 	}
 
-	/* Yesterday, and this week by its day. */
-	days = (long)(now - date) / STORE_DAY_SECONDS;
-	if (when.tm_year == today.tm_year && today.tm_yday - when.tm_yday == 1) {
+	/* Yesterday. */
+	if (days == 1) {
 		(void)snprintf(short_text, short_size, "Yesterday");
 		return;
 	}
 
-	/* Within the week: the day's name. */
-	if (days >= 0L && days < 6L) {
+	/* Within the week, before today's weekday comes again: the day's name. */
+	if (days > 1 && days < 7) {
 		(void)snprintf(short_text, short_size, "%.3s", store_days[when.tm_wday]);
 		return;
 	}
@@ -946,18 +948,36 @@ store_drop(
 	store_message_count = kept;
 }
 
-/* Gives the local day of a time: its year times 1000 and its day of the year. */
-static long
-store_day(
+/* Keeps the local day and time zone the dates are written for; returns 1 when they are others than before, 0 when the same. */
+static int
+store_today_moved(
 	time_t now)
 {
 	struct tm today;
+	long day;
 
-	/* The local time. */
+	/* The same day in the same zone. */
 	(void)localtime_r(&now, &today);
+	day = store_day_number(&today);
+	if (day == store_dates_day && today.tm_gmtoff == store_dates_east)
+		return 0;
 
-	/* The day. */
-	return (long)today.tm_year * 1000L + (long)today.tm_yday;
+	/* Kept: the dates are written for them. */
+	store_dates_day = day;
+	store_dates_east = today.tm_gmtoff;
+	return 1;
+}
+
+/* Numbers a calendar day, one more each day also from a year into the next one. */
+static long
+store_day_number(
+	const struct tm *day)
+{
+	long years;
+
+	/* The years before the day's, with their leap days, and the days of its own. */
+	years = (long)day->tm_year + 1899L;
+	return years * 365L + years / 4L - years / 100L + years / 400L + (long)day->tm_yday;
 }
 
 /* Writes every message's dates again from now. */
@@ -1071,6 +1091,9 @@ store_date_words(
 	(void)snprintf(year, sizeof(year), "%d", when.tm_year + 1900);
 	(void)snprintf(clock, sizeof(clock), "%02d:%02d", when.tm_hour, when.tm_min);
 
+	/* How many calendar days ago. */
+	days = store_day_number(&today) - store_day_number(&when);
+
 	/* The long form. */
 	weekday = kl_trc("weekday", store_days[when.tm_wday]);
 	month = kl_trc("month", store_months[when.tm_mon]);
@@ -1078,21 +1101,20 @@ store_date_words(
 	(void)kl_tr_format(long_text, long_size, pattern, weekday, day, month, year, clock, (const char *)NULL);
 
 	/* Today: the time. */
-	if (when.tm_year == today.tm_year && when.tm_yday == today.tm_yday) {
+	if (days == 0) {
 		(void)snprintf(short_text, short_size, "%s", clock);
 		return;
 	}
 
-	/* Yesterday, and this week by its day. */
-	days = (long)(now - date) / STORE_DAY_SECONDS;
-	if (when.tm_year == today.tm_year && today.tm_yday - when.tm_yday == 1) {
+	/* Yesterday. */
+	if (days == 1) {
 		(void)snprintf(short_text, short_size, "%s", kl_tr("Yesterday"));
 		return;
 	}
 
-	/* Within the week: the day's name. */
+	/* Within the week, before today's weekday comes again: the day's name. */
 	weekday = kl_trc("weekday", store_days_short[when.tm_wday]);
-	if (days >= 0L && days < 6L) {
+	if (days > 1 && days < 7) {
 		(void)snprintf(short_text, short_size, "%s", weekday);
 		return;
 	}
