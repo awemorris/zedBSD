@@ -1749,7 +1749,7 @@ int bind_run_script_made(struct bind_window *window, const uint16_t *source, siz
 int bind_type_list(struct bind_window *window, struct vm_string *const *types, size_t count, vm_value *out);
 int bind_frame_admit(struct bind_window *parent, struct dom_element *element);
 int bind_frame_install(struct bind_window *parent, struct dom_element *element, struct dom_document *document, const struct bind_origin *initiator, int blocked, const char *carried,
-    struct bind_window **window);
+    int (*ready)(struct bind_window *made, void *context), void *context, struct bind_window **window);
 int bind_frame_initial(struct bind_window *parent, struct dom_element *element, struct bind_window **window);
 /* Whether a connected iframe would get an initial blank context now (a script's first look at it may make it instead). */
 int bind_frame_blank_later(struct bind_window *parent, const struct dom_element *element);

@@ -1932,7 +1932,7 @@ frame_create(
 		status = bind_container_carry(parent, kept->policies, kept->base, kept->referrer_policy, &carried);
 	free(now);
 	if (status == 0)
-		status = bind_frame_install(parent, element, document, NULL, 0, wb_buffer_string(&carried), window);
+		status = bind_frame_install(parent, element, document, NULL, 0, wb_buffer_string(&carried), NULL, NULL, window);
 	wb_buffer_release(&carried);
 	vm_heap_remove_root(caller->heap, &root);
 	if (status != 0)

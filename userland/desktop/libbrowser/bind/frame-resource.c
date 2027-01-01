@@ -574,6 +574,8 @@ bind_frame_install(
 	const struct bind_origin *initiator,
 	int blocked,
 	const char *carried,
+	int (*ready)(struct bind_window *made, void *context),
+	void *context,
 	struct bind_window **window)
 {
 	struct vm_cell *roots[5];
@@ -850,6 +852,10 @@ bind_frame_install(
 	/* What the document takes of the one that makes it, where no response gives it its own. */
 	if (error == 0 && carried != NULL)
 		error = bind_container_take(made, carried);
+
+	/* And what its response gives it, before anything can reach it. */
+	if (error == 0 && ready != NULL)
+		error = ready(made, context);
 
 	/* What location.ancestorOrigins of it shows is fixed here, from the parent as it is now. */
 	if (error == 0)

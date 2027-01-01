@@ -2808,6 +2808,27 @@ frame_srcdoc_again(
 	return bind_origin_same(initiator, bind_window_origin(parent));
 }
 
+/* Notes the document that holds the frame as the one that led to its srcdoc document, which document.referrer tells by its policy.  Returns 0, or ENOMEM. */
+static int
+frame_load_srcdoc_referrer(
+	struct frame_load *load,
+	int policy)
+{
+	struct wb_buffer text;
+	int error;
+
+	wb_buffer_init(&text);
+	error = bind_window_referrer_url(load->element->node.document->view, &text);
+	if (error == 0 && text.length != 0) {
+		load->referrer = strdup(wb_buffer_string(&text));
+		if (load->referrer == NULL)
+			error = ENOMEM;
+	}
+	load->referrer_policy = policy;
+	wb_buffer_release(&text);
+	return error;
+}
+
 /*
  * Starts one real source attempt with a stable native owner and copied
  * complete URL.  initiator is the origin of the window that navigated the
@@ -3174,6 +3195,8 @@ release_urls:
 			error = wb_buffer_append_string(&load->response.url, "about:srcdoc");
 		if (error == 0)
 			error = wb_buffer_append_string(&load->response.content_type, "text/html;charset=utf-8");
+		if (error == 0 && maker != NULL)
+			error = frame_load_srcdoc_referrer(load, maker->referrer_policy);
 		if (error != 0) {
 			wb_buffer_release(&location);
 			frame_load_release(load);
@@ -4864,6 +4887,23 @@ frame_load_javascript(
 	return 0;
 }
 
+/*
+ * Gives the window made for a load's document what its response's headers say, the Content-Security-Policies among it,
+ * before the document is published (bind_frame_install's ready).  Blank, srcdoc and javascript: documents have no
+ * response, and a PDF's viewer, which loads nothing and runs no script, takes none of its.  Returns 0, or ENOMEM.
+ */
+static int
+frame_load_answered(
+	struct bind_window *made,
+	void *context)
+{
+	struct frame_load *load;
+
+	load = context;
+	return page_policy_install(made, load->response.status, (const char *)load->response.headers.data, load->response.headers.length,
+	    wb_buffer_string(&load->response.url));
+}
+
 /* Publishes a verified supported parse before inline scripts and actual completion events. */
 static int
 frame_load_activate(
@@ -4903,6 +4943,7 @@ frame_load_activate(
 	char *directive;
 	const char *kept;
 	const char *carried;
+	int (*ready)(struct bind_window *made, void *context);
 	int differs;
 	int shown;
 	int viewed;
@@ -5336,11 +5377,14 @@ frame_load_activate(
 		/* A PDF's viewer has an origin of its own and takes no policy from the one that started its load. */
 		/* A made document keeps the opaque origin of the one it replaces; any other sandbox without allow-same-origin gives a new one. */
 		opaque = (policy & BIND_SANDBOX_ORIGIN) != 0 && !(load->made && load->initiator.kind == BIND_ORIGIN_OPAQUE);
+		ready = NULL;
+		if (!load->blank && !load->srcdoc && !load->made && !choice.pdf)
+			ready = frame_load_answered;
 		carried = load->inherited;
 		if (choice.pdf)
 			carried = NULL;
 		error = bind_frame_install(parent, load->element, document, load->initiated ? &load->initiator : NULL,
-		    load->blocked || choice.pdf || opaque, carried, &window);
+		    load->blocked || choice.pdf || opaque, carried, ready, load, &window);
 		if (load->made)
 			bind_session_ask(load->element, 0);
 		if (error != 0)
@@ -5370,15 +5414,7 @@ frame_load_activate(
 		if (error != 0)
 			goto release_roots;
 
-		/* The Content-Security-Policies its headers carry, before its scripts run (blank, srcdoc and javascript: documents inherit theirs). */
 		if (!load->blank && !load->srcdoc && !load->made) {
-			/* The viewer loads nothing and runs no script: a PDF response's policies would only stop its own style. */
-			if (!choice.pdf) {
-				error = page_policy_install(window, load->response.status, (const char *)load->response.headers.data, load->response.headers.length, wb_buffer_string(&load->response.url));
-				if (error != 0)
-					goto release_roots;
-			}
-
 			/* The fetch of the document, for its navigation entry. */
 			page_navigation_timing(window, wb_buffer_string(&load->response.url), load->response.status, (const char *)load->response.content_type.data,
 			    load->response.content_type.length, load->response.body.length, &load->timing, load->navigation_type);
