@@ -4279,7 +4279,7 @@ The panel's rectangle and radius go to the compositor with `kl_window_set_glass`
 
 The program writes its texts in English and looks each one up in its **catalog**, a file of translations. The English text is the key: `kl_tr("Open")` gives the text in the user's language, or `"Open"` itself when the catalog has none. A catalog belongs to a **domain**, a name of lower-case letters, digits, `-` and `_`. Each program has its own domain, and the desktop's programs share `KL_TR_SHARED_DOMAIN`. The catalog files are `KEILAND_DATADIR/keiland/locale/LANGUAGE/DOMAIN.tr`.
 
-The program speaks the desktop's language. At the start it reads the catalogs of `kl_app_language(app)`, the desktop's language as the application heard it when it opened ("en" when the compositor tells none), with `kl_tr_open(DOMAIN, language)` ([lines 105-108](keiland-examples/07-services.c#L105-L108)):
+The program speaks the desktop's language. At the start it reads the catalogs of `kl_app_language(app)`, the desktop's language as the application heard it when it opened (the language of the environment's locale when the compositor tells none), with `kl_tr_open(DOMAIN, language)` ([lines 105-108](keiland-examples/07-services.c#L105-L108)):
 
 ```c
 /* Speaks the desktop's language: reads the catalogs of the language the application heard when it opened. */

@@ -1424,7 +1424,7 @@ the reach of the path.  Each step builds and is checked on its own.
   for ten minutes): everything sent to the destination respects the first,
   and TCP does not use the second, for which less can be checked.  IPv6
   output fragments UDP datagrams and ICMPv6 echo requests/replies larger
-  than the path MTU up to the reassembly payload limit (65495 bytes), while
+  than the path MTU up to the reassembly payload limit (65535 bytes), while
   TCP, MLD, neighbor discovery, and ICMPv6 errors larger than the path are
   refused with `EMSGSIZE`.  A message giving an MTU under 1280 is ignored,
   and `net.tcp.pmtud` does not apply.

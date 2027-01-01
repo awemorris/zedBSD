@@ -99,7 +99,7 @@
 /* The most input entries held on a frame while a paste waits for the program's answer. */
 #define REMOTE_PASTE_HELD_MAX	256U
 
-/* The most entries the queue to the view's agent holds before a message for a message port's end is refused. */
+/* The most entries the queue to the view's agent holds before a message (a window's or for a message port's end) or a navigation is refused. */
 #define REMOTE_UP_MAX		65536U
 
 /* The most bridges to other views' message ports one view has at once. */
@@ -5985,7 +5985,8 @@ remote_move_join(
 /*
  * Queues an entry of a frame for the view's agent (on the frame's thread),
  * to be delivered by the thread that runs its parent's document (its
- * top's for one to the top), which is woken; dropped once the frame ended.
+ * top's for one to the top), which is woken; dropped once the frame ended
+ * (ENOENT), and a message or a navigation past the queue's bound (ENOBUFS).
  */
 static int
 remote_up(
@@ -5994,6 +5995,7 @@ remote_up(
 {
 	struct view_remotes *remotes;
 	const struct remote_slot *slot;
+	int bounded;
 	int error;
 
 	/* What hears beforeunload is known before the view's agent acts on the entry. */
@@ -6004,11 +6006,15 @@ remote_up(
 	up->remote = remote;
 	wb_mutex_lock(&remotes->lock);
 
-	error = ENOENT;
 	slot = NULL;
 	if (up->target == BIND_REMOTE_WINDOW)
 		slot = remote_slot_find(remote, up->window, NULL);
-	if (remote->attached && (up->target != BIND_REMOTE_WINDOW || slot != NULL)) {
+	bounded = up->kind == REMOTE_UP_MESSAGE || up->kind == REMOTE_UP_NAVIGATE;
+	if (!remote->attached || (up->target == BIND_REMOTE_WINDOW && slot == NULL)) {
+		error = ENOENT;
+	} else if (bounded && remotes->up.count >= REMOTE_UP_MAX) {
+		error = ENOBUFS;
+	} else {
 		up->runner = NULL;
 		if (up->target == BIND_REMOTE_WINDOW)
 			up->runner = slot->runner;
@@ -9405,11 +9411,11 @@ remote_commit(
 				return;
 		}
 
-		/* The scene, in place of the last one. */
+		/* The scene, in place of the last one; the page's list is empty from here on, made into it or not. */
 		error = paint_scene_make(&page->paint, &page->text, &made);
+		page->paint_taken = 1;
 		if (error != 0)
 			return;
-		page->paint_taken = 1;
 	}
 	wb_mutex_lock(&remotes->lock);
 

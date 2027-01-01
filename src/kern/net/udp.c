@@ -43,8 +43,8 @@
 /* The most data one datagram carries over IPv4: its total length less the IPv4 and UDP headers. */
 #define UDP_IPV4_PAYLOAD_MAX (65535U - 20U - 8U)
 
-/* The most data one datagram carries over IPv6: the reassembled limit less the IPv6 and UDP headers. */
-#define UDP_IPV6_PAYLOAD_MAX (65535U - 40U - 8U)
+/* The most data one datagram carries over IPv6: its payload length, which leaves the IPv6 header out, less the UDP header. */
+#define UDP_IPV6_PAYLOAD_MAX (65535U - 8U)
 
 struct udp_endpoint {
 	struct inet_socket inet;

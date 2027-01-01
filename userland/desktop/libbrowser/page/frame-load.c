@@ -2398,6 +2398,8 @@ frame_load_target_url(
 	if (error != 0)
 		goto done;
 	error = net_url_serialize(&parsed, 0, location);
+	if (error == 0)
+		error = bind_csp_upgrade(element->node.document->view, location);
 
 done:
 	net_url_release(&base);
@@ -2956,6 +2958,11 @@ frame_load_send(
 
 		/* Copies the complete request location before checking origin. */
 		error = net_url_serialize(&parsed, 0, &location);
+		if (error != 0)
+			goto release_urls;
+
+		/* The embedding document's policies may ask for it over a secure connection. */
+		error = bind_csp_upgrade(element->node.document->view, &location);
 		if (error != 0)
 			goto release_urls;
 
@@ -6339,6 +6346,8 @@ page_frame_script_run(
 		error = net_url_parse(wb_buffer_string(&raw), raw.length, &base, &parsed);
 	if (error == 0)
 		error = net_url_serialize(&parsed, 0, &location);
+	if (error == 0)
+		error = bind_csp_upgrade(window, &location);
 
 	/* A policy may refuse the script's URL: it is then a script that could not be fetched, and nothing is fetched. */
 	trusted = 0;
@@ -8307,6 +8316,10 @@ frame_make_held(
 		return status;
 	}
 
+	/* The blank document an iframe begins with lets the page through in either scheme until a script opens it, as in other browsers. */
+	if (window->document->resource_url == NULL && !window->document->blank_navigated && window->stream_opens == 0U)
+		frame->list.canvas_base = 0U;
+
 	/* Notes contentful frame paintings once per unrecorded child document for script-thread recording. */
 	has_content = 0;
 	if (!window->paint_recorded) {
@@ -8818,7 +8831,10 @@ frame_check_slot_pixels(
 	}
 }
 
-/* Paints the document an <iframe> shows as it is now and keeps it (the frame is then asked to hold it). */
+/*
+ * Paints the document an <iframe> shows as it is now and keeps it (the frame is then asked to hold it).  The iframe may
+ * be in the document of another iframe: its box is in the layout that document was last painted in.
+ */
 int
 page_frame_capture(
 	void *context,
@@ -8826,13 +8842,16 @@ page_frame_capture(
 {
 	struct page *page;
 	struct paint_frame *frame;
+	struct layout_tree *tree;
 	const struct layout_box *box;
+	layout_unit left;
+	layout_unit top;
 	int error;
 
 	page = context;
-	if (!page->laid_out)
+	if (!page_frame_tree(page, element->node.document, &tree, &left, &top))
 		return 0;
-	box = layout_box_of(&page->layout, &element->node);
+	box = layout_box_of(tree, &element->node);
 	if (box == NULL)
 		return 0;
 	error = frame_make(page, element, box->width, box->height, box->style->zoom_eff, &frame);

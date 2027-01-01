@@ -101,6 +101,7 @@ static int grid_normal_starts(const struct layout_box *box, const struct layout_
 static int grid_ratio_stretched(const struct layout_box *box, const struct layout_box *grid, int *fit);
 static int grid_ratio_outgrows(const struct layout_tree *tree, struct layout_box *box, const struct grid_state *grid, const struct grid_item *item, layout_unit column_gap, layout_unit row_gap);
 static int grid_fixed_area_height(const struct layout_box *box, const struct grid_item *item, layout_unit gap, layout_unit *height);
+static void grid_keep_flow(struct layout_box *box, const struct grid_state *grid, layout_unit column_gap, layout_unit row_gap, layout_unit shift, layout_unit row_shift);
 static int grid_save_used_tracks(struct layout_tree *tree, struct layout_box *box, const struct grid_state *grid);
 static int grid_copy_used_axis(struct layout_tree *tree, const layout_unit *sizes, int count, double **copy);
 static int grid_layout(struct layout_tree *tree, struct layout_box *box, struct layout_profile *profile);
@@ -814,6 +815,7 @@ grid_layout(
 		box->grid_used_column_count = 0;
 		box->grid_used_row_count = 0;
 	}
+	box->grid_flow_known = 0;
 
 	/* The children out of the flow have their static place at the content box's corner. */
 	for (child = box->first_child; child != NULL; child = child->next) {
@@ -1387,6 +1389,9 @@ grid_layout(
 	    (box->style->direction == CSS_DIRECTION_LTR || box->style->direction == CSS_DIRECTION_RTL))
 		grid_abspos_deeper(box, box, &grid, column_gap, row_gap, shift, row_shift, 0, 0, 0);
 
+	/* Where the tracks are, with the gaps as the alignment widened them, for a grid that scrolls. */
+	grid_keep_flow(box, &grid, column_gap, row_gap, shift, row_shift);
+
 	/* The container's content height: its rows and the gaps between them. */
 	row_gap = row_gap_base;
 	box->height = row_gap * (layout_unit)(grid.row_count - 1);
@@ -1409,6 +1414,62 @@ grid_layout(
 
 	/* Succeeded: the container's content is laid out. */
 	return 0;
+}
+
+/*
+ * Keeps where the tracks of a horizontal grid start and end in its content box: at shift and row_shift, one after another
+ * with a gap between two.  A grid with no item has only the tracks its template names.
+ * https://drafts.csswg.org/css-overflow-3/#scrollable
+ */
+static void
+grid_keep_flow(
+	struct layout_box *box,
+	const struct grid_state *grid,
+	layout_unit column_gap,
+	layout_unit row_gap,
+	layout_unit shift,
+	layout_unit row_shift)
+{
+	int64_t right;
+	int64_t bottom;
+	int columns;
+	int rows;
+	int index;
+
+	/* A vertical grid's axes are not the ones kept. */
+	if (box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
+		return;
+	if (box->physical_style != NULL && layout_physical_mode(box) != CSS_WRITING_HORIZONTAL_TB)
+		return;
+
+	/* The tracks there are. */
+	columns = grid->column_count;
+	rows = grid->row_count;
+	if (grid->item_count == 0) {
+		if (box->style->column_count == 0)
+			columns = 0;
+		if (box->style->row_count == 0)
+			rows = 0;
+	}
+
+	/* Each with the gap after it (a collapsed one takes that back), but for the last one's. */
+	right = shift;
+	for (index = 0; index < columns; index++)
+		right += (int64_t)grid->columns[index] + column_gap;
+	if (right > shift)
+		right -= column_gap;
+	bottom = row_shift;
+	for (index = 0; index < rows; index++)
+		bottom += (int64_t)grid->rows[index] + row_gap;
+	if (bottom > row_shift)
+		bottom -= row_gap;
+
+	/* The four sides. */
+	box->grid_flow[CSS_LEFT] = shift;
+	box->grid_flow[CSS_TOP] = row_shift;
+	box->grid_flow[CSS_RIGHT] = grid_clamp_unit(right);
+	box->grid_flow[CSS_BOTTOM] = grid_clamp_unit(bottom);
+	box->grid_flow_known = 1;
 }
 
 /* Publishes final horizontal used tracks under the layout arena's lifetime. */

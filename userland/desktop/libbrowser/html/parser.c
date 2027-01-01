@@ -3357,6 +3357,7 @@ parser_scope_boundary(
 		case DOM_TAG_TH:
 		case DOM_TAG_MARQUEE:
 		case DOM_TAG_OBJECT:
+		case DOM_TAG_SELECT:
 		case DOM_TAG_TEMPLATE:
 			return 1;
 		default:

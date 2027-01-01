@@ -306,6 +306,7 @@ W gem 0000 00000010
 W gem 002c ffffffff
 log gem: DMA error, interface stopped
 unlock
+schedule poll
 lock
 W gem 002c ffffffff
 W gem 0000 00000010
@@ -704,6 +705,7 @@ W gem 0000 00000010
 W gem 002c ffffffff
 log gem: DMA error, interface stopped
 unlock
+schedule poll
 lock
 W gem 002c ffffffff
 W gem 0000 00000010

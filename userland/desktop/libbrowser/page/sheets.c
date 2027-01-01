@@ -2334,7 +2334,7 @@ sheets_external_entry(
 		wb_buffer_init(&final_url);
 		begun = wb_stats_now_us();
 		net_http_set_kind(NET_FETCH_STYLE);
-		error = page_fetch(page_cookies(page), page->base, entry->location, &bytes, &final_url);
+		error = page_fetch(page_cookies(page), page_window_fetch_base(page, window), entry->location, &bytes, &final_url);
 		net_http_set_kind(NET_FETCH_DOCUMENT);
 		if (error == 0 && own_page)
 			page_resource_timing_sync(page, entry->initiator, entry->location, wb_buffer_string(&final_url), 0, 200,
@@ -4892,6 +4892,8 @@ sheets_link_location(
 		error = EINVAL;
 	if (error == 0)
 		error = page_resolve_location(base, wb_buffer_string(&text), location);
+	if (error == 0)
+		error = bind_csp_upgrade(element->node.document->view, location);
 	wb_buffer_release(&text);
 	return error;
 }

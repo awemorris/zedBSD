@@ -1870,6 +1870,17 @@ drv_xe_context_stop_poll(
 	struct xe_context *context);
 
 /*
+ * Stops a context whose job ran past its time and waits until the engine
+ * runs nothing of it (context.c).  The context fails with error and takes
+ * no more work.  Returns 0 once it has stopped, or ETIMEDOUT when neither
+ * the GuC nor a reset of the GT ended it in time.  The caller may sleep.
+ */
+int
+drv_xe_context_end(
+	struct xe_context *context,
+	int error);
+
+/*
  * Fills a GT's contexts into a report's records, from the first-th on, at
  * most capacity of them (context.c).  Returns how many the GT has.
  */

@@ -8,7 +8,7 @@ sysinst \- upgrade the base system, install, remove and query packages
 .br
 \fBsysinst\fR [\fB\-m\fR] \fBupgrade\fR [\fBkernel\fR|\fBrootfs\fR] [\fB\-p\fR [\fIversion\fR]] [\fB\-f\fR] [\fB\-n\fR]
 .br
-\fBsysinst\fR [\fB\-m\fR] [\fB\-r\fR \fIroot\fR] [\fB\-c\fR \fIconf\fR] \fBupgrade\fR [\fB\-f\fR] \fIname\fR
+\fBsysinst\fR [\fB\-m\fR] [\fB\-r\fR \fIroot\fR] [\fB\-c\fR \fIconf\fR] \fBupgrade\fR [\fB\-f\fR] \fIname\fR|\fIfile.tar.gz\fR
 .br
 \fBsysinst\fR [\fB\-m\fR] [\fB\-r\fR \fIroot\fR] [\fB\-c\fR \fIconf\fR] \fBclean\fR
 .br
@@ -97,6 +97,9 @@ Upgrade the system: the kernel and the root file system (just the one that is na
 .TP
 \fBupgrade\fR [\fB\-f\fR] \fIname\fR
 Replace the installed package \fIname\fR with the repository's version, if that is newer (the versions are compared number by number, so 1.10 is newer than 1.9, and a revision \fB_\fR\fIn\fR is compared last). If it is not newer, \fBsysinst\fR says that the package is up to date and exits 0. A package that is not installed is refused (use \fBinstall\fR). Packages the new version needs that are not installed are installed first. The new files are put in place while the old record is kept; a file or link of the old version is replaced only if it is as it was installed, and one that was changed since refuses the upgrade (\fB\-f\fR replaces it). The new record then replaces the old one, and afterwards the files the old version had and the new one does not are removed, by the rule of \fBuninstall\fR (a changed one is left, with a warning), and so are the directories the old install made that are empty now. A failure before the new record is written puts the old version back as it was.
+.TP
+\fBupgrade\fR [\fB\-f\fR] \fIfile.tar.gz\fR
+Replace the installed package with the version in the file, newer or older, as above but without the repository: the packages the new version needs have to be installed. A file of the version that is installed changes nothing (\fB\-f\fR puts its files in place again). What is a file is told from a name as for \fBinstall\fR.
 .TP
 \fBclean\fR
 Remove what was downloaded: the regular files of the package cache, \fB/var/pkg/cache/\fR (the \fBINDEX\fR too), and, without \fB\-r\fR and when no upgrade is waiting to be resumed, the downloads of the system's parts in \fB/run/installer\-helper\fR. The directories stay. It prints the number of files removed.

@@ -51,7 +51,8 @@ static int32_t lock_clock_height(int32_t pixels);
 
 /*
  * Lays the clock out on an output of a size, above a card whose top is at
- * card_top.
+ * card_top.  The time's size is 0 when no clock fits above the card, and
+ * nothing is then to be drawn.
  */
 void
 kwl_lock_clock_layout(
@@ -101,6 +102,10 @@ kwl_lock_clock_layout(
 		block = lock_clock_height(pixels);
 		top = LOCK_CLOCK_MARGIN;
 	}
+
+	/* The smallest clock still reaches behind the card: there is no room for one. */
+	if (top + block > card_top)
+		pixels = 0;
 
 	/* Succeeded: the time's size, the baselines, and the two lines' extent. */
 	clock->pixels = pixels;

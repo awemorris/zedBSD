@@ -5929,15 +5929,14 @@ prelude_same_origin_navigator(
 }
 
 /*
- * frameAttributeNavigate(element, url): fires the navigate event of the document an <iframe> element of this window's
- * document shows, before the element loads url from its src or srcdoc attribute; false says a listener cancelled it.
+ * Fires the navigate event of the document an <iframe> element of this window's document shows, before the element
+ * loads a URL from its src or srcdoc attribute: args are the element and the URL; false says a listener cancelled it.
  * Only a document this window reaches has the event, and the function called is the one its prelude set (no script of
  * the document can replace it).
  */
 static int
-prelude_frame_attribute_navigate(
+prelude_fire_frame_navigate(
 	struct vm_realm *realm,
-	vm_value this_value,
 	const vm_value *args,
 	unsigned count,
 	vm_value *result)
@@ -5948,24 +5947,25 @@ prelude_frame_attribute_navigate(
 	vm_value url;
 	vm_value returned;
 	vm_value kept;
+	size_t mark;
 	int unchanged;
 	int status;
 
 	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
 	vm_pin_local(realm->heap, &returned);
 	vm_pin_local(realm->heap, &url);
 	vm_pin_local(realm->heap, &kept);
 
 	/* A frame of another origin, or one without the function, navigates unseen, as does a javascript: URL. */
-	UNUSED_PARAMETER(this_value);
 	*result = VM_VALUE_TRUE;
 	child = prelude_frame_window(realm, args, count);
 	url = js_argument(args, count, 1);
 	if (vm_value_is_string(url) && prelude_javascript_url_text((const struct vm_string *)vm_value_as_cell(url)))
-		return 0;
+		return vm_pin_return(realm->heap, mark, 0);
 	if (child == NULL || child->detached || child->attribute_navigator == NULL || !vm_value_is_string(url) ||
 	    !bind_window_reachable(bind_window_of(realm), child))
-		return 0;
+		return vm_pin_return(realm->heap, mark, 0);
 
 	/* The source the element has now: a listener that sets another one is obeyed. */
 	element = (struct dom_element *)bind_node_of(js_argument(args, count, 0));
@@ -5977,10 +5977,10 @@ prelude_frame_attribute_navigate(
 	status = vm_call(realm, vm_value_cell(child->attribute_navigator), VM_VALUE_UNDEFINED, &url, 1, &returned);
 	if (status == VM_THROWN) {
 		realm->exception = VM_VALUE_UNDEFINED;
-		return 0;
+		return vm_pin_return(realm->heap, mark, 0);
 	}
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* A fragment gone to in place (a number), or a listener's cancel, leaves nothing to load: the source is taken in. */
 	if (vm_value_is_number(returned) || !vm_to_boolean(returned)) {
@@ -5993,7 +5993,94 @@ prelude_frame_attribute_navigate(
 	}
 
 	/* Succeeded: false when nothing is left to load. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
+}
+
+/* frameAttributeNavigate(element, url): prelude_fire_frame_navigate for the window's own script. */
+static int
+prelude_frame_attribute_navigate(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Succeeded, or the error of a call that ran. */
+	status = prelude_fire_frame_navigate(realm, args, count, result);
+	return status;
+}
+
+/*
+ * Fires the navigate event of the document an <iframe> element shows, after a
+ * script gave the element's attribute name a value, when it is the one the
+ * frame loads from; a listener that cancels it leaves nothing to load.
+ * Nothing for any other element or attribute, and for a frame still at its
+ * initial about:blank.  Returns 0, or the error of a call that ran.
+ */
+int
+bind_frame_source_navigate(
+	struct vm_realm *realm,
+	struct dom_element *element,
+	const struct vm_string *name)
+{
+	struct bind_window *child;
+	vm_value arguments[2];
+	vm_value returned;
+	size_t mark;
+	int wanted;
+	int status;
+
+	/* Only an iframe has a document to tell. */
+	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_IFRAME)
+		return 0;
+
+	/* Only the source it loads from. */
+	wanted = dom_embedder_source_named(element, name);
+	if (!wanted)
+		return 0;
+
+	/* Only in a document. */
+	wanted = dom_is_connected(&element->node);
+	if (!wanted)
+		return 0;
+
+	/* A frame that shows no document of this agent has no such event. */
+	child = bind_frame_child(&element->node);
+	if (child == NULL || child->detached || child->document == NULL)
+		return 0;
+
+	/* Nor has one at its initial about:blank. */
+	if (child->document->resource_url == NULL && !child->document->blank_navigated)
+		return 0;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	arguments[0] = VM_VALUE_UNDEFINED;
+	arguments[1] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(realm->heap, arguments, 2U);
+	vm_pin_local(realm->heap, &returned);
+
+	/* The element. */
+	status = bind_wrap(bind_window_of(realm), &element->node, &arguments[0]);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+
+	/* The address it loads. */
+	wanted = vm_string_equal_ascii(name, "srcdoc");
+	if (wanted)
+		status = bind_string(realm, "about:srcdoc", &arguments[1]);
+	else
+		status = bind_reflect_url_get(realm, arguments[0], DOM_TAG_IFRAME, "src", &arguments[1]);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+
+	/* The frame's own function fires it, as for the element's src and srcdoc properties. */
+	status = prelude_fire_frame_navigate(realm, arguments, 2U, &returned);
+	return vm_pin_return(realm->heap, mark, status);
 }
 
 /*
@@ -15766,7 +15853,8 @@ bind_custom_concerns(
 /*
  * Adds the elements under root (and root, when an element) a definition concerns, in shadow-including tree order: a
  * shadow tree, closed ones too, right after its host and before the host's children.  Each shadow root met goes to
- * roots, when given, in the same order.
+ * roots, when given, in the same order.  The shadow trees may be as deep as the page made them, so the walk goes on
+ * from node to node and not by a call for each.
  */
 static int
 prelude_custom_walk(
@@ -15777,37 +15865,32 @@ prelude_custom_walk(
 {
 	struct dom_element *element;
 	struct dom_node *node;
+	int concerned;
 	int status;
 
-	node = root->type == DOM_ELEMENT ? root : root->first_child;
-	while (node != NULL) {
-		if (node->type == DOM_ELEMENT) {
-			element = (struct dom_element *)node;
-			if (bind_custom_concerns(element, name)) {
-				status = wb_vector_push(elements, &node);
-				if (status != 0)
-					return status;
-			}
-			if (element->shadow_root != NULL) {
-				status = roots != NULL ? wb_vector_push(roots, &element->shadow_root) : 0;
-				if (status == 0)
-					status = prelude_custom_walk(element->shadow_root, name, elements, roots);
-				if (status != 0)
-					return status;
-			}
+	/* Each node of the subtree, the root first. */
+	for (node = root; node != NULL; node = dom_shadow_following(node, root)) {
+		if (node->type != DOM_ELEMENT)
+			continue;
+
+		/* An element the definition concerns. */
+		element = (struct dom_element *)node;
+		concerned = bind_custom_concerns(element, name);
+		if (concerned) {
+			status = wb_vector_push(elements, &node);
+			if (status != 0)
+				return status;
 		}
 
-		/* The next node in tree order: a first child, else a next sibling of the node or of an ancestor below root. */
-		if (node->first_child != NULL) {
-			node = node->first_child;
-			continue;
+		/* Its shadow root, which the walk goes into next. */
+		if (element->shadow_root != NULL && roots != NULL) {
+			status = wb_vector_push(roots, &element->shadow_root);
+			if (status != 0)
+				return status;
 		}
-		while (node != root && node->next == NULL)
-			node = node->parent;
-		if (node == root)
-			break;
-		node = node->next;
 	}
+
+	/* Succeeded: every element and shadow root is listed. */
 	return 0;
 }
 

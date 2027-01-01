@@ -680,6 +680,7 @@ static int reserve_return_locked(struct buf *buffer);
 static int reserve_idle(struct buf *buffer);
 static void put_reference_locked(struct buf *buffer, struct buf **returned);
 static void release_returned(struct buf *returned);
+static int direct_prepare(struct disk *disk, uint64_t block, uint32_t count, int invalidate, int *pinned);
 static int busy_acquire(struct buf *buffer);
 static void drop_caller_reference(struct buf *buffer);
 static int pinned_lines_hold(struct disk *disk, uint64_t block, uint32_t count, struct buf **lines, unsigned *held);
@@ -3020,6 +3021,50 @@ buf_direct_prepare(
 	uint32_t count,
 	int invalidate)
 {
+	int pinned;
+	int error;
+
+	/* A caller that only needs to know that the range is refused takes either EBUSY. */
+	error = direct_prepare(disk, block, count, invalidate, &pinned);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the disk holds everything the cache held of the range. */
+	return 0;
+}
+
+/*
+ * Writes back and drops every line of a range as buf_direct_prepare() does
+ * with invalidate, and tells its two EBUSYs apart: *pinned is 1 when a line
+ * a journal still pins was left, and 0 when the device answered that it
+ * cannot take a write now.
+ */
+int
+buf_direct_drop(
+	struct disk *disk,
+	uint64_t block,
+	uint32_t count,
+	int *pinned)
+{
+	int error;
+
+	error = direct_prepare(disk, block, count, 1, pinned);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the disk holds everything, and the cache nothing, of the range. */
+	return 0;
+}
+
+/* The work of buf_direct_prepare(); *pinned tells whether EBUSY names a pinned line. */
+static int
+direct_prepare(
+	struct disk *disk,
+	uint64_t block,
+	uint32_t count,
+	int invalidate,
+	int *pinned)
+{
 	struct buf *lines[BUF_GATHER_HOLD];
 	struct disk *leaf;
 	uint64_t mapped;
@@ -3032,6 +3077,9 @@ buf_direct_prepare(
 	unsigned long irq;
 	uint64_t sequence;
 	int error;
+
+	/* No pinned line was met yet. */
+	*pinned = 0;
 
 	/* An empty range has no lines. */
 	if (count == 0)
@@ -3099,6 +3147,7 @@ buf_direct_prepare(
 
 				if ((lines[index]->b_flags & BUF_DIRTY) != 0) {
 					error = EBUSY;
+					*pinned = 1;
 				} else {
 					lines[index]->b_flags &= ~(BUF_VALID | BUF_ERROR);
 					if (lines[index]->b_generation == UINT64_MAX)

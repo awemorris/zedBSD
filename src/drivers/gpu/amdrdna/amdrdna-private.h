@@ -809,6 +809,17 @@ struct amdrdna_space_ticket {
 };
 
 /*
+ * A run of an address space put on a tracked ring, kept so the run a ring
+ * hangs at is laid to the space that put it there: the fence value after
+ * it, the space's identifier and the hub context it runs in.
+ */
+struct amdrdna_pending_run {
+	uint32_t sequence;
+	uint32_t space;
+	unsigned context;
+};
+
+/*
  * The GPU's address spaces (stage A5s on).
  *
  * lock (an IRQ-safe spinlock, never held across a wait) guards the pool
@@ -826,7 +837,11 @@ struct amdrdna_space_ticket {
  * and the queues' resets apart: a queue is reset only while nothing is
  * put on a ring.  Under lock, for each tracked ring: last_space and
  * last_sequence name the space of the newest run and its fence value (a
- * run of another space waits for it); resets_of counts the ring's resets,
+ * run of another space waits for it); pending keeps the ring's latest runs,
+ * each at its fence value modulo AMDRDNA_RING_HISTORY, and every run not
+ * done is there: a run whose place still holds one is refused (the ring may
+ * have room for it, since the engine reads ahead of the fences); resets_of
+ * counts the ring's resets,
  * and the last one dropped the runs after dropped_after up to
  * dropped_last.
  */
@@ -835,6 +850,7 @@ struct amdrdna_spaces {
 	struct mutex submit_lock;
 	uint32_t last_space[AMDRDNA_TRACKED_RINGS];
 	uint32_t last_sequence[AMDRDNA_TRACKED_RINGS];
+	struct amdrdna_pending_run pending[AMDRDNA_TRACKED_RINGS][AMDRDNA_RING_HISTORY];
 	uint32_t resets_of[AMDRDNA_TRACKED_RINGS];
 	uint32_t dropped_after[AMDRDNA_TRACKED_RINGS];
 	uint32_t dropped_last[AMDRDNA_TRACKED_RINGS];
@@ -1611,6 +1627,10 @@ bool
 amdrdna_space_newest(
 	struct amdrdna_space *space,
 	const struct amdrdna_space_ticket *ticket);
+
+bool
+amdrdna_space_settle(
+	struct amdrdna_space *space);
 
 bool
 amdrdna_space_quiet(

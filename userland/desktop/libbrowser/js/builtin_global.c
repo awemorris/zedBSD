@@ -36,6 +36,7 @@ static int global_parse_float(struct vm_realm *realm, vm_value this_value, const
 static int global_is_nan(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int global_is_finite(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int global_eval(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static void global_dump_source(const struct wb_units *units);
 static int global_evaluate(struct vm_realm *realm, const struct vm_string *source, unsigned how, vm_value metadata, vm_value *result);
 static int global_evaluate_keep(struct vm_realm *realm, const void *key, vm_value source, unsigned how, vm_value *result);
 static int global_evaluate_static(struct vm_realm *realm, const void *key, const char *text, size_t size, unsigned how, vm_value *result);
@@ -373,6 +374,35 @@ global_evaluate_static(
 	return vm_pin_return(realm->heap, mark, 0);
 }
 
+/* A developer's diagnosis: BROWSER_EVAL_DUMP names a file that receives the text of each evaluated source. */
+static void
+global_dump_source(
+	const struct wb_units *units)
+{
+	const char *path;
+	FILE *dump;
+	size_t at;
+	int character;
+
+	/* Only when it is asked for. */
+	path = getenv("BROWSER_EVAL_DUMP");
+	if (path == NULL)
+		return;
+	dump = fopen(path, "ab");
+	if (dump == NULL)
+		return;
+
+	/* The text, with a mark for what is not ASCII, and a line between two sources. */
+	for (at = 0; at < units->length; at++) {
+		character = '?';
+		if (units->data[at] < 0x7fU)
+			character = (int)units->data[at];
+		fputc(character, dump);
+	}
+	fputs("\n=====\n", dump);
+	fclose(dump);
+}
+
 /* Evaluates source text as global code with source metadata (see js_builtin_evaluate). */
 static int
 global_evaluate(
@@ -395,19 +425,8 @@ global_evaluate(
 		return status;
 	}
 
-	/* A developer's diagnosis: BROWSER_EVAL_DUMP names a file that receives each evaluated source. */
-	if (getenv("BROWSER_EVAL_DUMP") != NULL) {
-		FILE *dump;
-		size_t at;
-
-		dump = fopen(getenv("BROWSER_EVAL_DUMP"), "ab");
-		if (dump != NULL) {
-			for (at = 0; at < units.length; at++)
-				fputc(units.data[at] < 0x7fU ? (int)units.data[at] : '?', dump);
-			fputs("\n=====\n", dump);
-			fclose(dump);
-		}
-	}
+	/* A developer may ask for the text. */
+	global_dump_source(&units);
 
 	/* The run, as a script of the realm. */
 	status = js_run_script_source(realm, units.data, units.length, how, metadata, result, &error);
@@ -819,6 +838,9 @@ global_run_eval(
 		wb_units_release(&units);
 		return vm_pin_return(realm->heap, mark, status);
 	}
+
+	/* A developer may ask for the text. */
+	global_dump_source(&units);
 
 	/* Strict and scoped as its caller (a direct eval). */
 	how = 0;

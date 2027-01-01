@@ -2858,6 +2858,10 @@ x64_find_form(
 		for (form = x64_form_tables[table];
 		     form->mnemonic != NULL;
 		     form++) {
+			/* Passes most rows by their first letter, without a call. */
+			if (form->mnemonic[0] != mnemonic[0])
+				continue;
+
 			different = strcmp(form->mnemonic, mnemonic);
 			if (different != 0)
 				continue;

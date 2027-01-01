@@ -142,7 +142,7 @@ JNI_OnLoad(
 	error = bridge_jni_method(env, &bridge_jni_set_keyboard_suppressed, "setKeyboardSuppressed", "(Z)V");
 	if (error != 0)
 		return JNI_ERR;
-	error = bridge_jni_method(env, &bridge_jni_clipboard_set, "clipboardSet", "(Ljava/lang/String;)V");
+	error = bridge_jni_method(env, &bridge_jni_clipboard_set, "clipboardSet", "(Ljava/lang/String;Z)V");
 	if (error != 0)
 		return JNI_ERR;
 	error = bridge_jni_method(env, &bridge_jni_popup_menu, "popupMenu", "(III[Ljava/lang/String;[I[I)V");
@@ -337,15 +337,18 @@ keiland_java_set_keyboard_suppressed(
 }
 
 /*
- * Puts text on the clipboard, or empties it.
+ * Puts text on the clipboard, or empties it.  A secret text (secret is 1)
+ * is marked so, for Android not to show it.
  */
 int
 keiland_java_clipboard_set(
 	const char *text,
-	size_t length)
+	size_t length,
+	int secret)
 {
 	JNIEnv *env;
 	jstring string;
+	jboolean marked;
 	int error;
 
 	/* Needs M's environment. */
@@ -361,8 +364,13 @@ keiland_java_clipboard_set(
 			return ENOMEM;
 	}
 
+	/* Whether it is a secret. */
+	marked = JNI_FALSE;
+	if (secret)
+		marked = JNI_TRUE;
+
 	/* Asks Java, which does it on the main thread. */
-	(*env)->CallStaticVoidMethod(env, bridge_jni_class, bridge_jni_clipboard_set, string);
+	(*env)->CallStaticVoidMethod(env, bridge_jni_class, bridge_jni_clipboard_set, string, marked);
 	error = bridge_jni_call_failed(env);
 	if (string != NULL)
 		(*env)->DeleteLocalRef(env, string);

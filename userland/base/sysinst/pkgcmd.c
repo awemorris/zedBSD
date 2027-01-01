@@ -429,7 +429,8 @@ pkgcmd_search(
 }
 
 /*
- * Upgrades one installed package to the repository's version.
+ * Upgrades one installed package to the repository's version, or to the
+ * version in a package file (see pkgcmd_is_local_file).
  *
  * The package is named: sysinst's own upgrade, which has no package to name,
  * is another command (main.c) and never comes here.  -f takes a version that
@@ -443,6 +444,7 @@ pkgcmd_upgrade(
 {
 	unsigned char seen[256];
 	int first;
+	int local;
 	int error;
 
 	/* Reads -f and takes the one operand. */
@@ -456,8 +458,13 @@ pkgcmd_upgrade(
 	if (error != 0)
 		return pkgcmd_usage();
 
-	/* Updates the package. */
-	error = update_package(conf, argv[first]);
+	/* Takes the version of a package file, or else the repository's. */
+	local = pkgcmd_is_local_file(argv[first]);
+	if (local) {
+		error = upgrade_package_file(conf, argv[first]);
+	} else {
+		error = update_package(conf, argv[first]);
+	}
 	if (error != 0)
 		return error;
 

@@ -1838,6 +1838,11 @@ images_source_text(
 	if (error != 0)
 		return error;
 
+	/* The document's policies may ask for it over a secure connection. */
+	error = bind_csp_upgrade(document->view, location);
+	if (error != 0)
+		return error;
+
 	/* Succeeded: the location is written. */
 	*found = 1;
 	return 0;
@@ -3585,7 +3590,7 @@ images_fetch_as(
 		wb_buffer_init(&bytes);
 		wb_buffer_init(&final);
 		begun = wb_stats_now_us();
-		error = page_fetch(page_cookies(page), page->base, image->location, &bytes, &final);
+		error = page_fetch(page_cookies(page), page_window_fetch_base(page, window != NULL ? window : asker), image->location, &bytes, &final);
 		if (error == 0 && image->timing_own && !blob && strncmp(image->location, "data:", 5U) != 0)
 			page_resource_timing_sync(page, image->initiator, image->location, wb_buffer_string(&final), 0, 200, NULL, 0, NULL, 0, bytes.length, begun, 0);
 		if (error == 0)
@@ -5904,9 +5909,10 @@ page_image_marks_list(
  * drawn needs none of them; the page's thread renewing a scene reads the
  * records of its live items again (paint_scene_renew), which a tree of the
  * page points at (the renewal comes only while the layout the list was made
- * of stands, and a picture waiting for its pixels is not an inline svg one).
- * Not while a work is lent, a list is built or a layout is verified: their
- * boxes and items are not all the page's yet.
+ * of stands).  Not while a work is lent, a list is built, a layout is
+ * verified or an iframe's tree is held on a stack (frame_cache_busy): their
+ * boxes and items are not all the page's yet (a later layout's sweep frees
+ * what this one leaves).
  */
 void
 page_images_sweep(
@@ -5921,7 +5927,7 @@ page_images_sweep(
 	size_t kept;
 	size_t svg;
 
-	if (page->lending != 0 || page->painting != 0 || page->gate_verifying || page->animations_syncing)
+	if (page->lending != 0 || page->painting != 0 || page->frame_cache_busy != 0 || page->gate_verifying || page->animations_syncing)
 		return;
 	if (page->images_svg_count <= page->images_svg_kept * 2U + IMAGES_SWEEP_SLACK)
 		return;
@@ -7840,7 +7846,7 @@ page_hit_image_map(
 }
 
 /*
- * Reads how many decode threads there may be (once, under the queue's lock): the processors there are, one left to the
+ * Reads how many decode threads there may be (once, under the queue's lock): the processors the process may use, one left to the
  * page's thread (BROWSER_DECODE_WORKERS, from 1 to IMAGES_WORKERS_MOST, sets it for a test).  The lock is held.
  */
 static void
@@ -7853,9 +7859,9 @@ images_limit_make(void)
 	if (images_limit_known)
 		return;
 
-	/* The threads' number, fixed by the processors there are: one is left to the page's thread, and one thread there is even on a single processor (the page's thread does not decode). */
+	/* The threads' number, fixed by the processors the process may use: one is left to the page's thread, and one thread there is even on a single processor (the page's thread does not decode). */
 	processors = 0U;
-	if (wb_os_processor_count(&processors) != 0)
+	if (wb_os_processor_usable(&processors) != 0)
 		processors = 0U;
 	images_limit = processors >= 2U ? processors - 1U : 1U;
 	setting = getenv("BROWSER_DECODE_WORKERS");

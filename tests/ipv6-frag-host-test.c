@@ -870,8 +870,8 @@ test_fragment_roundtrip(
 		sizes[4] = step;
 		sizes[5] = step + 1U;
 		sizes[6] = 3000U;
-		sizes[7] = 65495U;
-		sizes[8] = 65496U;
+		sizes[7] = 65535U;
+		sizes[8] = 65536U;
 
 		for (s = 0U; s < 9U; s++) {
 			size_t len = sizes[s];
@@ -883,8 +883,8 @@ test_fragment_roundtrip(
 			err = ipv6_output(NULL, &srcs[d], &dsts[d], IPPROTO_UDP, 55U, pkt);
 
 			/* Max + 1 must fail with EMSGSIZE. */
-			if (len == 65496U) {
-				check_eq_i("oversized 65496 returns EMSGSIZE", err, EMSGSIZE);
+			if (len == 65536U) {
+				check_eq_i("oversized 65536 returns EMSGSIZE", err, EMSGSIZE);
 				check_eq_u("oversized emits no frames", captured_count, 0U);
 				continue;
 			}
@@ -932,7 +932,7 @@ test_fragment_roundtrip(
 		}
 	}
 
-	/* Verifies udp_send_ipv6 allows max UDP payload (65487) and rejects +1 (65488) with real udp6_input(). */
+	/* Verifies udp_send_ipv6 allows max UDP payload (65527) and rejects +1 (65528) with real udp6_input(). */
 	reset_stack(1);
 	add_v6_config(&dev_eth1, 2U, 1U, 64U);
 	resolve_neighbor(&dev_eth1, &dsts[0], peer_hw);
@@ -946,21 +946,21 @@ test_fragment_roundtrip(
 	dst_sa.sin6_family = AF_INET6;
 	dst_sa.sin6_addr = dsts[0];
 	dst_sa.sin6_port = net_htons(9000U);
-	fill_pattern(orig, 65488U, 33U);
+	fill_pattern(orig, 65528U, 33U);
 	reset_capture();
-	sent = sock->ops->sendto(sock, orig, 65487U, 0, (const struct sockaddr *)&dst_sa, sizeof(dst_sa));
-	check_eq_i("udp_send_ipv6 65487 succeeds", (int)sent, 65487);
-	check_eq_u("udp 65487 fragmented to 54 pieces at 1280", captured_count, 54U);
+	sent = sock->ops->sendto(sock, orig, 65527U, 0, (const struct sockaddr *)&dst_sa, sizeof(dst_sa));
+	check_eq_i("udp_send_ipv6 65527 succeeds", (int)sent, 65527);
+	check_eq_u("udp 65527 fragmented to 54 pieces at 1280", captured_count, 54U);
 	delivered_count = 0U;
 	for (i = 0U; i < captured_count; i++)
 		(void)feed_captured_frame(&captured_frames[i], devs[0]);
-	check_eq_u("udp 65487 reassembled", delivered_count, 1U);
-	check_eq_u("udp 65487 reassembled length", (unsigned)delivered_length, 65487U);
-	check_true("udp 65487 reassembled byte-for-byte match", memcmp(delivered_payload, orig, 65487U) == 0);
+	check_eq_u("udp 65527 reassembled", delivered_count, 1U);
+	check_eq_u("udp 65527 reassembled length", (unsigned)delivered_length, 65527U);
+	check_true("udp 65527 reassembled byte-for-byte match", memcmp(delivered_payload, orig, 65527U) == 0);
 
 	reset_capture();
-	sent = sock->ops->sendto(sock, orig, 65488U, 0, (const struct sockaddr *)&dst_sa, sizeof(dst_sa));
-	check_eq_i("udp_send_ipv6 65488 returns -EMSGSIZE", (int)sent, -EMSGSIZE);
+	sent = sock->ops->sendto(sock, orig, 65528U, 0, (const struct sockaddr *)&dst_sa, sizeof(dst_sa));
+	check_eq_i("udp_send_ipv6 65528 returns -EMSGSIZE", (int)sent, -EMSGSIZE);
 	sock->ops->close(sock);
 
 	/* Verifies ICMPv6 Echo Request and Echo Reply fragment and reassemble. */

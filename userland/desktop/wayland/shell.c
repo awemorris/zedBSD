@@ -477,6 +477,7 @@ static int desktop_picture_at(struct kwl_server *server, int32_t x, int32_t y);
 static void floating_title(const struct shell_rect *body, struct shell_rect *panel);
 static void bar_title_slot(struct kwl_server *server, const struct shell_bar *bar, struct shell_rect *slot);
 static void window_size(const struct kwl_object *surface, int32_t *width, int32_t *height);
+static int window_unscaled(const struct kwl_server *server, const struct kwl_object *surface, const struct shell_rect *body, int32_t width, int32_t height);
 static int damage_near(struct kwl_server *server, struct kwl_object *surface, const struct shell_rect *near);
 static enum shell_hit window_hit(struct kwl_server *server, const struct kwl_object *surface, int32_t x, int32_t y);
 static uint32_t frame_edges(struct kwl_server *server, const struct kwl_object *surface, int32_t x, int32_t y);
@@ -4485,7 +4486,6 @@ draw_body_part(
 	int32_t shown_width;
 	int32_t shown_height;
 	int unscaled;
-	int waits;
 	VkDescriptorSet picture;
 	float hole[1][4];
 	float scale[2];
@@ -4507,27 +4507,10 @@ draw_body_part(
 	scale_x = (float)body->width / (float)width;
 	scale_y = (float)body->height / (float)height;
 
-	/*
-	 * A docked window whose image is not the docked space's size (the
-	 * on-screen keyboard's panel came or went, and its client has not drawn
-	 * the size it was sent yet, or never does) is not stretched: its image
-	 * is drawn at its own size from the space's top-left corner and cut at
-	 * the space's edges (BUG-243: a full keyboard squeezed the window's
-	 * picture).  Its input is already taken at that scale (from the body's
-	 * origin).  Docking and pulling animations still stretch, and so does a
-	 * window just docked whose client has not drawn the docked size yet:
-	 * the animation's last frame goes on until it has (ws211-p007).
-	 */
+	/* A docked window whose image is not the docked space's size is not stretched, but cut at the space's edges. */
 	shown_width = body->width;
 	shown_height = body->height;
-	unscaled = 0;
-	waits = window_waits_size(surface);
-	if (surface->maximized &&
-	    server->anim != surface &&
-	    server->pull != surface &&
-	    !waits &&
-	    (width != body->width || height != body->height))
-		unscaled = 1;
+	unscaled = window_unscaled(server, surface, body, width, height);
 	if (unscaled) {
 		scale_x = 1.0f;
 		scale_y = 1.0f;
@@ -5085,7 +5068,8 @@ shown_title(
 /*
  * Draws one button's sign centred on (cx, cy): a line (minimize), a square
  * (maximize) or two squares (restore), or the multiplication sign (close);
- * with its background when the pointer is over it (red for close).
+ * with its background when the pointer is over it: red for close, else
+ * white, or the bars' lit colour on a title bar that is white itself.
  */
 static void
 draw_sign(
@@ -5100,6 +5084,7 @@ draw_sign(
 	const float *ink)
 {
 	static const float white[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+	struct glass_bar_colours colours;
 	struct glass_shape shape;
 	const float *sign;
 	float hover[4];
@@ -5119,6 +5104,15 @@ draw_sign(
 		hover[1] = 1.0f;
 		hover[2] = 1.0f;
 		hover[3] = 0.70f * fade;
+
+		/* White does not show on the solid white title bar of the light appearance. */
+		if (server->dark == 0 && server->panels_opaque != 0U && server->keep_colours == 0U) {
+			kwl_glass_bar_colours(server, &colours);
+			memcpy(hover, colours.lit, sizeof(hover));
+			hover[3] *= fade;
+		}
+
+		/* The button's own rounded box. */
 		glass_draw_solid(server, command, (float)(cx - BUTTON_WIDTH / 2), (float)(cy - BUTTON_HEIGHT / 2), (float)BUTTON_WIDTH, (float)BUTTON_HEIGHT, 8.0f, hover);
 	}
 
@@ -6300,6 +6294,48 @@ window_size(
 	kwl_surface_size(surface, &surface_width, &surface_height);
 	*width = (int32_t)surface_width;
 	*height = (int32_t)surface_height;
+}
+
+/*
+ * Tells whether a window of a size is drawn unstretched in its body.
+ *
+ * A docked window whose image is not the docked space's size (the
+ * on-screen keyboard's panel came or went, and its client has not drawn
+ * the size it was sent yet, or never does) is not stretched: its image
+ * is drawn at its own size from the space's top-left corner and cut at
+ * the space's edges, as a full keyboard would squeeze the window's picture.
+ * Its input is already taken at that scale (from the body's origin).
+ * Docking and pulling animations still stretch, and so does a window just
+ * docked whose client has not drawn the docked size yet: the animation's
+ * last frame goes on until it has.
+ */
+static int
+window_unscaled(
+	const struct kwl_server *server,
+	const struct kwl_object *surface,
+	const struct shell_rect *body,
+	int32_t width,
+	int32_t height)
+{
+	int waits;
+
+	/* Only a docked window at rest. */
+	if (!surface->maximized)
+		return 0;
+	if (server->anim == surface || server->pull == surface)
+		return 0;
+
+	/* One whose client has not drawn the docked size yet is stretched for a while. */
+	waits = window_waits_size(surface);
+	if (waits)
+		return 0;
+
+	/* An image of the docked space's size fills it. */
+	if (width == body->width && height == body->height)
+		return 0;
+
+	/* Succeeded: it is drawn at its own size. */
+	return 1;
 }
 
 /* Tells whether a point is on a window's title bar, its body, its frame, or none of them (the gap is none). */
@@ -12342,7 +12378,12 @@ lock_idle_fired(
 	(void)kwl_lock(server, "idle");
 }
 
-/* Exposes a glass window body's screen rectangle for hardware overlay placement. */
+/*
+ * Gives the rectangle on the output a window's image fills in the glass
+ * look, for the placement of a video's plane: its body, or the image's own
+ * size from the body's corner while a docked window is drawn unstretched,
+ * so that the plane shows the video where the drawing does.
+ */
 void
 kwl_glass_body_rect(
 	struct kwl_server *server,
@@ -12353,12 +12394,32 @@ kwl_glass_body_rect(
 	uint32_t *height)
 {
 	struct shell_rect body;
+	int32_t image_width;
+	int32_t image_height;
+	int unscaled;
 
+	/* The body, and the size of the image in it. */
 	body_rect(server, surface, &body);
+	window_size(surface, &image_width, &image_height);
+
+	/* An unstretched image is its own size from the body's corner. */
+	if (image_width > 0 && image_height > 0) {
+		unscaled = window_unscaled(server, surface, &body, image_width, image_height);
+		if (unscaled) {
+			body.width = image_width;
+			body.height = image_height;
+		}
+	}
+
+	/* The rectangle; a body of no size has none. */
 	*x = body.x;
 	*y = body.y;
-	*width = (body.width > 0) ? (uint32_t)body.width : 0U;
-	*height = (body.height > 0) ? (uint32_t)body.height : 0U;
+	*width = 0U;
+	*height = 0U;
+	if (body.width > 0)
+		*width = (uint32_t)body.width;
+	if (body.height > 0)
+		*height = (uint32_t)body.height;
 }
 
 /*

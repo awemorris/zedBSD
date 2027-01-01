@@ -464,8 +464,12 @@ test_target_gating(void)
 		"}",
 		NULL
 	};
+	static const struct zc_target *const without_rotl[] = {
+		&zc_target_riscv64, &zc_target_i386, &zc_target_m68k, &zc_target_ppc32, &zc_target_ppc64
+	};
 	struct rotl_fixture fx;
 	struct ir_func *func;
+	unsigned target_number;
 
 	/* Without pass bit on x86_64: untouched. */
 	fixture_open(&fx, &zc_target_x86_64, ir);
@@ -474,12 +478,17 @@ test_target_gating(void)
 	CHECK_U64(ir_find_rotates(&fx.module, func), 0);
 	fixture_close(&fx);
 
-	/* On riscv64 even with IR_PASS_ROTATE: untouched. */
-	fixture_open(&fx, &zc_target_riscv64, ir);
-	func = ir_symbol_at(&fx.module, ir_symbol_find(&fx.module, "f"))->func;
-	func->passes = IR_PASS_ROTATE;
-	CHECK_U64(ir_find_rotates(&fx.module, func), 0);
-	fixture_close(&fx);
+	/* On the targets that have no lowering for rotl, even with IR_PASS_ROTATE: untouched. */
+	for (target_number = 0;
+	     target_number < sizeof(without_rotl) / sizeof(without_rotl[0]);
+	     target_number++) {
+		fixture_open(&fx, without_rotl[target_number], ir);
+		func = ir_symbol_at(&fx.module, ir_symbol_find(&fx.module, "f"))->func;
+		func->passes = IR_PASS_ROTATE;
+		CHECK_U64(ir_find_rotates(&fx.module, func), 0);
+		CHECK_U64(count_op(func, IR_ROTL), 0);
+		fixture_close(&fx);
+	}
 }
 
 /* Verifies that x<<7|x>>25 lowers to roll $7 on x86_64 and ror #25 on arm64 only when rotate is on. */

@@ -19,7 +19,8 @@
  * Then what a secret field does to the keyboard itself: the field's purpose
  * (a hidden one is a password's), the faces that follow it, the kana face
  * and the candidates', history and emoji tabs it takes away, the input
- * method's language left as it is, the window bar's own field, and the
+ * method's language left as it is, the number face's width button taken
+ * away, the window bar's own field, and the
  * network menu's passphrase: typed while the input method composes, its
  * keys reach the menu alone, and nothing reaches the window under it.
  *
@@ -544,6 +545,54 @@ case_secret_language(void)
 	field_becomes(0U, 0U);
 }
 
+/* Clicks the place of the number face's band button (full width or half), on the panel. */
+static void
+click_width_button(void)
+{
+	int32_t rect[4];
+
+	keyboard_band_button_rect(rect);
+	test_server.pointer_x = rect[0] + rect[2] / 2;
+	test_server.pointer_y = rect[1] + rect[3] / 2;
+	(void)keyboard_panel_button(&test_server, KWL_BUTTON_LEFT, 1U);
+	(void)keyboard_panel_button(&test_server, KWL_BUTTON_LEFT, 0U);
+}
+
+/* The number face's band button changes the language in an ordinary field, and is not there in a secret one. */
+static void
+case_secret_width(void)
+{
+	test_ime_language = 1;
+	open_panel(PANEL_FLICK);
+	field_becomes(0U, 0U);
+	keyboard.face = KWL_FLICK_NUMBER;
+	test_ime_choices = 0U;
+	click_width_button();
+	check(test_ime_choices == 1U && test_ime_on == 0, "the band button turns the input method off");
+	check(keyboard_width_shown(), "the band button is there in an ordinary field");
+
+	/* A password field, a PIN's and the network menu's passphrase. */
+	field_becomes(INPUT_PURPOSE_PASSWORD, 0U);
+	keyboard.face = KWL_FLICK_NUMBER;
+	test_ime_choices = 0U;
+	click_width_button();
+	check(!keyboard_width_shown() && test_ime_choices == 0U, "no band button in a password field");
+	field_becomes(INPUT_PURPOSE_PIN, 0U);
+	keyboard.face = KWL_FLICK_NUMBER;
+	click_width_button();
+	check(!keyboard_width_shown() && test_ime_choices == 0U, "no band button in a PIN's field");
+	field_becomes(0U, 0U);
+	test_passphrase = 1;
+	keyboard_follow_field(&test_server);
+	keyboard.face = KWL_FLICK_NUMBER;
+	click_width_button();
+	check(!keyboard_width_shown() && test_ime_choices == 0U, "no band button over the passphrase");
+	test_passphrase = 0;
+	keyboard_follow_field(&test_server);
+	check(keyboard.open == PANEL_FLICK, "the panel stays open");
+	test_ime_language = -1;
+}
+
 /* The window bar's own field and the network menu's passphrase. */
 static void
 case_compositor_fields(void)
@@ -704,6 +753,7 @@ main(void)
 	case_purpose();
 	case_secret_tools();
 	case_secret_language();
+	case_secret_width();
 	case_compositor_fields();
 	case_passphrase_typing();
 	case_desktop_only();

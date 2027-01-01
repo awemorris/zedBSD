@@ -271,6 +271,7 @@ static unsigned checkpoints;
 static unsigned allowed_images;
 static unsigned behinds;
 static unsigned cleaned_by_mount;
+static unsigned attached_again;
 
 static void run_random(void);
 static void run_crash(void);
@@ -321,6 +322,7 @@ static struct inode *slot_inode(int slot);
 static struct inode *lookup_in(struct inode *directory, const char *name);
 static void componentname_of(struct componentname *component, const char *name);
 static void volume_mount_quiet(void);
+static void attach_lost_disk(const struct path *directory, struct fat_mount_args *args);
 static void volume_unmount_quiet(void);
 static uint8_t write_byte(off_t at);
 static uint8_t xattr_byte(unsigned value_seed, unsigned n);
@@ -442,10 +444,10 @@ run_random(void)
 	printf("RANDOM seed %u %s %s: %u steps, %u shortages, %u failed, %u failed while nothing was short, "
 	    "%u done on failure, %u bytes left past the end, %u behind a truncate, %u checkpoints, "
 	    "%u crash copies (%u files looked at), %u images with what may be left, "
-	    "%u content after another mount, %u stopped\n",
+	    "%u content after another mount, %u stopped, %u disks attached again\n",
 	    seed, tail_volume ? "tail" : "plain", media ? "media" : "memory", step_number, shortages,
 	    failed, failed_calm, done_on_failure, ghost_seen, behinds, checkpoints, crashes,
-	    crashed_files, allowed_images, cleaned_by_mount, stopped_volumes);
+	    crashed_files, allowed_images, cleaned_by_mount, stopped_volumes, attached_again);
 }
 
 /* Picks an operation, runs it, and holds its answer against the volume. */
@@ -455,6 +457,7 @@ one_step(void)
 	static struct step step;
 	static struct step other;
 	unsigned stops;
+	unsigned lost;
 	int crash_now;
 	int with_behind;
 
@@ -519,7 +522,10 @@ one_step(void)
 	clear_shortage();
 	during_write = NULL;
 	printf("step %u: answered %ld\n", step_number, step.answer);
-	stopped = stops_said != stops;
+
+	/* A disk that lost writes stops the volume at its next write, if it did not yet. */
+	lost = disk_flush_lost(volume_disk);
+	stopped = stops_said != stops || lost != 0;
 
 	/* The copy is looked at before anything else changes the disk. */
 	if (crash_taken) {
@@ -1903,8 +1909,41 @@ volume_mount_quiet(void)
 	args.fspec = partition_shift != 0U ? "sda1" : "sda";
 	path_set(&directory, mount_root_get_ref(), &root_inode);
 	mount_release(directory.p_mount);
+	attach_lost_disk(&directory, &args);
 	CHECK(mount_at("ufs", &directory, "vol", 0, &args, &volume) == 0);
 	path_release(&directory);
+}
+
+/*
+ * After a failed cache flush the disk takes no writable mount, which has to say
+ * so, until it is attached again.  Attaches it again then: nothing of it stays
+ * cached, and the loss is forgotten.  Any other disk is left alone.
+ */
+static void
+attach_lost_disk(
+	const struct path *directory,
+	struct fat_mount_args *args)
+{
+	struct disk *leaf;
+	int error;
+
+	/* No flush failed. */
+	if (disk_flush_lost(volume_disk) == 0)
+		return;
+
+	/* The loss is refused, and nothing is mounted. */
+	error = mount_at("ufs", directory, "vol", 0, args, &volume);
+	CHECK(error == EROFS);
+
+	/* The disk as it is found again, its loss kept on the whole disk. */
+	leaf = volume_disk;
+	while (leaf->d_parent != NULL)
+		leaf = leaf->d_parent;
+	error = buf_invalidate_disk(leaf, BUF_INVALIDATE_DISCARD);
+	CHECK(error == 0);
+	leaf->d_flush_lost = 0;
+	leaf->d_flush_covered = 0;
+	attached_again++;
 }
 
 /* Runs the worker for the entries the unmount would wait on, and unmounts. */

@@ -413,6 +413,8 @@ static struct kwl_timer shell_repeat_timer;
 static unsigned shell_mode(struct kwl_object *surface, struct kwl_titlebar_model **model, struct kwl_object **titlebar);
 static unsigned shell_layout(struct kwl_server *server, struct kwl_object *surface, const struct kwl_titlebar_state *state, unsigned docked, const struct kwl_menu_area *area, unsigned has_menu, struct shell_item *items, int32_t *crumb_width, unsigned *overflow, unsigned *compact_search);
 static int32_t shell_controls_need(struct kwl_server *server, struct kwl_object *surface, const struct kwl_titlebar_model *model, int32_t *giving, unsigned *crumb);
+static int32_t shell_controls_spare(struct kwl_server *server, struct kwl_object *surface, const struct kwl_titlebar_model *model, int32_t room);
+static int32_t shell_title_closer(const struct shell_item *items, unsigned count);
 static unsigned shell_has_menu(struct kwl_object *surface);
 static unsigned shell_crumb_field(struct kwl_object *surface, const struct kwl_titlebar_control *control);
 static unsigned shell_field_held(struct kwl_object *surface, const struct kwl_titlebar_control *control);
@@ -481,6 +483,7 @@ static void shell_log_layout(struct kwl_object *surface, unsigned docked, const 
 static uint32_t shell_mix(uint32_t checksum, uint32_t value);
 static void shell_colour(float *colour, const float *ink, float alpha);
 static void shell_ground(const struct kwl_server *server, float alpha, float *ground);
+static void shell_lit_ground(struct kwl_server *server, unsigned pressed, float fade, float *ground);
 
 /*
  * Starts a frame: the controls are hit-tested where this frame draws them.
@@ -570,6 +573,10 @@ kwl_titlebar_title_limit(
 	/* Never less than its least. */
 	if (limit < least)
 		limit = least;
+
+	/* The room no control can use once some have gone into "..." is the title's again. */
+	if (mode == KWL_TITLEBAR_CONTROLS && crumb == 0U)
+		limit += shell_controls_spare(server, surface, model, available - TITLE_GAP - limit);
 
 	/* Succeeded: the title's share beside the controls or the tabs. */
 	return limit;
@@ -1847,7 +1854,7 @@ shell_layout(
 	}
 
 	/* The room, the least the breadcrumb needs, and whether it is a field (edited, or a box). */
-	available = area->right - area->x;
+	available = area->right - area->x + shell_title_closer(items, count);
 	*compact_search = 0;
 	crumb_least = 0;
 	as_field = 0;
@@ -2108,6 +2115,73 @@ shell_controls_need(
 
 	/* Succeeded: the room the controls would like. */
 	return need;
+}
+
+/*
+ * Tells how much nearer to the title than TITLE_GAP a window's controls may
+ * come: to the gap between two sides when they are all on the right, where
+ * the gap before the first of them is not drawn either, and not at all when
+ * some follow the title.
+ */
+static int32_t
+shell_title_closer(
+	const struct shell_item *items,
+	unsigned count)
+{
+	unsigned index;
+
+	/* A control or a breadcrumb that follows the title keeps the gap. */
+	for (index = 0; index < count; index++) {
+		if (items[index].side != SIDE_RIGHT)
+			return 0;
+	}
+
+	/* Succeeded: what the gap may close by. */
+	return TITLE_GAP + CONTROL_GAP - SIDE_GAP;
+}
+
+/*
+ * Tells how much of a room in a title bar its controls leave empty, as
+ * shell_layout fits them in it: what the ones that went into "..." would
+ * have taken is not used by the others.
+ */
+static int32_t
+shell_controls_spare(
+	struct kwl_server *server,
+	struct kwl_object *surface,
+	const struct kwl_titlebar_model *model,
+	int32_t room)
+{
+	struct shell_item items[SHELL_ITEMS];
+	struct kwl_menu_area area;
+	unsigned has_menu;
+	unsigned overflow;
+	unsigned compact;
+	unsigned count;
+	unsigned index;
+	int32_t crumb_width;
+
+	/* The controls as they are drawn in the room. */
+	memset(&area, 0, sizeof(area));
+	area.right = room;
+	has_menu = shell_has_menu(surface);
+	count = shell_layout(server, surface, &model->shown, 0U, &area, has_menu, items, &crumb_width, &overflow, &compact);
+
+	/* Takes each one shown, with the gap after it, and "...", from the room. */
+	room += shell_title_closer(items, count);
+	for (index = 0; index < count; index++) {
+		if (items[index].shown != 0U)
+			room -= items[index].width + CONTROL_GAP;
+	}
+	if (overflow != 0U)
+		room -= CONTROL_SIZE + SIDE_GAP;
+
+	/* Controls that must stay may take more than the room. */
+	if (room < 0)
+		return 0;
+
+	/* Succeeded: what is left. */
+	return room;
 }
 
 /* Tells whether a window has a menu, which "..." at the right end of its titlebar holds. */
@@ -2403,6 +2477,7 @@ shell_draw_button(
 	unsigned checked;
 	unsigned labelled;
 	unsigned part;
+	unsigned pressed;
 	unsigned kept;
 	int32_t label_width;
 	int hovered;
@@ -2431,9 +2506,10 @@ shell_draw_button(
 	/* Under the pointer it is lit, and darker while pressed. */
 	hovered = shell_hovered(server, x, y, width, size);
 	if (enabled != 0U && hovered != 0 && checked == 0U) {
-		shell_ground(server, 0.62f * fade, ground);
+		pressed = 0;
 		if (shell_titlebar.pressing != 0U && control != NULL && shell_titlebar.pressed.id == control->id)
-			ground[3] = 0.9f * fade;
+			pressed = 1;
+		shell_lit_ground(server, pressed, fade, ground);
 		glass_draw_solid(server, command, (float)x, (float)y, (float)width, (float)size, (float)(size / 2), ground);
 	}
 
@@ -2636,7 +2712,7 @@ shell_draw_crumbs(
 	for (part = first; part < control->segment_count; part++) {
 		hovered = shell_hovered(server, pen, y, widths[part], size);
 		if (hovered != 0 && control->enabled != 0U) {
-			shell_ground(server, 0.62f * fade, ground);
+			shell_lit_ground(server, 0U, fade, ground);
 			glass_draw_solid(server, command, (float)pen, (float)y + 2.0f, (float)widths[part], (float)size - 4.0f, 8.0f, ground);
 		}
 
@@ -5133,6 +5209,36 @@ shell_ground(
 	float *ground)
 {
 	kwl_titlebar_ground(server->dark, server->keep_colours, alpha, ground);
+}
+
+/*
+ * Makes the colour of the ground of a control that is lit under the pointer,
+ * deeper while it is pressed: a control's ground, or the bars' lit colour
+ * where the title bar is solid white itself and white would not show.
+ */
+static void
+shell_lit_ground(
+	struct kwl_server *server,
+	unsigned pressed,
+	float fade,
+	float *ground)
+{
+	struct glass_bar_colours colours;
+
+	/* On the solid title bar of the light appearance: the bars' lit colour, or their line's while pressed. */
+	if (server->dark == 0 && server->panels_opaque != 0U && server->keep_colours == 0U) {
+		kwl_glass_bar_colours(server, &colours);
+		memcpy(ground, colours.lit, sizeof(colours.lit));
+		if (pressed != 0U)
+			memcpy(ground, colours.line, sizeof(colours.line));
+		ground[3] *= fade;
+		return;
+	}
+
+	/* Anywhere else: a control's ground. */
+	shell_ground(server, 0.62f * fade, ground);
+	if (pressed != 0U)
+		ground[3] = 0.9f * fade;
 }
 
 /* Takes the field's suggestions away. */

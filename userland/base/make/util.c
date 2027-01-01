@@ -162,6 +162,9 @@ make_fatal(
 	vfprintf(stderr, format, arguments);
 	fputs(".  Stop.\n", stderr);
 	va_end(arguments);
+
+	/* The recipes that are running end first. */
+	job_finish_all();
 	exit(2);
 }
 
@@ -187,6 +190,9 @@ make_file_fatal(
 	vfprintf(stderr, format, arguments);
 	fputs(".  Stop.\n", stderr);
 	va_end(arguments);
+
+	/* The recipes that are running end first. */
+	job_finish_all();
 	exit(2);
 }
 

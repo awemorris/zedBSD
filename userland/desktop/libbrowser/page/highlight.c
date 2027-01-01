@@ -349,7 +349,8 @@ page_highlights_make(
 			wb_vector_init(&making.table->layers, sizeof(struct layout_highlight_layer));
 			wb_vector_init(&making.table->styles, sizeof(struct layout_highlight_style));
 			making.given = ranked;
-			qsort(entries.items, entries.count, sizeof(struct highlight_entry), highlight_entry_order);
+			if (entries.count > 1U)
+				qsort(entries.items, entries.count, sizeof(struct highlight_entry), highlight_entry_order);
 			if (marked)
 				error = highlight_found_styles(&making);
 			if (error == 0 && targeted)

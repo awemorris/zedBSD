@@ -96,6 +96,7 @@ static int check_primary(const struct bcm2711_display *display, const struct bcm
 static int encode_plane(const struct drv_bcm2711_boot_screen *extent, const struct drv_bcm2711_boot_screen *frame, uint32_t *words);
 static bool console_hidden(const struct bcm2711_display *display, const struct bcm2711_flip_primary *primary);
 static uint32_t required_clock(const struct bcm2711_display *display, const struct bcm2711_flip_primary *primary, const struct bcm2711_flip_overlay *overlays);
+static uint64_t bandwidth_budget(const struct bcm2711_display *display);
 static uint64_t read_bandwidth(const struct bcm2711_display *display, const struct bcm2711_flip_primary *primary, const struct bcm2711_flip_overlay *overlays);
 static int view_changes_locked(struct bcm2711_display *display, struct bcm2711_flip_change *changes, uint32_t count, struct bcm2711_flip_primary *primary, struct bcm2711_flip_overlay *overlays, uint32_t *retired);
 static int check_overlay(const struct bcm2711_display *display, const struct bcm2711_flip_overlay *overlay);
@@ -104,6 +105,7 @@ static uint32_t overlay_words(const struct bcm2711_flip_overlay *overlay, uint32
 static unsigned scale_mode(uint32_t source, uint32_t destination);
 static uint32_t polyphase_word(uint32_t source, uint32_t destination);
 static void trapezoid_words(uint32_t source, uint32_t destination, uint32_t *words);
+static bool overlays_hold_locked(const struct bcm2711_display *display);
 static bool overlay_scaled(const struct bcm2711_flip_overlay *overlay);
 static int raise_clock(struct bcm2711_display *display, uint32_t required);
 static void lower_clock(struct bcm2711_display *display, uint32_t hz);
@@ -234,7 +236,8 @@ bcm2711_display_flip_detach(
 	if (display->flip.uncertain ||
 	    display->flip.restoring ||
 	    display->flip.primary.hold != NULL ||
-	    display->flip.retiring_count != 0) {
+	    display->flip.retiring_count != 0 ||
+	    overlays_hold_locked(display)) {
 		spin_unlock_irqrestore(&display->flip.guard, enabled);
 		return EBUSY;
 	}
@@ -600,6 +603,7 @@ bcm2711_display_flip_commit(
 	unsigned long enabled;
 	uint64_t generation;
 	uint64_t bandwidth;
+	uint64_t budget;
 	uint32_t required;
 	uint32_t retired;
 	uint32_t attempt;
@@ -646,7 +650,8 @@ bcm2711_display_flip_commit(
 
 		/* The HVS cannot read more than its budget, nor the clock run faster than its ceiling. */
 		bandwidth = read_bandwidth(display, &primary, overlays);
-		if (bandwidth > FLIP_BANDWIDTH_BUDGET)
+		budget = bandwidth_budget(display);
+		if (bandwidth > budget)
 			return ENOSPC;
 		required = required_clock(display, &primary, overlays);
 		if (required > display->max_core_hz)
@@ -1352,7 +1357,8 @@ bcm2711_display_flip_console_shown(
 	    display->flip.active_list == FLIP_CONSOLE_LIST &&
 	    display->flip.pending_count == 0 &&
 	    display->flip.primary.hold == NULL &&
-	    display->flip.retiring_count == 0)
+	    display->flip.retiring_count == 0 &&
+	    !overlays_hold_locked(display))
 		shown = true;
 
 	spin_unlock_irqrestore(&display->flip.guard, enabled);
@@ -1582,6 +1588,29 @@ required_clock(
 
 	/* Succeeded: the floor the list needs. */
 	return required;
+}
+
+/*
+ * Tells the bytes per second a commit's planes may read.
+ *
+ * It is never less than one page over the whole output, which the HVS reads
+ * for the console at this mode already: a mode whose page alone passes the
+ * provisional budget still shows pages, without room for an overlay.
+ */
+static uint64_t
+bandwidth_budget(
+	const struct bcm2711_display *display)
+{
+	uint64_t page;
+
+	/* One page, four bytes a pixel at the mode's refresh rate. */
+	page = (uint64_t)display->screen.width * display->screen.height * 4U;
+	page = page * display->refresh_millihz / 1000U;
+	if (page > FLIP_BANDWIDTH_BUDGET)
+		return page;
+
+	/* Succeeded: the provisional budget. */
+	return FLIP_BANDWIDTH_BUDGET;
 }
 
 /*
@@ -2733,5 +2762,23 @@ overlay_scaled(
 		return true;
 
 	/* Succeeded: unscaled. */
+	return false;
+}
+
+/* Tells whether a recorded overlay still borrows an image; the caller holds the guard. */
+static bool
+overlays_hold_locked(
+	const struct bcm2711_display *display)
+{
+	uint32_t index;
+
+	/* Any overlay's hold. */
+	for (index = 0; index < BCM2711_FLIP_OVERLAYS; index++) {
+		/* One is enough. */
+		if (display->flip.overlays[index].hold != NULL)
+			return true;
+	}
+
+	/* No overlay holds anything. */
 	return false;
 }

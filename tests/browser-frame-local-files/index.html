@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<!-- A local page whose frames each load a sheet, an imported sheet, a font, two pictures, a sound and a script from local files.
+     Copyright (C) 2027 Awe Morris; SPDX-License-Identifier: Zlib -->
+<meta charset="utf-8">
+<body>
+<script src="frames.js"></script>
+<script>
+var said = [];
+onmessage = function (event) {
+	said.push("SAID " + event.data);
+	if (said.length === 8)
+		said.sort().forEach(function (line) { console.log(line); });
+};
+frameOf("local", "inner.html?local", "");
+frameOf("local sandboxed", "inner.html?local%20sandboxed", "allow-scripts");
+frameOf("local string", null, "");
+frameOf("local string sandboxed", null, "allow-scripts");
+frameOf("web", "http://127.0.0.1:@PORT@/inner.html?web", "");
+frameOf("web sandboxed", "http://127.0.0.1:@PORT@/inner.html?web%20sandboxed", "allow-scripts");
+frameOf("web outer", "http://127.0.0.1:@PORT@/outer.html", "");
+</script>

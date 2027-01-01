@@ -1,0 +1,13 @@
+<!DOCTYPE html>
+<!-- A frame that posts more messages than wait for its parent at once, and one more when those were delivered.
+     Copyright (C) 2027 Awe Morris; SPDX-License-Identifier: Zlib -->
+<meta charset="utf-8">
+<script>
+onmessage = function () {
+	for (var index = 0; index < 80000; index++)
+		parent.postMessage(index, "*");
+	console.log("SAID posted " + index);
+	setTimeout(function () { parent.postMessage("after", "*"); }, 10000);
+};
+parent.postMessage("ready", "*");
+</script>

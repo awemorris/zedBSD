@@ -259,6 +259,11 @@ text, as on every dark ground. The input method's candidates follow the
 appearance too. System Monitor is dark in both appearances; in the dark one its
 grounds are the theme's.
 
+Under the pointer, a title bar's buttons, controls and menu names have a white
+ground in the light appearance. The solid look's title bar is white itself, so
+there the ground is the system bar's lit colour (`lit` of
+`kwl_glass_bar_colours`), a faint grey.
+
 These do not follow the rule:
 
 - glass of another colour, which has its lightness turned over as every other
@@ -2817,7 +2822,16 @@ services; the backend talks to them instead.
 
 The greeter is not a separate program. It is the Keiland compositor
 (`/usr/bin/wayland`) started with `--greeter`, so the login screen looks and
-behaves like the desktop. sessiond starts it like this:
+behaves like the desktop.
+
+The card on the login screen has a row for each account. Nothing on the card
+that takes a press lies outside the screen or under Restart and Shut Down. On a
+small screen the card first moves the keypad beside the field, or leaves out the
+avatar. If it still does not fit, it shows fewer rows, at least two, around the
+selected account, with a mark at their right that says more accounts are there.
+A press on a row, or Up, Down and Tab, brings the others.
+
+sessiond starts the greeter like this:
 
 1. It creates a socket pair and forks.
 2. The child starts its own session (`setsid`). It drops to the `_greeter`

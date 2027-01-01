@@ -509,8 +509,9 @@ node_resource_create(
 
 /*
  * Destroys a resource of either kind.  A blob leaves its session's list
- * and drops its reference to the backing; when the session's address
- * space may still run work, the backing's VRAM is kept for good.
+ * and drops its reference to the backing once the session's work on the
+ * GPU has ended; when some of it may run on all the same, the backing's
+ * VRAM is kept for good.
  */
 static void
 node_resource_destroy(
@@ -542,8 +543,8 @@ node_resource_destroy(
 	/* A blob leaves its session's list. */
 	node_blob_unlisted(node, resource);
 
-	/* Work of the session that may still run, or a session isolated, keeps the VRAM. */
-	quiet = amdrdna_space_quiet(owner->space);
+	/* The session's work ends first; work that may run on, or a session isolated, keeps the VRAM. */
+	quiet = amdrdna_space_settle(owner->space);
 	if (!quiet || owner->isolated != 0)
 		amdrdna_backing_keep(node->device, resource->backing);
 

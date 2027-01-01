@@ -1,0 +1,9 @@
+<!DOCTYPE html>
+<!-- A frame's document that names local files.
+     Copyright (C) 2027 Awe Morris; SPDX-License-Identifier: Zlib -->
+<meta charset="utf-8">
+<body>
+<script>
+@FRAMES@
+document.write(contentOf(decodeURIComponent(location.search.slice(1))));
+</script>

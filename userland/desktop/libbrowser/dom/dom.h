@@ -478,6 +478,8 @@ struct dom_control {
 	int indeterminate;
 	/* Whether the value was last changed by the user's edit (tooLong and tooShort hold only then); a script's value and a reset clear it. */
 	int user_edited;
+	/* Whether the input was a password field before its type changed: what it holds may be the password, shown, and is kept from the input method. */
+	int was_password;
 	/* Whether setCustomValidity gave the control a message that is not empty. */
 	int custom_error;
 	/* The flags (DOM_VALIDITY_*) a form-associated custom element gave itself with ElementInternals.setValidity (0: it is valid). */
@@ -1331,6 +1333,8 @@ struct dom_document {
 	size_t id_capacity;
 	size_t id_used;
 	int ids_valid;
+	/* How many passes on several threads read the table now: while it is not 0 a search does not make or write it (dom_lookup_ids_hold). */
+	unsigned ids_held;
 	/* The HTML img, form, embed, iframe and object elements the document answers to by a name (dom_named_key), in tree order, as of named_list_generation (a named_generation, lookup.c). */
 	struct dom_element **named;
 	size_t named_count;
@@ -1559,6 +1563,9 @@ void dom_lookup_inserted(struct dom_document *document, struct dom_node *child);
 /* The table of ids: what a subtree that came in or went out, or an id that changed, makes of it (change.c calls them), and the first element below a node with an id. */
 void dom_lookup_ids_subtree(struct dom_document *document, struct dom_node *child, int in);
 void dom_lookup_ids_changed(struct dom_element *element, const struct vm_string *old_value);
+/* Keeps the table of ids of a node's document from being made or written by a search while several threads read the tree, and lets it be again. */
+void dom_lookup_ids_hold(const struct dom_node *node);
+void dom_lookup_ids_release(const struct dom_node *node);
 int dom_lookup_id_below(const struct dom_node *root, const struct vm_string *value, size_t start, size_t end, struct dom_element **first, int *several);
 struct vm_string *dom_named_key(const struct dom_element *element, int which);
 int dom_document_named(struct dom_document *document, struct vm_string *name, struct dom_element **first, unsigned *count);

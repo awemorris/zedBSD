@@ -414,37 +414,13 @@ bind_frame_location(
 	struct wb_buffer *out)
 {
 	struct wb_buffer text;
-	int differs;
 	int error;
 
 	/* A sandboxed frame's origin is opaque. */
 	if (part == BIND_LOCATION_ORIGIN && window->opaque)
 		return wb_buffer_append(out, "null", 4);
 
-	/* A frame at an about: URL (blank or srcdoc) has its parent's origin. */
-	if (part == BIND_LOCATION_ORIGIN && window->frame != NULL) {
-		struct bind_window *parent;
-		const char *shown;
-
-		wb_buffer_init(&text);
-		error = bind_document_url(window->document, 0, &text);
-		shown = error == 0 ? wb_buffer_string(&text) : "";
-		differs = strncmp(shown, "about:", 6U);
-		if (differs == 0) {
-			wb_buffer_release(&text);
-			parent = window->frame->node.document->view;
-			if (parent != NULL && !parent->detached) {
-				if (parent->owned)
-					return bind_frame_location(parent, part, out);
-				if (parent->host.location != NULL)
-					return parent->host.location(parent->host.context, part, out);
-			}
-			return 0;
-		}
-		wb_buffer_release(&text);
-	}
-
-	/* The document's URL, which the component is cut from. */
+	/* The document's URL, which the component is cut from (the origin too: an about: URL's is opaque, whatever the document's own is). */
 	wb_buffer_init(&text);
 
 	/* Copy this Document's URL before parsing or selecting a location component. */
@@ -764,6 +740,10 @@ bind_frame_install(
 		host.view_transition_pseudo_name = parent->host.view_transition_pseudo_name;
 		host.view_transition_keyframes = parent->host.view_transition_keyframes;
 		host.view_transition_rules = parent->host.view_transition_rules;
+
+		/* A frame in it has its picture held, and its view transition made, by the page too. */
+		host.frame_capture = parent->host.frame_capture;
+		host.frame_view_transition = parent->host.frame_view_transition;
 		host.css_animation_sync = parent->host.css_animation_sync;
 		host.css_animation_control = parent->host.css_animation_control;
 		host.css_animation_range = parent->host.css_animation_range;
@@ -798,6 +778,8 @@ bind_frame_install(
 		host.media_text = parent->host.media_text;
 		host.sounding = parent->host.sounding;
 		host.mse = parent->host.mse;
+		host.media_captions = parent->host.media_captions;
+		host.media_tap = parent->host.media_tap;
 
 		/* The page that keeps the parent's focus keeps the frame's too (the focus can go into its document). */
 		host.focused = parent->host.focused;
@@ -807,6 +789,8 @@ bind_frame_install(
 
 		/* The text controls of a frame's document get their values back for an undo as the parent's do. */
 		host.control_restore = parent->host.control_restore;
+		host.validation_message = parent->host.validation_message;
+		host.textarea_wrapped_value = parent->host.textarea_wrapped_value;
 
 		/* A frame makes its requests through the page's host: on its own thread where frames have threads, else on the page's. */
 		host.request = parent->host.request;

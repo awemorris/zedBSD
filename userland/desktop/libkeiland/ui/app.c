@@ -58,6 +58,7 @@ static void app_repeat(struct kl_app *app);
 static struct kl_app_event *app_slot(struct kl_app *app);
 static void app_appearance(void *data, unsigned appearance);
 static void app_language_open(struct kl_app *app);
+static void app_language_environment(struct kl_app *app);
 static void app_language_set(struct kl_app *app, int setting);
 static void app_language_changed(void *data, const char *key, const char *value, unsigned flags);
 static void app_posts_move(struct kl_app *app);
@@ -170,7 +171,7 @@ kl_app_open(
 	/* The desktop's appearance, watched (a compositor without it leaves the application light). */
 	(void)kl_appearance_open(app->display, app_appearance, app, &app->appearance);
 
-	/* The desktop's language, watched (a compositor without its settings leaves English). */
+	/* The desktop's language, watched (a compositor without its settings leaves the environment's locale). */
 	app_language_open(app);
 
 	/* Succeeded. */
@@ -1013,7 +1014,8 @@ app_appearance(
 
 /*
  * Opens the desktop's settings for the language: the language now, and a
- * watch of its changes.  Without them the application stays in English.
+ * watch of its changes.  Without them (a desktop that is not Keiland) the
+ * application keeps the language of the environment's locale.
  */
 static void
 app_language_open(
@@ -1024,10 +1026,12 @@ app_language_open(
 	/* English until the desktop says otherwise. */
 	(void)snprintf(app->language, sizeof(app->language), "%s", "en");
 
-	/* The settings (no application's own file); none without memory. */
+	/* The settings (no application's own file); without them the locale tells the language. */
 	app->settings = kl_settings_open(app->display, NULL);
-	if (app->settings == NULL)
+	if (app->settings == NULL) {
+		app_language_environment(app);
 		return;
+	}
 
 	/* The language now. */
 	setting = kl_settings_get_int(app->settings, APP_LANGUAGE_KEY, 0);
@@ -1035,6 +1039,59 @@ app_language_open(
 
 	/* And each change, as an event (a watch that cannot be made leaves the language as it is now). */
 	(void)kl_settings_watch(app->settings, APP_LANGUAGE_KEY, app_language_changed, app, NULL);
+}
+
+/*
+ * Keeps the language of the environment's locale for messages ("ja_JP.UTF-8"
+ * is "ja"): LC_ALL, then LC_MESSAGES, then LANG, the first that is set and
+ * not empty, as the C library reads them.  A locale of a language the
+ * desktop does not have leaves the language as it is.
+ */
+static void
+app_language_environment(
+	struct kl_app *app)
+{
+	static const char *const variables[] = { "LC_ALL", "LC_MESSAGES", "LANG" };
+	const char *locale;
+	const char *code;
+	size_t length;
+	size_t index;
+	int setting;
+	int differs;
+
+	/* The locale's name, from the first variable that has one. */
+	locale = NULL;
+	for (index = 0U; index < sizeof(variables) / sizeof(variables[0]); index++) {
+		locale = getenv(variables[index]);
+		if (locale != NULL && locale[0] != '\0')
+			break;
+		locale = NULL;
+	}
+
+	/* No locale tells no language. */
+	if (locale == NULL)
+		return;
+
+	/* The language is the name up to its territory, its encoding or its modifier. */
+	length = strcspn(locale, "_.@");
+
+	/* Keeps the desktop's language of that name. */
+	for (setting = 0;; setting++) {
+		code = kl_tr_language_code(setting);
+		if (code == NULL)
+			return;
+
+		/* Another length is another language. */
+		if (strlen(code) != length)
+			continue;
+
+		/* The same letters are the language looked for. */
+		differs = strncmp(code, locale, length);
+		if (differs == 0) {
+			app_language_set(app, setting);
+			return;
+		}
+	}
 }
 
 /* Keeps the language a value of the setting names (English for a value no language has). */

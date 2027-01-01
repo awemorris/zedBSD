@@ -78,8 +78,10 @@ void kl_audio_stream_close(struct kl_audio_stream *stream);
  * is written stays), flush (drops what is written and not read; a running
  * stream keeps running, a drain ends) and drain (plays what is written,
  * then stops; KL_AUDIO_EVENT_DRAINED tells the end).  Each returns 0,
- * EPIPE (the stream is lost: the sink took the control), EBUSY, EAGAIN,
- * EIO or ETIMEDOUT.
+ * EPIPE (the stream is lost: the sink took the control), EBUSY, EAGAIN
+ * or EIO.  An answer that does not come in that time loses the stream, so
+ * it is EPIPE too; on Windows, where a stream is never lost, it is
+ * ETIMEDOUT, and the control is still carried out later.
  */
 int kl_audio_stream_start(struct kl_audio_stream *stream);
 int kl_audio_stream_stop(struct kl_audio_stream *stream);

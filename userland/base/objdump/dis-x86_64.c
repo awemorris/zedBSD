@@ -994,8 +994,8 @@ x64_resolve_group(
 				if (instruction->modrm < dis_x86_64_exact[index].first || instruction->modrm > dis_x86_64_exact[index].last)
 					continue;
 
-				/* Succeeded: an instruction with no operand. */
-				row->flags = 0;
+				/* Succeeded: an instruction with no operand; a mandatory F3 stays a part of it. */
+				row->flags &= DIS_X64_NEED_F3;
 				row->mnemonic = dis_x86_64_exact[index].mnemonic;
 				row->operands[0] = dis_x86_64_exact[index].operands[0];
 				row->operands[1] = dis_x86_64_exact[index].operands[1];

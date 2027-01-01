@@ -5209,6 +5209,7 @@ canvas_native_encode(
 	struct canvas_placeholder *placeholder;
 	struct bind_webgl *webgl;
 	const struct img_bitmap *picture;
+	const char *refusal;
 	double kind;
 	int origin_clean;
 	int width;
@@ -5268,9 +5269,14 @@ canvas_native_encode(
 		canvas_notify(realm, context, note);
 	}
 
+	/* What a canvas whose picture may not leave the page says, by the method that asked. */
+	refusal = "Failed to execute 'toDataURL' on 'HTMLCanvasElement': A tainted canvas cannot be exported, as it holds pixels of another origin.";
+	if (kind == 1.0)
+		refusal = "Failed to execute 'toBlob' on 'HTMLCanvasElement': A tainted canvas cannot be exported, as it holds pixels of another origin.";
+
 	/* Another origin's picture may not leave the page. */
 	if (context != NULL && !context->surface.origin_clean) {
-		status = bind_throw_dom(realm, "SecurityError", "Failed to execute 'toDataURL' on 'HTMLCanvasElement': A tainted canvas cannot be exported, as it holds pixels of another origin.");
+		status = bind_throw_dom(realm, "SecurityError", refusal);
 		return status;
 	}
 
@@ -5290,7 +5296,7 @@ canvas_native_encode(
 	if (webgl != NULL)
 		picture = bind_webgl_picture(realm, webgl);
 	if (renderer != NULL || placeholder != NULL || webgl != NULL)
-		status = canvas_encode_stretched(realm, picture, origin_clean, width, height, kind, quality, "Failed to execute 'toDataURL' on 'HTMLCanvasElement': A tainted canvas cannot be exported, as it holds pixels of another origin.", result);
+		status = canvas_encode_stretched(realm, picture, origin_clean, width, height, kind, quality, refusal, result);
 	else
 		status = canvas_encode_picture(realm, context, width, height, kind, quality, result);
 	if (status != 0)

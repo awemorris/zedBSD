@@ -425,13 +425,19 @@ static int64_t stats_mse_rate_milli;
  * How long a figure of the allocator's heap stands before it is read again,
  * in microseconds: reading it takes the allocator's locks (and the GNU
  * library walks its arenas under them), which stops the threads that
- * allocate, while the counters may be read many times a second.
+ * allocate, while the counters may be read many times a second.  A heap
+ * that takes long to walk is read more seldom: the figure stands for at
+ * least STATS_HEAP_SHARE times what reading it took.
  */
 #define STATS_HEAP_PERIOD_US	1000000
+#define STATS_HEAP_SHARE	50
 
 /* The allocator's heap in use as last read (bytes, -1 until read or when the system cannot tell), and when it was read (us, 0 for never). */
 static int64_t stats_heap_bytes = -1;
 static int64_t stats_heap_at_us;
+
+/* How long the last reading took (us). */
+static int64_t stats_heap_cost_us;
 
 static int64_t stats_add_floor(int64_t *slot, int64_t delta);
 static void stats_raise(int64_t *slot, int64_t value);
@@ -561,6 +567,7 @@ wb_stats_items(
 	int64_t noted;
 	int64_t now;
 	int64_t read_at;
+	int64_t period;
 	int error;
 
 	/* Nothing fits in no room. */
@@ -594,10 +601,14 @@ wb_stats_items(
 	/* The allocator's heap in use, read again once the figure is a period old; only the caller that moves the time on reads it. */
 	now = wb_stats_now_us();
 	read_at = portable_atomic_load(&stats_heap_at_us, PORTABLE_ACQUIRE);
-	if (read_at == 0 || now - read_at >= STATS_HEAP_PERIOD_US) {
+	period = portable_atomic_load(&stats_heap_cost_us, PORTABLE_RELAXED) * STATS_HEAP_SHARE;
+	if (period < STATS_HEAP_PERIOD_US)
+		period = STATS_HEAP_PERIOD_US;
+	if (read_at == 0 || now - read_at >= period) {
 		if (portable_atomic_compare_exchange(&stats_heap_at_us, &read_at, now, 0, PORTABLE_ACQ_REL, PORTABLE_ACQUIRE)) {
 			heap = 0;
 			error = wb_os_heap_in_use(&heap);
+			portable_atomic_store(&stats_heap_cost_us, wb_stats_now_us() - now, PORTABLE_RELAXED);
 			portable_atomic_store(&stats_heap_bytes, error == 0 ? (int64_t)heap : -1, PORTABLE_RELEASE);
 		}
 	}

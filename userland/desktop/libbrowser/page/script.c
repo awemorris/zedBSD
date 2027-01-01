@@ -193,6 +193,8 @@ struct script_access {
 	char site[SCRIPT_ORIGIN_MAX];
 	/* The site for cookies a request kept alive sends once its page is gone ("": none). */
 	char kept_site[SCRIPT_ORIGIN_MAX];
+	/* Whether a request kept alive was made by a secure document (struct net_send's from_secure), once its page is gone. */
+	int kept_secure;
 };
 
 /*
@@ -414,7 +416,7 @@ static int script_scan_media_screen(const struct wb_buffer *media);
 static int script_scan_rel(const struct wb_buffer *rel, const char *lower);
 static int script_scan_value(const unsigned char *bytes, size_t start, size_t end, struct wb_buffer *out);
 static int script_scan_type_runs(const struct wb_buffer *type);
-static int script_scan_add(const char *base, const struct wb_buffer *src, int kind, int policy, struct wb_vector *locations, struct wb_vector *kinds, struct wb_vector *policies, size_t *known);
+static int script_scan_add(const struct bind_csp_set *csp, const char *base, const struct wb_buffer *src, int kind, int policy, struct wb_vector *locations, struct wb_vector *kinds, struct wb_vector *policies, size_t *known);
 static int script_scan_policy(const unsigned char *bytes, size_t length, size_t start, int meta, struct wb_buffer *scratch);
 static int script_scan_value_is(const struct wb_buffer *value, const char *lower);
 static int script_scan_note(size_t count, size_t known, size_t tag, int deferred, int cors, const struct wb_vector *locations, struct wb_vector *offsets, struct wb_vector *late, struct wb_vector *modes, struct wb_vector *refused, struct wb_vector *rules);
@@ -861,7 +863,7 @@ page_scan_feed(
 					cors = has_cors && script_scan_value_is(&src_unused, "use-credentials") ? PAGE_CORS_CREDENTIALS : PAGE_CORS_ANONYMOUS;
 					count = locations->count;
 					policy = script_scan_policy(bytes, length, attributes, 0, &src_unused);
-					error = script_scan_add(use, &src, NET_FETCH_SCRIPT, policy != 0 ? policy : meta, locations, kinds, policies, &known);
+					error = script_scan_add(scan->csp, use, &src, NET_FETCH_SCRIPT, policy != 0 ? policy : meta, locations, kinds, policies, &known);
 				}
 				if (error == 0)
 					error = script_scan_note(count, known, tag_at, PAGE_SCAN_PRELOAD, cors, locations, offsets, late, modes, &scan->refused, &scan->rules);
@@ -904,7 +906,7 @@ page_scan_feed(
 				if (error == 0 && preload) {
 					count = locations->count;
 					policy = script_scan_policy(bytes, length, attributes, 0, &src_unused);
-					error = script_scan_add(use, &src, kind, policy != 0 ? policy : meta, locations, kinds, policies, &known);
+					error = script_scan_add(scan->csp, use, &src, kind, policy != 0 ? policy : meta, locations, kinds, policies, &known);
 					if (error == 0)
 						error = script_scan_note(count, known, tag_at, PAGE_SCAN_PRELOAD, cors, locations, offsets, late, modes, &scan->refused, &scan->rules);
 					if (error == 0)
@@ -938,7 +940,7 @@ page_scan_feed(
 			if (error == 0 && runs) {
 				count = locations->count;
 				policy = script_scan_policy(bytes, length, attributes, 0, &src_unused);
-				error = script_scan_add(use, &src, NET_FETCH_STYLE, policy != 0 ? policy : meta, locations, kinds, policies, &known);
+				error = script_scan_add(scan->csp, use, &src, NET_FETCH_STYLE, policy != 0 ? policy : meta, locations, kinds, policies, &known);
 				if (error == 0)
 					error = script_scan_note(count, known, tag_at, 0, cors, locations, offsets, late, modes, &scan->refused, &scan->rules);
 				if (error == 0)
@@ -1105,7 +1107,7 @@ page_scan_feed(
 		if (has_src && runs && src.length != 0) {
 			count = locations->count;
 			policy = script_scan_policy(bytes, length, attributes, 0, &src_unused);
-			error = script_scan_add(use, &src, NET_FETCH_SCRIPT, policy != 0 ? policy : meta, locations, kinds, policies, &known);
+			error = script_scan_add(scan->csp, use, &src, NET_FETCH_SCRIPT, policy != 0 ? policy : meta, locations, kinds, policies, &known);
 			if (error == 0)
 				error = script_scan_note(count, known, tag_at, deferred, cors, locations, offsets, late, modes, &scan->refused, &scan->rules);
 			if (error == 0)
@@ -2589,6 +2591,7 @@ script_access_cookie_send(
 		send->cookie_site = NULL;
 		send->cookie_initiator = NULL;
 		send->cookie_top_level = 0;
+		send->from_secure = access->kept_secure;
 		if (access->kept_site[0] != '\0') {
 			send->cookie_site = access->kept_site;
 			send->cookie_initiator = access->origin;
@@ -2640,6 +2643,11 @@ script_access_keep(
 		if (error != 0)
 			return 0;
 	}
+
+	/* Whether its document is a secure one. */
+	memset(&send, 0, sizeof(send));
+	page_cookie_send(page, access->origin, &send);
+	access->kept_secure = send.from_secure;
 
 	/* The site for cookies of a frame's document that gave its own. */
 	if (access->site[0] != '\0') {
@@ -4606,9 +4614,11 @@ script_request_sync(
 	if (page->base == NULL)
 		return EINVAL;
 	wb_buffer_init(&location);
-	error = page_resolve_href(page, request->href, &location);
-	remote = error == 0 && net_loader_takes(wb_buffer_string(&location));
 	window = request->window != NULL ? request->window : page->window;
+	error = page_resolve_href(page, request->href, &location);
+	if (error == 0)
+		error = bind_csp_upgrade(window, &location);
+	remote = error == 0 && net_loader_takes(wb_buffer_string(&location));
 	kind = BIND_CSP_CONNECT;
 	if (request->worker)
 		kind = BIND_CSP_WORKER;
@@ -4720,10 +4730,12 @@ script_request(
 	if (page->base == NULL)
 		return EINVAL;
 	wb_buffer_init(&location);
+	window = request->window != NULL ? request->window : page->window;
 	error = page_resolve_href(page, request->href, &location);
+	if (error == 0)
+		error = bind_csp_upgrade(window, &location);
 	remote = error == 0 && net_loader_takes(wb_buffer_string(&location));
 	plain = request->method == NULL || strcmp(request->method, "GET") == 0;
-	window = request->window != NULL ? request->window : page->window;
 	kind = BIND_CSP_CONNECT;
 	if (request->worker)
 		kind = BIND_CSP_WORKER;
@@ -7289,6 +7301,8 @@ script_prepare_external(
 			error = net_url_parse(wb_buffer_string(&href), href.length, &base, &parsed);
 		if (error == 0)
 			error = net_url_serialize(&parsed, 0, &location);
+		if (error == 0)
+			error = bind_csp_upgrade(window, &location);
 	}
 	net_url_release(&base);
 	net_url_release(&parsed);
@@ -7399,7 +7413,7 @@ script_prepare_external(
 		else if (strncmp(entry->location, "blob:", 5U) == 0)
 			error = page_script_fetch_blob(page, window, entry->location, &bytes, &final, &content_type, &status);
 		else
-			error = page_window_fetch_now(page, NULL, entry->location, NET_FETCH_SCRIPT, entry->rules, &bytes, &final, &content_type, &status,
+			error = page_window_fetch_now(page, window, entry->location, NET_FETCH_SCRIPT, entry->rules, &bytes, &final, &content_type, &status,
 			    &entry->origin_changes);
 
 		/* A redirect the policies do not allow is a script they refused; one its response fails still tells of its redirect. */
@@ -9594,6 +9608,7 @@ script_settle_rounds(
 	double limit;
 	double next;
 	double timed;
+	double counted;
 	int rounds;
 	int found;
 	int images;
@@ -9605,7 +9620,13 @@ script_settle_rounds(
 	/* Only actual child work slows virtual jumps; ordinary timer-only settling stays fast. */
 	network_waited = 0;
 	timed = page->now;
+	counted = page->now;
 	for (rounds = 0; rounds < SCRIPT_SETTLE_ROUNDS; rounds++) {
+		/* The rounds are counted from the clock's last move: a page with many events at each of its times is no loop. */
+		if (page->now - counted >= 1.0) {
+			counted = page->now;
+			rounds = 0;
+		}
 #if VM_HEAP_NEW
 		/* No script and no C code of the round before runs any more, as in the window's rounds. */
 		vm_pin_round_end(page->heap);
@@ -11529,6 +11550,7 @@ script_scan_type_runs(
 /* Adds a src's web location, resolved against base, to the scripts to fetch ahead, once. */
 static int
 script_scan_add(
+	const struct bind_csp_set *csp,
 	const char *base,
 	const struct wb_buffer *src,
 	int kind,
@@ -11554,6 +11576,8 @@ script_scan_add(
 	/* The location the parser would fetch (a src that is no URL is the parser's to report). */
 	wb_buffer_init(&location);
 	error = page_resolve_location(base, wb_buffer_string(src), &location);
+	if (error == 0)
+		error = bind_csp_set_upgrade(csp, &location);
 	if (error != 0) {
 		wb_buffer_release(&location);
 		if (error == ENOMEM)

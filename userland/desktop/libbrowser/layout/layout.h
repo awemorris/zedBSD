@@ -986,6 +986,12 @@ struct layout_box {
 	int grid_used_column_count;
 	int grid_used_row_count;
 	int grid_used_valid;
+	/*
+	 * Where a horizontal grid's tracks start and end, from the corner of its content box (left, top, right and bottom, as
+	 * enum css_side has them): what a grid that scrolls has in its flow, its items' sizes aside.  Set when grid_flow_known.
+	 */
+	layout_unit grid_flow[4];
+	int grid_flow_known;
 	/* A box out of the flow's insets from the area it was placed in (top, right, bottom, left), when used_inset_known. */
 	layout_unit used_inset[4];
 	int used_inset_known;

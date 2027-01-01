@@ -17,7 +17,9 @@
  * file never replaces another: when its name is taken, as by a screenshot of
  * the same second, it gets a number (screenshot-DATE-TIME-2.png).  It is
  * the desktop's own display (the output the system bar is on); a further
- * display with a desktop of its own is not in it.  The lock screen and the
+ * display with a desktop of its own is not in it.  A desktop the compositor
+ * turns for its panel is copied turned, and kept upright, as it is seen on
+ * the turned display.  The lock screen and the
  * login screen take the key themselves, so neither can be captured.
  *
  * Both files are readable by their owner alone, since a picture of the
@@ -83,11 +85,14 @@ struct screenshot_state {
 	VkDeviceSize size;
 	uint32_t width;
 	uint32_t height;
+	/* The angle the image copied is turned by (KWL_ROTATE_*), set with the copy. */
+	unsigned rotation;
 };
 
 /*
  * One picture on its way to its files: the lane's job, the pixels copied
- * from the frame (freed once encoded), the directory it is kept in, the
+ * from the frame (freed once encoded) and the angle they are turned by
+ * (KWL_ROTATE_*, 0 once the thread set them upright), the directory it is kept in, the
  * file's name before its number and its .png, the whole path (the first name
  * until the thread has made the file, then the name it got), and what the
  * thread's work came to: the errno value of keeping it (0: saved) and that of
@@ -99,6 +104,7 @@ struct screenshot_job {
 	uint8_t *pixels;
 	uint32_t width;
 	uint32_t height;
+	unsigned rotation;
 	int bgr;
 	char directory[384];
 	char stem[64];
@@ -108,7 +114,7 @@ struct screenshot_job {
 };
 
 static struct screenshot_state screenshot = {
-	SCREENSHOT_IDLE, VK_NULL_HANDLE, VK_NULL_HANDLE, 0, 0U, 0U
+	SCREENSHOT_IDLE, VK_NULL_HANDLE, VK_NULL_HANDLE, 0, 0U, 0U, KWL_ROTATE_0
 };
 
 /*
@@ -119,6 +125,7 @@ static struct screenshot_state screenshot = {
  */
 static struct kwl_lane screenshot_lane;
 
+static int screenshot_upright(struct screenshot_job *job);
 static int screenshot_name(struct screenshot_job *job, unsigned number);
 static int screenshot_create_kept(struct screenshot_job *job, int *out_descriptor);
 static int screenshot_write_latest(const struct screenshot_job *job, const uint8_t *stream, size_t stream_size);
@@ -326,6 +333,52 @@ screenshot_write_file(
 	return error;
 }
 
+/* Turns back the pixels of a picture copied from a turned image, so that it is as the desktop was drawn.  Returns 0 or ENOMEM. */
+static int
+screenshot_upright(
+	struct screenshot_job *job)
+{
+	uint8_t *upright;
+	uint32_t upright_width;
+	uint32_t upright_height;
+	uint32_t row;
+	uint32_t column;
+	int32_t x;
+	int32_t y;
+
+	/* Most displays are not turned. */
+	if (job->rotation == KWL_ROTATE_0)
+		return 0;
+
+	/* Room for the upright picture, whose sides a quarter turn exchanges. */
+	kwl_rotate_size(job->rotation, job->width, job->height, &upright_width, &upright_height);
+	upright = malloc((size_t)upright_width * upright_height * 4U);
+	if (upright == NULL)
+		return ENOMEM;
+
+	/* Each pixel to the place the desktop drew it at. */
+	for (row = 0U; row < job->height; row++) {
+		for (column = 0U; column < job->width; column++) {
+			x = (int32_t)column;
+			y = (int32_t)row;
+			kwl_rotate_pixel_back(job->rotation, job->width, job->height, &x, &y);
+			memcpy(upright + ((size_t)y * upright_width + (size_t)x) * 4U,
+			       job->pixels + ((size_t)row * job->width + column) * 4U,
+			       4U);
+		}
+	}
+
+	/* The upright picture replaces the one copied. */
+	free(job->pixels);
+	job->pixels = upright;
+	job->width = upright_width;
+	job->height = upright_height;
+	job->rotation = KWL_ROTATE_0;
+
+	/* Succeeded: the picture is upright. */
+	return 0;
+}
+
 /* Puts the path of the kept file's name of that number (1: without a number) in the job. */
 static int
 screenshot_name(
@@ -430,11 +483,13 @@ screenshot_run(
 	int descriptor;
 	int error;
 
-	/* The picture as a PNG's data; its pixels are not needed after. */
+	/* The picture upright, then as a PNG's data; its pixels are not needed after. */
 	job = (struct screenshot_job *)lane;
 	stream = NULL;
 	stream_size = 0U;
-	error = screenshot_encode_png(job->pixels, job->width, job->height, job->bgr, &stream, &stream_size);
+	error = screenshot_upright(job);
+	if (error == 0)
+		error = screenshot_encode_png(job->pixels, job->width, job->height, job->bgr, &stream, &stream_size);
 	free(job->pixels);
 	job->pixels = NULL;
 	if (error != 0) {
@@ -854,7 +909,6 @@ kwl_screenshot_record(
 	VkBufferMemoryBarrier visible;
 	VkBufferImageCopy copy;
 
-	(void)server;
 	if (screenshot.stage != SCREENSHOT_REQUESTED)
 		return;
 
@@ -900,6 +954,10 @@ kwl_screenshot_record(
 	kwl_list_pipeline_barrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT,
 	    VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0U, 0U, NULL, 0U, NULL, 1U, &barrier);
 
+	/* The image is the panel's: a desktop the compositor turns is in it turned. */
+	screenshot.rotation = KWL_ROTATE_0;
+	if (server->compose->turn.image != VK_NULL_HANDLE)
+		screenshot.rotation = server->compose->turn.rotation;
 	screenshot.stage = SCREENSHOT_RECORDED;
 }
 
@@ -951,6 +1009,7 @@ kwl_screenshot_complete(
 	vkUnmapMemory(server->compose->device, screenshot.memory);
 	job->width = screenshot.width;
 	job->height = screenshot.height;
+	job->rotation = screenshot.rotation;
 	job->bgr = bgr;
 	screenshot_build_path(job);
 

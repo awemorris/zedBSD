@@ -74,8 +74,11 @@
  * card in the middle with the users (the accounts with a uid
  * of 1000 or more and a login shell, or root when there are none), the
  * selected user's password field and the Log In button, and Restart and
- * Shut Down at the bottom right.  The password is shown as dots, sent to
- * sessiond and erased at once; it is never logged.
+ * Shut Down at the bottom right.  Where the output has no room for every
+ * user's row the card shows some of them around the selected one, with a
+ * mark at their right; a press on a row, or the keys, brings the next ones.
+ * The password is shown as dots, sent to sessiond and erased at once; it is
+ * never logged.
  *
  * Keys: the characters type into the password (US layout, Shift and Caps
  * Lock), Backspace erases, Esc clears, Enter logs in, Up, Down and Tab
@@ -214,6 +217,16 @@
 /* The space under the users' rows. */
 #define GREETER_ROWS_BELOW	12
 
+/*
+ * The fewest users' rows a card with no room for every user shows, and the
+ * mark at their right that says more users are there: its distance from the
+ * rows, its width and its least height (pixels).
+ */
+#define GREETER_ROWS_LEAST	2U
+#define GREETER_MARK_GAP	6
+#define GREETER_MARK_WIDTH	4
+#define GREETER_MARK_LEAST	12
+
 /* The longest wait for the "Shutting down..." picture before the power request goes (ws099-p009). */
 #define GREETER_POWER_MS	1000U
 
@@ -336,6 +349,9 @@ struct greeter_lines {
  * the keypad's keys while the field takes a PIN (none otherwise), the
  * message line's baseline and the most lines the message is drawn on.  The
  * avatar has no size where it is not shown.
+ * row_count is how many of the rows show (none for one user alone) and
+ * row_users the user each of them stands for: fewer than the users where the
+ * card has no room for every one.
  * column is the left edge and width of the column the avatar, the rows, the
  * field and what is under it stand in: the card's inside, or its left part
  * where the keypad is beside the field.
@@ -345,6 +361,8 @@ struct greeter_layout {
 	int32_t column[2];
 	int32_t avatar[4];
 	int32_t rows[GREETER_USERS][4];
+	unsigned row_count;
+	unsigned row_users[GREETER_USERS];
 	int32_t field[4];
 	int32_t login[4];
 	int32_t link[4];
@@ -357,6 +375,26 @@ struct greeter_layout {
 	unsigned message_most;
 	int32_t restart[4];
 	int32_t poweroff[4];
+};
+
+/*
+ * How the card is built with a number of users' rows: its parts' heights
+ * without a message's further lines, and its form (standing on the power
+ * buttons, or with the keypad beside the field).  Worked out for one layout,
+ * again with a row fewer while the card does not fit.
+ */
+struct greeter_form {
+	int32_t base_height;
+	int32_t card_height;
+	int32_t link_height;
+	int32_t rows_below;
+	int32_t less;
+	int32_t keypad_height;
+	int32_t beside_width;
+	int32_t beside_height;
+	int wanted;
+	int beside;
+	int standing;
 };
 
 /*
@@ -507,6 +545,9 @@ static int32_t greeter_message_room(struct kwl_server *server, const struct gree
 static void greeter_read_users(void);
 static void greeter_add_user(const char *name, const char *gecos);
 static void greeter_layout(struct kwl_server *server, struct greeter_layout *layout);
+static void greeter_form(struct kwl_server *server, struct greeter_layout *layout, unsigned rows, struct greeter_form *form);
+static int greeter_form_fits(struct kwl_server *server, const struct greeter_layout *layout, const struct greeter_form *form);
+static void greeter_layout_users(struct greeter_layout *layout, unsigned rows);
 static int32_t greeter_card_top(int32_t height, int32_t base_height, int32_t card_height, int32_t buttons_top, int standing);
 static int greeter_card_covers(struct kwl_server *server, const struct greeter_layout *layout, int32_t top, int32_t card_height);
 static enum greeter_hit greeter_hit(struct kwl_server *server, const struct greeter_layout *layout, unsigned *user);
@@ -515,6 +556,7 @@ static int32_t greeter_button_width(struct kwl_server *server);
 static int greeter_inside(const int32_t *rect, int32_t x, int32_t y);
 static int greeter_lit(struct kwl_server *server, const int32_t *rect);
 static void greeter_draw_card(struct kwl_server *server, struct kwl_list *command, const struct greeter_layout *layout);
+static void greeter_draw_rows(struct kwl_server *server, struct kwl_list *command, const struct greeter_layout *layout);
 static void greeter_draw_field(struct kwl_server *server, struct kwl_list *command, const struct greeter_layout *layout);
 static void greeter_draw_button(struct kwl_server *server, struct kwl_list *command, const int32_t *rect, const char *label, int strong);
 static void greeter_draw_clock(struct kwl_server *server, struct kwl_list *command, const struct greeter_layout *layout);
@@ -1372,71 +1414,30 @@ greeter_add_user(
 	greeter_user_count++;
 }
 
-/* Lays the screen out for the output's size and the number of users. */
+/*
+ * Lays the screen out for the output's size and the number of users: with
+ * every user's row, or with as many as leave the card inside the output and
+ * clear of the power buttons.
+ */
 static void
 greeter_layout(
 	struct kwl_server *server,
 	struct greeter_layout *layout)
 {
+	struct greeter_form form;
+	struct greeter_lines lines;
 	int32_t width;
 	int32_t height;
 	int32_t card_height;
-	int32_t base_height;
-	int32_t link_height;
-	int32_t link_margin;
-	int32_t keypad_height;
 	int32_t message_height;
-	int32_t rows_below;
-	int32_t less;
 	int32_t button_width;
 	int32_t margin;
-	int32_t inner;
-	int32_t beside_width;
-	int32_t beside_height;
 	int32_t top;
 	int32_t x;
 	int32_t y;
 	unsigned index;
 	unsigned rows;
-	int wanted;
-	int low;
-	int crowded;
-	int beside;
-	int standing;
-	struct greeter_lines lines;
-
-	/* The card: the avatar, the name, the other users' rows, the field and a line for messages. */
-	width = (int32_t)server->width;
-	height = (int32_t)server->height;
-	rows = 0U;
-	if (greeter_user_count > 1U)
-		rows = greeter_user_count;
-	base_height = 28 + GREETER_AVATAR + 48 + (int32_t)rows * GREETER_ROW + GREETER_ROWS_BELOW + GREETER_FIELD + 40 + GREETER_LINK + GREETER_LINK_MARGIN;
-
-	/* A low output's card leaves out a part above the field. */
-	low = 0;
-	less = 0;
-	if (height < GREETER_LOW_HEIGHT) {
-		low = 1;
-		less = rows == 0U ? GREETER_LOW_LESS : GREETER_LOW_LESS_ROWS;
-	}
-
-	/* The card's height without it. */
-	base_height -= less;
-
-	/* The styles side by side (when sessiond offers more than the password) take a taller line, and the card grows downwards for them (BUG-283). */
-	link_height = GREETER_LINK;
-	link_margin = GREETER_LINK_MARGIN;
-	if ((greeter_styles & (KL_BACKEND_STYLE_PIN | KL_BACKEND_STYLE_KEY)) != 0U) {
-		link_height = GREETER_STYLE_HEIGHT;
-		link_margin = GREETER_STYLE_MARGIN;
-	}
-
-	/* The keypad just under the field, while the field is typed on it: the card grows downwards for it too. */
-	keypad_height = 0;
-	wanted = greeter_keypad_wanted(server);
-	if (wanted)
-		keypad_height = kwl_keypad_height() + 8;
+	int fits;
 
 	/* The keypad has the digits alone for the PIN. */
 	greeter_keypad.digits_only = 0U;
@@ -1444,9 +1445,11 @@ greeter_layout(
 		greeter_keypad.digits_only = 1U;
 
 	/* Restart and Shut Down at the bottom right, nearer the corner on a low output. */
+	width = (int32_t)server->width;
+	height = (int32_t)server->height;
 	button_width = greeter_button_width(server);
 	margin = GREETER_MARGIN;
-	if (low)
+	if (height < GREETER_LOW_HEIGHT)
 		margin = GREETER_LOW_MARGIN;
 	layout->poweroff[0] = width - margin - button_width;
 	layout->poweroff[1] = height - margin - GREETER_BUTTON_HEIGHT;
@@ -1457,74 +1460,24 @@ greeter_layout(
 	layout->restart[2] = button_width;
 	layout->restart[3] = GREETER_BUTTON_HEIGHT;
 
-	/*
-	 * Where the card goes in one column: placed by its height without the
-	 * styles and the keypad (its top stays where it was), raised as much as
-	 * its foot would pass the output's (the clock above it then shrinks,
-	 * lock-clock.c); a low output's stands on the power buttons.  The
-	 * message's further lines are left out here: they are wrapped to the
-	 * width this decides.
-	 */
-	card_height = base_height - GREETER_LINK - GREETER_LINK_MARGIN + link_height + link_margin + keypad_height;
-	layout->card[2] = greeter_card_width(server);
-	layout->card[0] = (width - layout->card[2]) / 2;
-	standing = low;
-	top = greeter_card_top(height, base_height, card_height, layout->poweroff[1], standing);
-
-	/* Crowded: the card would pass the output's foot, or lie over the power buttons. */
-	crowded = greeter_card_covers(server, layout, top, card_height);
-
-	/* A crowded card stands on the buttons: with the keypad beside the field where there is width, else without what a low one leaves out. */
-	beside = 0;
-	if (crowded) {
-		standing = 1;
-		if (width >= GREETER_BESIDE_OUTPUT) {
-			if (wanted)
-				beside = 1;
-		} else if (less == 0) {
-			less = rows == 0U ? GREETER_LOW_LESS : GREETER_LOW_LESS_ROWS;
-			base_height -= less;
-			card_height -= less;
-		}
+	/* The card with every user's row, and with a row fewer while it does not fit. */
+	rows = 0U;
+	if (greeter_user_count > 1U)
+		rows = greeter_user_count;
+	greeter_form(server, layout, rows, &form);
+	while (rows > GREETER_ROWS_LEAST) {
+		fits = greeter_form_fits(server, layout, &form);
+		if (fits)
+			break;
+		rows--;
+		greeter_form(server, layout, rows, &form);
 	}
 
-	/* The card's column is its inside, unless the keypad stands beside the field. */
-	rows_below = GREETER_ROWS_BELOW;
-	layout->column[0] = layout->card[0] + 24;
-	layout->column[1] = layout->card[2] - 48;
-	beside_width = 0;
-	beside_height = 0;
-	if (beside) {
-		/* The card as wide as the output lets it. */
-		layout->card[2] = width - 2 * GREETER_LOW_MARGIN;
-		if (layout->card[2] > GREETER_BESIDE_WIDTH)
-			layout->card[2] = GREETER_BESIDE_WIDTH;
-		layout->card[0] = (width - layout->card[2]) / 2;
-		inner = layout->card[2] - 48;
-
-		/* A face of ten keys a row (the letters and the symbols) takes more of it. */
-		beside_width = GREETER_BESIDE_KEYPAD;
-		if (!greeter_keypad.digits_only && greeter_keypad.face != KWL_KEYPAD_FACE_DIGITS &&
-		    inner - GREETER_BESIDE_GAP - GREETER_BESIDE_FIELD > beside_width)
-			beside_width = inner - GREETER_BESIDE_GAP - GREETER_BESIDE_FIELD;
-
-		/* The field's column is what is left of it. */
-		layout->column[0] = layout->card[0] + 24;
-		layout->column[1] = inner - GREETER_BESIDE_GAP - beside_width;
-
-		/* A low output's rows lose the space under them. */
-		if (low && rows != 0U)
-			rows_below = 0;
-
-		/* The keypad is no longer under the field. */
-		card_height = base_height - GREETER_LINK - GREETER_LINK_MARGIN + link_height + link_margin - GREETER_ROWS_BELOW + rows_below;
-		beside_height = kwl_keypad_height();
-		keypad_height = 0;
-		if (card_height < beside_height + 2 * GREETER_BESIDE_PADDING)
-			card_height = beside_height + 2 * GREETER_BESIDE_PADDING;
-	}
+	/* Whose rows they are. */
+	greeter_layout_users(layout, rows);
 
 	/* The message's lines past its first (a power failure's): the card grows downwards for them too. */
+	card_height = form.card_height;
 	message_height = 0;
 	layout->message_most = GREETER_MESSAGE_LINES;
 	greeter_message_break(server, &lines, layout->column[1] + 16, layout->message_most);
@@ -1532,7 +1485,7 @@ greeter_layout(
 		message_height = (int32_t)(lines.count - 1U) * GREETER_MESSAGE_STEP;
 
 	/* A card those lines would take past the output's foot or over the power buttons shows the message on fewer. */
-	top = greeter_card_top(height, base_height, card_height + message_height, layout->poweroff[1], standing);
+	top = greeter_card_top(height, form.base_height, card_height + message_height, layout->poweroff[1], form.standing);
 	if (lines.count > GREETER_MESSAGE_COVERED &&
 	    greeter_card_covers(server, layout, top, card_height + message_height)) {
 		layout->message_most = GREETER_MESSAGE_COVERED;
@@ -1545,7 +1498,7 @@ greeter_layout(
 
 	/* The card, as tall as its lines. */
 	card_height += message_height;
-	layout->card[1] = greeter_card_top(height, base_height, card_height, layout->poweroff[1], standing);
+	layout->card[1] = greeter_card_top(height, form.base_height, card_height, layout->poweroff[1], form.standing);
 	layout->card[3] = card_height;
 
 	/* The card's inside, from its top. */
@@ -1557,10 +1510,10 @@ greeter_layout(
 	layout->avatar[1] = y;
 	layout->avatar[2] = GREETER_AVATAR;
 	layout->avatar[3] = GREETER_AVATAR;
-	y += GREETER_AVATAR + 48 - less;
+	y += GREETER_AVATAR + 48 - form.less;
 
 	/* A card that leaves it out has none. */
-	if (less != 0)
+	if (form.less != 0)
 		layout->avatar[2] = 0;
 
 	/* One row a user when there is more than one. */
@@ -1572,7 +1525,7 @@ greeter_layout(
 	}
 
 	/* Below the rows. */
-	y += (int32_t)rows * GREETER_ROW + rows_below;
+	y += (int32_t)rows * GREETER_ROW + form.rows_below;
 
 	/* The password field, with Log In at its right. */
 	layout->field[0] = x;
@@ -1586,22 +1539,208 @@ greeter_layout(
 
 	/* The keypad's keys under the field, or in the column beside it, in the middle of the card's height. */
 	layout->key_count = 0U;
-	if (wanted && beside) {
+	if (form.wanted && form.beside) {
 		layout->key_count = kwl_keypad_layout(&greeter_keypad, x + layout->column[1] + GREETER_BESIDE_GAP,
-		    layout->card[1] + (layout->card[3] - beside_height) / 2, beside_width, layout->keys, KWL_KEYPAD_KEYS);
-	} else if (wanted) {
+		    layout->card[1] + (layout->card[3] - form.beside_height) / 2, form.beside_width, layout->keys, KWL_KEYPAD_KEYS);
+	} else if (form.wanted) {
 		layout->key_count = kwl_keypad_layout(&greeter_keypad, x, y + GREETER_FIELD + 8, layout->column[1], layout->keys, KWL_KEYPAD_KEYS);
 	}
 
 	/* The message's line under the field (and the keypad), and under it the link that switches between the PIN and the password. */
-	layout->message = y + keypad_height + GREETER_FIELD + 28;
+	layout->message = y + form.keypad_height + GREETER_FIELD + 28;
 	layout->link[0] = x;
-	layout->link[1] = y + keypad_height + message_height + GREETER_FIELD + 40;
+	layout->link[1] = y + form.keypad_height + message_height + GREETER_FIELD + 40;
 	layout->link[2] = layout->column[1];
-	layout->link[3] = link_height;
+	layout->link[3] = form.link_height;
 
 	/* The lock screen's styles in the link's line. */
 	greeter_layout_styles(server, layout);
+}
+
+/*
+ * Works out the card with a number of users' rows (0 for one user alone):
+ * the heights of its parts and its form, and its place and its column across
+ * the output.
+ */
+static void
+greeter_form(
+	struct kwl_server *server,
+	struct greeter_layout *layout,
+	unsigned rows,
+	struct greeter_form *form)
+{
+	int32_t width;
+	int32_t height;
+	int32_t link_margin;
+	int32_t inner;
+	int32_t less;
+	int32_t top;
+	int low;
+	int crowded;
+
+	/* One form of the card, in one column and with nothing left out yet. */
+	width = (int32_t)server->width;
+	height = (int32_t)server->height;
+	memset(form, 0, sizeof(*form));
+	form->rows_below = GREETER_ROWS_BELOW;
+
+	/* The card: the avatar, the name, the other users' rows, the field and a line for messages. */
+	form->base_height = 28 + GREETER_AVATAR + 48 + (int32_t)rows * GREETER_ROW + GREETER_ROWS_BELOW + GREETER_FIELD + 40 + GREETER_LINK + GREETER_LINK_MARGIN;
+
+	/* What a card with little room leaves out above the field. */
+	less = GREETER_LOW_LESS_ROWS;
+	if (rows == 0U)
+		less = GREETER_LOW_LESS;
+
+	/* A low output's card leaves it out. */
+	low = 0;
+	if (height < GREETER_LOW_HEIGHT) {
+		low = 1;
+		form->less = less;
+	}
+
+	/* The card's height without it. */
+	form->base_height -= form->less;
+
+	/* The styles side by side (when sessiond offers more than the password) take a taller line, and the card grows downwards for them. */
+	form->link_height = GREETER_LINK;
+	link_margin = GREETER_LINK_MARGIN;
+	if ((greeter_styles & (KL_BACKEND_STYLE_PIN | KL_BACKEND_STYLE_KEY)) != 0U) {
+		form->link_height = GREETER_STYLE_HEIGHT;
+		link_margin = GREETER_STYLE_MARGIN;
+	}
+
+	/* The keypad just under the field, while the field is typed on it: the card grows downwards for it too. */
+	form->wanted = greeter_keypad_wanted(server);
+	if (form->wanted)
+		form->keypad_height = kwl_keypad_height() + 8;
+
+	/*
+	 * Where the card goes in one column: placed by its height without the
+	 * styles and the keypad (its top stays where it was), raised as much as
+	 * its foot would pass the output's (the clock above it then shrinks,
+	 * lock-clock.c); a low output's stands on the power buttons.  The
+	 * message's further lines are left out here: they are wrapped to the
+	 * width this decides.
+	 */
+	form->card_height = form->base_height - GREETER_LINK - GREETER_LINK_MARGIN + form->link_height + link_margin + form->keypad_height;
+	layout->card[2] = greeter_card_width(server);
+	layout->card[0] = (width - layout->card[2]) / 2;
+	form->standing = low;
+	top = greeter_card_top(height, form->base_height, form->card_height, layout->poweroff[1], form->standing);
+
+	/* Crowded: the card would pass the output's foot, or lie over the power buttons. */
+	crowded = greeter_card_covers(server, layout, top, form->card_height);
+
+	/* A crowded card stands on the buttons: with the keypad beside the field where there is width, else without what a low one leaves out. */
+	if (crowded) {
+		form->standing = 1;
+		if (width >= GREETER_BESIDE_OUTPUT) {
+			if (form->wanted)
+				form->beside = 1;
+		} else if (form->less == 0) {
+			form->less = less;
+			form->base_height -= less;
+			form->card_height -= less;
+		}
+	}
+
+	/* The card's column is its inside, unless the keypad stands beside the field. */
+	layout->column[0] = layout->card[0] + 24;
+	layout->column[1] = layout->card[2] - 48;
+	if (form->beside) {
+		/* The card as wide as the output lets it. */
+		layout->card[2] = width - 2 * GREETER_LOW_MARGIN;
+		if (layout->card[2] > GREETER_BESIDE_WIDTH)
+			layout->card[2] = GREETER_BESIDE_WIDTH;
+		layout->card[0] = (width - layout->card[2]) / 2;
+		inner = layout->card[2] - 48;
+
+		/* A face of ten keys a row (the letters and the symbols) takes more of it. */
+		form->beside_width = GREETER_BESIDE_KEYPAD;
+		if (!greeter_keypad.digits_only && greeter_keypad.face != KWL_KEYPAD_FACE_DIGITS &&
+		    inner - GREETER_BESIDE_GAP - GREETER_BESIDE_FIELD > form->beside_width)
+			form->beside_width = inner - GREETER_BESIDE_GAP - GREETER_BESIDE_FIELD;
+
+		/* The field's column is what is left of it. */
+		layout->column[0] = layout->card[0] + 24;
+		layout->column[1] = inner - GREETER_BESIDE_GAP - form->beside_width;
+
+		/* A low output's rows lose the space under them. */
+		if (low && rows != 0U)
+			form->rows_below = 0;
+
+		/* The keypad is no longer under the field. */
+		form->card_height = form->base_height - GREETER_LINK - GREETER_LINK_MARGIN + form->link_height + link_margin - GREETER_ROWS_BELOW + form->rows_below;
+		form->beside_height = kwl_keypad_height();
+		form->keypad_height = 0;
+		if (form->card_height < form->beside_height + 2 * GREETER_BESIDE_PADDING)
+			form->card_height = form->beside_height + 2 * GREETER_BESIDE_PADDING;
+	}
+}
+
+/*
+ * Tells whether the card of a form lies inside the output and clear of the
+ * power buttons: one that stands on the buttons with the further line of a
+ * message shown on the fewest lines, as it has no other room for it.
+ */
+static int
+greeter_form_fits(
+	struct kwl_server *server,
+	const struct greeter_layout *layout,
+	const struct greeter_form *form)
+{
+	int32_t card_height;
+	int32_t top;
+	int covers;
+
+	/* The card's height, and the line kept for a message. */
+	card_height = form->card_height;
+	if (form->standing)
+		card_height += (int32_t)(GREETER_MESSAGE_COVERED - 1U) * GREETER_MESSAGE_STEP;
+
+	/* Where that card would stand. */
+	top = greeter_card_top((int32_t)server->height, form->base_height, card_height, layout->poweroff[1], form->standing);
+	covers = greeter_card_covers(server, layout, top, card_height);
+	if (covers)
+		return 0;
+
+	/* Succeeded: it fits. */
+	return 1;
+}
+
+/*
+ * Says which users the card's rows stand for.  Fewer rows than users show
+ * the users around the selected one, so that a press on a row next to it
+ * goes on through the others; two rows are the selected user and the next
+ * one, the first again after the last.
+ */
+static void
+greeter_layout_users(
+	struct greeter_layout *layout,
+	unsigned rows)
+{
+	unsigned first;
+	unsigned index;
+
+	/* Every user from the first, or with the selected one in the middle of the rows. */
+	first = 0U;
+	if (rows < greeter_user_count && greeter_selected > rows / 2U)
+		first = greeter_selected - rows / 2U;
+
+	/* No row is left empty after the last user. */
+	if (rows < greeter_user_count && first > greeter_user_count - rows)
+		first = greeter_user_count - rows;
+
+	/* Two rows have no middle: the selected one is the first. */
+	if (rows < greeter_user_count && rows == GREETER_ROWS_LEAST)
+		first = greeter_selected;
+
+	/* Each row's user. */
+	layout->row_count = rows;
+	memset(layout->row_users, 0, sizeof(layout->row_users));
+	for (index = 0U; index < rows; index++)
+		layout->row_users[index] = (first + index) % greeter_user_count;
 }
 
 /*
@@ -1717,10 +1856,10 @@ greeter_hit(
 	int key;
 
 	/* A user's row, when rows are shown. */
-	for (index = 0U; greeter_user_count > 1U && index < greeter_user_count; index++) {
+	for (index = 0U; index < layout->row_count; index++) {
 		inside = greeter_inside(layout->rows[index], server->pointer_x, server->pointer_y);
 		if (inside) {
-			*user = index;
+			*user = layout->row_users[index];
 			return GREETER_HIT_USER;
 		}
 	}
@@ -1818,8 +1957,6 @@ greeter_draw_card(
 	static const float faint[4] = { 0.10f, 0.14f, 0.22f, 0.62f };
 	static const float white[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
 	static const float avatar[4] = { 0.26f, 0.48f, 0.86f, 1.0f };
-	static const float chosen[4] = { 1.0f, 1.0f, 1.0f, 0.55f };
-	static const float hover[4] = { 1.0f, 1.0f, 1.0f, 0.28f };
 	static const float warning[4] = { 0.72f, 0.12f, 0.10f, 1.0f };
 	struct glass_shape shape;
 	const struct greeter_user *user;
@@ -1892,19 +2029,8 @@ greeter_draw_card(
 	if (layout->avatar[2] != 0 || greeter_user_count <= 1U)
 		greeter_draw_centered(server, command, SIZE_SEARCH, middle, baseline, user->shown, limit, ink);
 
-	/* The users' rows, the selected one lit, when there is more than one. */
-	for (index = 0U; greeter_user_count > 1U && index < greeter_user_count; index++) {
-		inside = greeter_lit(server, layout->rows[index]);
-		if (index == greeter_selected) {
-			glass_draw_solid(server, command, (float)layout->rows[index][0], (float)layout->rows[index][1], (float)layout->rows[index][2], (float)layout->rows[index][3], 10.0f, chosen);
-		} else if (inside) {
-			glass_draw_solid(server, command, (float)layout->rows[index][0], (float)layout->rows[index][1], (float)layout->rows[index][2], (float)layout->rows[index][3], 10.0f, hover);
-		}
-
-		/* The name shown, and the account's name at the right. */
-		glass_draw_text(server, command, SIZE_TITLE, layout->rows[index][0] + 14, layout->rows[index][1] + 26, greeter_users[index].shown, layout->rows[index][2] - 28, ink);
-		glass_draw_text(server, command, SIZE_BAR, layout->rows[index][0] + layout->rows[index][2] - 14 - glass_text_width(server, SIZE_BAR, greeter_users[index].name), layout->rows[index][1] + 26, greeter_users[index].name, 120, faint);
-	}
+	/* The users' rows, when there is more than one. */
+	greeter_draw_rows(server, command, layout);
 
 	/* The password field and Log In (or what the security key's mode says in their place), and the PIN's keypad under them. */
 	greeter_draw_field(server, command, layout);
@@ -1957,6 +2083,71 @@ greeter_draw_card(
 	if (inside)
 		color = ink;
 	greeter_draw_centered(server, command, SIZE_BAR, middle, layout->link[1] + 20, link, limit, color);
+}
+
+/*
+ * Draws the users' rows the card shows, the selected one lit, and where they
+ * are fewer than the users a mark at their right: its height and its place
+ * say which part of the users the rows are.
+ */
+static void
+greeter_draw_rows(
+	struct kwl_server *server,
+	struct kwl_list *command,
+	const struct greeter_layout *layout)
+{
+	static const float ink[4] = { 0.10f, 0.14f, 0.22f, 1.0f };
+	static const float faint[4] = { 0.10f, 0.14f, 0.22f, 0.62f };
+	static const float chosen[4] = { 1.0f, 1.0f, 1.0f, 0.55f };
+	static const float hover[4] = { 1.0f, 1.0f, 1.0f, 0.28f };
+	static const float mark[4] = { 0.10f, 0.14f, 0.22f, 0.35f };
+	const struct greeter_user *user;
+	const int32_t *row;
+	int32_t height;
+	int32_t length;
+	int32_t top;
+	int32_t width;
+	unsigned first;
+	unsigned hidden;
+	unsigned index;
+	int inside;
+
+	/* Each row. */
+	for (index = 0U; index < layout->row_count; index++) {
+		/* The selected user's row is lit, and the one under the pointer a little. */
+		row = layout->rows[index];
+		user = &greeter_users[layout->row_users[index]];
+		inside = greeter_lit(server, row);
+		if (layout->row_users[index] == greeter_selected) {
+			glass_draw_solid(server, command, (float)row[0], (float)row[1], (float)row[2], (float)row[3], 10.0f, chosen);
+		} else if (inside) {
+			glass_draw_solid(server, command, (float)row[0], (float)row[1], (float)row[2], (float)row[3], 10.0f, hover);
+		}
+
+		/* The name shown, and the account's name at the right. */
+		glass_draw_text(server, command, SIZE_TITLE, row[0] + 14, row[1] + 26, user->shown, row[2] - 28, ink);
+		width = glass_text_width(server, SIZE_BAR, user->name);
+		glass_draw_text(server, command, SIZE_BAR, row[0] + row[2] - 14 - width, row[1] + 26, user->name, 120, faint);
+	}
+
+	/* Every user has a row: no mark. */
+	if (layout->row_count == 0U || layout->row_count >= greeter_user_count)
+		return;
+
+	/* The mark's height is the rows' part of the users. */
+	height = (int32_t)layout->row_count * GREETER_ROW - 4;
+	length = height * (int32_t)layout->row_count / (int32_t)greeter_user_count;
+	if (length < GREETER_MARK_LEAST)
+		length = GREETER_MARK_LEAST;
+
+	/* It goes down with the first row's user, to the foot at the last ones. */
+	hidden = greeter_user_count - layout->row_count;
+	first = layout->row_users[0];
+	if (first > hidden)
+		first = hidden;
+	top = layout->rows[0][1] + (height - length) * (int32_t)first / (int32_t)hidden;
+	glass_draw_solid(server, command, (float)(layout->rows[0][0] + layout->rows[0][2] + GREETER_MARK_GAP), (float)top,
+	    (float)GREETER_MARK_WIDTH, (float)length, (float)GREETER_MARK_WIDTH / 2.0f, mark);
 }
 
 /* Draws the password field (dots for the characters, or its hint) and the Log In button. */
@@ -2178,6 +2369,13 @@ greeter_draw_clock(
 	/* Where the two lines go and how large the time is, for this output and this card. */
 	middle = (int32_t)server->width / 2;
 	kwl_lock_clock_layout((int32_t)server->width, (int32_t)server->height, layout->card[1], &clock);
+
+	/* A low output whose card leaves no room above it has a clock only while the card does not show. */
+	if (clock.pixels == 0) {
+		if (!server->locked || greeter_lock_card || greeter_powering[0] != '\0')
+			return;
+		kwl_lock_clock_layout((int32_t)server->width, (int32_t)server->height, (int32_t)server->height, &clock);
+	}
 
 	/* The time's digits at that size, or the atlas's clock size when they cannot be made. */
 	large_error = glass_large_prepare(server, (unsigned)clock.pixels);

@@ -519,6 +519,7 @@ loader_start(
 		if (send->hop_rules != NULL)
 			made->hop_rules = strdup(send->hop_rules);
 		made->cookie_top_level = send->cookie_top_level;
+		made->from_secure = send->from_secure;
 		made->mode = send->mode;
 		made->frame = send->frame;
 		made->scripted = send->scripted;
@@ -2112,8 +2113,10 @@ loader_intake(
 			continue;
 		}
 
-		/* Its lookup, its connection or the cache's answer; one that cannot begin ends. */
-		error = loader_begin(request);
+		/* Its secure URL when one is asked for, then its lookup, its connection or the cache's answer; one that cannot begin ends. */
+		error = net_http_secure_url(request->kind, request->from_secure, &request->url);
+		if (error == 0)
+			error = loader_begin(request);
 		if (error != 0)
 			loader_end(request, error);
 	}
@@ -3737,6 +3740,13 @@ loader_finish(
 	    request->response.origin_changes, request->response.origin_tainted)) {
 		net_url_release(&next);
 		return EACCES;
+	}
+
+	/* A document that came over https is not led to an insecure address. */
+	error = net_http_secure_url(request->kind, request->from_secure, &next);
+	if (error != 0) {
+		net_url_release(&next);
+		return error;
 	}
 
 	/*

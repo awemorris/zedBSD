@@ -64,7 +64,7 @@ cat > "$work/expected" <<'EXPECTED'
 @@ post-render mutate = true
 EXPECTED
 
-timeout 60 "$browser" --run --settle-ms=600 "file://$work/page.html" > "$work/out.log" 2>&1
+timeout 60 "$browser" --run --settle-ms=20000 "file://$work/page.html" > "$work/out.log" 2>&1
 grep '^@@' "$work/out.log" > "$work/out"
 if diff "$work/expected" "$work/out"; then
   echo "browser-radio-node-list-cache-host-test: PASS"

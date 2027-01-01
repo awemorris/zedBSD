@@ -31,6 +31,7 @@ static void element_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static void element_finalize(struct vm_heap *heap, struct vm_cell *cell);
 static void character_data_finalize(struct vm_heap *heap, struct vm_cell *cell);
 static void character_data_trace(struct vm_visitor *visitor, struct vm_cell *cell);
+static void character_data_tell(struct vm_heap *heap, size_t before, size_t after);
 static void doctype_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static void attr_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static void template_content_trace(struct vm_visitor *visitor, struct vm_cell *cell);
@@ -974,12 +975,15 @@ dom_text_append(
 {
 	struct dom_character_data *text;
 	size_t previous_length;
+	size_t previous_capacity;
 	int error;
 
 	/* Appends to the node's buffer. */
 	text = (struct dom_character_data *)node;
 	previous_length = text->data.length;
+	previous_capacity = text->data.capacity;
 	error = wb_units_append(&text->data, units, length);
+	character_data_tell(node->document->heap, previous_capacity, text->data.capacity);
 	if (error != 0)
 		return error;
 
@@ -1849,6 +1853,7 @@ dom_text_set(
 	previous = text->data;
 	previous_length = previous.length;
 	text->data = replacement;
+	character_data_tell(node->document->heap, previous.capacity, replacement.capacity);
 	dom_data_notify(node->document, node, 0, previous_length, length);
 	wb_units_release(&previous);
 
@@ -2020,6 +2025,7 @@ dom_text_replace(
 	replacement.length = total;
 	previous = text->data;
 	text->data = replacement;
+	character_data_tell(node->document->heap, previous.capacity, replacement.capacity);
 	dom_data_notify(node->document, node, offset, count, length);
 	wb_units_release(&previous);
 
@@ -2723,12 +2729,33 @@ character_data_finalize(
 {
 	struct dom_character_data *text;
 
-	UNUSED_PARAMETER(heap);
-
 	/* Frees the buffer. */
 	text = (struct dom_character_data *)cell;
+	character_data_tell(heap, text->data.capacity, 0);
 	wb_units_release(&text->data);
 	wb_stats_memory_add(WB_MEMORY_DOM, -(int64_t)sizeof(*text));
+}
+
+/*
+ * Tells the heap that a node's buffer, which is outside it, went from room for
+ * before characters to room for after: the texts a page takes out of its
+ * document are freed by a collection, which their bytes bring nearer.
+ */
+static void
+character_data_tell(
+	struct vm_heap *heap,
+	size_t before,
+	size_t after)
+{
+	/* Most changes fit in the room there is. */
+	if (before == after)
+		return;
+
+	/* The difference, more or fewer. */
+	if (after > before)
+		vm_heap_external(heap, (ptrdiff_t)((after - before) * sizeof(uint16_t)));
+	else
+		vm_heap_external(heap, -(ptrdiff_t)((before - after) * sizeof(uint16_t)));
 }
 
 /* Marks what a shadow root refers to: its links and its host. */
@@ -3155,6 +3182,7 @@ character_data_create(
 	error = wb_units_append(&text->data, units, length);
 	if (error != 0)
 		return NULL;
+	character_data_tell(document->heap, 0, text->data.capacity);
 
 	/* Succeeded: the node is detached. */
 	return &text->node;

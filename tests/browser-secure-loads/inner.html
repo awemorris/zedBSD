@@ -1,0 +1,8 @@
+<!DOCTYPE html><meta charset="utf-8">
+<script src="http://FAR/inner.js"></script>
+<iframe srcdoc="<script src='http://FAR/srcdoc.js'></script>"></iframe>
+<script>
+fetch("http://FAR/inner.txt").then(function () { return "came"; }, function () { return "failed"; }).then(function (word) {
+	parent.postMessage("inner fetch " + word + ", ran" + (window.ran || " nothing"), "*");
+});
+</script>

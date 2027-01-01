@@ -15,6 +15,7 @@ import android.content.Intent;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.PersistableBundle;
 
 import java.lang.ref.WeakReference;
 
@@ -27,6 +28,9 @@ import java.lang.ref.WeakReference;
  * native thread never waits for Java.  A request that has no Activity to act on does nothing.
  */
 public final class KeilandBridge {
+	/** The mark of a text not to be shown (ClipDescription.EXTRA_IS_SENSITIVE, a name of Android 13 that earlier ones ignore). */
+	private static final String CLIP_IS_SENSITIVE = "android.content.extra.IS_SENSITIVE";
+
 	/** The main thread's queue, where the work asked for by the native thread runs. */
 	private static final Handler MAIN = new Handler(Looper.getMainLooper());
 
@@ -188,12 +192,14 @@ public final class KeilandBridge {
 		});
 	}
 
-	/** Puts the text on the clipboard, or empties the clipboard when the text is null or empty. */
-	static void clipboardSet(final String text) {
+	/** Puts the text on the clipboard, a secret one marked as sensitive, or empties the clipboard when the text is null or empty. */
+	static void clipboardSet(final String text, final boolean secret) {
 		post(new Runnable() {
 			@Override
 			public void run() {
 				ClipboardManager clipboard;
+				PersistableBundle extras;
+				ClipData clip;
 
 				if (applicationContext == null) {
 					return;
@@ -205,7 +211,13 @@ public final class KeilandBridge {
 				if (text == null || text.isEmpty()) {
 					clipboard.clearPrimaryClip();
 				} else {
-					clipboard.setPrimaryClip(ClipData.newPlainText("", text));
+					clip = ClipData.newPlainText("", text);
+					if (secret) {
+						extras = new PersistableBundle();
+						extras.putBoolean(CLIP_IS_SENSITIVE, true);
+						clip.getDescription().setExtras(extras);
+					}
+					clipboard.setPrimaryClip(clip);
 				}
 			}
 		});

@@ -782,15 +782,19 @@
   function multipart(entries, boundary, encode) {
     var parts = [];
     entries.forEach(function (e) {
-      var head = '--' + boundary + '\r\n';
+      // The names and the value are encoded each on its own, so that an encoding with shift states ends each in ASCII.
+      parts.push(utf8Encode('--' + boundary + '\r\nContent-Disposition: form-data; name="'));
+      parts.push(encode(quoted(lineEnds(e[0]))));
       if (typeof e[1] === 'string') {
-        parts.push(encode(head + 'Content-Disposition: form-data; name="' + quoted(lineEnds(e[0])) + '"\r\n\r\n' + lineEnds(e[1]) + '\r\n'));
+        parts.push(utf8Encode('"\r\n\r\n'));
+        parts.push(encode(lineEnds(e[1])));
       } else {
-        parts.push(encode(head + 'Content-Disposition: form-data; name="' + quoted(lineEnds(e[0])) + '"; filename="' + quoted(sentName(e[1])) + '"\r\n' +
-          'Content-Type: ' + (e[1].type || 'application/octet-stream') + '\r\n\r\n'));
+        parts.push(utf8Encode('"; filename="'));
+        parts.push(encode(quoted(sentName(e[1]))));
+        parts.push(utf8Encode('"\r\nContent-Type: ' + (e[1].type || 'application/octet-stream') + '\r\n\r\n'));
         parts.push(blobOf(e[1]).bytes);
-        parts.push(utf8Encode('\r\n'));
       }
+      parts.push(utf8Encode('\r\n'));
     });
     parts.push(utf8Encode('--' + boundary + '--\r\n'));
     return concatBytes(parts);

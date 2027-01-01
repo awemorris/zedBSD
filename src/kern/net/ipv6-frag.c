@@ -74,12 +74,14 @@ static void ipv6_fragment_timed_out(struct packet_buf *first);
 /*
  * What the reassembly is told about an IPv6 datagram: 60 seconds, the dead
  * one kept as long, the IPv6 header until the offset-zero fragment comes,
- * and a Time Exceeded for one that ran out.
+ * the longest payload after that header, and a Time Exceeded for one that
+ * ran out.
  */
 static const struct reassembly_family ipv6_fragment_family = {
 	.timeout_ms = IPV6_FRAGMENT_TIMEOUT_MS,
 	.dead_ms = IPV6_FRAGMENT_TIMEOUT_MS,
 	.header_min = IPV6_HEADER_LENGTH,
+	.largest = IPV6_HEADER_LENGTH + IPV6_FRAGMENT_PAYLOAD_MAX,
 	.timed_out = ipv6_fragment_timed_out,
 };
 

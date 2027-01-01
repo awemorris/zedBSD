@@ -35,8 +35,7 @@ override RPI5_BOOT_FIRMWARE_ZEDBSD_URL := \
 
 override RPI5_BOOT_FIRMWARE_LICENSE_PROMPT := y
 
-override RPI5_BOOT_FIRMWARE_FETCH := \
-	curl --fail --location --silent --show-error --retry 3 --retry-all-errors --retry-delay 5
+override RPI5_BOOT_FIRMWARE_FETCH := $(ZEDBSD_FIRMWARE_FETCH)
 
 override RPI5_BOOT_FIRMWARE_SHA256_COMMAND := sha256sum
 
@@ -146,13 +145,13 @@ rpi5-boot-firmware-cache:
 	repository='$(RPI5_BOOT_FIRMWARE_ZEDBSD_URL)'; \
 	fetch() { \
 		if test -n "$$repository" && \
-			$(ZEDBSD_FIRMWARE_REPOSITORY_FETCH) --output "$$temporary/$$1" "$$repository/$$1"; then \
+			$(ZEDBSD_FIRMWARE_REPOSITORY_FETCH) -o "$$temporary/$$1" "$$repository/$$1"; then \
 			return 0; \
 		fi; \
 		if test -n "$$repository"; then \
 			echo "rpi5-boot-firmware: could not fetch $$1 from the zedBSD firmware repository; fetching it from upstream" >&2; \
 		fi; \
-		$(RPI5_BOOT_FIRMWARE_FETCH) --output "$$temporary/$$1" "$$2"; \
+		$(RPI5_BOOT_FIRMWARE_FETCH) -o "$$temporary/$$1" "$$2"; \
 	}; \
 	base='$(RPI5_BOOT_FIRMWARE_BASE_URL)/$(RPI5_BOOT_FIRMWARE_REVISION)'; \
 	for entry in $$files; do \

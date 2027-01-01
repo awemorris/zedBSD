@@ -153,7 +153,7 @@ kwl_key_view_open(
 	key_view.state = KWL_KEY_STATE_WAIT;
 	key_view.focus = KEY_VIEW_CANCEL;
 	key_view.pressed = KEY_VIEW_NONE;
-	key_view.hover = KEY_VIEW_NONE;
+	key_view.hover = KEY_VIEW_UNKNOWN;
 	kwl_keypad_reset(&key_view.keypad, 0U);
 	key_view_names(server, request);
 
@@ -319,7 +319,7 @@ kwl_key_view_state(
 		key_view.pressed = KEY_VIEW_NONE;
 
 	/* Forgets what was hovered and armed. */
-	key_view.hover = KEY_VIEW_NONE;
+	key_view.hover = KEY_VIEW_UNKNOWN;
 	key_view.state_ms = 0U;
 	key_view.armed_drawn = 0U;
 	key_view.focus = KEY_VIEW_CANCEL;
@@ -462,7 +462,7 @@ kwl_key_view_refit(
 
 	/* What a finger or the pointer is on may be somewhere else now. */
 	key_view.pressed = KEY_VIEW_NONE;
-	key_view.hover = KEY_VIEW_NONE;
+	key_view.hover = KEY_VIEW_UNKNOWN;
 	key_view.laid_out = 0U;
 
 	/* The time the new places count from is the next frame's. */
@@ -1075,7 +1075,8 @@ key_view_damage(
 /*
  * Keeps what is under the pointer as the hover.  Only a change of it is
  * drawn again: the two things alone once a whole frame showed the dialog
- * armed, everything before that or over a changed screen.
+ * armed, everything before that, over a changed screen, or when what the
+ * frame showed lit is not known.
  */
 static void
 key_view_hover(
@@ -1086,7 +1087,7 @@ key_view_hover(
 	/* A change of what is under the pointer. */
 	item = key_view_hit(server->pointer_x, server->pointer_y);
 	if (item != key_view.hover) {
-		if (!key_view.armed_drawn || key_view.refit || !key_view.laid_out) {
+		if (key_view.hover == KEY_VIEW_UNKNOWN || !key_view.armed_drawn || key_view.refit || !key_view.laid_out) {
 			server->dirty = 1;
 		} else {
 			key_view_damage(server, key_view.hover);
@@ -1454,7 +1455,7 @@ key_view_relist(
 		key_view.pressed = KEY_VIEW_NONE;
 
 	/* Arms again from the next frame, as for a new state. */
-	key_view.hover = KEY_VIEW_NONE;
+	key_view.hover = KEY_VIEW_UNKNOWN;
 	key_view.account_page = 0U;
 	key_view.focus = KEY_VIEW_CANCEL;
 	key_view.state_ms = 0U;
@@ -1525,7 +1526,7 @@ key_view_space(
 	return 0U;
 }
 
-/* Tells whether an account or a button of the dialog, whose state is on screen, would be placed elsewhere. */
+/* Tells whether an account, the PIN's field, its arrow, the keypad or a button of the dialog, whose state is on screen, would be placed elsewhere. */
 static int
 key_view_moved(
 	const struct kwl_key_ask_layout *layout)
@@ -1546,6 +1547,27 @@ key_view_moved(
 		rows = layout->accounts;
 	for (row = 0U; row < rows; row++) {
 		differs = memcmp(seen->account[row], layout->account[row], sizeof(layout->account[row]));
+		if (differs != 0)
+			return 1;
+	}
+
+	/* The PIN's field, where both have one. */
+	if (seen->field[3] > 0 && layout->field[3] > 0) {
+		differs = memcmp(seen->field, layout->field, sizeof(layout->field));
+		if (differs != 0)
+			return 1;
+	}
+
+	/* The field's arrow. */
+	if (seen->confirm[3] > 0 && layout->confirm[3] > 0) {
+		differs = memcmp(seen->confirm, layout->confirm, sizeof(layout->confirm));
+		if (differs != 0)
+			return 1;
+	}
+
+	/* The keypad, whose keys act as they are pressed. */
+	if (seen->keypad[3] > 0 && layout->keypad[3] > 0) {
+		differs = memcmp(seen->keypad, layout->keypad, sizeof(layout->keypad));
 		if (differs != 0)
 			return 1;
 	}

@@ -75,6 +75,8 @@
  *                    sequential reads do not prefetch unwritten blocks
  *   unwritten-seal-fail
  *                    a failed seal keeps unwritten blocks reading as zeroes
+ *   unwritten-zero-busy
+ *                    a disk busy with an old line under the zeroes gets them later
  *   unwritten-close-fail
  *                    an unmount whose last commit fails reads no more
  *   unwritten-close-nomem
@@ -201,6 +203,9 @@ extern long write(int, const void *, unsigned long);
 /* The most places a truncate is given a fault at before it is said never to end. */
 #define CUT_FAULTS	256U
 
+/* The bytes of an old owner's line over new blocks: one page. */
+#define UNWRITTEN_LINE		4096U
+
 /* The pinned writes the journal takes before one is refused (negative: every one). */
 static int pinned_left = -1;
 
@@ -265,6 +270,7 @@ static void scenario_unwritten_reused(void);
 static void scenario_unwritten_fast(void);
 static void scenario_unwritten_readahead(void);
 static void scenario_unwritten_seal_fail(void);
+static void scenario_unwritten_zero_busy(void);
 static void scenario_unwritten_close_fail(void);
 static void scenario_unwritten_close_nomem(void);
 static void scenario_short_long(void);
@@ -528,6 +534,7 @@ static const struct scenario scenarios[] = {
 	{ "unwritten-fast", scenario_unwritten_fast },
 	{ "unwritten-readahead", scenario_unwritten_readahead },
 	{ "unwritten-seal-fail", scenario_unwritten_seal_fail },
+	{ "unwritten-zero-busy", scenario_unwritten_zero_busy },
 	{ "unwritten-close-fail", scenario_unwritten_close_fail },
 	{ "unwritten-close-nomem", scenario_unwritten_close_nomem },
 	{ "short-long", scenario_short_long },
@@ -2128,6 +2135,58 @@ scenario_unwritten_seal_fail(void)
 	file = find_file("file");
 	check_bytes(file, 0, (size_t)size, 0, 0);
 	inode_release(file);
+}
+
+/*
+ * The cache still holds an unwritten line of an old owner over new blocks no
+ * data reached, and the disk cannot take it at first: the commit is made again
+ * and zeroes the blocks then, so that the old bytes are never the file's.
+ */
+static void
+scenario_unwritten_zero_busy(void)
+{
+	static uint8_t old[UNWRITTEN_LINE];
+	struct inode *file;
+	uint64_t sector;
+	uint64_t at;
+	size_t bytes;
+	off_t size;
+	int answer;
+
+	volume_mount(0);
+	file = make_unwritten("file", 65536);
+	size = file->i_size;
+	sector = unwritten_extent[0].sector;
+	bytes = (size_t)unwritten_extent[0].length;
+	CHECK(sector + bytes / TEST_SECTOR <= TEST_BAD_SECTORS);
+
+	/* The old owner's bytes wait in the cache over the first blocks. */
+	kern_memset(old, 'p', sizeof(old));
+	ANSWER(disk_sector_transfer(volume_disk, sector, sizeof(old) / TEST_SECTOR, old, 1, 0, NULL), 0);
+
+	/* The disk refuses them once, and the sync goes on or says so. */
+	bad_errno = EBUSY;
+	bad_sectors[sector] = 2;
+	answer = mount_sync_all();
+	printf("the sync with a busy disk answered %d\n", answer);
+	CHECK(answer == 0 || answer == EBUSY);
+	CHECK(bad_sectors[sector] == 0);
+	bad_errno = EIO;
+	check_bytes(file, 0, (size_t)size, 0, 0);
+
+	/* The next one has every block of the run zeroed on the disk. */
+	ANSWER(mount_sync_all(), 0);
+	CHECK(stops_said == 0U);
+	check_bytes(file, 0, (size_t)size, 0, 0);
+	for (at = 0; at < bytes; at++)
+		CHECK(image[sector * TEST_SECTOR + at] == 0);
+	inode_release(file);
+	ANSWER(unmount("/vol", 0), 0);
+	volume_mount(0);
+	file = find_file("file");
+	check_bytes(file, 0, (size_t)size, 0, 0);
+	inode_release(file);
+	ANSWER(unmount("/vol", 0), 0);
 }
 
 /*

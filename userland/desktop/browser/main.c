@@ -37,7 +37,9 @@
  * status and one line on standard error.
  *
  * --async fetches the page and its images without blocking, through the
- * view's loader, and waits for them; without it they are read at once.
+ * view's loader, and waits for them; without it they are read at once, and
+ * the iframes of an http or https page, which only the loader fetches, stay
+ * empty.
  *
  * --stats (in the modes that load a page) writes the counters of the view
  * to standard error as the window writes them with BROWSER_STATS: a MARK
@@ -364,6 +366,7 @@ static void main_drawer_pace(struct main_page *page, uint64_t *due);
 static void main_frame_wake(void *context);
 static enum browser_policy main_link(void *context, struct browser_view *view, const char *href);
 static int main_draw_gpu_frame(struct browser_view *view, const struct browser_gpu *gpu, const struct browser_target *target);
+static void main_committed(void *context, struct browser_view *view);
 static void main_loaded(void *context, struct browser_view *view, enum browser_load_state state, const char *url, int error, const char *reason);
 static void main_console_out(void *context, struct browser_view *view, int level, const char *text, size_t length);
 static void main_console_err(void *context, struct browser_view *view, int level, const char *text, size_t length);
@@ -1293,6 +1296,7 @@ main_open(
 
 	/* The callbacks: a failed load is said, and the console goes to standard error (--run's to standard output). */
 	memset(&callbacks, 0, sizeof(callbacks));
+	callbacks.committed = main_committed;
 	callbacks.load = main_loaded;
 	callbacks.console = main_console_err;
 	if (options->mode == MAIN_MODE_RUN_PAGE)
@@ -1982,6 +1986,26 @@ main_link(
 
 	/* Followed. */
 	return BROWSER_POLICY_ALLOW;
+}
+
+/*
+ * The view's committed callback: a page that came is counted, as --follow
+ * sees by it a navigation to a page read at once, whose load is not told.
+ */
+static void
+main_committed(
+	void *context,
+	struct browser_view *view)
+{
+	struct main_page *page;
+
+	UNUSED_PARAMETER(view);
+
+	/* A view of its own threads counts its navigations in the link callback. */
+	page = context;
+	if (page->options->threads)
+		return;
+	page->started++;
 }
 
 /* The view's load callback: a load that failed, and why (the TLS reason for an https page). */
