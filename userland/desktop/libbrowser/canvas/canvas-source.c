@@ -354,6 +354,6 @@ canvas_shading_color(
 		color = canvas_sampling_color(&shading->sampling, image->pixels, (size_t)image->width, x, y);
 		return color;
 	}
-	color = canvas_gradient_color(&shading->gradient, shading->ramp, x, y);
+	canvas_gradient_colors(&shading->gradient, shading->ramp, x, y, 1, &color);
 	return color;
 }

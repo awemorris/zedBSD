@@ -1652,6 +1652,8 @@ canvas_composite_pixels(
 	int stride)
 {
 	const struct canvas_output *out;
+	const struct canvas_shading *gradient;
+	uint32_t colors[CANVAS_GRADIENT_SPAN];
 	uint32_t *pixels;
 	uint32_t source;
 	unsigned level;
@@ -1659,6 +1661,8 @@ canvas_composite_pixels(
 	int origin_top;
 	int row;
 	int column;
+	int place;
+	int count;
 
 	/* The block, cut to the output; its alphas are indexed from its own corner. */
 	out = &surface->out;
@@ -1695,10 +1699,28 @@ canvas_composite_pixels(
 		return;
 	}
 
+	/* A gradient gives its colors a run of pixels at a time, which costs less than each alone. */
+	gradient = NULL;
+	if (shader == canvas_shading_color) {
+		gradient = shader_context;
+		if (gradient->empty || gradient->ramp == NULL)
+			gradient = NULL;
+	}
+
 	/* Otherwise each pixel, painted or cleared by its coverage; an opaque color covering one wholly replaces it. */
 	for (row = top; row < bottom; row++) {
 		pixels = out->pixels + (size_t)(row - out->top) * (size_t)out->stride;
 		for (column = left; column < right; column++) {
+			/* The colors of the next run. */
+			place = (column - left) % CANVAS_GRADIENT_SPAN;
+			if (gradient != NULL && place == 0) {
+				count = right - column;
+				if (count > CANVAS_GRADIENT_SPAN)
+					count = CANVAS_GRADIENT_SPAN;
+				canvas_gradient_colors(&gradient->gradient, gradient->ramp, column, row, count, colors);
+			}
+
+			/* How much of the pixel is covered, and its color over it. */
 			level = 255U;
 			if (alpha != NULL)
 				level = alpha[(row - origin_top) * stride + (column - origin_left)];
@@ -1710,7 +1732,11 @@ canvas_composite_pixels(
 			}
 			source = color;
 			if (shader != NULL) {
-				source = canvas_fade(shader(shader_context, column, row), surface->state.global_alpha);
+				if (gradient != NULL)
+					source = colors[place];
+				else
+					source = shader(shader_context, column, row);
+				source = canvas_fade(source, surface->state.global_alpha);
 				if ((source >> 24) == 0U)
 					continue;
 			}

@@ -311,6 +311,16 @@ int vec_gradient_ramp(const struct vec_gradient *gradient, int width, uint32_t *
 float vec_gradient_parameter(const struct vec_gradient *gradient, float x, float y, int *painted);
 
 /*
+ * Computes t as vec_gradient_parameter does, number for number, at count
+ * points of a row: (x, y), (x + 1, y) and so on.  What is the same for the
+ * whole row is worked out once, so that a renderer asks for a run of pixels.
+ *
+ * Output: parameters holds the points' t and painted their flags, each with
+ * room for count of them.
+ */
+void vec_gradient_parameters(const struct vec_gradient *gradient, float x, float y, size_t count, float *parameters, int *painted);
+
+/*
  * Applies a spread method to t (enum vec_spread).  A t that is not finite
  * gives 0.
  *

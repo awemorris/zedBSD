@@ -54,6 +54,20 @@
 /* The full turn of a conic gradient, in radians, in double precision. */
 #define TURN			6.283185307179586
 
+/*
+ * The line of a linear gradient, as the projection of a point on it needs
+ * it: where it starts, how far it goes along each axis, the square of its
+ * length, and whether it has no length.
+ */
+struct gradient_line {
+	double start_x;
+	double start_y;
+	double dx;
+	double dy;
+	double length_squared;
+	int is_point;
+};
+
 /* Forward declarations of the static functions. */
 static float gradient_to_float(double value);
 static int gradient_stops_usable(const struct vec_stop *stops, size_t count);
@@ -69,7 +83,8 @@ static double gradient_hint_mean(const struct vec_stop *stop);
 static double gradient_hint_mean_square(const struct vec_stop *stop);
 static int gradient_line_is_point(const struct vec_gradient *gradient);
 static int gradient_numbers_finite(const struct vec_gradient *gradient);
-static double gradient_parameter_linear(const struct vec_gradient *gradient, double x, double y, int *painted);
+static void gradient_line_measure(const struct vec_gradient *gradient, struct gradient_line *line);
+static double gradient_parameter_linear(const struct gradient_line *line, double x, double y);
 static double gradient_parameter_radial(const struct vec_gradient *gradient, double x, double y, int *painted);
 static double gradient_parameter_conic(const struct vec_gradient *gradient, double x, double y, int *painted);
 
@@ -639,58 +654,92 @@ vec_gradient_parameter(
 	float y,
 	int *painted)
 {
-	struct vec_point point;
-	struct vec_point mapped;
-	double parameter;
+	float parameter;
 	int unused_flag;
-	int valid;
-	int finite_x;
-	int finite_y;
 
 	/* Lets the caller leave out the painted flag. */
 	if (painted == NULL)
 		painted = &unused_flag;
-	*painted = 0;
+
+	/* Reports t of the row of this one point. */
+	vec_gradient_parameters(gradient, x, y, 1U, &parameter, painted);
+	return parameter;
+}
+
+/*
+ * Computes the parameters t of a row of points before the spread, by the
+ * references of vec_gradient_parameter.
+ */
+void
+vec_gradient_parameters(
+	const struct vec_gradient *gradient,
+	float x,
+	float y,
+	size_t count,
+	float *parameters,
+	int *painted)
+{
+	struct gradient_line line;
+	struct vec_point point;
+	struct vec_point mapped;
+	double parameter;
+	size_t index;
+	int valid;
+	int finite_x;
+	int finite_y;
+
+	/* Nothing is painted until a point's t is known. */
+	for (index = 0; index < count; index++) {
+		parameters[index] = 0.0f;
+		painted[index] = 0;
+	}
 
 	/* Paints nothing for a missing gradient. */
 	if (gradient == NULL)
-		return 0.0f;
+		return;
 
-	/* Paints nothing at a point that is not a number. */
+	/* Paints nothing at points that are not numbers. */
 	finite_x = vec_finite(x);
 	finite_y = vec_finite(y);
 	if (!finite_x || !finite_y)
-		return 0.0f;
+		return;
 
 	/* Paints nothing for a matrix that cannot be used or numbers that are not finite. */
 	valid = vec_matrix_valid(&gradient->to_gradient);
 	if (!valid)
-		return 0.0f;
+		return;
 	valid = gradient_numbers_finite(gradient);
 	if (!valid)
-		return 0.0f;
+		return;
 
-	/* Maps the point into gradient space; a point that overflowed lies far outside any gradient this model takes. */
-	point.x = x;
-	point.y = y;
-	mapped = vec_matrix_apply(&gradient->to_gradient, point);
-	finite_x = vec_finite(mapped.x);
-	finite_y = vec_finite(mapped.y);
-	if (!finite_x || !finite_y)
-		return 0.0f;
+	/* Measures the line of a linear gradient, the same for every point. */
+	gradient_line_measure(gradient, &line);
 
-	/* Computes t by the gradient's kind. */
-	parameter = 0.0;
-	if (gradient->kind == VEC_GRADIENT_LINEAR) {
-		parameter = gradient_parameter_linear(gradient, (double)mapped.x, (double)mapped.y, painted);
-	} else if (gradient->kind == VEC_GRADIENT_RADIAL) {
-		parameter = gradient_parameter_radial(gradient, (double)mapped.x, (double)mapped.y, painted);
-	} else if (gradient->kind == VEC_GRADIENT_CONIC) {
-		parameter = gradient_parameter_conic(gradient, (double)mapped.x, (double)mapped.y, painted);
+	/* Computes each point's t. */
+	for (index = 0; index < count; index++) {
+		/* Maps the point into gradient space; a point that overflowed lies far outside any gradient this model takes. */
+		point.x = x + (float)index;
+		point.y = y;
+		mapped = vec_matrix_apply(&gradient->to_gradient, point);
+		finite_x = vec_finite(mapped.x);
+		finite_y = vec_finite(mapped.y);
+		if (!finite_x || !finite_y)
+			continue;
+
+		/* Computes t by the gradient's kind. */
+		parameter = 0.0;
+		if (gradient->kind == VEC_GRADIENT_LINEAR) {
+			parameter = gradient_parameter_linear(&line, (double)mapped.x, (double)mapped.y);
+			painted[index] = 1;
+		} else if (gradient->kind == VEC_GRADIENT_RADIAL) {
+			parameter = gradient_parameter_radial(gradient, (double)mapped.x, (double)mapped.y, &painted[index]);
+		} else if (gradient->kind == VEC_GRADIENT_CONIC) {
+			parameter = gradient_parameter_conic(gradient, (double)mapped.x, (double)mapped.y, &painted[index]);
+		}
+
+		/* Keeps t as a single precision number. */
+		parameters[index] = gradient_to_float(parameter);
 	}
-
-	/* Reports t as a single precision number. */
-	return gradient_to_float(parameter);
 }
 
 /*
@@ -1264,37 +1313,45 @@ gradient_numbers_finite(
 }
 
 /*
+ * Measures the line from start to end of a linear gradient; another kind has
+ * none that is read.
+ */
+static void
+gradient_line_measure(
+	const struct vec_gradient *gradient,
+	struct gradient_line *line)
+{
+	/* Where it starts, how far it goes, and whether the ends are the same point. */
+	line->start_x = (double)gradient->start.x;
+	line->start_y = (double)gradient->start.y;
+	line->dx = (double)gradient->end.x - (double)gradient->start.x;
+	line->dy = (double)gradient->end.y - (double)gradient->start.y;
+	line->length_squared = line->dx * line->dx + line->dy * line->dy;
+	line->is_point = gradient_line_is_point(gradient);
+}
+
+/*
  * Computes t of a linear gradient: the projection on the line from start
  * to end (SVG 2 section 14.2.2), and 1 for a line of no length (SVG 2
  * section 14.2.2.2).
  */
 static double
 gradient_parameter_linear(
-	const struct vec_gradient *gradient,
+	const struct gradient_line *line,
 	double x,
-	double y,
-	int *painted)
+	double y)
 {
-	double dx;
-	double dy;
-	double length_squared;
 	double along;
-	int point_line;
 
 	/* Every point of a line of no length has t = 1. */
-	*painted = 1;
-	point_line = gradient_line_is_point(gradient);
-	if (point_line)
+	if (line->is_point)
 		return 1.0;
 
 	/* Projects the point on the line, as a fraction of its length. */
-	dx = (double)gradient->end.x - (double)gradient->start.x;
-	dy = (double)gradient->end.y - (double)gradient->start.y;
-	length_squared = dx * dx + dy * dy;
-	along = (x - (double)gradient->start.x) * dx + (y - (double)gradient->start.y) * dy;
+	along = (x - line->start_x) * line->dx + (y - line->start_y) * line->dy;
 
 	/* Reports t. */
-	return along / length_squared;
+	return along / line->length_squared;
 }
 
 /*

@@ -390,35 +390,53 @@ canvas_fill_release(
 }
 
 /*
- * Gives the color a gradient paints the pixel (x, y) with, from its ramp:
+ * Gives the colors a gradient paints count pixels of a row with, from the
+ * pixel (x, y) on (1 to CANVAS_GRADIENT_SPAN of them), from its ramp:
  * 0xAARRGGBB, straight alpha; 0 where it paints nothing.  The drawing into
- * pixels and the pixels made of a record both take it from here.
+ * pixels and the pixels made of a record both take them from here.
  */
-uint32_t
-canvas_gradient_color(
+void
+canvas_gradient_colors(
 	const struct vec_gradient *gradient,
 	const struct canvas_ramp *ramp,
 	int x,
-	int y)
+	int y,
+	int count,
+	uint32_t *colors)
 {
-	uint32_t color;
-	float t;
-	int painted;
+	float parameters[CANVAS_GRADIENT_SPAN];
+	int painted[CANVAS_GRADIENT_SPAN];
+	int exact_ends;
+	int index;
+	int texel;
+
+	/* How far along the gradient each pixel's centre is. */
+	vec_gradient_parameters(gradient, (float)x + 0.5f, (float)y + 0.5f, (size_t)count, parameters, painted);
 
 	/* Linear and radial gradients at or outside [0, 1] take the exact endpoint color instead of an edge texel. */
-	if (gradient->kind == VEC_GRADIENT_LINEAR || gradient->kind == VEC_GRADIENT_RADIAL) {
-		t = vec_gradient_parameter(gradient, (float)x + 0.5f, (float)y + 0.5f, &painted);
-		if (!painted)
-			return 0;
-		if (t <= 0.0f)
-			return ramp->first_color;
-		if (t >= 1.0f)
-			return ramp->last_color;
-	}
+	exact_ends = gradient->kind == VEC_GRADIENT_LINEAR || gradient->kind == VEC_GRADIENT_RADIAL;
 
-	/* The ramp's texel at the pixel's centre, made straight. */
-	color = vec_gradient_sample(gradient, ramp->texels, ramp->width, (float)x + 0.5f, (float)y + 0.5f);
-	return canvas_straight_color(color);
+	/* Each pixel's color, made straight. */
+	for (index = 0; index < count; index++) {
+		if (!painted[index]) {
+			colors[index] = 0;
+			continue;
+		}
+		if (exact_ends && parameters[index] <= 0.0f) {
+			colors[index] = ramp->first_color;
+			continue;
+		}
+		if (exact_ends && parameters[index] >= 1.0f) {
+			colors[index] = ramp->last_color;
+			continue;
+		}
+
+		/* The ramp's texel there, as vec_gradient_sample finds it: what is left lies in [0, 1], where a canvas's gradient (VEC_SPREAD_PAD) has no spread. */
+		texel = (int)(parameters[index] * (float)ramp->width);
+		if (texel > ramp->width - 1)
+			texel = ramp->width - 1;
+		colors[index] = canvas_straight_color(ramp->texels[texel]);
+	}
 }
 
 /*
@@ -489,6 +507,7 @@ canvas_fill_quad(
 {
 	const unsigned char *alphas;
 	const uint32_t *part;
+	uint32_t colors[CANVAS_GRADIENT_SPAN];
 	uint32_t *pixels;
 	uint32_t color;
 	size_t stride;
@@ -499,6 +518,8 @@ canvas_fill_quad(
 	int bottom;
 	int row;
 	int column;
+	int place;
+	int count;
 
 	/* The quad, cut to the output. */
 	left = quad->left;
@@ -531,13 +552,23 @@ canvas_fill_quad(
 		if (mask != NULL)
 			alphas = mask->alpha + (size_t)(quad->mask_y + row - quad->top) * (size_t)mask->width;
 		for (column = left; column < right; column++) {
+			/* A gradient gives the colors of a run at once. */
+			place = (column - left) % CANVAS_GRADIENT_SPAN;
+			if (fill->ramp != NULL && place == 0) {
+				count = right - column;
+				if (count > CANVAS_GRADIENT_SPAN)
+					count = CANVAS_GRADIENT_SPAN;
+				canvas_gradient_colors(&fill->gradient, fill->ramp, column, row, count, colors);
+			}
+
+			/* How much of the pixel is covered, and its color over it. */
 			level = quad->coverage;
 			if (alphas != NULL)
 				level = ((unsigned)alphas[quad->mask_x + column - quad->left] * level + 127U) / 255U;
 			if (level == 0U)
 				continue;
 			if (fill->ramp != NULL)
-				color = canvas_gradient_color(&fill->gradient, fill->ramp, column, row);
+				color = colors[place];
 			else
 				color = canvas_sampling_color(&fill->sampling, part, stride, column, row);
 			color = canvas_fade(color, fill->alpha);
