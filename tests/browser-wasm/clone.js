@@ -260,7 +260,7 @@ if (typeof document === 'undefined') {
 		made.contentWindow.postMessage(module, '*');
 		made.contentWindow.postMessage('after', '*');
 		data = await back;
-		report('other-frame', data === '' || data === 'messageerror', data);
+		report('other-frame', data === 'messageerror', data);
 		console.log('WASMCLONE NOTE other origin window heard [' + data + ']');
 		made.remove();
 

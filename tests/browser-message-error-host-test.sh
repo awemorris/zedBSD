@@ -3,12 +3,14 @@
 # back: at a window, a MessagePort, a BroadcastChannel and a Worker, with a
 # null value, once, and with the messages after it still delivered.  A sandboxed
 # frame of another origin is sent a WebAssembly.Module, which only its own origin
-# may read; in one page, the deepest array the writer takes is sent, which the
-# reader cannot rebuild.  A port that holds such a message and is carried to a
+# may read; in one page, an array nested nearly as deep as the writer takes is
+# sent, which the reader cannot rebuild.  A port that holds such a message and is carried to a
 # worker delivers it there in its place.  Nothing is fired for a target origin
 # that does not match, a closed port, a removed listener or a port not started.
 # Last line: browser-message-error-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-message-error-host-test.sh [WORK_DIR]
+# SETTLE_MS (default 8000, at most 60000) is how long each page is run; a
+# browser under a garbage collection stress needs more.
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 set -u
 cd "$(dirname -- "$0")/.."
@@ -41,15 +43,16 @@ document.addEventListener('DOMContentLoaded', function () { document.body.append
 </script><body>
 EOT
 
-cat > "$work/deep.html" <<'EOT'
-<!doctype html><meta charset=utf-8><body><script>
+cat > "$work/deep.js" <<'EOT'
 function say(t) { console.log('SAY ' + t); }
 function nest(n) { var a = []; for (var i = 0; i < n; i++) a = [a]; return a; }
-// The deepest array send() takes without a throw.
-function deepest(send) {
+// A depth a few short of the deepest postMessage() takes without a throw: the writer takes it for every receiver, whatever each
+// one wraps it in.  The search posts to an origin that does not match, so nothing arrives.
+var nowhere = 'http://nowhere.invalid';
+function deepest() {
   var lo = 1, hi = 1 << 17, mid;
-  while (lo < hi) { mid = (lo + hi + 1) >> 1; try { send(nest(mid)); lo = mid; } catch (e) { hi = mid - 1; } }
-  return lo;
+  while (lo < hi) { mid = (lo + hi + 1) >> 1; try { postMessage(nest(mid), nowhere); lo = mid; } catch (e) { hi = mid - 1; } }
+  return lo - 4;
 }
 function told(d) { return d === null ? 'null' : typeof d === 'string' ? d : 'a value'; }
 function listen(t, name) {
@@ -66,56 +69,78 @@ var body = "function told(d) { return d === null ? 'null' : typeof d === 'string
   "onmessageerror = function (e) { hear('worker', e); };" +
   "onmessage = function (e) { if (e.data !== 'port') { hear('worker', e); return; }" +
   "var p = e.ports[0]; p.onmessageerror = function (x) { hear('carried', x); }; p.onmessage = function (x) { hear('carried', x); }; };";
+EOT
+
+# The four receivers.
+cat > "$work/deep.html" <<'EOT'
+<!doctype html><meta charset=utf-8><body><script src=deep.js></script><script>
 (async function () {
-  var nowhere = 'http://nowhere.invalid';
   listen(window, 'window');
-  var window_max = deepest(function (v) { postMessage(v, nowhere); });
-  postMessage(nest(window_max), '*'); postMessage('after', '*');
+  var deep = deepest();
+  postMessage(nest(deep), '*'); postMessage('after', '*');
   await wait();
 
-  var shut = new MessageChannel(); shut.port2.close();
-  var port_max = deepest(function (v) { shut.port1.postMessage(v); });
   var c = new MessageChannel(); listen(c.port2, 'port'); c.port2.start();
-  c.port1.postMessage(nest(port_max)); c.port1.postMessage('after');
+  c.port1.postMessage(nest(deep)); c.port1.postMessage('after');
   await wait();
 
-  var search = new BroadcastChannel('search'), a = new BroadcastChannel('x'), b = new BroadcastChannel('x');
-  var channel_max = deepest(function (v) { search.postMessage(v); });
+  var a = new BroadcastChannel('x'), b = new BroadcastChannel('x');
   listen(b, 'broadcast');
-  a.postMessage(nest(channel_max)); a.postMessage('after');
+  a.postMessage(nest(deep)); a.postMessage('after');
   await wait();
 
-  var w = worker(body), quiet = worker('onmessage = onmessageerror = function () {};');
+  var w = worker(body);
   w.onmessage = function (e) { say(e.data); };
-  var worker_max = deepest(function (v) { quiet.postMessage(v); });
-  w.postMessage(nest(worker_max)); w.postMessage('after');
+  w.postMessage(nest(deep)); w.postMessage('after');
   await wait();
+  say('end');
+})();
+</script>
+EOT
+
+# Ports that hold the error and are carried away.
+cat > "$work/held.html" <<'EOT'
+<!doctype html><meta charset=utf-8><body><script src=deep.js></script><script>
+(async function () {
+  var deep = deepest();
+  var w = worker(body);
+  w.onmessage = function (e) { say(e.data); };
 
   // A port that was not started holds the error, and is carried away with it.
   var held = new MessageChannel();
-  held.port1.postMessage(nest(port_max)); held.port1.postMessage('next');
+  held.port1.postMessage(nest(deep)); held.port1.postMessage('next');
   w.postMessage('port', [held.port2]);
   await wait();
 
   // The receiving port leaves for a worker while the message is being written.
   var left = new MessageChannel();
-  left.port1.postMessage({ get move() { w.postMessage('port', [left.port2]); return nest(port_max - 2); } });
+  left.port1.postMessage({ get move() { w.postMessage('port', [left.port2]); return nest(deep - 2); } });
   left.port1.postMessage('next');
   await wait();
+  say('end');
+})();
+</script>
+EOT
 
+# What hears nothing.
+cat > "$work/quiet.html" <<'EOT'
+<!doctype html><meta charset=utf-8><body><script src=deep.js></script><script>
+(async function () {
+  var deep = deepest();
   say('quiet');
-  postMessage(nest(window_max), nowhere);
+  addEventListener('messageerror', function () { say('another origin heard'); });
+  postMessage(nest(deep), nowhere);
   var closed = new MessageChannel(); listen(closed.port2, 'closed'); closed.port2.start(); closed.port2.close();
-  closed.port1.postMessage(nest(port_max));
+  closed.port1.postMessage(nest(deep));
   var gone = new MessageChannel(), f = function () { say('removed listener heard'); };
   gone.port2.addEventListener('messageerror', f); gone.port2.removeEventListener('messageerror', f);
   gone.port2.onmessageerror = function () { say('cleared handler heard'); };
   gone.port2.onmessageerror = 5;
   say('handler ' + gone.port2.onmessageerror);
-  gone.port2.start(); gone.port1.postMessage(nest(port_max));
+  gone.port2.start(); gone.port1.postMessage(nest(deep));
   var late = new MessageChannel();
   late.port2.onmessageerror = function (e) { say('late ' + e.type + ' ' + told(e.data)); };
-  late.port1.postMessage(nest(port_max));
+  late.port1.postMessage(nest(deep));
   await wait();
   say('start');
   late.port2.start();
@@ -147,10 +172,18 @@ SAY broadcast,messageerror,null,true,false,0
 SAY broadcast,message,after,true,false,0
 SAY worker,messageerror,null
 SAY worker,message,after
+SAY end
+EOT
+
+cat > "$work/held.want" <<'EOT'
 SAY carried,messageerror,null
 SAY carried,message,next
 SAY carried,messageerror,null
 SAY carried,message,next
+SAY end
+EOT
+
+cat > "$work/quiet.want" <<'EOT'
 SAY quiet
 SAY handler null
 SAY start
@@ -159,9 +192,10 @@ SAY end
 EOT
 
 cat > "$work/run.py" <<'PY'
-import functools, http.server, subprocess, sys, threading
+import functools, http.server, os, subprocess, sys, threading
 
 browser, work = sys.argv[1], sys.argv[2]
+settle = int(os.environ.get('SETTLE_MS', '8000'))
 
 
 class Handler(http.server.SimpleHTTPRequestHandler):
@@ -172,10 +206,10 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), functools.partial(Handler, directory=work))
 server.daemon_threads = True
 threading.Thread(target=server.serve_forever, daemon=True).start()
-for page in ('frame', 'deep'):
-    result = subprocess.run([browser, '--run', '--threads', '--follow=1', '--settle-ms=8000',
+for page in ('frame', 'deep', 'held', 'quiet'):
+    result = subprocess.run([browser, '--run', '--threads', '--follow=1', '--settle-ms=%d' % settle,
                              'http://127.0.0.1:%d/%s.html' % (server.server_address[1], page)],
-                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120)
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=settle / 1000 + 120)
     text = result.stdout.decode('utf-8', 'replace')
     with open('%s/%s.out' % (work, page), 'w') as stream:
         stream.write(text)
@@ -185,7 +219,7 @@ PY
 
 /usr/bin/python3 -I "$work/run.py" "$browser" "$work"
 # The deep array tells nothing unless the browser cannot read back what it wrote.
-if grep -q ',message,a value' "$work/deep.got"; then
+if grep -q ',message,a value' "$work/deep.got" "$work/held.got"; then
 	echo "cannot be checked: the deepest array was read back"
 	echo "$name: FAIL"
 	exit 1
@@ -193,6 +227,8 @@ fi
 failed=0
 diff "$work/frame.want" "$work/frame.got" || failed=1
 diff "$work/deep.want" "$work/deep.got" || failed=1
+diff "$work/held.want" "$work/held.got" || failed=1
+diff "$work/quiet.want" "$work/quiet.got" || failed=1
 if [ "$failed" = 0 ]; then
 	echo "$name: PASS"
 	exit 0

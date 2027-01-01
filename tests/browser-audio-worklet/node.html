@@ -115,7 +115,8 @@ async function node8() {
   is('node8 the next one is made', JSON.stringify(await port()), '["hi",2]');
   next.port.postMessage(new Blob(['y']));
   next.port.postMessage('after');
-  is('node8 a Blob on the port is not delivered there', JSON.stringify(await port()), '["echo","after"]');
+  is('node8 a Blob on the port is a messageerror there', JSON.stringify(await port()), '"unread"');
+  is('node8 what follows it arrives', JSON.stringify(await port()), '["echo","after"]');
 }
 
 async function node9() {
