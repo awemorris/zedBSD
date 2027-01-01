@@ -33,6 +33,7 @@ static int document_open(struct vm_realm *realm, vm_value this_value, const vm_v
 static int document_close(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static void document_erase_listeners(struct bind_window *window);
 static int document_stream_open(struct bind_window *window);
+static int document_stream_url(struct bind_window *window);
 static void document_load_drop(struct bind_window *window);
 static int document_stream_finish(struct vm_cover cover, struct bind_window *window);
 static int document_stream_closable(const struct bind_window *window);
@@ -1565,7 +1566,75 @@ document_stream_open(
 	/* Nor does what its element was loading or was going to load. */
 	document_load_drop(window);
 
+	/* The document has the URL of the one that opened it. */
+	status = document_stream_url(window);
+	if (status != 0)
+		return status;
+
 	/* Succeeded: the preserved child Document now owns an empty HTML input stream. */
+	return 0;
+}
+
+/* Gives a frame's document that another's script opens that document's URL, without its fragment (HTML's document open steps).  0 or ENOMEM. */
+static int
+document_stream_url(
+	struct bind_window *window)
+{
+	struct dom_document *document;
+	struct bind_window *opener;
+	struct vm_string *url;
+	struct wb_buffer text;
+	int about;
+	int status;
+
+	/* A page's own document keeps its URL, which its host has. */
+	document = window->document;
+	if (!window->owned || window->detached)
+		return 0;
+
+	/* One its own script opens keeps its URL. */
+	opener = bind_window_incumbent(window->realm);
+	if (opener == window || opener->document == NULL)
+		return 0;
+
+	/* The opener's URL, up to its fragment. */
+	wb_buffer_init(&text);
+	status = bind_document_url(opener->document, 0, &text);
+	if (status != 0) {
+		wb_buffer_release(&text);
+		return status;
+	}
+	if (text.length != 0U)
+		text.data[strcspn(wb_buffer_string(&text), "#")] = '\0';
+
+	/* An about: URL is not passed on, as in other browsers. */
+	about = strncmp(wb_buffer_string(&text), "about:", 6U) == 0;
+	if (about) {
+		wb_buffer_release(&text);
+		return 0;
+	}
+
+	/* A blank document says it as the URL it was asked for as; a loaded one has it in place of its own. */
+	if (document->resource_url == NULL) {
+		status = bind_document_set_blank_url(document, wb_buffer_string(&text));
+	} else {
+		url = vm_string_from_utf8(document->heap, wb_buffer_string(&text), strlen(wb_buffer_string(&text)));
+		if (url == NULL) {
+			status = ENOMEM;
+		} else {
+			document->resource_url = url;
+			dom_node_barrier(&document->node, url);
+		}
+	}
+	wb_buffer_release(&text);
+	if (status != 0)
+		return status;
+
+	/* Its relative URLs resolve against it from now on, and not against the base it fell back to. */
+	window->base_url = NULL;
+	document->url_epoch++;
+
+	/* Succeeded: the document has the opener's URL. */
 	return 0;
 }
 

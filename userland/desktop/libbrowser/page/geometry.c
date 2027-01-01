@@ -4321,6 +4321,8 @@ page_child_rendering(
 	struct css_engine *engine;
 	struct bind_style_context *styles;
 	struct bind_motions *state;
+	const struct layout_transition *transition;
+	struct page_child_tree *over;
 	struct geometry_child_lease lease;
 	struct bind_box box;
 	struct vm_cell *root;
@@ -4330,6 +4332,7 @@ page_child_rendering(
 	int shown;
 	int status;
 	int relayout;
+	int built;
 
 	/* A window with something to tell (a frame with nothing moving is not laid out for it). */
 	page = context;
@@ -4377,7 +4380,22 @@ page_child_rendering(
 	if (styles != NULL) {
 		status = geometry_child_lend(page, document, engine, width, height, zoom, &lease);
 		if (status == 0) {
-			page_child_animations_sync(state, engine, lease.tree);
+			/*
+			 * While a view transition is shown, its pseudo-elements' animations are told from a layout with its tree (without
+			 * it they would be forgotten as not shown, and never end).  No entry of the frame cache goes meanwhile.
+			 */
+			page->frame_cache_busy++;
+			over = NULL;
+			transition = page_frame_transition(page, document);
+			if (transition != NULL && transition->show) {
+				status = page_child_tree_make(page, document, engine, width, height, lease.record->laid.scroll_x, lease.record->laid.scroll_y, transition,
+				    0, &over, &built);
+				if (status != 0)
+					over = NULL;
+			}
+			page_child_animations_sync(state, engine, over != NULL ? &over->tree : lease.tree);
+			page_child_tree_unref(over);
+			page->frame_cache_busy--;
 			relayout = page_child_timelines_settle(page, window, lease.tree, (double)width, (double)height, zoom);
 			geometry_child_return(page, &lease);
 
