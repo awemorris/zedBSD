@@ -481,7 +481,7 @@ anchor_find_state(
 		    found->padding[CSS_RIGHT] + found->border[CSS_RIGHT];
 		rect->height = found->border[CSS_TOP] + found->padding[CSS_TOP] + found->height +
 		    found->padding[CSS_BOTTOM] + found->border[CSS_BOTTOM];
-	} else if (!layout_node_bounds(tree, found->node, rect)) {
+	} else if (!layout_node_bounds_from(tree, found, found->node, rect)) {
 		return 0;
 	}
 

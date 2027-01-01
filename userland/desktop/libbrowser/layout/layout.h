@@ -1668,6 +1668,8 @@ struct layout_tree {
 	layout_overlay_lookup overlay_lookup;
 	/* Gives the cues drawn over a video (its captions), for the painting. */
 	layout_caption_lookup caption_lookup;
+	/* The lines of the boxes measured last (NULL: not kept); the tree's owner has it, and releases it. */
+	struct layout_line_index *line_index;
 	struct wb_arena arena;
 	struct layout_box *root;
 	/* Whether the document is in quirks or limited-quirks mode, where an inline box without text brings no strut to its line. */
@@ -2792,6 +2794,24 @@ void layout_font_of(const struct layout_tree *tree, const struct css_style *styl
 void layout_font_features(const struct css_style *style, struct text_font *font);
 /* Reads what a normalized font-variation-settings value (an atom, NULL for normal) gives each axis. */
 void layout_variation_settings(const struct vm_string *settings, struct text_axes *axes);
+/* The lines [first, end) of a block that hold every piece of one box inside it. */
+struct layout_line_range {
+	const struct layout_box *block;
+	size_t first;
+	size_t end;
+};
+
+/*
+ * The lines of the boxes in one block (line-index.c): the block a box was last measured in (NULL: none) and the serial of
+ * its tree, and a table of capacity slots by the box, NULL before a second box is measured.  All zero is an empty one.
+ */
+struct layout_line_index {
+	uint64_t serial;
+	const struct layout_box *block;
+	struct layout_line_slot *slots;
+	size_t capacity;
+};
+
 /* What a style asks of the axes of a variable font (optical 0: no optical size). */
 void layout_font_variation(float stretch, float optical, const struct vm_string *settings, struct text_variation *variation);
 /* The optical size a font size asks for under font-optical-sizing: auto (whole pixels). */
@@ -2816,6 +2836,8 @@ int layout_cell_blank(const struct layout_box *box);
 int layout_grip(const struct layout_box *box, layout_unit *x, layout_unit *y, layout_unit *size);
 size_t layout_inline_line_rects(const struct layout_tree *tree, const struct layout_box *block, const struct layout_box *box, size_t *line, size_t *item, struct layout_rect *rects, size_t max);
 size_t layout_node_line_rects(const struct layout_tree *tree, const struct layout_box *box, const struct dom_node *node, struct layout_rect *rects, size_t max);
+int layout_line_index_find(const struct layout_tree *tree, const struct layout_box *box, struct layout_line_range *range);
+void layout_line_index_release(struct layout_line_index *index);
 const struct layout_box *layout_box_of(const struct layout_tree *tree, const struct dom_node *node);
 
 /*

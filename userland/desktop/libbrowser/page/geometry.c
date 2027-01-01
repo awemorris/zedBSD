@@ -4775,6 +4775,7 @@ page_box_index_release(
 	page->box_index_updated = 0;
 	page->box_index_split = 0;
 	page->box_index_lined = 0;
+	layout_line_index_release(&page->line_index);
 
 	/* Succeeded: no native box pointer remains cached. */
 	return;
