@@ -211,13 +211,16 @@
 
 /*
  * A buffer written as a target: its start and its row pitch on these
- * boundaries.
+ * boundaries, and the longest pitch the target's width takes.
  *
- * Value referenced: Mesa 25.3.6 src/nouveau/nil/image.rs (Image::new_linear,
- * the 128-byte row alignment for rendering).
+ * Values referenced: Mesa 25.3.6 src/nouveau/nil/image.rs (Image::new_linear,
+ * the 128-byte row alignment for rendering) and Mesa 25.0.7
+ * src/nouveau/headers/nvidia/classes/clc597.h
+ * (NVC597_SET_COLOR_TARGET_WIDTH_V, bits 27:0).
  */
 #define EXECUTE_BUFFER_START_ALIGN	256U
 #define EXECUTE_BUFFER_PITCH_ALIGN	128U
+#define EXECUTE_BUFFER_PITCH_MAX	0x0fffff80U
 
 /*
  * The bytes a GOB keeps together of a row (the 16-byte pieces of
@@ -237,7 +240,8 @@
  * A buffer read as a texture: the texture header holds the address from
  * bit 5 and the pitch from bit 5, so the texture starts on the 32-byte
  * boundary at or before the region and the region begins that many pixels
- * into its rows.
+ * into its rows.  The pitch's 16 bits hold no longer a row than
+ * EXECUTE_TEXTURE_PITCH_MAX.
  *
  * Values referenced: Mesa 25.3.6
  * src/nouveau/headers/nvidia/classes/clc597tex.h
@@ -246,6 +250,7 @@
  */
 #define EXECUTE_TEXTURE_START_ALIGN	32U
 #define EXECUTE_TEXTURE_PITCH_ALIGN	32U
+#define EXECUTE_TEXTURE_PITCH_MAX	0x001fffe0U
 
 /*
  * One slot: its run (token names it to the node, cpu and va its two views)
@@ -4631,8 +4636,9 @@ execute_buffer_image(
  * Copies one surface of a region between a buffer and an image: the layer
  * (or slice) of the region's level, its buffer rows from offset.  The GPU
  * draws it when the buffer can be its texture (whole pixels, rows on 32
- * bytes) or its target (start on 256 bytes, rows on 128); the CPU copies
- * any other after the work before it.
+ * bytes) or its target (start on 256 bytes, rows on 128), its rows no
+ * longer than the pitch there takes; the CPU copies any other after the
+ * work before it.
  */
 static int
 execute_buffer_surface(
@@ -4684,12 +4690,16 @@ execute_buffer_surface(
 	pitch = row * texel;
 	start = buffer_va + offset;
 
-	/* Drawn when the buffer can be the quad's texture or target. */
+	/* Drawn when the buffer can be the quad's texture or target, its pitch one their fields hold. */
 	drawn = false;
 	if (to_image) {
-		if ((start % texel) == 0U && (pitch % EXECUTE_TEXTURE_PITCH_ALIGN) == 0U)
+		if (pitch <= EXECUTE_TEXTURE_PITCH_MAX &&
+		    (start % texel) == 0U &&
+		    (pitch % EXECUTE_TEXTURE_PITCH_ALIGN) == 0U)
 			drawn = true;
-	} else if ((start % EXECUTE_BUFFER_START_ALIGN) == 0U && (pitch % EXECUTE_BUFFER_PITCH_ALIGN) == 0U) {
+	} else if (pitch <= EXECUTE_BUFFER_PITCH_MAX &&
+		   (start % EXECUTE_BUFFER_START_ALIGN) == 0U &&
+		   (pitch % EXECUTE_BUFFER_PITCH_ALIGN) == 0U) {
 		drawn = true;
 	}
 

@@ -826,6 +826,15 @@ struct xe_gfx_pipeline {
 #define XE_GFX_SURFACE_TILE64	2U
 
 /*
+ * The longest row of a surface: the surface state's pitch is the bytes to
+ * a row less one in 18 bits.
+ *
+ * Value referenced: Mesa 25.0.7 src/intel/genxml/gen125.xml and gen200.xml (RENDER_SURFACE_STATE's
+ * Surface Pitch, bits 96 to 113).
+ */
+#define XE_GFX_SURFACE_PITCH_MAX	262144U
+
+/*
  * A 2D surface in the session's address space: an image, a buffer region
  * or a scanout buffer that a GPU rectangle reads or writes.
  */
