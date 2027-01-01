@@ -115,8 +115,12 @@ struct xdg_toplevel_listener {
 
 	/* Version 4: the largest size the window should choose for itself (0 means unknown); sent before a configure. */
 	void (*configure_bounds)(void *data, struct xdg_toplevel *object, int32_t width, int32_t height);
+
+	/* Version 5: the window operations the compositor offers, as XDG_TOPLEVEL_WM_CAPABILITIES_* values. */
+	void (*wm_capabilities)(void *data, struct xdg_toplevel *object, struct wl_array *capabilities);
 };
 #define XDG_TOPLEVEL_CONFIGURE_BOUNDS_SINCE_VERSION 4U
+#define XDG_TOPLEVEL_WM_CAPABILITIES_SINCE_VERSION 5U
 
 int xdg_toplevel_add_listener(struct xdg_toplevel *object, const struct xdg_toplevel_listener *listener, void *data);
 #define XDG_TOPLEVEL_DESTROY 0U
@@ -178,6 +182,13 @@ uint32_t xdg_popup_get_version(struct xdg_popup *object);
 #define XDG_TOPLEVEL_STATE_FULLSCREEN 2U
 #define XDG_TOPLEVEL_STATE_RESIZING 3U
 #define XDG_TOPLEVEL_STATE_ACTIVATED 4U
+#define XDG_TOPLEVEL_STATE_SUSPENDED 9U
+#define XDG_TOPLEVEL_STATE_SUSPENDED_SINCE_VERSION 6U
+
+#define XDG_TOPLEVEL_WM_CAPABILITIES_WINDOW_MENU 1U
+#define XDG_TOPLEVEL_WM_CAPABILITIES_MAXIMIZE 2U
+#define XDG_TOPLEVEL_WM_CAPABILITIES_FULLSCREEN 3U
+#define XDG_TOPLEVEL_WM_CAPABILITIES_MINIMIZE 4U
 
 #ifdef __cplusplus
 }

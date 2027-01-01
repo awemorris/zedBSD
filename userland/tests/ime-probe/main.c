@@ -95,7 +95,8 @@ static void input_done(void *data, struct zwp_text_input_v3 *input, uint32_t ser
 static const struct wl_registry_listener registry_listener = { registry_global, registry_remove };
 static const struct xdg_wm_base_listener shell_listener = { shell_ping };
 static const struct xdg_surface_listener role_listener = { role_configure };
-static const struct xdg_toplevel_listener toplevel_listener = { toplevel_configure, toplevel_close, NULL };
+/* The toplevel's size and close request; wm_capabilities (version 5) is not used. */
+static const struct xdg_toplevel_listener toplevel_listener = { toplevel_configure, toplevel_close, NULL, NULL };
 static const struct wl_keyboard_listener keyboard_listener = {
 	keyboard_keymap, keyboard_enter, keyboard_leave, keyboard_key, keyboard_modifiers, keyboard_repeat
 };

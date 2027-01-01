@@ -151,9 +151,9 @@ static const struct xdg_surface_listener egltest_surface_listener = {
 	egltest_configure
 };
 
-/* The toplevel's size and close request. */
+/* The toplevel's size and close request; wm_capabilities (version 5) is not used. */
 static const struct xdg_toplevel_listener egltest_toplevel_listener = {
-	egltest_toplevel_configure, egltest_toplevel_close, NULL
+	egltest_toplevel_configure, egltest_toplevel_close, NULL, NULL
 };
 
 /*

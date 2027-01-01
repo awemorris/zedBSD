@@ -165,10 +165,11 @@ static const struct xdg_surface_listener role_listener = {
 	role_configure
 };
 
-/* The window's toplevel. */
+/* The window's toplevel; wm_capabilities (version 5) is not used. */
 static const struct xdg_toplevel_listener toplevel_listener = {
 	toplevel_configure,
 	toplevel_close,
+	NULL,
 	NULL
 };
 

@@ -329,9 +329,9 @@ static const struct xdg_surface_listener surface_listener = {
 	window_configure
 };
 
-/* The size the compositor gives the window, its request to close, and the largest size it may choose. */
+/* The size the compositor gives the window, its request to close, and the largest size it may choose; wm_capabilities (version 5) is not used. */
 static const struct xdg_toplevel_listener toplevel_listener = {
-	window_toplevel_configure, window_toplevel_close, window_toplevel_bounds
+	window_toplevel_configure, window_toplevel_close, window_toplevel_bounds, NULL
 };
 
 /* The seat's devices and name. */

@@ -330,9 +330,9 @@ static const struct kl_titlebar_listener wayland_titlebar_listener = {
 	NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL
 };
 
-/* A toplevel's size, close request and bounds. */
+/* A toplevel's size, close request and bounds; wm_capabilities (version 5) is not used. */
 static const struct xdg_toplevel_listener wayland_toplevel_listener = {
-	wayland_toplevel_configure, wayland_toplevel_close, wayland_toplevel_bounds
+	wayland_toplevel_configure, wayland_toplevel_close, wayland_toplevel_bounds, NULL
 };
 
 /* A buffer given back by the desktop. */

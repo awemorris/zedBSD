@@ -31,7 +31,7 @@ are independently expressed source, with no production generator.
 Selected wire descriptions (the `*_interface` tables): wl_display, wl_registry,
 wl_callback, wl_region, wl_buffer, wl_shm, wl_shm_pool, wl_subcompositor and
 wl_subsurface v1; wl_compositor, wl_surface and wl_output v4; wl_seat, wl_pointer,
-wl_keyboard and wl_touch v5; xdg_wm_base, xdg_surface and xdg_toplevel v4;
+wl_keyboard and wl_touch v5; xdg_wm_base, xdg_surface and xdg_toplevel v6;
 xdg_positioner and xdg_popup v3 (`protocol.c`). wl_subcompositor/wl_subsurface
 (`subsurface-protocol.c`): requests destroy and get_subsurface `noo`; destroy,
 set_position `ii`, place_above `o`, place_below `o`, set_sync, set_desync; no
@@ -93,6 +93,14 @@ wayland-protocols 1.36 description: xdg_positioner requests set_reactive (7,
 xdg_popup request reposition (2, `ou`) and event repositioned (2, `u`), all
 since 3. Version 2 adds only the tiled toplevel states (enum values). The
 wrappers, the `repositioned` listener member and the `_SINCE_VERSION` names
+follow the upstream client header; no scanner output was copied.
+
+xdg-shell version 5 and version 6 were checked against the same pinned
+wayland-protocols 1.36 description: version 5 adds the xdg_toplevel event
+wm_capabilities (3, `a`, values window_menu 1, maximize 2, fullscreen 3 and
+minimize 4) and version 6 adds the toplevel state suspended (9).  Neither
+version adds anything to xdg_positioner or xdg_popup, which stay at 3.  The
+`wm_capabilities` listener member and the enum and `_SINCE_VERSION` names
 follow the upstream client header; no scanner output was copied.
 
 The primary selection (added for WS035 p100) was checked against the pinned

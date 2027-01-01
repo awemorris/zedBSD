@@ -37,9 +37,9 @@ static const struct xdg_surface_listener surface_listener = {
 	window_configure
 };
 
-/* The immutable toplevel callbacks update only this application's window state. */
+/* The immutable toplevel callbacks update only this application's window state; wm_capabilities (version 5) is not used. */
 static const struct xdg_toplevel_listener toplevel_listener = {
-	window_toplevel_configure, window_toplevel_close, NULL
+	window_toplevel_configure, window_toplevel_close, NULL, NULL
 };
 
 /*
