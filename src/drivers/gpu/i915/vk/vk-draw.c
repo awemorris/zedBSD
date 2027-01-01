@@ -41,6 +41,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "../intel/commands.h"
 #include "../intel/genxml.h"
 #include "../intel/genxml-gen9.h"
 
@@ -67,6 +68,7 @@ static int i915_draw_geometry_check(const struct i915_gfx_pipeline *pipeline, co
 static int i915_draw_scratch_grow(struct i915_render_session *session, struct i915_gfx_session *work, const struct i915_gfx_kernels *kernels);
 static void i915_draw_object_destroy(struct i915_render_session *session, struct i915_gem_object *object);
 static int i915_draw_build_batch(struct i915_gfx_session *work, struct i915_gfx_batch *batch, const struct i915_gfx_op_space *space, const struct i915_gfx_draw_state *state, const struct i915_gfx_kernels *kernels, const struct i915_gfx_image *target, const struct i915_gfx_image *depth, uint32_t mocs, const struct i915_gfx_draw_args *args);
+static void i915_draw_log_batch(const struct i915_gfx_session *work, uint32_t dwords);
 static void i915_gfx_frame_stat(struct i915_render_session *session, struct i915_gfx_session *work);
 
 /*
@@ -615,6 +617,7 @@ drv_i915_gfx_flush(
 #if defined(CONFIG_GPU_NATIVE_COMPUTE) && CONFIG_GPU_NATIVE_COMPUTE
 	int native_batch;
 #endif
+	uint32_t dwords;
 	int error;
 
 	/* An empty batch has nothing to run. */
@@ -650,6 +653,11 @@ drv_i915_gfx_flush(
 	work->stat_runs++;
 	work->stat_ops += work->ops_pending;
 	work->stat_ops_now += work->ops_pending;
+
+	/* Says what a batch that failed on the GPU held, while it is still there. */
+	dwords = work->cursor.count;
+	if (error != 0)
+		i915_draw_log_batch(work, dwords);
 
 	/* Empties the batch: its operations have run, or failed, and every slot is free. */
 	work->cursor.count = 0U;
@@ -698,6 +706,61 @@ drv_i915_gfx_flush(
 
 	/* Succeeded: the batch has run to its end. */
 	return 0;
+}
+
+/*
+ * Logs where the operations of a failed batch are, one line for each
+ * 3DPRIMITIVE: its offset in bytes and those of the last STATE_BASE_ADDRESS,
+ * URB allocation and PIPE_CONTROL since the one before it (0 for none), then
+ * a line for what follows the last.  ACTHD minus the batch's address falls
+ * into one of them, which is the operation the engine had reached.
+ */
+static void
+i915_draw_log_batch(
+	const struct i915_gfx_session *work,
+	uint32_t dwords)
+{
+	const uint32_t *cmds;
+	uint32_t at;
+	uint32_t header;
+	uint32_t opcode;
+	uint32_t length;
+	uint32_t bases;
+	uint32_t urb;
+	uint32_t flush;
+
+	cmds = work->cursor.cmds;
+	bases = 0U;
+	urb = 0U;
+	flush = 0U;
+	kern_logf("i915: vk: batch 0x%llx holds 0x%x bytes, %u operations\n",
+		  (unsigned long long)work->batch->va, dwords * 4U, work->ops_pending);
+
+	/* Walks the packets by the length each header has. */
+	for (at = 0U; at < dwords; at += length) {
+		header = cmds[at];
+		opcode = header >> 16;
+		length = 1U;
+		if ((header >> 29) == 3U && opcode != GEN12_CMD_PIPELINE_SELECT)
+			length = (header & 0xffU) + 2U;
+		else if ((header >> 29) == 0U && ((header >> 23) & 0x3fU) >= 0x10U)
+			length = (header & 0x3fU) + 2U;
+
+		/* Notes the packets that matter, and logs them at the primitive they lead to. */
+		if (opcode == GEN12_CMD_STATE_BASE_ADDRESS)
+			bases = at * 4U;
+		else if (opcode == GEN12_CMD_3DSTATE_URB_ALLOC_VS)
+			urb = at * 4U;
+		else if (opcode == (uint32_t)I915_CMD_GFX_OP_PIPE_CONTROL(6) >> 16)
+			flush = at * 4U;
+		if (opcode == GEN12_CMD_3DPRIMITIVE) {
+			kern_logf("i915: vk: primitive at 0x%x: bases 0x%x urb 0x%x flush 0x%x\n", at * 4U, bases, urb, flush);
+			bases = 0U;
+			urb = 0U;
+			flush = 0U;
+		}
+	}
+	kern_logf("i915: vk: tail: bases 0x%x urb 0x%x flush 0x%x\n", bases, urb, flush);
 }
 
 void
@@ -763,6 +826,7 @@ drv_i915_gfx_draw(
 	const char *counted;
 	uint64_t target_va;
 	uint32_t mocs;
+	uint32_t window_offset;
 	unsigned dwords;
 	int writes;
 	int refused;
@@ -865,6 +929,15 @@ drv_i915_gfx_draw(
 
 	/* Points the stages at where the window has the kernels. */
 	kernels.offsets = space.kernels;
+
+	/*
+	 * Counts them from the kernel object, which is the instruction base of
+	 * every draw: another pipeline then needs no other state bases.
+	 */
+	window_offset = (uint32_t)(space.window_va - work->kernels->va);
+	kernels.offsets.vs_offset += window_offset;
+	kernels.offsets.gs_offset += window_offset;
+	kernels.offsets.ps_offset += window_offset;
 
 	/* Takes the draw's state space (packed arena in the common case) and its room in the batch. */
 	if (kernels.vs_samplers == 0U && kernels.gs_samplers == 0U && kernels.ps_samplers <= 4U) {
@@ -1324,6 +1397,7 @@ i915_draw_build_batch(
 {
 	struct i915_gfx_primitive primitive;
 	uint64_t state_va;
+	uint64_t instruction_va;
 	uint32_t slots;
 	uint32_t entry_size;
 	uint32_t level;
@@ -1344,33 +1418,44 @@ i915_draw_build_batch(
 
 	/* Switches to 3D and programs the once-per-context state on the first op, or updates state bases when needed. */
 	state_va = space->slot_va;
+	instruction_va = work->kernels->va;
 	if (first_in_batch) {
-		drv_i915_gfx_emit_context_setup(batch, state_va, space->window_va, kernels->scratch_base, mocs);
+		drv_i915_gfx_emit_context_setup(batch, state_va, instruction_va, kernels->scratch_base, mocs);
 		if (space->packed != 0) {
 			drv_i915_gfx_emit_state_base_address_ex(batch,
 								space->surf_base_va,
 								space->dyn_base_va,
-								space->window_va,
+								instruction_va,
 								kernels->scratch_base,
 								mocs);
 		}
 		work->last_surf_base = space->surf_base_va;
 		work->last_dyn_base = space->dyn_base_va;
-		work->last_inst_base = space->window_va;
+		work->last_inst_base = instruction_va;
 		work->last_gen_base = kernels->scratch_base;
 	} else if (space->surf_base_va != work->last_surf_base ||
 		   space->dyn_base_va != work->last_dyn_base ||
-		   space->window_va != work->last_inst_base ||
+		   instruction_va != work->last_inst_base ||
 		   kernels->scratch_base != work->last_gen_base) {
+		/* The draws before it finish with the old bases, and the caches drop what they read through them. */
+		drv_i915_batch_pipe_control(batch,
+					    I915_CMD_PIPE_CONTROL_CS_STALL |
+					    I915_CMD_PIPE_CONTROL_RENDER_TARGET_CACHE_FLUSH);
 		drv_i915_gfx_emit_state_base_address_ex(batch,
 							space->surf_base_va,
 							space->dyn_base_va,
-							space->window_va,
+							instruction_va,
 							kernels->scratch_base,
 							mocs);
+		drv_i915_batch_pipe_control(batch,
+					    I915_CMD_PIPE_CONTROL_CS_STALL |
+					    I915_CMD_PIPE_CONTROL_STATE_CACHE_INVALIDATE |
+					    I915_CMD_PIPE_CONTROL_CONST_CACHE_INVALIDATE |
+					    I915_CMD_PIPE_CONTROL_TEXTURE_CACHE_INVALIDATE |
+					    I915_CMD_PIPE_CONTROL_INSTRUCTION_CACHE_INVALIDATE);
 		work->last_surf_base = space->surf_base_va;
 		work->last_dyn_base = space->dyn_base_va;
-		work->last_inst_base = space->window_va;
+		work->last_inst_base = instruction_va;
 		work->last_gen_base = kernels->scratch_base;
 	}
 
