@@ -1,8 +1,8 @@
 #!/bin/sh
 # Verifies that CORS module redirects (A -> B -> A and cross-origin B -> A -> B)
 # taint the Origin header to "null" per Fetch HTTP-redirect fetch, allowing
-# servers that echo Origin while rejecting fixed-origin ACAO, missing ACAO, and
-# single-hop A -> B.
+# servers that echo Origin while rejecting fixed-origin ACAO and missing ACAO,
+# and that a single hop A -> B keeps the page's origin.
 # Last line: browser-module-redirect-origin-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-module-redirect-origin-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -222,14 +222,14 @@ expect = {
     'imp_aba_fixedA': 'ERR',
     'imp_aba_star': 'OK:42',
     'imp_aba_none': 'ERR',
-    'imp_ab_echo': 'ERR',
+    'imp_ab_echo': 'OK:42',
     'imp_bab_echo': 'OK:42',
     'imp_bab_fixedA': 'ERR',
     'scr_aba_echo': 'OK',
     'scr_aba_fixedA': 'ERR',
     'scr_aba_star': 'OK',
     'scr_aba_none': 'ERR',
-    'scr_ab_echo': 'ERR',
+    'scr_ab_echo': 'OK',
     'scr_bab_echo': 'OK',
     'scr_bab_fixedA': 'ERR',
 }

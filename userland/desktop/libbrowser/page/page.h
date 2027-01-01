@@ -644,6 +644,8 @@ struct page_modules {
 	struct js_module_graph *graph;
 	/* struct page_inline_module * */
 	struct wb_vector scripts;
+	/* The modules whose response came from another URL than the one they are named by (struct page_module_arrival, module.c). */
+	struct wb_vector arrivals;
 	/* The parser-inserted deferred scripts of the window's document waiting for its parse to end (struct page_deferred *, script.c). */
 	struct wb_vector deferred;
 	/* Graph calls and deferred runs under way: this is not released while it is nonzero. */

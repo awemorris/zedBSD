@@ -311,9 +311,8 @@ for mode_name, mode_args in (('sync', []), ('async', ['--async'])):
             failures.append('%s/%s: rc=%d row=%r' % (mode_name, case, rc, row))
             continue
         for k in kinds:
-            exp = 'err' if (k == 'module' and want == 'ok') else want
-            if row.get(k) != exp:
-                failures.append('%s/%s/%s: got=%r want=%r' % (mode_name, case, k, row.get(k), exp))
+            if row.get(k) != want:
+                failures.append('%s/%s/%s: got=%r want=%r' % (mode_name, case, k, row.get(k), want))
         if zero_final:
             hits = load_hits()
             bad = {k: v for k, v in hits.items() if k.startswith(case + ':') and ':f:' in k and ('?m=' + mode_name) in k}
