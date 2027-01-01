@@ -16,6 +16,11 @@
  * takes 1024 frames each 21.3 ms and reckons the position heard then, and
  * the window sleeps until the next picture's time as main.c does.
  *
+ * The cases of the screen add what main.c's loop adds: a frame takes a
+ * refresh of a FIFO swapchain of three images, and the bar of controls and
+ * the pointer ask for frames without a new picture (vp_frame_due and
+ * vp_frame_rides, cut out of main.c).
+ *
  * Usage: videoplayer-pace-host-test [DECODE_US PRESENT_US CHUNK_US], one
  * run that prints its counts; without arguments the runs it judges.
  *
@@ -33,6 +38,8 @@
 #include <string.h>
 #include <time.h>
 
+#include "vp-frame.inc"
+
 /* The sound: its rate, the frames the service takes at once, and the ring's frames. */
 #define PACE_RATE		48000U
 #define PACE_FRAGMENT		1024U
@@ -47,6 +54,16 @@
 
 /* The longest the window waits with no picture's time known (us). */
 #define PACE_WINDOW_US		10000U
+
+/* The screen: its refresh, the swapchain's images, and the most a frame's cost varies by (us). */
+#define PACE_REFRESH_US		16667U
+#define PACE_IMAGES		3U
+#define PACE_JITTER_US		4000U
+
+/* When the pointer moves over the window in a run, and how often (us from the run's start). */
+#define PACE_POINTER_FROM_US	5000000U
+#define PACE_POINTER_TO_US	8000000U
+#define PACE_POINTER_US		8000U
 
 /* The state of a run. */
 struct pace {
@@ -82,6 +99,31 @@ struct pace {
 	uint64_t pictures;
 	int alive;
 	int most_alive;
+
+	/* The screen's case: whether it runs, whether frames ride on pictures, whether the pointer moves, and the cost's variation. */
+	int screen;
+	int rides;
+	int pointer;
+	unsigned random;
+
+	/* The swapchain: the next refresh, the frames queued, whether the window waits for an image, and whether it waits for events. */
+	uint64_t refresh_us;
+	unsigned queued;
+	int blocked;
+	int waiting;
+
+	/* The bar and the frame asked for (the same names as the player's), and the pointer's next move. */
+	int dirty;
+	int overlay_dirty;
+	int bar_shown;
+	uint64_t bar_until;
+	uint64_t overlay_us;
+	uint64_t ride_us;
+	uint64_t pointer_us;
+
+	/* The frames without a new picture, and the longest one was left for a picture (us). */
+	unsigned repeats;
+	uint64_t longest_ride_us;
 };
 
 /* A decoder of the test: the one of the pictures or of the sound, and what it holds. */
@@ -105,10 +147,15 @@ static struct app_decoder pace_decoders[2];
 static const unsigned char pace_bytes[16];
 
 static int pace_play(uint64_t decode_us, uint64_t present_us, uint64_t chunk_us, const char *name, int judged);
+static int pace_screen(int pointer, int rides, const char *name);
 static int pace_seek(double target, uint64_t pictures, uint64_t wanted, const char *name);
 static void pace_advance(uint64_t us, int until_woken);
 static void pace_device(void);
 static void pace_window(void);
+static void pace_refresh(void);
+static void pace_pointer(void);
+static void pace_frame(void);
+static void pace_submit(void);
 
 /*
  * Runs the cases.
@@ -133,6 +180,12 @@ main(
 
 	/* A file whose tracks take turns in long chunks: the sound waits for room for many pictures' time. */
 	failed |= pace_play(3000U, 2000U, 250000U, "chunks", 1);
+
+	/* The bar over pictures at the screen's rate; without the ride the same runs lose pictures, or the case shows nothing. */
+	failed |= pace_screen(0, 1, "bar");
+	failed |= pace_screen(1, 1, "bar-pointer");
+	failed |= pace_screen(0, 0, "bar-no-ride");
+	failed |= pace_screen(1, 0, "bar-pointer-no-ride");
 
 	/* Seeks into a picture, to a picture's own time, into the last one and past the end. */
 	failed |= pace_seek(2.0100, 0U, 120U, "seek-within");
@@ -225,6 +278,77 @@ pace_play(
 		return 1;
 
 	/* Succeeded: in time. */
+	return 0;
+}
+
+/*
+ * Plays the file on a screen with the bar shown at the start (and the
+ * pointer moving for a while).  Returns 1 when a picture is lost with the
+ * ride, or when none is without it.
+ */
+static int
+pace_screen(
+	int pointer,
+	int rides,
+	const char *name)
+{
+	int error;
+
+	/* A new run. */
+	memset(&pace, 0, sizeof(pace));
+	pace.now_us = 1000000U;
+	pace.decode_us = 5000U;
+	pace.present_us = 4500U;
+	pace.chunk_us = 1U;
+	pace.device_us = pace.now_us;
+	pace.window_us = pace.now_us;
+
+	/* The screen, with the bar up and a frame asked for. */
+	pace.screen = 1;
+	pace.rides = rides;
+	pace.pointer = pointer;
+	pace.random = 1U;
+	pace.refresh_us = pace.now_us + 5000U;
+	pace.dirty = 1;
+	pace.overlay_dirty = 1;
+	pace.bar_until = pace.now_us + VP_BAR_US;
+	pace.pointer_us = pace.now_us + PACE_POINTER_FROM_US;
+
+	/* The player's sound and media, playing the file. */
+	error = vp_audio_open(&pace.audio);
+	if (error != 0)
+		return 1;
+	vp_media_init(&pace.media, &pace.audio);
+	error = vp_media_open(&pace.media, "file");
+	if (error != 0)
+		return 1;
+	vp_media_play(&pace.media);
+
+	/* The media thread runs here until the window ends it. */
+	pace.run(pace.argument);
+
+	/* The counts. */
+	printf("%s: shown=%llu late=%u repeats=%u longest_ride_ms=%.1f\n",
+	    name,
+	    (unsigned long long)pace.shown,
+	    pace.media.late,
+	    pace.repeats,
+	    (double)pace.longest_ride_us / 1000.0);
+
+	/* Without the ride the frames of the bar take pictures' refreshes. */
+	if (!rides) {
+		if (pace.media.late == 0U)
+			return 1;
+		return 0;
+	}
+
+	/* With it no picture is lost, and the bar waited no longer than it may (with the loop's own turn). */
+	if (pace.media.late != 0U)
+		return 1;
+	if (pace.longest_ride_us > VP_RIDE_US + PACE_WINDOW_US)
+		return 1;
+
+	/* Succeeded: every picture was shown. */
 	return 0;
 }
 
@@ -324,6 +448,14 @@ pace_window(void)
 	double next;
 	double until;
 
+	/* A case of the screen has a window of its own. */
+	if (pace.screen) {
+		pace_refresh();
+		pace_pointer();
+		pace_frame();
+		return;
+	}
+
 	/* Not its time. */
 	if (pace.now_us < pace.window_us)
 		return;
@@ -350,6 +482,145 @@ pace_window(void)
 	if (until < 0.0)
 		until = 0.0;
 	pace.window_us += (uint64_t)until * 1000U;
+}
+
+/* The screen's refresh: shows the oldest frame queued, which gives the image shown before it back. */
+static void
+pace_refresh(void)
+{
+	/* Not its time. */
+	if (pace.now_us < pace.refresh_us)
+		return;
+	pace.refresh_us += PACE_REFRESH_US;
+
+	/* The oldest frame queued is shown. */
+	if (pace.queued > 0U)
+		pace.queued--;
+
+	/* The window goes on with the image it waited for. */
+	if (pace.blocked) {
+		pace.blocked = 0;
+		pace_submit();
+	}
+}
+
+/* The pointer's move: brings the bar back, asks for a frame, and wakes the window. */
+static void
+pace_pointer(void)
+{
+	/* Not in this run, or not its time. */
+	if (!pace.pointer || pace.now_us < pace.pointer_us)
+		return;
+	if (pace.now_us >= 1000000U + PACE_POINTER_TO_US)
+		return;
+	pace.pointer_us = pace.now_us + PACE_POINTER_US;
+
+	/* What the window's input does. */
+	pace.bar_until = pace.now_us + VP_BAR_US;
+	pace.dirty = 1;
+	pace.overlay_dirty = 1;
+
+	/* The wait for events ends; a frame under way does not. */
+	if (pace.waiting)
+		pace.window_us = pace.now_us;
+}
+
+/* The window's turn on the screen: one round of main.c's loop (vp_draw, then vp_wait). */
+static void
+pace_frame(void)
+{
+	struct app_frame *picture;
+	uint64_t now_us;
+	double clock;
+	double time;
+	double next;
+	double ahead;
+	double until;
+	int taken;
+	int bar;
+	int due;
+	int rides;
+
+	/* Not its time, or waiting for an image. */
+	now_us = pace.now_us;
+	if (pace.blocked || now_us < pace.window_us)
+		return;
+
+	/* The end of the run. */
+	if (now_us >= 1000000U + PACE_RUN_US)
+		pace.media.quit = 1;
+
+	/* The picture due. */
+	clock = vp_media_clock(&pace.media);
+	picture = vp_media_take(&pace.media, clock, &time, &next);
+	taken = 0;
+	if (picture != NULL) {
+		taken = 1;
+		pace.shown++;
+		pace.dirty = 1;
+		app_frame_free(&picture);
+	}
+
+	/* Whether a frame is due, and whether it is left for the next picture's. */
+	bar = 0;
+	if (now_us <= pace.bar_until)
+		bar = 1;
+	due = vp_frame_due(pace.dirty, 1, bar, pace.bar_shown, pace.overlay_us, now_us);
+	rides = 0;
+	if (due && !taken && pace.rides) {
+		ahead = 0.0;
+		if (next >= 0.0)
+			ahead = next - clock;
+		rides = vp_frame_rides(1, ahead, pace.ride_us, now_us);
+	}
+
+	/* Left: since when. */
+	if (rides && pace.ride_us == 0U)
+		pace.ride_us = now_us;
+
+	/* Drawn: what the frame showed, then its image. */
+	if (due && !rides) {
+		if (pace.ride_us != 0U && now_us - pace.ride_us > pace.longest_ride_us)
+			pace.longest_ride_us = now_us - pace.ride_us;
+		pace.ride_us = 0U;
+		if (!taken)
+			pace.repeats++;
+		if (bar && (pace.overlay_dirty || !pace.bar_shown || now_us - pace.overlay_us >= VP_BAR_STEP_US))
+			pace.overlay_us = now_us;
+		pace.bar_shown = bar;
+		pace.dirty = 0;
+		pace.overlay_dirty = 0;
+		if (pace.queued + 1U >= PACE_IMAGES) {
+			pace.blocked = 1;
+			return;
+		}
+
+		/* An image is free. */
+		pace_submit();
+		return;
+	}
+
+	/* The wait, in whole milliseconds. */
+	until = (double)PACE_WINDOW_US / 1000.0;
+	if (next >= 0.0 && (next - clock) * 1000.0 < until)
+		until = (next - clock) * 1000.0;
+	if (until < 0.0)
+		until = 0.0;
+	pace.window_us = now_us + (uint64_t)until * 1000U;
+	pace.waiting = 1;
+}
+
+/* Queues the frame drawn for the screen; the window goes on after its cost, which varies. */
+static void
+pace_submit(void)
+{
+	/* The frame waits for its refresh. */
+	pace.queued++;
+	pace.waiting = 0;
+
+	/* The next variation, of a fixed sequence. */
+	pace.random = pace.random * 1103515245U + 12345U;
+	pace.window_us = pace.now_us + pace.present_us + (pace.random >> 16) % PACE_JITTER_US;
 }
 
 /* What the player calls. */

@@ -53,6 +53,15 @@
 #define VP_BAR_US		3000000U
 #define VP_BAR_STEP_US		250000U
 
+/*
+ * Every frame takes a refresh of the screen, so one without a new picture
+ * takes the one a picture at the screen's rate needs.  Such a frame is left
+ * for the next picture's when that is due within a refresh (s), and held
+ * this long at most (us) when no picture comes.
+ */
+#define VP_RIDE_AHEAD		0.017
+#define VP_RIDE_US		34000U
+
 /* In full screen the bar shows for less after the pointer moved (us). */
 #define VP_BAR_FULL_US		2000000U
 
@@ -195,7 +204,8 @@ struct vp_player {
 	 * presenter reports it done.  draw_gpu counts the frames drawn since
 	 * the last DRAW line that showed a picture the GPU holds.  next_due
 	 * is the time of the next picture (-1 for none), which the loop waits
-	 * for.
+	 * for.  ride_us is since when a frame without a new picture is left
+	 * for the next picture's (0 for none).
 	 */
 	struct vp_present present;
 	int present_open;
@@ -208,6 +218,7 @@ struct vp_player {
 	unsigned retired_count;
 	unsigned draw_gpu;
 	double next_due;
+	uint64_t ride_us;
 
 	/* A frame is due, the window changed size, the run ends. */
 	int dirty;
@@ -267,6 +278,7 @@ static int vp_fit(struct vp_player *player, struct app_frame *picture, int *x, i
 static void vp_draw_gpu(struct vp_player *player, uint64_t now_us, int overlay_dirty);
 static int vp_bar_visible(struct vp_player *player, uint64_t now_us);
 static int vp_frame_due(int dirty, int playing, int bar, int overlay_shown, uint64_t overlay_us, uint64_t now_us);
+static int vp_frame_rides(int playing, double ahead, uint64_t ride_us, uint64_t now_us);
 static void vp_retire_picture(struct vp_player *player);
 static void vp_reap(struct vp_player *player, int all);
 static void vp_notice(struct vp_player *player, int error, int problem);
@@ -1106,6 +1118,7 @@ vp_draw(
 	double due;
 	double time;
 	double next;
+	double ahead;
 	unsigned state;
 	int status;
 	int failure;
@@ -1114,6 +1127,7 @@ vp_draw(
 	int playing;
 	int bar;
 	int frame_due;
+	int rides;
 
 	/* A decoder failure is a user-visible playback state, rather than an apparent end of the file. */
 	kl_mutex_lock(&player->media.lock);
@@ -1193,8 +1207,32 @@ vp_draw(
 	/* Draw only when something changed, the playing bar's time moved, or the bar just hid. */
 	bar = vp_bar_visible(player, now_us);
 	frame_due = vp_frame_due(player->dirty, playing, bar, player->bar_shown, player->overlay_us, now_us);
-	if (!frame_due)
+	if (!frame_due) {
+		player->ride_us = 0U;
 		return;
+	}
+
+	/*
+	 * The presenter's frame without a new picture is left for the next
+	 * picture's (what is dirty stays so), which draws the bar as well.
+	 */
+	if (player->present_open && picture == NULL) {
+		/* How far off the next picture is (0 when none waits yet). */
+		ahead = 0.0;
+		if (next >= 0.0)
+			ahead = next - clock;
+
+		/* Left for it, from the first time on. */
+		rides = vp_frame_rides(playing, ahead, player->ride_us, now_us);
+		if (rides) {
+			if (player->ride_us == 0U)
+				player->ride_us = now_us;
+			return;
+		}
+	}
+
+	/* Nothing is left for a later frame. */
+	player->ride_us = 0U;
 
 	/* Clear the pending-frame flag before drawing so actions inside the bar can request another frame. */
 	player->dirty = 0;
@@ -1764,6 +1802,34 @@ vp_frame_due(
 	return 0;
 }
 
+/*
+ * Tells whether a frame without a new picture is left for the next
+ * picture's: ahead is how far off that is (s, 0 when not known), and ride_us
+ * since when a frame has been left (0 for none yet).
+ */
+static int
+vp_frame_rides(
+	int playing,
+	double ahead,
+	uint64_t ride_us,
+	uint64_t now_us)
+{
+	/* Paused or ended: no picture comes. */
+	if (!playing)
+		return 0;
+
+	/* A refresh is to spare before the next picture. */
+	if (ahead > VP_RIDE_AHEAD)
+		return 0;
+
+	/* Left for long enough: the clock or the decoder stands still. */
+	if (ride_us != 0U && now_us - ride_us >= VP_RIDE_US)
+		return 0;
+
+	/* Succeeded: the next picture's frame draws it. */
+	return 1;
+}
+
 /* Says in the window why a file could not be played. */
 static void
 vp_notice(
@@ -1962,7 +2028,7 @@ vp_wait(
 	/* Something to draw now; a frame the compositor could not take yet waits for a buffer it gives back, which arrives as an event. */
 	if (player->dirty && player->present_busy)
 		return 10;
-	if (player->dirty)
+	if (player->dirty && player->ride_us == 0U)
 		return 0;
 
 	/* While playing, the pictures' pace (a frame's time at most). */
