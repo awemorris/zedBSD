@@ -2666,6 +2666,8 @@ feed_days_same(
 	const struct cal_days *a,
 	const struct cal_days *b)
 {
+	if (a->zone != b->zone)
+		return 0;
 	if (a->from.year != b->from.year || a->from.month != b->from.month || a->from.day != b->from.day)
 		return 0;
 	if (a->to.year != b->to.year || a->to.month != b->to.month || a->to.day != b->to.day)

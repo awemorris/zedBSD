@@ -47,6 +47,7 @@ int kl_recent_list(struct kl_recent_item *items, size_t capacity, size_t *count)
 
 static void check(const char *name, int condition);
 static void expect(const char *name, unsigned kind, int index);
+static void check_hours(void);
 static void key(uint32_t code, uint32_t modifiers);
 static void draw(void);
 static void canvas_open(int width, int height);
@@ -274,6 +275,9 @@ main(
 	key(KEY_HOME, 0U);
 	check("the first card is seen again", hit_rect(FM_HIT_CARD, 0, &rect) && rect.y >= test_app.layout.items.y);
 
+	/* The page left open over a part of the day. */
+	check_hours();
+
 	/* The result. */
 	fm_app_release(&test_app);
 	kl_canvas_release(&test_canvas);
@@ -336,6 +340,56 @@ expect(
 	check(name, same);
 	if (!same)
 		printf("  kind=%u index=%d\n", test_app.home_key_kind, test_app.home_key_index);
+}
+
+/* Checks that Today is gathered again once its part of the day has passed, and only then. */
+static void
+check_hours(
+	void)
+{
+	time_t midnight;
+	long morning;
+	long evening;
+	long next;
+	int same;
+
+	/* Noon, six o'clock and midnight part a day (16 June 2026 in a zone without summer time). */
+	(void)setenv("TZ", "JST-9", 1);
+	tzset();
+	midnight = 1781535600;
+	morning = fm_home_hours(midnight);
+	evening = fm_home_hours(midnight + 18 * 3600);
+	next = fm_home_hours(midnight + 24 * 3600);
+	check("the morning lasts until noon", fm_home_hours(midnight + 12 * 3600 - 1) == morning && fm_home_hours(midnight + 12 * 3600) != morning);
+	check("the evening begins at six", fm_home_hours(midnight + 18 * 3600 - 1) != evening);
+	check("the evening lasts until midnight", fm_home_hours(midnight + 24 * 3600 - 1) == evening && next != evening && next != morning);
+	(void)unsetenv("TZ");
+	tzset();
+
+	/* The page just gathered stays as it is at the next looks. */
+	fm_home_gather(&test_app);
+	test_now += 3000U;
+	fm_ui_tick(&test_app, test_now);
+	(void)snprintf(test_app.dashboard.greeting, sizeof(test_app.dashboard.greeting), "kept");
+	test_app.dirty = 0;
+	test_now += 3000U;
+	fm_ui_tick(&test_app, test_now);
+	same = strcmp(test_app.dashboard.greeting, "kept") == 0;
+	check("the page is not gathered again in the same hours", same && test_app.dirty == 0);
+
+	/* Gathered in another part of the day: its greeting is made again and drawn. */
+	test_app.dashboard.hours--;
+	test_now += 3000U;
+	fm_ui_tick(&test_app, test_now);
+	same = strncmp(test_app.dashboard.greeting, "Good ", 5U) == 0;
+	check("the page is gathered again in other hours", same && test_app.dirty != 0);
+
+	/* A window last drawn on another day is drawn again. */
+	test_app.dirty = 0;
+	test_app.hours -= 3;
+	test_now += 3000U;
+	fm_ui_tick(&test_app, test_now);
+	check("the window is drawn again on another day", test_app.dirty != 0);
 }
 
 /* Presses and releases a key, and draws the frame it asks for. */

@@ -685,6 +685,11 @@ ph_loop(
 				return -1;
 		}
 
+		/* Another day: the items' days from today ("Yesterday" for what was today).  The time is only looked at when the loop wakes, which it does each second. */
+		changed = ph_store_redate(time(NULL));
+		if (changed)
+			phone->dirty = 1;
+
 		/* The view's notice gone: drawn without it. */
 		if (phone->view.notice != NULL && now >= phone->view.notice_until) {
 			phone->view.notice = NULL;

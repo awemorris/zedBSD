@@ -118,7 +118,10 @@ when missing or invalid).  When the resolved value is a POSIX rule or a name
 not present in the built-in table, `ce_zone_system` returns an unnamed handle
 (`ce_zone_name` returns `""`) whose conversions delegate to `localtime_r`.
 `ce_zone_system_again` re-checks `TZ` and `/etc/timezone` and reports when
-the active selection has changed.
+the active selection has changed.  Calendar's window asks it once a second at
+most, and not while an event is edited or dragged, whose times are of the
+zone so far; when the zone changed, the files are read again and the
+accounts' events are worked out again (`cal_model_zone`).
 
 ### Custom `VTIMEZONE` zones and generation
 

@@ -195,6 +195,9 @@ struct cal_window {
 	/* Whether the store holds what the files say (the alarms are not looked at before). */
 	int loaded;
 
+	/* The second the computer's time zone was last looked at. */
+	time_t zone_looked;
+
 	/* The desktop's settings, for the one that keeps calendarsync running; NULL without them. */
 	struct kl_settings *settings;
 
@@ -335,6 +338,7 @@ static void cal_event_open(struct cal_window *calendar, size_t item);
 static void cal_web_open(struct cal_window *calendar, const char *link);
 static void cal_range_note(struct cal_window *calendar);
 static void cal_month_words(int year, int month, char *out, size_t size);
+static void cal_zone_look(struct cal_window *calendar);
 static void cal_remind(struct cal_window *calendar);
 static void cal_background(struct cal_window *calendar, int to_come);
 static struct cal_alarmed *cal_remind_accounts(const struct cal_window *calendar, size_t *count);
@@ -808,6 +812,9 @@ cal_loop(
 			if (status != 0)
 				return -1;
 		}
+
+		/* Another time zone of the computer: the events' times are worked out again. */
+		cal_zone_look(calendar);
 
 		/* Another day on the system's clock: today moves in the view.  The time is only looked at when the loop wakes, which it does each second. */
 		changed = cal_view_clock(&calendar->view, time(NULL), now);
@@ -2883,6 +2890,35 @@ cal_feed_days(
 		return;
 	cal_model_days(&days);
 	cf_days(calendar->feed, &days);
+}
+
+/*
+ * Looks, once a second at most, whether the computer has another time zone,
+ * and has everything read again for it.  An editor open and a drag keep the
+ * zone they began in, whose times they hold, until they end.
+ */
+static void
+cal_zone_look(
+	struct cal_window *calendar)
+{
+	time_t now;
+	int changed;
+
+	/* Looked at in this second already, or times of the zone so far being worked on. */
+	now = time(NULL);
+	if (now == calendar->zone_looked || calendar->view.editing || calendar->view.dragging >= 0)
+		return;
+	calendar->zone_looked = now;
+
+	/* The same zone, nearly always. */
+	changed = ce_zone_system_again();
+	if (!changed)
+		return;
+
+	/* The model reads again; the accounts' events follow with the days told at the end of the round. */
+	cal_model_zone();
+	cal_dirty(calendar, "zone");
+	cal_log("ZONE name=%s", ce_zone_name(ce_zone_system()));
 }
 
 /*

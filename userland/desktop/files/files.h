@@ -858,6 +858,7 @@ struct fm_dashboard {
 	char greeting[128];
 	char summary[160];
 	int opened_today;
+	long hours;	/* the part of the day it was gathered in (fm_home_hours) */
 };
 
 /* How many thumbnails are kept, and the longest side of one. */
@@ -1340,6 +1341,7 @@ struct fm_app {
 	int height;
 	uint64_t now;
 	time_t wall;
+	long hours;	/* the part of the day the window was last drawn in (fm_home_hours) */
 	int dirty;
 	int focused;
 
@@ -1979,6 +1981,9 @@ void fm_search_stop(struct fm_search *search);
 void fm_home_gather(struct fm_app *app);
 void fm_home_summary(struct fm_app *app);
 int fm_home_stale(const struct fm_app *app);
+
+/* Numbers the part of a day a time lies in (the morning, the afternoon, the evening); another day's are other numbers. */
+long fm_home_hours(time_t when);
 void fm_home_folder_opened(const char *folder);
 void fm_home_draw(struct fm_app *app, struct kl_canvas *canvas, const struct kl_rect *inner);
 int fm_home_tick(struct fm_app *app);

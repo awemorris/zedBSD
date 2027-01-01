@@ -20,6 +20,7 @@
 #include "model.h"
 
 #include "userland/desktop/calendar/core/ical.h"
+#include "userland/desktop/calendar/core/zone.h"
 
 #include <pthread.h>
 #include <stdio.h>
@@ -302,10 +303,16 @@ test_outside(
 	const char *root)
 {
 	const struct cal_picture *picture;
+	const struct cal_item *items;
+	const struct cal_item *item;
+	struct cal_days before;
+	struct cal_days after;
 	struct cal_date first;
 	struct cal_date last;
 	char path[1100];
 	FILE *file;
+	size_t count;
+	size_t at;
 
 	write_events(root);
 	check(cal_store_begin(root) == 0, "begin");
@@ -344,6 +351,27 @@ test_outside(
 	cal_model_rescan();
 	(void)usleep(200000);
 	check(told == 0, "no picture when nothing changed");
+
+	/* The computer in another zone: the times of events that have a zone move, a floating one stays. */
+	cal_model_days(&before);
+	setenv("TZ", "America/New_York", 1);
+	check(ce_zone_system_again() == 1, "another zone is told");
+	cal_model_zone();
+	cal_model_days(&after);
+	check(after.zone != before.zone, "the days wanted are others in another zone");
+	picture = wait_picture();
+	check(picture != NULL, "a picture for the new zone");
+	day_is(picture, 1, "J*; A changed 19:30-20:00; B 20:00-21:00");
+	day_is(picture, 22, "N 08:00-09:00; B 21:00-22:00");
+	item = NULL;
+	items = cal_items(&count);
+	for (at = 0; at < count; at++) {
+		if (strcmp(items[at].title, "A changed") == 0)
+			item = &items[at];
+	}
+	check(item != NULL && item->date.month == 2 && item->date.day == 28 && item->start == 19 * 60 + 30, "the store's own day and minute are of the new zone");
+	setenv("TZ", "Asia/Tokyo", 1);
+	check(ce_zone_system_again() == 1, "the first zone again");
 	cal_model_close();
 	cal_store_close();
 }

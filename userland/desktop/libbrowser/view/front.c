@@ -434,6 +434,9 @@ struct view_front {
 	int present_seen;
 	/* The view is not seen (front_show writes it under the lock): no frame is committed, so none is owed to a round. */
 	int hidden;
+	/* The round runs a new size, and the end of the full screen that came with it waits for the round after it (the script thread's). */
+	int sized;
+	int leaving;
 	int64_t tick_us;
 	int64_t chance_us;
 	int64_t empty_us;
@@ -464,6 +467,7 @@ static int front_idle(struct view_front *front);
 static int front_free_time(struct view_front *front, int timeout);
 static void front_idle_sweep(struct view_front *front, int *timeout);
 static void front_execute(struct view_front *front, struct front_item *item);
+static void front_fullscreen_left(struct view_front *front);
 static struct browser_drop *front_drop_copy(const struct browser_drop *drop);
 static void front_show(struct view_front *front, int visible);
 static void front_publish(struct view_front *front);
@@ -2928,6 +2932,8 @@ front_loop(
 		chain_held = 0.0;
 		chained = 0;
 		answering = 0;
+		front->sized = 0;
+		front_fullscreen_left(front);
 		for (index = 0; index < taken.count; index++) {
 			item = wb_vector_at(&taken, index);
 			ending = portable_atomic_load(&front->ending, PORTABLE_ACQUIRE);
@@ -3108,6 +3114,10 @@ front_loop(
 			}
 		}
 
+		/* The page hears in the next round, which begins at once, that the window left the full screen. */
+		if (front->leaving)
+			timeout = 0;
+
 		/* Nothing queued: the dead cells the last collection left are finalized now, not by the allocations of the next input. */
 		if (timeout != 0)
 			front_idle_sweep(front, &timeout);
@@ -3261,6 +3271,29 @@ front_show(
 	wb_mutex_unlock(&front->lock);
 }
 
+/*
+ * Tells the page, on the script thread, that the window left the full
+ * screen, when that waited for the frame of the window's new size
+ * (front_execute).
+ */
+static void
+front_fullscreen_left(
+	struct view_front *front)
+{
+	struct vm_agent *unit;
+
+	/* Nothing waits. */
+	if (!front->leaving)
+		return;
+	front->leaving = 0;
+
+	/* The view's own call, a task. */
+	unit = vm_agent_unit_begin(&front->agent, 0);
+	view_page_time_sync(front->view);
+	browser_view_set_fullscreen(front->view, BROWSER_FULLSCREEN_NONE);
+	vm_agent_unit_end(unit);
+}
+
 /* Runs one entry of the mailbox on the script thread (the view's calls run as a view of this thread). */
 static void
 front_execute(
@@ -3281,6 +3314,10 @@ front_execute(
 
 	/* The page's clock first: the entry's events read it. */
 	view_page_time_sync(view);
+
+	/* A newer state of the window, and a call the program waits in, come after the end of the full screen that waits. */
+	if (item->kind == FRONT_FULLSCREEN || item->call != NULL)
+		front_fullscreen_left(front);
 
 	/* The lines of the times of the page's loading hear of a load that is asked for. */
 	if (front->watch != NULL && (item->kind == FRONT_LOAD || item->kind == FRONT_FOLLOW || item->kind == FRONT_OPEN || item->kind == FRONT_GO))
@@ -3305,6 +3342,7 @@ front_execute(
 		break;
 	case FRONT_RESIZE:
 		error = browser_view_resize_scaled(view, item->width, item->height, item->x);
+		front->sized = 1;
 		front->dirty = 1;
 		break;
 	case FRONT_SCHEME:
@@ -3312,6 +3350,13 @@ front_execute(
 		front->dirty = 1;
 		break;
 	case FRONT_FULLSCREEN:
+		/* The window left the full screen and has a new size: the element in that size is shown before the page, whose layout may take long. */
+		if (item->number == BROWSER_FULLSCREEN_NONE && front->sized && front->latest != NULL) {
+			front->leaving = 1;
+			break;
+		}
+
+		/* Any other change is told at once. */
 		browser_view_set_fullscreen(view, (enum browser_fullscreen)item->number);
 		break;
 	case FRONT_VISIBLE:

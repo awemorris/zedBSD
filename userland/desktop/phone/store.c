@@ -109,6 +109,14 @@ static unsigned long store_item_serial;
 /* The country code a number written without one belongs to. */
 static char store_country[STORE_COUNTRY_MAX] = PH_COUNTRY_DEFAULT;
 
+/*
+ * The local day the items' days and times were last made as words on (the
+ * year times 1000 and the day of the year, -1 before ph_store_redate first
+ * made them) and how far east of UTC it was, in seconds.
+ */
+static long store_words_day = -1;
+static long store_words_east;
+
 static int store_load_contacts(void);
 static int store_load_contact(const char *id);
 static int store_load_conversations(void);
@@ -267,6 +275,38 @@ ph_store_sort(
 		if (store_contacts[index].id == id)
 			*selected = (long)index;
 	}
+}
+
+/*
+ * Makes every item's day and time as words again when today is another day
+ * than the one they were made on ("Today" is then "Yesterday"), or the time
+ * zone another.  Returns 1 when they were made, 0 when nothing changed.
+ */
+int
+ph_store_redate(
+	time_t now)
+{
+	struct tm today;
+	size_t contact;
+	size_t item;
+	long day;
+
+	/* The same day in the same zone: nothing changes. */
+	(void)localtime_r(&now, &today);
+	day = (long)today.tm_year * 1000L + (long)today.tm_yday;
+	if (day == store_words_day && today.tm_gmtoff == store_words_east)
+		return 0;
+	store_words_day = day;
+	store_words_east = today.tm_gmtoff;
+
+	/* Each item's words from today. */
+	for (contact = 0; contact < store_contact_count; contact++) {
+		for (item = 0; item < store_contacts[contact].item_count; item++)
+			store_words(&store_contacts[contact].items[item], now);
+	}
+
+	/* Succeeded: the words are today's. */
+	return 1;
 }
 
 /*
