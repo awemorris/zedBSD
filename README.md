@@ -138,7 +138,7 @@ the launcher of the desktop.
 | Terminal        | `terminal`    | Terminal emulator with tabs                                           |
 | Calculator      | `calculator`  | Calculator that works out whole expressions                           |
 | Image Viewer    | `imageview`   | Viewer for PNG, JPEG, and GIF images                                  |
-| Video Player    | `videoplayer` | Video player (uses FFmpeg's `libavcodec`, which is not in the image)  |
+| Video Player    | `videoplayer` | Player for MP4, MKV, WebM, and other video files                      |
 | PDF Viewer      | `pdfviewer`   | PDF viewer with search, page thumbnails, and printing                 |
 | Remote Desktop  | `rdp`         | RDP client for the desktop of another computer                        |
 | Remote Files    | `remotefiles` | Shows the folders of SFTP and SMB servers in `~/Servers` (read-only)  |
