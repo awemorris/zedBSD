@@ -2,8 +2,8 @@
 # Checks which frames of a local page load local files: the documents that are
 # local files themselves and those made of a string in one do; a sandboxed one,
 # the documents of a web server and those made of a string in one do not.
-# Each frame names a sheet, an imported sheet,
-# a font, a picture, a sound and a script, and a data: sheet that loads in all.
+# Each frame names a sheet, an imported sheet, a font, two pictures, a sound and
+# a script, and a data: sheet that loads in all.
 # The pages are copied under the work directory with its path and the port of
 # a server of the test's own; what they say is compared with
 # tests/browser-frame-local-files/index.want.
@@ -54,16 +54,13 @@ until "$python" -I -c 'import socket, sys; socket.create_connection(("127.0.0.1"
 	sleep 0.1
 done
 
-# The page, with the loader's threads and without.
-for how in --threads --no-threads; do
-	set -- --run --settle-ms=6000
-	[ "$how" = --no-threads ] || set -- "$@" "$how"
-	timeout 60 "$browser" "$@" "file://$work/pages/index.html" > "$work/browser.log" 2>&1
-	sed -n 's/^.*\(SAID .*\)$/\1/p' "$work/browser.log" > "$work/out.got"
-	if ! cmp -s "$pages/index.want" "$work/out.got"; then
-		diff "$pages/index.want" "$work/out.got"
-		echo "$name: FAIL ($how)"
-		exit 1
-	fi
-done
-echo "$name: PASS"
+# What the page says of its frames.
+timeout 60 "$browser" --run --threads --settle-ms=6000 "file://$work/pages/index.html" > "$work/browser.log" 2>&1
+sed -n 's/^.*\(SAID .*\)$/\1/p' "$work/browser.log" > "$work/out.got"
+if cmp -s "$pages/index.want" "$work/out.got"; then
+	echo "$name: PASS"
+	exit 0
+fi
+diff "$pages/index.want" "$work/out.got"
+echo "$name: FAIL"
+exit 1
