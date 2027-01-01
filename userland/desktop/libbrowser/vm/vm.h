@@ -1299,8 +1299,7 @@ struct vm_rejection {
  * beside JavaScript's boxed ones there), and lives until vm_realm_destroy.
  * A managed child is itself a cell: functions, global/prototype internal values
  * and embedding Documents retain it. Only GC releases its stack and host hooks.
- * depth counts how many times the interpreter is entered from C, which a
- * native function calling a script function does.  host is what the
+ * host is what the
  * embedder keeps with the realm (the DOM binding's window).  The
  * microtasks the next checkpoint runs wait in the heap's one queue (the
  * agent's), each with the realm it runs in.
@@ -1404,9 +1403,6 @@ struct vm_realm {
 	uint32_t stack_top;
 	/* The stack's first slots that are committed (the rest is only reserved); never below stack_top. */
 	uint32_t stack_committed;
-	unsigned depth;
-	/* Counts realm-aware property calls so native fallback chains cannot recurse without a bound. */
-	unsigned property_depth;
 	/* The arrays being joined now, innermost first: one met again joins as empty (a cycle). */
 	const struct vm_join_frame *joining;
 	/* The global object's values being made now, innermost first: one read again while it is made fails (ELOOP). */

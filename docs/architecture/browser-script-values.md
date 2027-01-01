@@ -524,6 +524,28 @@ calls never moved says `VM_CELL_FIXED` (or `VM_CELL_PRETENURE`, which also
 makes the cells old at once). A type with neither flag is one of the script's:
 its cells move, and C code holds them in registered slots only.
 
+## Nesting in C
+
+A script calls a script without nesting in C, by machine code as by the
+interpreter. C nests where a native, a getter or a Proxy's trap calls a script
+again, where Proxies stand in a chain, and where the parser, the compiler, JSON
+and a pattern follow what is nested in their input. None of these has a limit by
+count: the one limit is how much of the C stack is in use.
+
+- A way from C into a script, a native or a trap asks `vm_stack_step` (outside
+  `vm/`: `vm_stack_check`) first. It compares the bytes used since the base of
+  the thread's stack with the heap's budget, half of a script thread's stack,
+  and throws the RangeError of a stack overflow past it. New code that can
+  nest without going through a call asks it too, before it goes on.
+- A parse and a compile may use `JS_STACK_MOST_64` bytes from where they start
+  (`js_stack_is_deep`), and a pattern `REGEXP_STACK_MOST_64`. They are counted
+  from their start, so that a source is taken or refused alike on every thread.
+- The other half of the stack is for what asks nobody: a parse, a pattern, the
+  layout down to its deepest box, the collector.
+
+A depth at which an overflow comes is not part of any contract. It differs
+between machine code and the interpreter, and between compilers.
+
 ## The test build
 
 An engine built with `-DVM_GC_TEST_STACK=1` in every file finds what was not

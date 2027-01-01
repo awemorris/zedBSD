@@ -19,8 +19,8 @@
  * bytecode to bytecode pushes a frame and a return pops it, both inside
  * one loop, so script recursion does not recurse in C; a native function
  * runs as a C call, and when it calls a script function the interpreter is
- * entered again (vm_interpret), with its own entry frame, up to
- * INTERPRETER_DEPTH_MAX times.
+ * entered again (vm_interpret), with its own entry frame, as long as the C
+ * stack has room (vm_stack_step).
  *
  * The collector keeps whatever a word of the C stack points at, and the
  * loop's own C frame lives as long as the script it runs.  So a C variable
@@ -61,10 +61,6 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
-
-/* How many times the interpreter may be entered from C at once, and how many more while the realm has its headroom (vm_realm_headroom). */
-#define INTERPRETER_DEPTH_MAX	256U
-#define INTERPRETER_DEPTH_RESERVE	16U
 
 /* The words of the C stack that are cleared of what ended functions left there (interpreter_clear_stack). */
 #define INTERPRETER_CLEAR_WORDS	1024U
@@ -124,7 +120,6 @@ static int interpreter_push_ready(struct interpreter *run, struct vm_function *f
 static PORTABLE_NOINLINE int interpreter_push_look(struct interpreter *run, struct vm_function *function, vm_value this_value, const vm_value *args, unsigned count, uint32_t caller, uint32_t return_pc, uint64_t result_slot, vm_value new_target);
 static PORTABLE_NOINLINE int interpreter_push_stub(struct interpreter *run, struct vm_function *function, vm_value this_value, const vm_value *args, unsigned count, uint32_t caller, uint32_t return_pc, uint64_t result_slot, vm_value new_target);
 static int interpreter_materialize(struct vm_realm *realm, struct vm_code *code);
-static int interpreter_depth_full(const struct vm_realm *realm);
 static int interpreter_arguments(struct vm_realm *realm, uint32_t base, const vm_value *args, unsigned count, vm_value *arguments);
 static int interpreter_enter(struct vm_realm *realm, struct vm_function *function, vm_value this_value, const vm_value *args, unsigned count, uint64_t result_slot, vm_value new_target, struct interpreter *run);
 static __inline void interpreter_pin_run(struct vm_heap *heap, struct interpreter *run);
@@ -376,11 +371,8 @@ vm_raw_call(
 	run.slots[0] = function;
 	run.raw_results = results;
 
-	/* Too many entries from C is a stack overflow, and nor may the C stack be nearly used up. */
-	if (interpreter_depth_full(realm))
-		status = vm_throw_stack_overflow(realm);
-	else
-		status = vm_stack_step(realm);
+	/* An entry from C that the C stack has no room for is a stack overflow. */
+	status = vm_stack_step(realm);
 
 	/* A stub is compiled by its first call, by the host of its instance; the function may move meanwhile. */
 	if (status == 0) {
@@ -413,7 +405,6 @@ vm_raw_call(
 	run.slots[0] = VM_VALUE_UNDEFINED;
 
 	/* Runs it, one more entry from C while it runs; the exit does the code region's waiting work. */
-	realm->depth++;
 	realm->heap->script_depth++;
 	wb_stats_js_enter();
 	status = interpreter_run(&run);
@@ -423,7 +414,6 @@ vm_raw_call(
 	if (vm_jit_tick_due(&realm->heap->jit))
 		vm_jit_tick(realm->heap);
 	vm_jit_flush_stats(realm->heap);
-	realm->depth--;
 	vm_pin_leave(realm->heap, mark);
 	if (status != 0)
 		return status;
@@ -648,10 +638,10 @@ vm_interpret_resume(
 	if (status != 0)
 		return status;
 
-	/* Too many entries from C, or a frame that does not fit, is a stack overflow for the script. */
+	/* A frame that does not fit is a stack overflow for the script. */
 	code = generator->function->code;
 	size = FRAME_HEADER + code->register_count;
-	if (interpreter_depth_full(realm) || size > realm->stack_capacity - realm->stack_top ||
+	if (size > realm->stack_capacity - realm->stack_top ||
 	    vm_realm_stack_commit(realm, realm->stack_top + size) != 0) {
 		status = vm_throw_stack_overflow(realm);
 		return status;
@@ -707,7 +697,6 @@ vm_interpret_resume(
 	/* Runs it from after the suspend instruction, one more entry from C while it runs; the exit does the code region's waiting work. */
 	run.code = code;
 	run.pc = kept->pc;
-	realm->depth++;
 	realm->heap->script_depth++;
 	wb_stats_js_enter();
 	status = interpreter_run(&run);
@@ -717,7 +706,6 @@ vm_interpret_resume(
 	if (vm_jit_tick_due(&realm->heap->jit))
 		vm_jit_tick(realm->heap);
 	vm_jit_flush_stats(realm->heap);
-	realm->depth--;
 	*result = run.result;
 	*suspended = run.suspended;
 
@@ -1051,13 +1039,7 @@ interpreter_enter(
 	/* A thread a heap is lent to runs no script (counted, to be found). */
 	vm_borrower_entry();
 
-	/* Too many entries from C is a stack overflow for the script. */
-	if (interpreter_depth_full(realm)) {
-		status = vm_throw_stack_overflow(realm);
-		return status;
-	}
-
-	/* Nor may the C stack be nearly used up. */
+	/* An entry from C that the C stack has no room for is a stack overflow for the script. */
 	status = vm_stack_step(realm);
 	if (status != 0)
 		return status;
@@ -1072,7 +1054,6 @@ interpreter_enter(
 	run->slots[2] = VM_VALUE_UNDEFINED;
 
 	/* Runs it, one more entry from C while it runs; the exit does the code region's waiting work. */
-	realm->depth++;
 	realm->heap->script_depth++;
 	wb_stats_js_enter();
 	status = interpreter_run(run);
@@ -1082,7 +1063,6 @@ interpreter_enter(
 	if (vm_jit_tick_due(&realm->heap->jit))
 		vm_jit_tick(realm->heap);
 	vm_jit_flush_stats(realm->heap);
-	realm->depth--;
 	if (status != 0) {
 		run->result = VM_VALUE_UNDEFINED;
 		return status;
@@ -1298,20 +1278,6 @@ interpreter_push_stub(
 
 	/* Succeeded: the run goes on in the function. */
 	return 0;
-}
-
-/* Tells whether the interpreter is entered from C as often as it may be (a few times more while the realm has its headroom). */
-static int
-interpreter_depth_full(
-	const struct vm_realm *realm)
-{
-	unsigned most;
-
-	/* The limit, raised while the realm has the room kept back from scripts. */
-	most = INTERPRETER_DEPTH_MAX;
-	if (realm->headroom)
-		most += INTERPRETER_DEPTH_RESERVE;
-	return realm->depth >= most;
 }
 
 /*
