@@ -27,6 +27,10 @@
  * all but the Strict ones (with an unsafe method, only the None ones and
  * those without SameSite set in the last two minutes) and may set any.
  * A None cookie must be Secure.
+ * A Partitioned cookie, which must be Secure too, is another cookie than the
+ * one of its name without the attribute: neither replaces or removes the
+ * other.  It is kept apart for the site's own pages and for the site inside
+ * other sites' pages (all of those together), and goes only where it was set.
  * A Domain that is a public suffix makes a host-only cookie when it is
  * the host itself, and no cookie otherwise.  Only a secure URL (https,
  * wss, or a loopback host: localhost, a name under it, 127.0.0.0/8,
@@ -108,6 +112,7 @@ struct cookie {
 	int secure;
 	int http_only;
 	unsigned same_site;	/* WB_STORAGE_COOKIE_SAME_SITE_* as its record had it (unset until SameSite is read) */
+	unsigned partition;	/* WB_STORAGE_COOKIE_PARTITION_*, or 0 for one that is not Partitioned */
 	int64_t expires;	/* ms since 1970 UTC, or COOKIE_SESSION */
 	int64_t created;	/* when it was first set, kept when it is replaced */
 	int64_t used;		/* when it was last sent or read; changed in memory only */
@@ -195,6 +200,7 @@ static int cookie_duplicate(const struct cookie *from, struct cookie *to);
 static int cookie_unchanged(const struct cookie *old, const struct cookie *cookie);
 static void cookie_order_by_path(struct cookie **chosen, size_t count);
 static int cookie_sent(const struct cookie *cookie, int context, int64_t now);
+static unsigned cookie_partition(int context);
 static const char *cookie_site_scheme(const char *scheme);
 static int cookie_site_address(const char *host);
 static const char *cookie_site_host(const char *host);
@@ -788,6 +794,7 @@ cookie_from_record(
 	if ((record->flags & WB_STORAGE_COOKIE_HOST_ONLY) != 0)
 		cookie->host_only = 1;
 	cookie->same_site = record->flags & WB_STORAGE_COOKIE_SAME_SITE;
+	cookie->partition = record->flags & WB_STORAGE_COOKIE_PARTITION;
 
 	/* The times and the key. */
 	cookie->expires = record->expires;
@@ -1112,6 +1119,10 @@ cookie_store(
 		if (found)
 			cookie.http_only = 1;
 
+		found = cookie_attribute(attributes, (size_t)(next - attributes), "partitioned", &value, &value_length);
+		if (found)
+			cookie.partition = cookie_partition(context);
+
 		/* SameSite: Strict, Lax or None in any case; another value leaves it unset (Lax by default). A later one replaces an earlier one. */
 		found = cookie_attribute(attributes, (size_t)(next - attributes), "samesite", &value, &value_length);
 		if (found) {
@@ -1151,8 +1162,8 @@ cookie_store(
 	cookie.used = now;
 	cookie.same_site = same_site;
 
-	/* A None cookie must be Secure; any other is set only by a same-site request or a top-level navigation. */
-	if ((same_site == WB_STORAGE_COOKIE_SAME_SITE_NONE && !cookie.secure)
+	/* A None or a Partitioned cookie must be Secure; any but None is set only by a same-site request or a top-level navigation. */
+	if (((same_site == WB_STORAGE_COOKIE_SAME_SITE_NONE || cookie.partition != 0) && !cookie.secure)
 	    || (same_site != WB_STORAGE_COOKIE_SAME_SITE_NONE && context == NET_COOKIE_CROSS_SITE)) {
 		cookie_free(&cookie);
 		return 0;
@@ -1445,6 +1456,10 @@ cookie_fits(
 		return 0;
 	matches = cookie_path_matches(url->path, cookie->path);
 	if (!matches)
+		return 0;
+
+	/* A Partitioned cookie goes only where the site stands as it did when it was set. */
+	if (cookie->partition != 0 && cookie->partition != cookie_partition(context))
 		return 0;
 
 	/* A Secure cookie goes to a secure URL only. */
@@ -1752,6 +1767,19 @@ cookie_sent(
 
 	/* Otherwise only the None ones. */
 	return cookie->same_site == WB_STORAGE_COOKIE_SAME_SITE_NONE;
+}
+
+/* The partition of a Partitioned cookie that is set, or may be sent, in a context (a NET_COOKIE_*). */
+static unsigned
+cookie_partition(
+	int context)
+{
+	/* A site inside another site's page, or asked by one. */
+	if (context == NET_COOKIE_CROSS_SITE)
+		return WB_STORAGE_COOKIE_PARTITION_EMBEDDED;
+
+	/* The top-level site's own. */
+	return WB_STORAGE_COOKIE_PARTITION_OWN;
 }
 
 /*
@@ -2339,7 +2367,7 @@ cookie_record(
 	record->used = cookie->used;
 
 	/* The flags. */
-	record->flags = cookie->same_site;
+	record->flags = cookie->same_site | cookie->partition;
 	if (cookie->secure)
 		record->flags |= WB_STORAGE_COOKIE_SECURE;
 	if (cookie->http_only)
@@ -2637,7 +2665,7 @@ cookie_remove(
 	jar->count--;
 }
 
-/* Tells whether two cookies have the same name, domain and path (one replaces the other). */
+/* Tells whether two cookies have the same name, domain, path and partition (one replaces the other). */
 static int
 cookie_same(
 	const struct cookie *a,
@@ -2653,7 +2681,7 @@ cookie_same(
 	if (differs != 0)
 		return 0;
 	differs = strcmp(a->path, b->path);
-	if (differs != 0)
+	if (differs != 0 || a->partition != b->partition)
 		return 0;
 
 	/* The same cookie. */

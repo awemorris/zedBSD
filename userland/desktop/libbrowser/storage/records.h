@@ -57,7 +57,10 @@
 #define WB_STORAGE_COOKIE_SAME_SITE_LAX		0x08U
 #define WB_STORAGE_COOKIE_SAME_SITE_STRICT	0x10U
 #define WB_STORAGE_COOKIE_SAME_SITE_NONE	0x18U
-#define WB_STORAGE_COOKIE_FLAGS		0x1fU	/* every defined bit; a record with others is EINVAL */
+#define WB_STORAGE_COOKIE_PARTITION	0x60U	/* the partition bits (none: not Partitioned): */
+#define WB_STORAGE_COOKIE_PARTITION_OWN		0x20U	/* set where the site is the top-level one */
+#define WB_STORAGE_COOKIE_PARTITION_EMBEDDED	0x60U	/* set where it is in another site's page */
+#define WB_STORAGE_COOKIE_FLAGS		0x7fU	/* every defined bit; a record with others is EINVAL */
 
 /*
  * The engine's sink for a backend's read: the buffer the record's bytes go
