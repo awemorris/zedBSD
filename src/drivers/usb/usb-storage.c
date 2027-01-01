@@ -60,6 +60,9 @@
  */
 #define BOT_TIMEOUT_MS			30000U
 #define BOT_FLUSH_TIMEOUT_MS		60000U
+
+/* The reply that is asked for with the caching page alone, in bytes. */
+#define MODE_CACHE_BYTES		64U
 #define STORAGE_CONTROL_POLL_MS		1000U
 #define STORAGE_CONTROL_STOP_MS		20000U
 
@@ -1115,7 +1118,8 @@ storage_reconfigure_locked(
 	 */
 	if (error != 0 && (!drv_usb_scsi_sense_is_invalid_opcode(&sense) ||
 			   (previous != DRV_USB_SCSI_FLUSH_FUA &&
-			    previous != DRV_USB_SCSI_FLUSH_WRITE_THROUGH)))
+			    previous != DRV_USB_SCSI_FLUSH_WRITE_THROUGH &&
+			    previous != DRV_USB_SCSI_FLUSH_ASSUMED)))
 		goto fail;
 
 	/* Checks the drv usb scsi flush policy allows write result. */
@@ -1430,6 +1434,9 @@ flush_policy_name(
 	case DRV_USB_SCSI_FLUSH_FUA:
 		/* Returns the computed result. */
 		return "fua";
+	case DRV_USB_SCSI_FLUSH_ASSUMED:
+		/* Returns the computed result. */
+		return "assumed-write-through";
 	default:
 		/* Returns the computed result. */
 		return "unsafe/unknown";
@@ -1445,7 +1452,7 @@ scsi_configure_flush_policy(
 	struct drv_usb_scsi_sense sense;
 	uint8_t mode_command[6] = {0};
 	uint8_t sync_command[10] = {SCSI_SYNCHRONIZE_CACHE_10};
-	uint8_t mode[64];
+	uint8_t mode[DRV_USB_SCSI_ALL_PAGES_BYTES];
 	size_t actual = 0;
 	int error;
 
@@ -1454,17 +1461,35 @@ scsi_configure_flush_policy(
 
 	/* Checks the drv usb scsi make mode sense6 cache cdb result. */
 	if (!drv_usb_scsi_make_mode_sense6_cache_cdb(
-		    mode_command, sizeof(mode_command), sizeof(mode))) {
+		    mode_command, sizeof(mode_command), MODE_CACHE_BYTES)) {
 		/* Returns the computed result. */
 		return;
 	}
 
 	/* Checks the operation status. */
 	error = bot_command_sense(storage, mode_command, sizeof(mode_command),
-				  mode, sizeof(mode), 1, &sense, &actual);
+				  mode, MODE_CACHE_BYTES, 1, &sense, &actual);
 	if (error == 0) {
 		(void)drv_usb_scsi_parse_mode_sense6_cache(mode, actual,
 							   &cache);
+	}
+
+	/*
+	 * A device that does not answer for the caching page alone is asked
+	 * once for every page: the header tells whether the medium is write
+	 * protected.  One that refuses this too is taken as writable.
+	 */
+	if (cache.header_valid == 0) {
+		kern_memset(mode, 0, sizeof(mode));
+		(void)drv_usb_scsi_make_mode_sense6_all_cdb(mode_command,
+							    sizeof(mode_command));
+		error = bot_command_sense(storage, mode_command,
+					  sizeof(mode_command), mode,
+					  sizeof(mode), 1, &sense, &actual);
+		if (error == 0) {
+			(void)drv_usb_scsi_parse_mode_sense6_cache(mode, actual,
+								   &cache);
+		}
 	}
 
 	/* Handles the cache condition. */

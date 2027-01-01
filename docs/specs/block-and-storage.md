@@ -384,3 +384,28 @@ opens each file or directory, calls `fsync` and keeps open, `fsync` and close
 errors (FAT directory `fsync` drains pending metadata and the disk barrier);
 with none it calls the synchronous mount flush and reports errors through
 `errno`. No other `sync` option exists.
+
+## 6. USB storage: when a disk can be written
+
+The driver decides once, before it publishes a USB disk, how a write of that
+disk is made permanent. A disk for which it finds no way is published
+read-only, so that `fsync` never reports as kept what may be lost. The first
+of these that holds is used, and the log names it (`flush=`).
+
+| `flush=` | The device | A flush |
+|---|---|---|
+| `write-through` | Reports its write cache as off | Does nothing: a write is permanent when it completes |
+| `sync-cache` | Accepts SYNCHRONIZE CACHE | Sends that command |
+| `fua` | Refuses the command, and reports a cache with forced unit access | Every write carries the FUA bit |
+| `assumed-write-through` | Refuses the command, and tells nothing of a write cache | Does nothing: the device is taken to have no cache |
+| `unsafe/unknown` | Anything else, as a cache that is on with no way to flush it | The disk is read-only |
+
+`assumed-write-through` is for inexpensive memory sticks, which have neither a
+caching page nor the command. What it gives up: a stick that keeps a volatile
+cache and does not say so can lose its last writes at a power cut or when it
+is pulled out, and `fsync` and `umount` cannot tell. Linux treats such a device
+the same way. A device that answers either question never takes this path.
+
+The write protection comes from the header of the same mode reply. A device
+that refuses the caching page alone is asked once for all pages, so that a
+protected medium is still published read-only.

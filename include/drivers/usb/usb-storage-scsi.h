@@ -78,11 +78,16 @@ struct drv_usb_scsi_cache_info {
 	uint8_t write_cache_enabled;
 };
 
+/*
+ * How a write is made permanent.  ASSUMED is for a device that tells nothing
+ * of a write cache and has no command to flush one: it is taken to have none.
+ */
 enum drv_usb_scsi_flush_policy {
 	DRV_USB_SCSI_FLUSH_UNSAFE = 0,
 	DRV_USB_SCSI_FLUSH_SYNC_CACHE,
 	DRV_USB_SCSI_FLUSH_WRITE_THROUGH,
-	DRV_USB_SCSI_FLUSH_FUA
+	DRV_USB_SCSI_FLUSH_FUA,
+	DRV_USB_SCSI_FLUSH_ASSUMED
 };
 
 static inline int
@@ -227,8 +232,9 @@ static inline enum drv_usb_scsi_flush_policy
 drv_usb_scsi_flush_policy_after_unsupported(
 	const struct drv_usb_scsi_cache_info *info)
 {
+	/* No cache is known, and the device has no command that flushes one. */
 	if (info == NULL || info->cache_valid == 0)
-		return DRV_USB_SCSI_FLUSH_UNSAFE;
+		return DRV_USB_SCSI_FLUSH_ASSUMED;
 	if (info->write_cache_enabled == 0)
 		return DRV_USB_SCSI_FLUSH_WRITE_THROUGH;
 	if (info->dpofua != 0)
@@ -240,7 +246,12 @@ drv_usb_scsi_flush_policy_after_unsupported(
  * Select the immutable policy before publishing the disk.  A positively
  * disabled cache is already durable and does not need an opcode probe.
  * Otherwise, a successful SYNCHRONIZE CACHE probe is preferred, and only an
- * exact invalid-opcode response may select an advertised fallback.
+ * exact invalid-opcode response may select a fallback: what the device tells
+ * of its cache, or, when it tells nothing, that it has none.
+ *
+ * Procedure referenced: Linux drivers/scsi/sd.c (sd_read_cache_type, whose
+ * default without a caching page is a write-through cache;
+ * sd_sync_cache, which takes an invalid opcode for no error).
  */
 static inline enum drv_usb_scsi_flush_policy
 drv_usb_scsi_select_flush_policy(const struct drv_usb_scsi_cache_info *info,
@@ -262,7 +273,8 @@ drv_usb_scsi_flush_policy_allows_write(
 {
 	return policy == DRV_USB_SCSI_FLUSH_SYNC_CACHE ||
 	    policy == DRV_USB_SCSI_FLUSH_WRITE_THROUGH ||
-	    policy == DRV_USB_SCSI_FLUSH_FUA;
+	    policy == DRV_USB_SCSI_FLUSH_FUA ||
+	    policy == DRV_USB_SCSI_FLUSH_ASSUMED;
 }
 
 static inline int
@@ -300,6 +312,43 @@ drv_usb_scsi_make_mode_sense6_cache_cdb(void *cdb, size_t length,
 	bytes[3] = 0;
 	bytes[4] = allocation_length;
 	bytes[5] = 0;
+	return 1;
+}
+
+/* The reply that is asked for with all the mode pages, in bytes. */
+#define DRV_USB_SCSI_ALL_PAGES_BYTES	192U
+
+/*
+ * Makes a MODE SENSE(6) command for the current values of every mode page,
+ * with the block descriptors, for a device that refuses the caching page
+ * alone.  Its header tells the write protection, and the caching page is used
+ * when it is among the pages.  The length is the one that USB storage devices
+ * are known to answer.
+ *
+ * Procedure referenced: Linux drivers/scsi/sd.c (sd_read_write_protect_flag)
+ * and drivers/usb/storage/scsiglue.c (use_192_bytes_for_3f).
+ */
+static inline int
+drv_usb_scsi_make_mode_sense6_all_cdb(
+	void *cdb,
+	size_t length)
+{
+	uint8_t *bytes;
+
+	/* Refuses a buffer that cannot hold the command. */
+	bytes = cdb;
+	if (bytes == NULL || length < 6U)
+		return 0;
+
+	/* The command: every page (3Fh), and how much of the reply is taken. */
+	bytes[0] = 0x1aU;
+	bytes[1] = 0;
+	bytes[2] = 0x3fU;
+	bytes[3] = 0;
+	bytes[4] = DRV_USB_SCSI_ALL_PAGES_BYTES;
+	bytes[5] = 0;
+
+	/* Succeeded: the command is made. */
 	return 1;
 }
 

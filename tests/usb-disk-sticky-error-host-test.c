@@ -45,6 +45,9 @@
  *   nothing-lost     a read and a poll bring an error that loses no write
  *   lost-attention   a poll brings a deferred UNIT ATTENTION
  *   lost-before      the probe of a new medium brings a deferred error
+ *   no-cache-page    a device tells nothing of a cache and cannot flush one
+ *   protected-page   (BOT) only the reply with every page tells the protection
+ *   cached-page      (BOT) only the reply with every page tells the cache
  *   gone-device      (BOT) no command can be sent any more
  *   lost-recovery    (UAS) the probe after a reset brings a deferred error
  *   uncertain-write  (UAS) a write fails with a sense or a status that leaves
@@ -152,13 +155,27 @@ enum sense_shape {
 };
 
 /*
+ * How much a target tells of its cache: a caching page of its own, nothing at
+ * all, or only the reply that holds every page, which says that the medium is
+ * write protected or that the write cache is on.  The last three do not know
+ * SYNCHRONIZE CACHE.
+ */
+enum target_cache {
+	TARGET_CACHE_TOLD,
+	TARGET_CACHE_SILENT,
+	TARGET_CACHE_PROTECTED,
+	TARGET_CACHE_ALL_PAGES
+};
+
+/*
  * The SCSI target behind the transport: whether its medium can be removed,
- * the failure armed for one opcode (of the transport, or with refuse set an
+ * how much it tells of its cache, the failure armed for one opcode (of the transport, or with refuse set an
  * answer of the target), whether the medium was replaced and not
  * told yet, whether it left, and how many writes and flushes reached it.
  */
 struct target {
 	int removable;
+	enum target_cache cache;
 	unsigned fail_opcode;
 	unsigned fail_count;
 	int fail_error;
@@ -204,10 +221,11 @@ static struct usb_storage device_state;
 static struct drv_usb_urb urbs[3];
 static unsigned urbs_used;
 
-/* The command under way, as its CBW gave it, and the stage it is at. */
+/* The command under way, as its CBW gave it, the stage it is at, how it ended and the bytes it left out. */
 static struct bot_cbw current_cbw;
 static enum bot_stage current_stage;
 static int current_failed;
+static uint32_t current_residue;
 
 /* The interface and the bulk endpoints as the driver sees them: only their addresses are used. */
 static char interface_handle;
@@ -278,7 +296,10 @@ static void scenario_nothing_lost(void);
 static void scenario_lost_attention(void);
 static void scenario_lost_before(void);
 static void scenario_deferred_retry(void);
+static void scenario_no_cache_page(void);
 #ifdef TEST_DRIVER_BOT
+static void scenario_protected_page(void);
+static void scenario_cached_page(void);
 static void scenario_deferred_deadline(void);
 static void scenario_gone_device(void);
 #endif
@@ -297,6 +318,8 @@ static void arm(unsigned opcode, int error);
 static void arm_refusal(unsigned opcode, const struct refusal *refusal);
 static int request(enum bio_op op);
 static int bring(unsigned opcode, const struct refusal *refusal);
+static struct disk *replace_medium(enum target_cache cache);
+static int target_refuses(const uint8_t *cdb);
 static void expect_refused(int error);
 static int target_run(const uint8_t *cdb, uint8_t *buffer, size_t length, size_t *moved, int *check);
 static size_t target_sense(uint8_t *sense);
@@ -320,7 +343,10 @@ static const struct scenario scenarios[] = {
 	{ "lost-attention", scenario_lost_attention, 0 },
 	{ "lost-before", scenario_lost_before, 1 },
 	{ "deferred-retry", scenario_deferred_retry, 0 },
+	{ "no-cache-page", scenario_no_cache_page, 1 },
 #ifdef TEST_DRIVER_BOT
+	{ "protected-page", scenario_protected_page, 1 },
+	{ "cached-page", scenario_cached_page, 1 },
 	{ "deferred-deadline", scenario_deferred_deadline, 0 },
 	{ "gone-device", scenario_gone_device, 0 },
 #endif
@@ -743,6 +769,67 @@ scenario_lost_before(void)
 	error = request(BIO_FLUSH);
 	CHECK(error == 0);
 }
+
+/* A device without a caching page and without the flush command has no write cache: its disk is written. */
+static void
+scenario_no_cache_page(void)
+{
+	struct disk *disk;
+	int error;
+
+	/* The disk is published as one that can be written. */
+	disk = replace_medium(TARGET_CACHE_SILENT);
+	CHECK((disk->d_flags & DISK_READ_ONLY) == 0);
+
+	/* Writes reach the device, and a flush has nothing to do. */
+	target.writes = 0;
+	target.flushes = 0;
+	error = request(BIO_WRITE);
+	CHECK(error == 0);
+	error = request(BIO_FLUSH);
+	CHECK(error == 0);
+	CHECK(target.writes == 1U);
+	CHECK(target.flushes == 0U);
+	CHECK(refusals_said == 0U);
+}
+
+#ifdef TEST_DRIVER_BOT
+/* A device that refuses the caching page alone tells the write protection with every page. */
+static void
+scenario_protected_page(void)
+{
+	struct disk *disk;
+	int error;
+
+	/* The disk is published read-only. */
+	disk = replace_medium(TARGET_CACHE_PROTECTED);
+	CHECK((disk->d_flags & DISK_READ_ONLY) != 0);
+
+	/* No write reaches the device. */
+	target.writes = 0;
+	error = request(BIO_WRITE);
+	CHECK(error == EROFS);
+	CHECK(target.writes == 0U);
+}
+
+/* A write cache that is on and cannot be flushed keeps the disk read-only, wherever its page was found. */
+static void
+scenario_cached_page(void)
+{
+	struct disk *disk;
+	int error;
+
+	/* The disk is published read-only. */
+	disk = replace_medium(TARGET_CACHE_ALL_PAGES);
+	CHECK((disk->d_flags & DISK_READ_ONLY) != 0);
+
+	/* No write reaches the device. */
+	target.writes = 0;
+	error = request(BIO_WRITE);
+	CHECK(error == EROFS);
+	CHECK(target.writes == 0U);
+}
+#endif
 
 /* Exercises the full deferred-retry table, retry limit, and negative guards. */
 static void
@@ -1332,6 +1419,27 @@ bring(
 	return error;
 }
 
+/* Puts in a medium of a device that tells so much of its cache, and returns the disk published for it. */
+static struct disk *
+replace_medium(
+	enum target_cache cache)
+{
+	struct disk *old;
+	unsigned step;
+
+	/* The control worker finds the new medium and publishes a disk for it. */
+	old = device_state.disk;
+	target.cache = cache;
+	target.changed = 1;
+	for (step = 0; step < 4U && device_state.disk == old; step++)
+		(void)control_step();
+	CHECK(device_state.disk != NULL);
+	CHECK(device_state.disk != old);
+
+	/* Succeeded: the new disk. */
+	return device_state.disk;
+}
+
 /* Checks that writes and flushes are refused with one error without reaching the target, and reads go on. */
 static void
 expect_refused(
@@ -1362,6 +1470,27 @@ expect_refused(
 	CHECK(answer == 0);
 }
 
+/* Tells whether the target does not know a command, for what it tells of its cache. */
+static int
+target_refuses(
+	const uint8_t *cdb)
+{
+	/* A target with a caching page knows every command. */
+	if (target.cache == TARGET_CACHE_TOLD)
+		return 0;
+
+	/* The others cannot flush, and answer for every page at most. */
+	if (cdb[0] == TARGET_SYNC)
+		return 1;
+	if (cdb[0] != TARGET_MODE_SENSE)
+		return 0;
+	if (target.cache == TARGET_CACHE_SILENT || (cdb[2] & 0x3fU) != 0x3fU)
+		return 1;
+
+	/* The reply with every page is given. */
+	return 0;
+}
+
 /*
  * Runs one SCSI command on the target.
  *
@@ -1376,6 +1505,9 @@ target_run(
 	size_t *moved,
 	int *check)
 {
+	static const struct refusal unknown = { 2U, 0x70U, 0x05U, 0x20U, 0x00U, 0, 0 };
+	int refused;
+
 	*moved = 0;
 	*check = 0;
 
@@ -1396,6 +1528,15 @@ target_run(
 		sense_refusal = 1;
 		*moved = length;
 		*check = target.refusal.status;
+		return 0;
+	}
+
+	/* A command the target does not know: ILLEGAL REQUEST, INVALID COMMAND OPERATION CODE. */
+	refused = target_refuses(cdb);
+	if (refused) {
+		target.refusal = unknown;
+		sense_refusal = 1;
+		*check = 2;
 		return 0;
 	}
 
@@ -1441,6 +1582,13 @@ target_run(
 		buffer[5] = 18U;
 		buffer[6] = 0x04U;
 		*moved = 24U;
+
+		/* A write protected medium, in a reply that holds no caching page. */
+		if (target.cache == TARGET_CACHE_PROTECTED) {
+			buffer[0] = 3U;
+			buffer[2] = 0x80U;
+			*moved = 4U;
+		}
 		break;
 	case TARGET_CAPACITY:
 		/* 0x10000 blocks. */
@@ -1980,6 +2128,7 @@ drv_usb_urb_submit(
 		error = target_run(current_cbw.command, urb->buffer, urb->length, &moved, &current_failed);
 		urb->error = error;
 		urb->actual = moved;
+		current_residue = (uint32_t)(urb->length - moved);
 		current_stage = BOT_STAGE_CSW;
 
 		/* A command whose data failed is given up by the target as well. */
@@ -1993,6 +2142,7 @@ drv_usb_urb_submit(
 	CHECK(urb == device_state.bulk_in_urb);
 	CHECK(urb->length == sizeof(csw));
 	if (get_le32(current_cbw.transfer_length) == 0) {
+		current_residue = 0;
 		error = target_run(current_cbw.command, NULL, 0, &moved, &current_failed);
 		if (error != 0) {
 			urb->error = error;
@@ -2009,7 +2159,7 @@ drv_usb_urb_submit(
 	/* The status closes the command. */
 	put_le32(csw.signature, BOT_CSW_SIGNATURE);
 	kern_memcpy(csw.tag, current_cbw.tag, sizeof(csw.tag));
-	put_le32(csw.residue, 0);
+	put_le32(csw.residue, current_residue);
 	csw.status = current_failed ? 1U : 0U;
 	kern_memcpy(urb->buffer, &csw, sizeof(csw));
 	current_stage = BOT_STAGE_CBW;
