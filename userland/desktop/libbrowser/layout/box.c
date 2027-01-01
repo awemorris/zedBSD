@@ -10458,6 +10458,7 @@ box_anonymous_style(
 	style->white_space = parent->white_space;
 	style->text_wrap_style = parent->text_wrap_style;
 	style->text_spacing_trim = parent->text_spacing_trim;
+	style->text_box_edge = parent->text_box_edge;
 	memcpy(&style->hints[CSS_HINT_TEXT_RENDERING], &parent->hints[CSS_HINT_TEXT_RENDERING], CSS_HINT_COUNT - CSS_HINT_TEXT_RENDERING);
 	style->text_size_adjust = parent->text_size_adjust;
 	style->text_transform = parent->text_transform;

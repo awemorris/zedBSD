@@ -757,6 +757,9 @@ struct layout_box {
 	unsigned char clamped;
 	unsigned char clamp_after;
 
+	/* The sides (css_text_box_trim bits) the box's own lines are trimmed at: its text-box-trim and what it takes from its ancestors. */
+	unsigned char trim;
+
 	/* The lines of a block with inline children. */
 	struct layout_line *lines;
 	size_t line_count;
@@ -1760,6 +1763,8 @@ struct layout_tree {
 	const struct layout_transition *transition;
 	/* The line clamp the blocks being laid out count their lines for (NULL: none); a new formatting context has none. */
 	struct layout_clamp *clamp;
+	/* The sides of text-box-trim the block being laid out takes from its ancestors (0 but for the first or last child in the flow of one that trims). */
+	unsigned char trim_inherited;
 	/* The elements whose scroll was held at an end as their content was moved (scroll.c). */
 	struct layout_scroll_clamp *scroll_clamps;
 	size_t scroll_clamp_count;

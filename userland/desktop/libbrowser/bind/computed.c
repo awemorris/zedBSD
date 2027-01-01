@@ -111,6 +111,8 @@ enum computed_property {
 	COMPUTED_TEXT_WRAP_MODE,
 	COMPUTED_TEXT_WRAP_STYLE,
 	COMPUTED_TEXT_SPACING_TRIM,
+	COMPUTED_TEXT_BOX_TRIM,
+	COMPUTED_TEXT_BOX_EDGE,
 	COMPUTED_RESIZE,
 	COMPUTED_TEXT_RENDERING,
 	COMPUTED_PRINT_COLOR_ADJUST,
@@ -120,6 +122,7 @@ enum computed_property {
 	COMPUTED_TEXT_SIZE_ADJUST,
 	COMPUTED_FONT_OPTICAL_SIZING,
 	COMPUTED_TEXT_WRAP,
+	COMPUTED_TEXT_BOX,
 	COMPUTED_CURSOR,
 	COMPUTED_POINTER_EVENTS,
 	COMPUTED_USER_SELECT,
@@ -515,6 +518,8 @@ static int computed_border_image_shorthand(const struct css_style *style, struct
 static int computed_marker_url(const struct vm_string *url, struct wb_units *out);
 static int computed_same_url(const struct vm_string *one, const struct vm_string *other);
 static int computed_write_text_wrap(const struct css_style *style, struct wb_units *out);
+static int computed_write_text_box_edge(const struct css_style *style, struct wb_units *out);
+static int computed_write_text_box(const struct css_style *style, struct wb_units *out);
 static int computed_write_transform(const struct css_style *style, const struct bind_box *box, int found, struct wb_units *out);
 static int computed_write_functions(const struct css_style *style, struct wb_units *out);
 static int computed_write_function(const struct css_transform_op *op, struct wb_units *out);
@@ -859,6 +864,8 @@ static const struct computed_entry computed_entries[] = {
 	{ "text-wrap-mode", COMPUTED_TEXT_WRAP_MODE },
 	{ "text-wrap-style", COMPUTED_TEXT_WRAP_STYLE },
 	{ "text-spacing-trim", COMPUTED_TEXT_SPACING_TRIM },
+	{ "text-box-edge", COMPUTED_TEXT_BOX_EDGE },
+	{ "text-box-trim", COMPUTED_TEXT_BOX_TRIM },
 	{ "resize", COMPUTED_RESIZE },
 	{ "text-rendering", COMPUTED_TEXT_RENDERING },
 	{ "print-color-adjust", COMPUTED_PRINT_COLOR_ADJUST },
@@ -1248,6 +1255,10 @@ static const char *const computed_white_spaces[] = {
 static const char *const computed_white_collapses[] = { "collapse", "preserve", "preserve-breaks", "break-spaces" };
 static const char *const computed_wrap_styles[] = { "auto", "balance", "stable", "pretty" };
 static const char *const computed_line_breaks[] = { "auto", "loose", "normal", "strict", "anywhere" };
+
+/* The names of text-box-trim, by its css_text_box_trim bits, and of a text-box-edge metric, by enum css_text_box_edge. */
+static const char *const computed_box_trims[] = { "none", "trim-start", "trim-end", "trim-both" };
+static const char *const computed_box_metrics[] = { "auto", "text", "cap", "ex", "alphabetic" };
 
 /* The names of text-spacing-trim, by enum css_text_spacing_trim. */
 static const char *const computed_spacing_trims[] = { "normal", "space-all", "space-first", "trim-start" };
@@ -2822,6 +2833,7 @@ static const struct computed_entry computed_specials[] = {
 	{ "overflow", COMPUTED_OVERFLOW },
 	{ "white-space", COMPUTED_WHITE_SPACE },
 	{ "text-wrap", COMPUTED_TEXT_WRAP },
+	{ "text-box", COMPUTED_TEXT_BOX },
 	{ "background-position-x", COMPUTED_BACKGROUND_POSITION_X },
 	{ "background-position-y", COMPUTED_BACKGROUND_POSITION_Y },
 	{ "grid-row-gap", COMPUTED_ROW_GAP },
@@ -5669,6 +5681,80 @@ computed_write_text_wrap(
 	return computed_name(computed_wrap_styles, 4, style->text_wrap_style, out);
 }
 
+/* Writes text-box-edge: auto or text as one word, else the metric over the text and the one under it. */
+static int
+computed_write_text_box_edge(
+	const struct css_style *style,
+	struct wb_units *out)
+{
+	int over;
+	int under;
+	int error;
+
+	/* The metric over the text, which alone says both when the two are auto or text. */
+	over = CSS_TEXT_BOX_EDGE_OVER(style->text_box_edge);
+	under = CSS_TEXT_BOX_EDGE_UNDER(style->text_box_edge);
+	error = computed_name(computed_box_metrics, 5, over, out);
+	if (error != 0)
+		return error;
+	if (over == CSS_TEXT_BOX_EDGE_AUTO)
+		return 0;
+	if (over == CSS_TEXT_BOX_EDGE_TEXT && under == CSS_TEXT_BOX_EDGE_TEXT)
+		return 0;
+
+	/* Then the metric under it. */
+	error = computed_ascii(" ", out);
+	if (error != 0)
+		return error;
+
+	/* The name of the metric under the text. */
+	error = computed_name(computed_box_metrics, 5, under, out);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: both metrics are written. */
+	return 0;
+}
+
+/* Writes text-box: normal, the edge alone when it trims both, the trim alone when the edge is auto, else both. */
+static int
+computed_write_text_box(
+	const struct css_style *style,
+	struct wb_units *out)
+{
+	int automatic;
+	int error;
+
+	/* Nothing trimmed and an auto edge is normal. */
+	automatic = CSS_TEXT_BOX_EDGE_OVER(style->text_box_edge) == CSS_TEXT_BOX_EDGE_AUTO;
+	if (style->text_box_trim == CSS_TEXT_BOX_TRIM_NONE && automatic) {
+		error = computed_ascii("normal", out);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the shorthand's value is normal. */
+		return 0;
+	}
+
+	/* The trim, unless it is both beside a written edge. */
+	if (style->text_box_trim != CSS_TEXT_BOX_TRIM_BOTH || automatic) {
+		error = computed_name(computed_box_trims, 4, style->text_box_trim, out);
+		if (error != 0 || automatic)
+			return error;
+		error = computed_ascii(" ", out);
+		if (error != 0)
+			return error;
+	}
+
+	/* The edge. */
+	error = computed_write_text_box_edge(style, out);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the shorthand's value is written. */
+	return 0;
+}
+
 /*
  * Writes a place shorthand: the value of its align property, then that of its
  * justify property when they differ.  A first baseline alignment of the
@@ -6636,6 +6722,12 @@ computed_write_keyword(
 	case COMPUTED_TEXT_SPACING_TRIM:
 		error = computed_name(computed_spacing_trims, 4, style->text_spacing_trim, out);
 		break;
+	case COMPUTED_TEXT_BOX_TRIM:
+		error = computed_name(computed_box_trims, 4, style->text_box_trim, out);
+		break;
+	case COMPUTED_TEXT_BOX_EDGE:
+		error = computed_write_text_box_edge(style, out);
+		break;
 	case COMPUTED_RESIZE:
 		error = computed_name(computed_resizes, 6, style->hints[CSS_HINT_RESIZE], out);
 		break;
@@ -6668,6 +6760,9 @@ computed_write_keyword(
 			error = computed_ascii("none", out);
 		else
 			error = computed_ascii("auto", out);
+		break;
+	case COMPUTED_TEXT_BOX:
+		error = computed_write_text_box(style, out);
 		break;
 	case COMPUTED_TEXT_WRAP:
 		error = computed_write_text_wrap(style, out);

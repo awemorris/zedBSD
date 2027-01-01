@@ -680,6 +680,9 @@ reuse_inputs(
 		inputs |= 128U;
 	inputs |= (unsigned)tree->logical_mode << 8;
 
+	/* The sides of text-box-trim its ancestors hand it change the lines of the box and of its children at those ends. */
+	inputs |= (unsigned)tree->trim_inherited << 16;
+
 	/* A block whose lines a clamp around it counts is laid out for that count. */
 	if (!own_context && tree->clamp != NULL)
 		inputs |= 64U;

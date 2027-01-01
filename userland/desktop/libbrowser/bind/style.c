@@ -104,6 +104,7 @@ enum style_family {
 	STYLE_FAMILY_EMPHASIS,
 	STYLE_FAMILY_CONTAINER,
 	STYLE_FAMILY_WRAP,
+	STYLE_FAMILY_TEXT_BOX,
 	STYLE_FAMILY_TIMELINE
 };
 
@@ -331,6 +332,7 @@ static int style_canonical_flex(struct vm_realm *realm, const struct vm_string *
 static int style_wide_keyword(const struct vm_string *value);
 static int style_canonical_overflow(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_gutter(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
+static int style_canonical_box_edge(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_comments(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_space(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_substitutes(const struct wb_units *source);
@@ -3798,6 +3800,7 @@ style_canonical_value(
 	static int (*const steps[])(struct vm_realm *, const struct vm_string *, struct vm_string *, struct vm_string **) = {
 		style_canonical_overflow,
 		style_canonical_gutter,
+		style_canonical_box_edge,
 		style_canonical_display,
 		style_canonical_decoration_line,
 		style_canonical_scroll_snap,
@@ -4456,6 +4459,45 @@ style_canonical_gutter(
 		return ENOMEM;
 
 	/* Succeeded: the words are in order. */
+	return 0;
+}
+
+/* Writes text-box-edge's "text text" as the one word it means. */
+static int
+style_canonical_box_edge(
+	struct vm_realm *realm,
+	const struct vm_string *name,
+	struct vm_string *value,
+	struct vm_string **out)
+{
+	static const uint16_t word[] = { 't', 'e', 'x', 't' };
+	struct wb_units source;
+	int doubled;
+	int status;
+
+	/* Only text-box-edge. */
+	*out = value;
+	if (!vm_string_equal_ascii(name, "text-box-edge"))
+		return 0;
+
+	/* Whether the text is named for both sides. */
+	wb_units_init(&source);
+	status = vm_string_append_units(value, &source);
+	if (status != 0) {
+		wb_units_release(&source);
+		return status;
+	}
+	doubled = style_units_is(source.data, source.length, "text text");
+	wb_units_release(&source);
+	if (!doubled)
+		return 0;
+
+	/* The one word. */
+	*out = vm_string_fixed_units(realm->heap, word, sizeof(word) / sizeof(word[0]));
+	if (*out == NULL)
+		return ENOMEM;
+
+	/* Succeeded: the value is the one word. */
 	return 0;
 }
 
@@ -5231,6 +5273,7 @@ enum style_kind {
 	STYLE_KIND_CONTAINER,	/* container-name and optional / container-type */
 	STYLE_KIND_TEXT_WRAP,	/* the mode and the style of text-wrap */
 	STYLE_KIND_WHITE_SPACE,	/* the collapse and the mode of white-space */
+	STYLE_KIND_TEXT_BOX,	/* the trim and the edge of text-box */
 	STYLE_KIND_TIMELINE	/* the lists of a scroll timeline shorthand (css/timeline.c) */
 };
 
@@ -5321,6 +5364,7 @@ static const struct style_expansion style_expansions[] = {
 	    STYLE_LONGHAND("text-emphasis-style"), STYLE_LONGHAND("text-emphasis-color") } },
 	{ "text-wrap", 9, STYLE_KIND_TEXT_WRAP, STYLE_FAMILY_WRAP, 2, { STYLE_LONGHAND("text-wrap-mode"), STYLE_LONGHAND("text-wrap-style") } },
 	{ "white-space", 11, STYLE_KIND_WHITE_SPACE, STYLE_FAMILY_WRAP, 2, { STYLE_LONGHAND("white-space-collapse"), STYLE_LONGHAND("text-wrap-mode") } },
+	{ "text-box", 8, STYLE_KIND_TEXT_BOX, STYLE_FAMILY_TEXT_BOX, 2, { STYLE_LONGHAND("text-box-trim"), STYLE_LONGHAND("text-box-edge") } },
 	{ "flex", 4, STYLE_KIND_FLEX, STYLE_FAMILY_FLEX, 3, { STYLE_LONGHAND("flex-grow"), STYLE_LONGHAND("flex-shrink"), STYLE_LONGHAND("flex-basis") } },
 	{ "flex-flow", 9, STYLE_KIND_FLEX_FLOW, STYLE_FAMILY_FLEX, 2, { STYLE_LONGHAND("flex-direction"), STYLE_LONGHAND("flex-wrap") } },
 	{ "place-content", 13, STYLE_KIND_PLACE_CONTENT, STYLE_FAMILY_ALIGN, 2, { STYLE_LONGHAND("align-content"), STYLE_LONGHAND("justify-content") } },
@@ -5373,6 +5417,8 @@ static int style_join_emphasis(const struct style_view *part, struct wb_units *o
 static int style_plan_container(const uint16_t *units, size_t length, struct style_piece *out);
 static int style_plan_wrap(unsigned kind, const struct style_piece *part, size_t count, struct style_piece *out);
 static int style_join_wrap(unsigned kind, const struct style_view *part, struct wb_units *out, size_t base, int *ok, int *omitted);
+static int style_plan_text_box(const struct style_piece *part, size_t count, struct style_piece *out);
+static int style_join_text_box(const struct style_view *part, struct wb_units *out, size_t base, int *ok, int *omitted);
 
 /* A name's characters, to tell quickly which longhand it is (a name of wide characters is none). */
 struct style_probe {
@@ -5546,6 +5592,8 @@ style_name_family(
 			return STYLE_FAMILY_EMPHASIS;
 		if (STYLE_BYTES_ARE(bytes, length, "text-wrap-mode") || STYLE_BYTES_ARE(bytes, length, "text-wrap-style"))
 			return STYLE_FAMILY_WRAP;
+		if (STYLE_BYTES_ARE(bytes, length, "text-box-trim") || STYLE_BYTES_ARE(bytes, length, "text-box-edge"))
+			return STYLE_FAMILY_TEXT_BOX;
 		return STYLE_BYTES_START(bytes, length, "text-decoration-") ? STYLE_FAMILY_DECORATION : STYLE_FAMILY_NONE;
 	case 'v':
 		return STYLE_BYTES_START(bytes, length, "view-timeline-") ? STYLE_FAMILY_TIMELINE : STYLE_FAMILY_NONE;
@@ -6348,6 +6396,85 @@ style_plan_wrap(
 	return 1;
 }
 
+/*
+ * Shares out text-box: normal, or a trim at either end and the words of an
+ * edge.  A trim alone leaves the edge auto, and an edge alone trims both.
+ */
+static int
+style_plan_text_box(
+	const struct style_piece *part,
+	size_t count,
+	struct style_piece *out)
+{
+	static const char *const trims[] = { "none", "trim-start", "trim-end", "trim-both", NULL };
+	size_t first;
+	size_t words;
+	size_t at;
+	int found;
+	int over;
+	int under;
+
+	if (count == 0 || count > 3U)
+		return 0;
+
+	/* normal is nothing trimmed and an auto edge. */
+	found = 0;
+	if (count == 1U)
+		found = style_units_is(part[0].units, part[0].length, "normal");
+	if (found) {
+		style_piece_word(&out[0], "none");
+		style_piece_word(&out[1], "auto");
+		return 1;
+	}
+
+	/* The trim may stand first or last; the other words are the edge. */
+	first = 0;
+	words = count;
+	style_piece_word(&out[0], "trim-both");
+	for (at = 0; trims[at] != NULL; at++) {
+		found = style_units_is(part[0].units, part[0].length, trims[at]);
+		if (found) {
+			out[0] = part[0];
+			first = 1;
+			words--;
+			break;
+		}
+		found = count > 1U && style_units_is(part[count - 1U].units, part[count - 1U].length, trims[at]);
+		if (found) {
+			out[0] = part[count - 1U];
+			words--;
+			break;
+		}
+	}
+
+	/* No word left is an auto edge. */
+	if (words == 0) {
+		style_piece_word(&out[1], "auto");
+		return 1;
+	}
+
+	/* One word is auto or text, and two are a metric over the text and one under it. */
+	if (words == 1U) {
+		found = style_units_is(part[first].units, part[first].length, "auto") ||
+		    style_units_is(part[first].units, part[first].length, "text");
+	} else if (words == 2U) {
+		over = style_units_is(part[first].units, part[first].length, "text") ||
+		    style_units_is(part[first].units, part[first].length, "cap") ||
+		    style_units_is(part[first].units, part[first].length, "ex");
+		under = style_units_is(part[first + 1U].units, part[first + 1U].length, "text") ||
+		    style_units_is(part[first + 1U].units, part[first + 1U].length, "alphabetic");
+		found = over && under;
+	} else {
+		found = 0;
+	}
+	if (!found)
+		return 0;
+
+	/* Succeeded: the edge is the run of its words. */
+	style_piece_span(&out[1], &part[first], &part[first + words - 1U]);
+	return 1;
+}
+
 /* Tells how many components a value of place-* starts with that are one position (two when it has a keyword before). */
 static size_t
 style_place_words(
@@ -6679,6 +6806,8 @@ style_expand_plan(
 		return style_plan_emphasis(part, count, out);
 	if (expansion->kind == STYLE_KIND_TEXT_WRAP || expansion->kind == STYLE_KIND_WHITE_SPACE)
 		return style_plan_wrap(expansion->kind, part, count, out);
+	if (expansion->kind == STYLE_KIND_TEXT_BOX)
+		return style_plan_text_box(part, count, out);
 	if (expansion->kind == STYLE_KIND_PLACE_CONTENT || expansion->kind == STYLE_KIND_PLACE)
 		return style_plan_place(expansion->kind, part, count, out);
 	if (expansion->kind == STYLE_KIND_RADIUS)
@@ -7933,6 +8062,59 @@ style_join_wrap(
 	return status;
 }
 
+/*
+ * Puts the longhands of text-box together: normal when nothing is trimmed and
+ * the edge is auto, the edge alone when it trims both, the trim alone when the
+ * edge is auto, and else both.
+ */
+static int
+style_join_text_box(
+	const struct style_view *part,
+	struct wb_units *out,
+	size_t base,
+	int *ok,
+	int *omitted)
+{
+	int nothing;
+	int automatic;
+	int both;
+	int write_trim;
+	int exactly;
+	int status;
+
+	nothing = style_view_is(&part[0], "none") || style_view_is(&part[0], "initial");
+	automatic = style_view_is(&part[1], "auto") || style_view_is(&part[1], "initial");
+	both = style_view_is(&part[0], "trim-both");
+
+	/* The words initial do not read back as initial. */
+	exactly = style_view_is_exactly(&part[0], "initial") || style_view_is_exactly(&part[1], "initial");
+	if (exactly)
+		*omitted = 1;
+
+	/* Neither side: the word normal. */
+	if (nothing && automatic) {
+		status = style_append_ascii(out, "normal");
+		*ok = status == 0;
+		return status;
+	}
+
+	/* The trim, unless both sides are trimmed and an edge is written. */
+	status = 0;
+	write_trim = !both || automatic;
+	if (write_trim) {
+		if (nothing)
+			status = style_append_ascii(out, "none");
+		else
+			status = style_append_part(out, base, &part[0]);
+	}
+
+	/* The edge, unless it is auto. */
+	if (!automatic && status == 0)
+		status = style_append_part(out, base, &part[1]);
+	*ok = status == 0;
+	return status;
+}
+
 /* Puts the longhands of border-radius together: the horizontal radii, then the vertical ones after a slash when they are not the same. */
 static int
 style_join_radius(
@@ -8095,6 +8277,8 @@ style_join_more(
 	case STYLE_KIND_TEXT_WRAP:
 	case STYLE_KIND_WHITE_SPACE:
 		return style_join_wrap(expansion->kind, part, out, base, ok, omitted);
+	case STYLE_KIND_TEXT_BOX:
+		return style_join_text_box(part, out, base, ok, omitted);
 	case STYLE_KIND_CONTAINER:
 		/* container-name, followed by / container-type unless container-type is normal. */
 		status = style_append_part(out, base, &part[0]);
@@ -8322,7 +8506,8 @@ style_expansion_join(
 			goto cleanup;
 		}
 		if (expansion->kind != STYLE_KIND_OUTLINE && expansion->kind != STYLE_KIND_DECORATION && expansion->kind != STYLE_KIND_LIST &&
-		    expansion->kind != STYLE_KIND_EMPHASIS && expansion->kind != STYLE_KIND_TEXT_WRAP && expansion->kind != STYLE_KIND_WHITE_SPACE)
+		    expansion->kind != STYLE_KIND_EMPHASIS && expansion->kind != STYLE_KIND_TEXT_WRAP && expansion->kind != STYLE_KIND_WHITE_SPACE &&
+		    expansion->kind != STYLE_KIND_TEXT_BOX)
 			goto cleanup;
 		for (at = 0; at < count; at++) {
 			if (style_units_wide(part[at].data, part[at].length) && !style_units_is(part[at].data, part[at].length, "initial"))

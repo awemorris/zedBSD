@@ -88,6 +88,7 @@ enum values_shorthand {
 	SHORT_TEXT_EMPHASIS,
 	SHORT_WHITE_SPACE,
 	SHORT_TEXT_WRAP,
+	SHORT_TEXT_BOX,
 	SHORT_LIST_STYLE,
 	SHORT_MARGIN_INLINE,
 	SHORT_MARGIN_BLOCK,
@@ -320,6 +321,9 @@ static const struct values_name values_names[] = {
 	{ "text-wrap", SHORT_TEXT_WRAP },
 	{ "text-wrap-mode", CSS_PROP_TEXT_WRAP_MODE },
 	{ "text-wrap-style", CSS_PROP_TEXT_WRAP_STYLE },
+	{ "text-box", SHORT_TEXT_BOX },
+	{ "text-box-trim", CSS_PROP_TEXT_BOX_TRIM },
+	{ "text-box-edge", CSS_PROP_TEXT_BOX_EDGE },
 	{ "text-spacing-trim", CSS_PROP_TEXT_SPACING_TRIM },
 	{ "resize", CSS_PROP_RESIZE },
 	{ "text-rendering", CSS_PROP_TEXT_RENDERING },
@@ -1759,6 +1763,28 @@ static const struct values_keyword values_text_wrap_mode[] = {
 	{ NULL, 0 }
 };
 
+/* The keywords of text-box-trim. */
+static const struct values_keyword values_text_box_trim[] = {
+	{ "none", CSS_TEXT_BOX_TRIM_NONE },
+	{ "trim-start", CSS_TEXT_BOX_TRIM_START },
+	{ "trim-end", CSS_TEXT_BOX_TRIM_END },
+	{ "trim-both", CSS_TEXT_BOX_TRIM_BOTH },
+	{ NULL, 0 }
+};
+
+/* The words of text-box-edge over the text, and those under it. */
+static const struct values_keyword values_text_box_over[] = {
+	{ "text", CSS_TEXT_BOX_EDGE_TEXT },
+	{ "cap", CSS_TEXT_BOX_EDGE_CAP },
+	{ "ex", CSS_TEXT_BOX_EDGE_EX },
+	{ NULL, 0 }
+};
+static const struct values_keyword values_text_box_under[] = {
+	{ "text", CSS_TEXT_BOX_EDGE_TEXT },
+	{ "alphabetic", CSS_TEXT_BOX_EDGE_ALPHABETIC },
+	{ NULL, 0 }
+};
+
 /* The keywords of text-wrap-style. */
 static const struct values_keyword values_text_wrap_style[] = {
 	{ "auto", CSS_TEXT_WRAP_STYLE_AUTO },
@@ -2345,6 +2371,9 @@ static size_t values_border_image_run(const struct css_token *tokens, const size
 static void values_add(struct css_declaration *out, size_t *made, int property, const struct css_value *value);
 static int values_word_pair(const struct css_token *tokens, size_t count, const struct values_keyword *first_table, const struct values_keyword *second_table, int *first, int *second);
 static int values_text_wrap(const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
+static int values_text_box(const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
+static int values_text_box_edge(const struct css_token *tokens, size_t count, struct css_value *value);
+static int values_text_box_edge_words(const struct css_token *tokens, const size_t *starts, const size_t *lengths, size_t count, int *pair);
 static int values_white_space_shorthand(const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_hex_digit(uint16_t unit);
 static int values_rgb_function(const struct css_token *tokens, size_t count, uint32_t *color);
@@ -3096,6 +3125,8 @@ css_parse_property(
 		return values_white_space_shorthand(tokens, count, out, out_count);
 	case SHORT_TEXT_WRAP:
 		return values_text_wrap(tokens, count, out, out_count);
+	case SHORT_TEXT_BOX:
+		return values_text_box(tokens, count, out, out_count);
 	case SHORT_LIST_STYLE:
 		return values_list_style_shorthand(parse, tokens, count, out, out_count);
 	case SHORT_FONT:
@@ -11382,6 +11413,16 @@ values_single(
 		return 0;
 	}
 
+	/* text-box-edge: auto, or the metrics over and under the text. */
+	if (property == CSS_PROP_TEXT_BOX_EDGE) {
+		error = values_text_box_edge(tokens, count, value);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the pair of metrics is kept. */
+		return 0;
+	}
+
 	/* scrollbar-gutter: auto, or stable and optionally both-edges. */
 	if (property == CSS_PROP_SCROLLBAR_GUTTER) {
 		error = values_scrollbar_gutter(tokens, count, value);
@@ -12533,6 +12574,9 @@ values_single(
 		break;
 	case CSS_PROP_TEXT_WRAP_STYLE:
 		table = values_text_wrap_style;
+		break;
+	case CSS_PROP_TEXT_BOX_TRIM:
+		table = values_text_box_trim;
 		break;
 	case CSS_PROP_TEXT_SPACING_TRIM:
 		table = values_text_spacing_trim;
@@ -15174,6 +15218,10 @@ values_wide_keyword(
 	case SHORT_TEXT_WRAP:
 		values_add(out, made, CSS_PROP_TEXT_WRAP_MODE, value);
 		values_add(out, made, CSS_PROP_TEXT_WRAP_STYLE, value);
+		return;
+	case SHORT_TEXT_BOX:
+		values_add(out, made, CSS_PROP_TEXT_BOX_TRIM, value);
+		values_add(out, made, CSS_PROP_TEXT_BOX_EDGE, value);
 		return;
 	case SHORT_BORDER_RADIUS:
 		/* The eight radii. */
@@ -27103,6 +27151,159 @@ values_text_wrap(
 	values_add(out, made, CSS_PROP_TEXT_WRAP_MODE, &value);
 	value.keyword = style;
 	values_add(out, made, CSS_PROP_TEXT_WRAP_STYLE, &value);
+	return 0;
+}
+
+/*
+ * text-box: normal, or a trim and an edge, either of them first and either
+ * of them left out.  A trim alone keeps the edge auto, and an edge alone
+ * trims both.
+ */
+static int
+values_text_box(
+	const struct css_token *tokens,
+	size_t count,
+	struct css_declaration *out,
+	size_t *made)
+{
+	struct css_value value;
+	size_t starts[4];
+	size_t lengths[4];
+	size_t components;
+	size_t first;
+	size_t words;
+	int trim;
+	int pair;
+	int keyword;
+	int found;
+	int same;
+	int error;
+
+	/* One to three words. */
+	components = values_components(tokens, count, starts, lengths, 4);
+	if (components == 0 || components > 3U)
+		return EINVAL;
+
+	/* The trim that comes with neither word written is none (normal). */
+	trim = CSS_TEXT_BOX_TRIM_NONE;
+	pair = CSS_TEXT_BOX_EDGE_PAIR(CSS_TEXT_BOX_EDGE_AUTO, CSS_TEXT_BOX_EDGE_AUTO);
+	same = 0;
+	if (components == 1 && lengths[0] == 1U)
+		same = css_ident_equal(&tokens[starts[0]], "normal");
+
+	/* A trim may stand first or last; the other words are the edge, and make the trim both when no trim is written. */
+	if (!same) {
+		first = 0;
+		words = components;
+		found = 0;
+		if (lengths[0] == 1U)
+			found = values_keyword(values_text_box_trim, &tokens[starts[0]], &keyword);
+		if (found) {
+			first = 1;
+			words--;
+		} else if (components > 1U && lengths[components - 1U] == 1U) {
+			found = values_keyword(values_text_box_trim, &tokens[starts[components - 1U]], &keyword);
+			if (found)
+				words--;
+		}
+		trim = CSS_TEXT_BOX_TRIM_BOTH;
+		if (found)
+			trim = keyword;
+
+		/* The edge, when any word is left for it. */
+		if (words != 0) {
+			error = values_text_box_edge_words(tokens, starts + first, lengths + first, words, &pair);
+			if (error != 0)
+				return error;
+		}
+	}
+
+	/* Succeeded: both longhands. */
+	memset(&value, 0, sizeof(value));
+	value.kind = CSS_VALUE_KEYWORD;
+	value.keyword = trim;
+	values_add(out, made, CSS_PROP_TEXT_BOX_TRIM, &value);
+	value.keyword = pair;
+	values_add(out, made, CSS_PROP_TEXT_BOX_EDGE, &value);
+	return 0;
+}
+
+/* text-box-edge: one or two words, kept as a pair of metrics. */
+static int
+values_text_box_edge(
+	const struct css_token *tokens,
+	size_t count,
+	struct css_value *value)
+{
+	size_t starts[3];
+	size_t lengths[3];
+	size_t components;
+	int pair;
+	int error;
+
+	/* One or two words. */
+	components = values_components(tokens, count, starts, lengths, 3);
+	if (components == 0 || components > 2U)
+		return EINVAL;
+
+	/* The metrics they name. */
+	error = values_text_box_edge_words(tokens, starts, lengths, components, &pair);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the pair is the value. */
+	value->kind = CSS_VALUE_KEYWORD;
+	value->keyword = pair;
+	return 0;
+}
+
+/*
+ * Reads the words of an edge: auto, text (both sides), or a metric over the
+ * text (text, cap, ex) followed by one under it (text, alphabetic).
+ */
+static int
+values_text_box_edge_words(
+	const struct css_token *tokens,
+	const size_t *starts,
+	const size_t *lengths,
+	size_t count,
+	int *pair)
+{
+	int over;
+	int under;
+	int found;
+	int same;
+
+	/* A word is one token, and there are at most two. */
+	if (count == 0 || count > 2U || lengths[0] != 1U)
+		return EINVAL;
+	if (count == 2U && lengths[1] != 1U)
+		return EINVAL;
+
+	/* One word is auto or text; cap and ex need the metric under the text. */
+	if (count == 1U) {
+		same = css_ident_equal(&tokens[starts[0]], "auto");
+		if (same) {
+			*pair = CSS_TEXT_BOX_EDGE_PAIR(CSS_TEXT_BOX_EDGE_AUTO, CSS_TEXT_BOX_EDGE_AUTO);
+			return 0;
+		}
+		same = css_ident_equal(&tokens[starts[0]], "text");
+		if (!same)
+			return EINVAL;
+		*pair = CSS_TEXT_BOX_EDGE_PAIR(CSS_TEXT_BOX_EDGE_TEXT, CSS_TEXT_BOX_EDGE_TEXT);
+		return 0;
+	}
+
+	/* The metric over the text, then the one under it. */
+	found = values_keyword(values_text_box_over, &tokens[starts[0]], &over);
+	if (!found)
+		return EINVAL;
+	found = values_keyword(values_text_box_under, &tokens[starts[1]], &under);
+	if (!found)
+		return EINVAL;
+
+	/* Succeeded: the pair of the two words. */
+	*pair = CSS_TEXT_BOX_EDGE_PAIR(over, under);
 	return 0;
 }
 
