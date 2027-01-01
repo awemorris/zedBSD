@@ -12828,6 +12828,7 @@ view_prefetch_send(
 		send.referrer_policy = policy;
 		send.cookie_site = url;
 		send.cookie_initiator = (view->arrived_sandbox & BIND_SANDBOX_ORIGIN) != 0 ? "null" : url;
+		send.from_secure = strncmp(url, "https:", 6U) == 0;
 
 		/* A redirect the document's policy does not allow is not followed; the tag then asks for it itself, and tells of it. */
 		rules = *(const char *const *)wb_vector_at(&view->scan.rules, index);
