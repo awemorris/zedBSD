@@ -17867,6 +17867,7 @@ prelude_decode(
 	unsigned char *bytes;
 	size_t length;
 	int typed;
+	int status;
 
 	UNUSED_PARAMETER(this_value);
 
@@ -17885,8 +17886,16 @@ prelude_decode(
 
 	/* The text. */
 	string = vm_string_from_utf8(realm->heap, bytes == NULL ? "" : (const char *)bytes, length);
-	if (string == NULL)
+	if (string == NULL) {
+		/* More bytes than a string has characters are taken for a text too long, which is the script's error. */
+		if (length > VM_STRING_LENGTH_MAX) {
+			status = vm_throw_string_length(realm);
+			return status;
+		}
+
+		/* Otherwise memory ran out. */
 		return ENOMEM;
+	}
 
 	/* Succeeded: the string. */
 	*result = vm_value_cell(string);
@@ -17911,7 +17920,6 @@ prelude_decode_text(
 	struct wb_units text;
 	struct wb_units label_units;
 	struct vm_string *label_string;
-	struct vm_string *string;
 	vm_value parts[2];
 	unsigned char *bytes;
 	size_t length;
@@ -17969,18 +17977,19 @@ prelude_decode_text(
 		wb_units_release(&text);
 		return status;
 	}
-	string = vm_string_from_units(realm->heap, text.data, text.length);
-	wb_units_release(&text);
-	if (string == NULL)
-		return ENOMEM;
 
 	/* Keeps in slots what is read after a call that may collect. */
 	parts[0] = VM_VALUE_UNDEFINED;
 	parts[1] = VM_VALUE_UNDEFINED;
 	vm_pin_local_values(realm->heap, parts, 2U);
 
+	/* The text as a string (a text longer than a string may be is the script's error). */
+	status = vm_value_from_units(realm, text.data, text.length, &parts[0]);
+	wb_units_release(&text);
+	if (status != 0)
+		return status;
+
 	/* Succeeded: the text and the number of the encoding. */
-	parts[0] = vm_value_cell(string);
 	parts[1] = vm_value_int32(used);
 	return js_builtin_array(realm, parts, 2, result);
 }
