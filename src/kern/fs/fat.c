@@ -7032,6 +7032,7 @@ fat_raw_truncate(
 	struct fat_file_state *state = file;
 	uint32_t old_first = state->first_cluster;
 	uint32_t old_last = 0U;
+	uint32_t new_first;
 	struct fat_chain_cursor cursor = {0U, 0U};
 	uint64_t old_size = file->size;
 	uint8_t old_directory_dirty = state->directory_dirty;
@@ -7115,6 +7116,36 @@ fat_raw_truncate(
 
 		file->size = size;
 		state->directory_dirty = 1;
+
+		/* Publishes the longer record while the growth can be taken back. */
+		result = fat_raw_flush_file(file);
+		if (result != 0) {
+			/*
+			 * Puts the old record back before the clusters are
+			 * freed, so that no record names a free cluster.
+			 */
+			new_first = state->first_cluster;
+			rollback = fat_raw_restore_directory(
+				file, old_first, old_size,
+				old_directory_dirty);
+			if (rollback != 0) {
+				fat_stop_locked(fat, "the record of a file that could not grow could not be put back", rollback);
+
+				/* Failed. */
+				return rollback;
+			}
+
+			/* Gives back the clusters the growth had added. */
+			state->first_cluster = new_first;
+			rollback = fat_raw_rollback_growth(
+				file, old_first, old_last, old_size,
+				old_directory_dirty);
+			if (rollback != 0)
+				return rollback;
+
+			/* Failed. */
+			return result;
+		}
 
 		/* Succeeded. */
 		return 0;
