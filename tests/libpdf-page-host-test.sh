@@ -1,8 +1,8 @@
 #!/bin/sh
 # Builds libpdf for the Linux host and checks pixels of pages made here
 # (tests/libpdf-page-host-test.c): images with a stencil mask, a soft mask
-# and a colour-key mask, masks finer than their image, and masks that name
-# themselves.
+# and a colour-key mask, masks finer than their image, masks that name
+# themselves, and annotations' looks drawn over a page.
 # Last line: libpdf-page-host-test: PASS or FAIL.
 #   sh tests/libpdf-page-host-test.sh [WORK_DIR]
 # Set CC to pick the compiler (default: clang).
@@ -116,6 +116,69 @@ document("mask-itself", 0, ["50,50,ff0000"], USE, DRAW, {
 document("mask-broken", 1, ["50,50,ff0000"], USE, DRAW, {
     5: stream(RGB + b" /Width 1 /Height 1 /Mask 6 0 R", b"\xff\x00\x00"),
     6: stream(STENCIL + b" /Width 99999999 /Height 99999999", b"\x00")})
+
+# Annotations draw their normal appearance over the page, its /BBox fitted to /Rect.
+GROUND = b"0.9 g 0 0 100 100 re f"
+LOOK = stream(b"/Type /XObject /Subtype /Form /BBox [0 0 30 10]", b"1 0 0 rg 0 0 15 10 re f")
+ANNOT = b"/Annots [5 0 R]"
+
+
+def annotation(rest, rect=b"20 20 80 40", subtype=b"Widget"):
+    return b"<< /Type /Annot /Subtype /%s /Rect [%s] %s >>" % (subtype, rect, rest)
+
+
+document("annot", 0, ["25,70,ff0000", "60,70,e6e6e6", "25,55,e6e6e6"], b"", GROUND, {
+    5: annotation(b"/F 4 /AP << /N 6 0 R >>"), 6: LOOK}, ANNOT)
+
+# A /Rect given from its top right corner is the same place.
+document("annot-rect", 0, ["25,70,ff0000", "60,70,e6e6e6"], b"", GROUND, {
+    5: annotation(b"/AP << /N 6 0 R >>", b"80 40 20 20"), 6: LOOK}, ANNOT)
+
+# The form's own matrix turns the box before it is fitted.
+document("annot-matrix", 0, ["30,65,ff0000", "30,35,e6e6e6"], b"", GROUND, {
+    5: annotation(b"/AP << /N 6 0 R >>", b"20 20 40 80"),
+    6: stream(b"/Type /XObject /Subtype /Form /BBox [0 0 30 10] /Matrix [0 1 -1 0 0 0]",
+              b"1 0 0 rg 0 0 15 10 re f")}, ANNOT)
+
+# A page turned clockwise turns its annotations with it.
+document("annot-turned", 0, ["30,35,ff0000", "30,65,e6e6e6"], b"", GROUND, {
+    5: annotation(b"/AP << /N 6 0 R >>"), 6: LOOK}, ANNOT + b" /Rotate 90")
+
+# /AS chooses one of several looks; without it, or when it names none, nothing is drawn.
+document("annot-state", 0, ["25,70,ff0000"], b"", GROUND, {
+    5: annotation(b"/AS /On /AP << /N << /On 6 0 R /Off 7 0 R >> >>"), 6: LOOK,
+    7: stream(b"/Type /XObject /Subtype /Form /BBox [0 0 30 10]", b"0 0 1 rg 0 0 30 10 re f")}, ANNOT)
+document("annot-no-state", 0, ["25,70,e6e6e6"], b"", GROUND, {
+    5: annotation(b"/AP << /N << /On 6 0 R >> >>"), 6: LOOK}, ANNOT)
+
+# Hidden (2), not for viewing (32), a pop-up, one without a look, and one of no size are not drawn.
+document("annot-hidden", 0, ["25,70,e6e6e6"], b"", GROUND, {
+    5: annotation(b"/F 2 /AP << /N 6 0 R >>"), 6: LOOK}, ANNOT)
+document("annot-no-view", 0, ["25,70,e6e6e6"], b"", GROUND, {
+    5: annotation(b"/F 32 /AP << /N 6 0 R >>"), 6: LOOK}, ANNOT)
+document("annot-popup", 0, ["25,70,e6e6e6"], b"", GROUND, {
+    5: annotation(b"/AP << /N 6 0 R >>", subtype=b"Popup"), 6: LOOK}, ANNOT)
+document("annot-plain", 0, ["25,70,e6e6e6"], b"", GROUND, {5: annotation(b"")}, ANNOT)
+document("annot-flat", 0, ["25,70,e6e6e6"], b"", GROUND, {
+    5: annotation(b"/AP << /N 6 0 R >>", b"20 20 20 40"), 6: LOOK}, ANNOT)
+
+# What the page leaves behind (an open q, a matrix, a clip, an open text object) does not reach them.
+document("annot-after", 0, ["25,70,ff0000", "60,70,e6e6e6"], b"",
+         GROUND + b" q 0.1 0 0 0.1 0 0 cm 0 0 10 10 re W n 7 Tr BT", {
+    5: annotation(b"/AP << /N 6 0 R >>"), 6: LOOK}, ANNOT)
+
+# A highlight multiplies: yellow over the gray ground.
+document("annot-multiply", 0, ["50,70,e6e600"], b"", GROUND, {
+    5: annotation(b"/AP << /N 6 0 R >>", subtype=b"Highlight"),
+    6: stream(b"/Type /XObject /Subtype /Form /BBox [0 0 30 10]"
+              b" /Resources << /ExtGState << /M << /BM /Multiply >> >> >>",
+              b"/M gs 1 1 0 rg 0 0 30 10 re f")}, ANNOT)
+
+# Broken entries are left out on their own, and the good one is drawn.
+document("annot-broken", 0, ["25,70,ff0000"], b"", GROUND, {
+    5: annotation(b"/AP << /N 6 0 R >>"), 6: LOOK,
+    7: annotation(b"/AP << /N 8 0 R >>", b"20 20 80"), 8: LOOK},
+    b"/Annots [99 0 R (text) 7 0 R 5 0 R null]")
 PY
 
 failures=0

@@ -28,6 +28,10 @@
  * Uncoloured tiling patterns and the other shadings are left out and
  * the list says so (PDF_DISPLAY_SKIPPED).
  *
+ * Over the content go the normal appearances of the page's
+ * annotations (/Annots, /AP /N), each run as a form XObject fitted to
+ * its /Rect, from the page's initial state.
+ *
  * The content is not trusted.  Operators, operands, the q nesting,
  * the clips, the forms' nesting and the list's size are bounded; a
  * malformed token ends the content (PDF_DISPLAY_DAMAGED) and a limit
@@ -88,6 +92,19 @@
 /* How far a flattened curve may stray from the true one, and the width of a zero-width line, in page points. */
 #define PDF_CONTENT_TOLERANCE 0.05
 #define PDF_CONTENT_HAIRLINE 0.25
+
+/* The most annotations of one page that are drawn. */
+#define PDF_CONTENT_ANNOTATIONS_MAX 4096
+
+/* The bits of an annotation's /F that keep it off the screen: Hidden and NoView. */
+#define PDF_CONTENT_ANNOTATION_HIDDEN 2L
+#define PDF_CONTENT_ANNOTATION_NO_VIEW 32L
+
+/* The side a rectangle or a box of an annotation must be longer than to have a size. */
+#define PDF_CONTENT_ANNOTATION_SIDE_MIN 1e-9
+
+/* The magnitude every number that places an annotation must stay below. */
+#define PDF_CONTENT_ANNOTATION_NUMBER_MAX 1e9
 
 /* The kinds of object the scan lists (pdf.h's enum pdf_edit_kind). */
 #define CONTENT_SCAN_IMAGE	1U
@@ -529,6 +546,12 @@ static double matrix_scale(const double matrix[6]);
 static void draw_xobject(struct content_run *run, struct pdf_object *resources);
 static void draw_image(struct content_run *run, struct pdf_object *image);
 static void run_form(struct content_run *run, struct pdf_object *form, struct pdf_object *resources);
+static void draw_annotations(struct content_run *run, struct pdf_object *page, struct pdf_object *resources, const struct pdf_page_box *box);
+static void reset_page_state(struct content_run *run, const struct pdf_page_box *box);
+static void draw_annotation(struct content_run *run, struct pdf_object *annotation, struct pdf_object *resources);
+static struct pdf_object *find_appearance(struct content_run *run, struct pdf_object *annotation);
+static int place_annotation(struct content_run *run, struct pdf_object *annotation, struct pdf_object *form, double placement[6]);
+static int read_box(struct content_run *run, const struct pdf_object *dictionary, const char *key, double box[4]);
 static void draw_type3_glyph(struct content_run *run, unsigned code);
 static void draw_inline_image(struct content_run *run, struct pdf_lexer *lexer, struct pdf_object *resources);
 static int read_inline_dictionary(struct content_run *run, struct pdf_lexer *lexer, struct pdf_object *resources, struct pdf_object **image);
@@ -798,11 +821,9 @@ page_run(
 	run->document = document;
 	run->builder = builder;
 	run->scan = scan;
-	pdf_page_base_matrix(&box, run->stack[0].ctm);
-	memcpy(run->pattern_base, run->stack[0].ctm, sizeof(run->pattern_base));
+	reset_page_state(run, &box);
 	if (scan != NULL)
 		memcpy(scan->base, run->stack[0].ctm, sizeof(scan->base));
-	init_state(&run->stack[0]);
 
 	/* Reads the page's content streams, joined (or the content given, which is the caller's). */
 	content = NULL;
@@ -827,6 +848,10 @@ page_run(
 		run_content(run, content, size, resources);
 	unwind_to(run, 0);
 	end_clips(run);
+
+	/* The annotations' looks go over the content; a scan notes the page's own content only. */
+	if (scan == NULL)
+		draw_annotations(run, page, resources, &box);
 
 	/* The scan's end: the q left open, and whether the content stopped before its end. */
 	if (scan != NULL) {
@@ -4521,6 +4546,356 @@ run_form(
 
 	/* The caller's operands were the form's name; the form's own are gone with its content. */
 	run->operand_count = 0;
+}
+
+/*
+ * Draws the normal appearances of the page's annotations over what the
+ * content drew.  The run is at the page's level with its clips ended.
+ */
+static void
+draw_annotations(
+	struct content_run *run,
+	struct pdf_object *page,
+	struct pdf_object *resources,
+	const struct pdf_page_box *box)
+{
+	struct pdf_object *list;
+	struct pdf_object *annotation;
+	size_t index;
+	int error;
+
+	/* Reads the page's annotations; a page without a list of them has none to draw. */
+	error = pdf_reader_resolve_key(run->document, page, "Annots", &list);
+	if (error != 0)
+		return;
+	if (list->type != PDF_OBJECT_ARRAY)
+		return;
+
+	/* Draws each annotation, up to the bound. */
+	for (index = 0; index < list->count && index < PDF_CONTENT_ANNOTATIONS_MAX; index++) {
+		/* A page stopped by a limit draws nothing more. */
+		if ((run->flags & PDF_DISPLAY_LIMITED) != 0U)
+			return;
+
+		/* Starts each one from the page's initial state; damage before it does not stop it. */
+		run->stopped = 0;
+		reset_page_state(run, box);
+
+		/* Reads the annotation; an entry that is not one is passed over. */
+		error = pdf_reader_resolve(run->document, list->values[index], &annotation);
+		if (error != 0)
+			continue;
+		if (annotation->type != PDF_OBJECT_DICTIONARY)
+			continue;
+
+		/* Draws its appearance. */
+		draw_annotation(run, annotation, resources);
+	}
+}
+
+/*
+ * Puts the run at the page's initial state.  The caller has the run at
+ * depth 0 with the level's clips ended (or a run not yet used).
+ */
+static void
+reset_page_state(
+	struct content_run *run,
+	const struct pdf_page_box *box)
+{
+	/* The initial graphics state on the page's shown space, which patterns are relative to. */
+	memset(&run->stack[0], 0, sizeof(run->stack[0]));
+	pdf_page_base_matrix(box, run->stack[0].ctm);
+	init_state(&run->stack[0]);
+	memcpy(run->pattern_base, run->stack[0].ctm, sizeof(run->pattern_base));
+
+	/* Nothing of an earlier content is pending: no q, clip, operand, text or path. */
+	run->base_depth = 0;
+	run->ignored_saves = 0;
+	run->clip_pending = 0;
+	run->operand_count = 0;
+	run->text_clipping = 0;
+	run->text_clip_verb_count = 0;
+	run->text_clip_point_count = 0;
+	run->text_resources = NULL;
+	path_clear(run);
+}
+
+/* Draws one annotation's appearance, when it is one the screen shows. */
+static void
+draw_annotation(
+	struct content_run *run,
+	struct pdf_object *annotation,
+	struct pdf_object *resources)
+{
+	struct pdf_object *subtype;
+	struct pdf_object *bits;
+	struct pdf_object *form;
+	double placement[6];
+	int is_popup;
+	int placed;
+	int error;
+
+	/* A pop-up is the window of a note, not a mark on the page. */
+	error = pdf_reader_resolve_key(run->document, annotation, "Subtype", &subtype);
+	if (error != 0)
+		return;
+	is_popup = pdf_object_is_name(subtype, "Popup");
+	if (is_popup)
+		return;
+
+	/* An annotation flagged as hidden or as not for viewing is left out. */
+	error = pdf_reader_resolve_key(run->document, annotation, "F", &bits);
+	if (error != 0)
+		return;
+	if (bits->type == PDF_OBJECT_INTEGER && (bits->integer & (PDF_CONTENT_ANNOTATION_HIDDEN | PDF_CONTENT_ANNOTATION_NO_VIEW)) != 0L)
+		return;
+
+	/* Finds how it looks; one without an appearance draws nothing. */
+	form = find_appearance(run, annotation);
+	if (form == NULL)
+		return;
+
+	/* Fits the appearance to the annotation's rectangle. */
+	placed = place_annotation(run, annotation, form, placement);
+	if (!placed)
+		return;
+
+	/* Runs it as a form, which applies its own matrix before the placement. */
+	concat_matrix(run->stack[0].ctm, placement);
+	run_form(run, form, resources);
+}
+
+/*
+ * Finds an annotation's normal appearance stream (/AP /N, or the one of
+ * its looks that /AS names).  Returns NULL when it has none.
+ */
+static struct pdf_object *
+find_appearance(
+	struct content_run *run,
+	struct pdf_object *annotation)
+{
+	struct pdf_object *appearance;
+	struct pdf_object *normal;
+	struct pdf_object *name;
+	struct pdf_object *form;
+	size_t name_length;
+	int error;
+
+	/* Reads the appearance dictionary and its normal entry. */
+	error = pdf_reader_resolve_key(run->document, annotation, "AP", &appearance);
+	if (error != 0)
+		return NULL;
+	if (appearance->type != PDF_OBJECT_DICTIONARY)
+		return NULL;
+	error = pdf_reader_resolve_key(run->document, appearance, "N", &normal);
+	if (error != 0)
+		return NULL;
+
+	/* A stream is the one look. */
+	if (normal->type == PDF_OBJECT_STREAM)
+		return normal;
+
+	/* A dictionary holds several looks, of which /AS names the one in force. */
+	if (normal->type != PDF_OBJECT_DICTIONARY)
+		return NULL;
+	error = pdf_reader_resolve_key(run->document, annotation, "AS", &name);
+	if (error != 0)
+		return NULL;
+	if (name->type != PDF_OBJECT_NAME)
+		return NULL;
+
+	/* A name with a NUL inside cannot be looked up as a key. */
+	name_length = strlen((const char *)name->bytes);
+	if (name_length != name->length)
+		return NULL;
+
+	/* Looks the name up among the looks. */
+	error = pdf_reader_resolve_key(run->document, normal, (const char *)name->bytes, &form);
+	if (error != 0)
+		return NULL;
+	if (form->type != PDF_OBJECT_STREAM)
+		return NULL;
+
+	/* Succeeded: the look /AS names. */
+	return form;
+}
+
+/*
+ * Makes the matrix that fits an appearance to its annotation's /Rect
+ * (ISO 32000-1 12.5.5, appearance streams): the form's /BBox is mapped
+ * through its /Matrix, and the upright rectangle around the result is
+ * scaled and moved onto /Rect.  The matrix goes after the form's
+ * /Matrix.  Returns 1, or 0 when the annotation cannot be placed.
+ */
+static int
+place_annotation(
+	struct content_run *run,
+	struct pdf_object *annotation,
+	struct pdf_object *form,
+	double placement[6])
+{
+	struct pdf_object *matrix_object;
+	double matrix[6];
+	double rect[4];
+	double box[4];
+	double corners[8];
+	double quad[8];
+	double rect_left;
+	double rect_bottom;
+	double rect_width;
+	double rect_height;
+	double left;
+	double bottom;
+	double right;
+	double top;
+	double width;
+	double height;
+	double scale_x;
+	double scale_y;
+	size_t index;
+	int read;
+	int error;
+
+	/* Reads the annotation's rectangle and the form's box. */
+	read = read_box(run, annotation, "Rect", rect);
+	if (!read)
+		return 0;
+	read = read_box(run, form, "BBox", box);
+	if (!read)
+		return 0;
+
+	/* The rectangle may be given by any two opposite corners. */
+	rect_left = rect[0];
+	rect_width = rect[2] - rect[0];
+	if (rect_width < 0.0) {
+		rect_left = rect[2];
+		rect_width = -rect_width;
+	}
+
+	/* The same for its lower edge and height. */
+	rect_bottom = rect[1];
+	rect_height = rect[3] - rect[1];
+	if (rect_height < 0.0) {
+		rect_bottom = rect[3];
+		rect_height = -rect_height;
+	}
+
+	/* Reads the form's matrix, the identity by default. */
+	matrix[0] = 1.0;
+	matrix[1] = 0.0;
+	matrix[2] = 0.0;
+	matrix[3] = 1.0;
+	matrix[4] = 0.0;
+	matrix[5] = 0.0;
+	error = pdf_reader_resolve_key(run->document, form, "Matrix", &matrix_object);
+	if (error != 0)
+		return 0;
+	if (matrix_object->type == PDF_OBJECT_ARRAY && matrix_object->count == 6) {
+		for (index = 0; index < 6; index++) {
+			error = pdf_object_number(matrix_object->values[index], &matrix[index]);
+			if (error != 0)
+				return 0;
+
+			/* A number out of range (or not a number) would not place the form. */
+			if (!(matrix[index] > -PDF_CONTENT_ANNOTATION_NUMBER_MAX && matrix[index] < PDF_CONTENT_ANNOTATION_NUMBER_MAX))
+				return 0;
+		}
+	}
+
+	/* Maps the box's four corners through the matrix. */
+	corners[0] = box[0];
+	corners[1] = box[3];
+	corners[2] = box[2];
+	corners[3] = box[3];
+	corners[4] = box[2];
+	corners[5] = box[1];
+	corners[6] = box[0];
+	corners[7] = box[1];
+	scan_corners(matrix, corners, quad);
+
+	/* Takes the upright rectangle around the mapped corners. */
+	left = quad[0];
+	right = quad[0];
+	bottom = quad[1];
+	top = quad[1];
+	for (index = 1; index < 4; index++) {
+		if (quad[2 * index] < left)
+			left = quad[2 * index];
+		if (quad[2 * index] > right)
+			right = quad[2 * index];
+		if (quad[2 * index + 1] < bottom)
+			bottom = quad[2 * index + 1];
+		if (quad[2 * index + 1] > top)
+			top = quad[2 * index + 1];
+	}
+
+	/* A rectangle or a box without a size has nothing to show. */
+	width = right - left;
+	height = top - bottom;
+	if (rect_width <= PDF_CONTENT_ANNOTATION_SIDE_MIN)
+		return 0;
+	if (rect_height <= PDF_CONTENT_ANNOTATION_SIDE_MIN)
+		return 0;
+	if (width <= PDF_CONTENT_ANNOTATION_SIDE_MIN)
+		return 0;
+	if (height <= PDF_CONTENT_ANNOTATION_SIDE_MIN)
+		return 0;
+
+	/* Scales the one onto the other and moves its lower left corner there. */
+	scale_x = rect_width / width;
+	scale_y = rect_height / height;
+	placement[0] = scale_x;
+	placement[1] = 0.0;
+	placement[2] = 0.0;
+	placement[3] = scale_y;
+	placement[4] = rect_left - left * scale_x;
+	placement[5] = rect_bottom - bottom * scale_y;
+
+	/* Succeeded: the placement puts the appearance on the rectangle. */
+	return 1;
+}
+
+/*
+ * Reads a dictionary's array of four numbers within the range that
+ * places an annotation.  Returns 1, or 0 when it has no such array.
+ */
+static int
+read_box(
+	struct content_run *run,
+	const struct pdf_object *dictionary,
+	const char *key,
+	double box[4])
+{
+	struct pdf_object *array;
+	struct pdf_object *item;
+	size_t index;
+	int error;
+
+	/* Finds the array of four. */
+	error = pdf_reader_resolve_key(run->document, dictionary, key, &array);
+	if (error != 0)
+		return 0;
+	if (array->type != PDF_OBJECT_ARRAY)
+		return 0;
+	if (array->count != 4)
+		return 0;
+
+	/* Reads the four numbers, each of which may be a reference. */
+	for (index = 0; index < 4; index++) {
+		error = pdf_reader_resolve(run->document, array->values[index], &item);
+		if (error != 0)
+			return 0;
+		error = pdf_object_number(item, &box[index]);
+		if (error != 0)
+			return 0;
+
+		/* A number out of range (or not a number) is refused. */
+		if (!(box[index] > -PDF_CONTENT_ANNOTATION_NUMBER_MAX && box[index] < PDF_CONTENT_ANNOTATION_NUMBER_MAX))
+			return 0;
+	}
+
+	/* Succeeded: box holds the four numbers. */
+	return 1;
 }
 
 /*

@@ -12,7 +12,8 @@
  * attached files.  pdf_outline_stroke() turns a pen stroke into the outline
  * polygon that both the writer and a screen renderer fill.  The reader opens
  * the documents the writer produces: their pages, page boxes, content hashes
- * and attached files.  pdf_page_render() interprets a page's content into a
+ * and attached files.  pdf_page_render() interprets a page's content, and the
+ * normal appearance of the page's annotations over it, into a
  * display list of fills, images and clips (stage 1 of design-pdf.md: paths,
  * strokes, colours, opacity and the Multiply blend, images), which a program
  * draws itself or has pdf_display_list_rasterize() draw into memory.  An
