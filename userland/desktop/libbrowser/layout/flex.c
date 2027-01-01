@@ -160,6 +160,7 @@ static int flex_definite_free(const struct layout_box *box, int depth, int force
 static int flex_table_definite_free(const struct layout_box *box, int depth);
 static int flex_memo_neutral(struct layout_memo_entry *entry, const struct layout_box *item);
 static int flex_memo_row_neutral(const struct layout_box *item);
+static int flex_main_definite(const struct layout_tree *tree, const struct layout_box *box);
 static int flex_memo_measured(struct layout_memo_entry *entry, const struct layout_box *item, uint64_t context, const struct flex_final *final);
 static struct layout_memo_entry *flex_memo_find(const struct layout_memo *record, uint64_t key);
 static void flex_memo_use(struct layout_memo *record, struct layout_memo_entry *entry);
@@ -5280,6 +5281,36 @@ flex_lays_for_sizes(
 }
 
 /*
+ * Tells whether the main size of a column is definite for its items: a height
+ * in pixels is, unless the column is itself an item that its container gave
+ * that height by the content; and so is the height of a column with a ratio,
+ * but not while a width is measured, which goes by the content.
+ */
+static int
+flex_main_definite(
+	const struct layout_tree *tree,
+	const struct layout_box *box)
+{
+	int measures;
+
+	/* A ratio makes the height. */
+	measures = layout_measures_widths(tree);
+	if (box->style->aspect_ratio > 0.0f && !measures)
+		return 1;
+
+	/* Any other height but one in pixels goes by the content. */
+	if (box->style->height.unit != CSS_UNIT_PX)
+		return 0;
+
+	/* So does one the column was given as an item, unless it is of a ratio. */
+	if (box->height_indefinite && box->style->aspect_ratio <= 0.0f)
+		return 0;
+
+	/* Succeeded: the height stands whatever the items are. */
+	return 1;
+}
+
+/*
  * Lays an item out as a block at its final main size: its width (a row's
  * item) or height (a column's) set to that size, its main-axis margins to
  * the shared ones; a column's item that does not stretch shrinks to fit.
@@ -5298,6 +5329,7 @@ flex_lay_sized(
 	int measured;
 	int align;
 	int measures;
+	int definite;
 	int error;
 
 	/*
@@ -5346,8 +5378,9 @@ flex_lay_sized(
 	}
 
 	/* A column's item: its height, its vertical margins, and its width by its alignment. */
-	/* The item's main size is definite in an auto-height container only when its basis is a length (its height when the basis is auto). */
-	child->height_indefinite = box->style->height.unit != CSS_UNIT_PX &&
+	/* The item's main size is definite in a container without a definite one only when its basis is a length (its height when the basis is auto). */
+	definite = flex_main_definite(tree, box);
+	child->height_indefinite = !definite &&
 	    !(own->flex_basis.unit == CSS_UNIT_PX ||
 	    (own->flex_basis.unit == CSS_UNIT_AUTO && own->height.unit == CSS_UNIT_PX));
 
@@ -5416,10 +5449,13 @@ flex_lay_sized(
 
 		/*
 		 * An item stretched across takes its width from the container and not from its height through a ratio.
-		 * A width being measured counts the ratio's.
+		 * A width being measured counts the ratio's.  The height of an item with a ratio stays definite for what is
+		 * inside it.
 		 */
-		if (align == CSS_ALIGN_STRETCH && own->width.unit == CSS_UNIT_AUTO && !child->replaced && !layout_measures_widths(tree))
+		if (align == CSS_ALIGN_STRETCH && own->width.unit == CSS_UNIT_AUTO && !child->replaced && own->aspect_ratio > 0.0f && !measures) {
+			child->height_indefinite = 0;
 			own->aspect_ratio = 0.0f;
+		}
 
 		/* Its auto margins across are shared out when the line places it, not by the width it was laid out in. */
 		child->own_limits = measured && child->replaced;

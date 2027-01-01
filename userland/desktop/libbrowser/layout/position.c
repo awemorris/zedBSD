@@ -266,6 +266,7 @@ static int position_row_width(struct layout_tree *tree, struct layout_box *box, 
 static int position_row_item(struct layout_tree *tree, const struct layout_box *box, struct layout_box *item, layout_unit *width, int *known);
 static int position_height_carried(const struct layout_box *child, layout_unit *width);
 static layout_unit position_sizing_height(const struct layout_box *box, layout_unit basis);
+static layout_unit position_given_height(const struct layout_box *box, layout_unit basis);
 static layout_unit position_content_height(const struct layout_box *box, layout_unit basis);
 static layout_unit position_ancestor_height(const struct layout_box *box);
 static layout_unit position_height(const struct layout_box *box, const struct css_length *length, layout_unit basis);
@@ -1531,8 +1532,10 @@ layout_carried_width(
 	layout_unit *width)
 {
 	const struct css_style *style;
+	layout_unit basis;
 	layout_unit height;
 	layout_unit frame;
+	int measures;
 
 	/* Only a horizontal box with a ratio, not a picture. */
 	style = box->style;
@@ -1541,8 +1544,20 @@ layout_carried_width(
 	if (tree->logical_mode != CSS_WRITING_HORIZONTAL_TB || style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
 		return 0;
 
-	/* The height of the box that box-sizing names. */
-	height = position_sizing_height(box, (tree->containing_height_definite && (box->style->height.unit != CSS_UNIT_STRETCH || tree->in_columns == 0)) ? tree->containing_height : -1);
+	/* The containing block's height, when it is definite (a stretch has none to fill in columns). */
+	basis = -1;
+	if (tree->containing_height_definite && (style->height.unit != CSS_UNIT_STRETCH || tree->in_columns == 0))
+		basis = tree->containing_height;
+
+	/*
+	 * The height of the box that box-sizing names.  One that a flex container gave the box by its content is not definite
+	 * for what is inside, but the box's own ratio goes by it, except while a width is measured.
+	 */
+	measures = layout_measures_widths(tree);
+	if (style->height.unit == CSS_UNIT_PX && !measures)
+		height = position_given_height(box, basis);
+	else
+		height = position_sizing_height(box, basis);
 	if (height < 0)
 		return 0;
 
@@ -2058,11 +2073,30 @@ position_sizing_height(
 	layout_unit basis)
 {
 	layout_unit height;
-	layout_unit limit;
 
 	/* A height that depends on the content is not definite. */
 	if (box->height_indefinite)
 		return -1;
+
+	/* The height the box has. */
+	height = position_given_height(box, basis);
+	return height;
+}
+
+/*
+ * Finds the height of the box that box-sizing names as its style has it, held
+ * within its minimum and maximum, or -1, whether or not a flex container gave
+ * it by the content; basis is the containing block's definite height, or -1.
+ */
+static layout_unit
+position_given_height(
+	const struct layout_box *box,
+	layout_unit basis)
+{
+	layout_unit height;
+	layout_unit limit;
+
+	/* The height, in pixels or of the containing block's. */
 	height = position_height(box, &box->style->height, basis);
 	if (height < 0)
 		return -1;
