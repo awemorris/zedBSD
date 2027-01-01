@@ -212,6 +212,27 @@ for (i = 0; i < 20000; i++) {
 }
 same('refused additions', refused, 5000);
 
+// The same assignment to children of a prototype, warmed before it is sealed (they still take the value) or frozen (they refuse it).
+[['seal', Object.seal, true], ['freeze', Object.freeze, false]].forEach(function (way) {
+	var proto = { shared: 1, other: 2 }, turn, child, strictChild, error, kind = way[0], open;
+	var assign = new Function('o', 'v', 'o.shared = v; /* ' + kind + ' */');
+	var assignStrict = new Function('o', 'v', '"use strict"; o.shared = v; /* ' + kind + ' */');
+	for (turn = 0; turn < 20000; turn++) {
+		if (turn === 15000) way[1](proto);
+		open = way[2] || turn < 15000;
+		child = Object.create(proto); strictChild = Object.create(proto);
+		error = undefined;
+		assign(child, turn);
+		try { assignStrict(strictChild, turn); } catch (e) { error = e; }
+		if (child.shared !== (open ? turn : 1) || Object.hasOwn(child, 'shared') !== open ||
+		    strictChild.shared !== (open ? turn : 1) || Object.hasOwn(strictChild, 'shared') !== open ||
+		    (open ? error !== undefined : !(error instanceof TypeError)) || proto.shared !== 1) {
+			check('child of a prototype to ' + kind, false, turn + ' ' + child.shared + ' ' + strictChild.shared + ' ' + error);
+			break;
+		}
+	}
+});
+
 // A loop that freezes the object it writes to.
 function loop(o) { var j; for (j = 0; j < 30000; j++) { if (j === 20000) Object.freeze(o); o.b = j; } return o.b; }
 same('frozen within the loop', loop(make(0)), 19999);
