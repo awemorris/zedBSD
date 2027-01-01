@@ -39,6 +39,33 @@ function fromWorker() {
 	});
 }
 
+// A worker whose function calls itself in the place of its return for ever, ended
+// while it runs: 'running' when it began and never returned.
+function endlessWorker() {
+	return new Promise(function (resolve) {
+		// (module (func $f (export "f") (return_call $f)))
+		var bytes = '0,97,115,109,1,0,0,0,1,4,1,96,0,0,3,2,1,0,7,5,1,1,102,0,0,10,6,1,4,0,18,0,11';
+		var worker = new Worker('data:text/javascript,onmessage=function(){var f=new WebAssembly.Instance(' +
+		    'new WebAssembly.Module(new Uint8Array([' + bytes + ']))).exports.f;postMessage("running");f();' +
+		    'postMessage("returned")};postMessage("ready")');
+		var said = [];
+		worker.onmessage = function (event) {
+			if (event.data === 'ready') {
+				worker.postMessage('go');
+				return;
+			}
+			said.push(event.data);
+			setTimeout(function () {
+				worker.terminate();
+				resolve(said.join());
+			}, 300);
+		};
+		worker.onerror = function (event) {
+			resolve('error: ' + event.message);
+		};
+	});
+}
+
 // What a frame of an opaque origin says of the object, and of a module it compiles and instantiates.
 function fromSandbox() {
 	return new Promise(function (resolve) {
@@ -258,6 +285,8 @@ onload = async function () {
 
 		is(group + ' worker', await fromWorker(), 'object,true,0,CompileError,3,true,DataCloneError,true');
 		is(group + ' sandbox', await fromSandbox(), 'null true');
+		is(group + ' endless worker', await endlessWorker(), 'running');
+		is(group + ' after the endless worker', await fromWorker(), 'object,true,0,CompileError,3,true,DataCloneError,true');
 	}
 	console.log('WASMAPI DONE');
 };

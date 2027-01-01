@@ -376,6 +376,9 @@ struct paint_frame_slot {
 /* The place of a turn inside a group, where a list cannot be cut (struct paint_cut.first). */
 #define PAINT_CUT_NONE	SIZE_MAX
 
+/* The most runs painted again a scene holds, and so the most boxes painted again at once (past it, the page is painted whole, which holds none). */
+#define PAINT_REGIONS_MAX	256U
+
 /* A place a list may be cut at: the index of the first item painted from there (PAINT_CUT_NONE: inside a group), and the pin there. */
 struct paint_cut {
 	size_t first;

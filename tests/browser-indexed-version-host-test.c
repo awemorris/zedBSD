@@ -807,7 +807,7 @@ release(
 	struct engine_window *window)
 {
 	engine_rig_gate(rig, 0);
-	CHECK(expect(window, WB_IDB_ANSWER_RESULT, BARRIER + 2U, WB_IDB_FAILURE_UNKNOWN));
+	CHECK(expect(window, WB_IDB_ANSWER_RESULT, BARRIER + 2U, WB_IDB_FAILURE_NONE));
 }
 
 /* The system's monotonic clock in seconds. */

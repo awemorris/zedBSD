@@ -2210,16 +2210,17 @@ storage_publish_disk(
 		return error;
 	}
 
-	kern_logf("usb-storage: %s blocks=%u block-size=%u cache=%s "
-		   "dpofua=%s flush=%s%s\n",
-		   disk->d_name, (uint32_t)disk->d_block_count,
-		   disk->d_block_size,
-		   storage->cache_known == 0	       ? "unknown"
-		   : storage->write_cache_enabled != 0 ? "write-back"
-						       : "disabled",
-		   storage->dpofua != 0 ? "yes" : "no",
-		   flush_policy_name(storage->flush_policy),
-		   (disk->d_flags & DISK_READ_ONLY) != 0 ? " read-only" : "");
+	kern_logf_debug(KERN_LOG_CLASS_USB,
+		"usb-storage: %s blocks=%u block-size=%u cache=%s "
+		"dpofua=%s flush=%s%s\n",
+		disk->d_name, (uint32_t)disk->d_block_count,
+		disk->d_block_size,
+		storage->cache_known == 0	       ? "unknown"
+		: storage->write_cache_enabled != 0 ? "write-back"
+						    : "disabled",
+		storage->dpofua != 0 ? "yes" : "no",
+		flush_policy_name(storage->flush_policy),
+		(disk->d_flags & DISK_READ_ONLY) != 0 ? " read-only" : "");
 
 	/* Succeeded. */
 	return 0;
@@ -2666,12 +2667,14 @@ storage_attach(
 
 	/* Says that the reader waits for a medium in any of its LUNs. */
 	if (medium_absent && maximum_lun == 0) {
-		kern_logf("usb-storage: LUN 0 has no medium; reader attached "
-			   "without a disk\n");
+		kern_logf_debug(KERN_LOG_CLASS_USB,
+			"usb-storage: LUN 0 has no medium; reader attached "
+			"without a disk\n");
 	} else if (medium_absent) {
-		kern_logf("usb-storage: LUNs 0-%u have no medium; reader "
-			   "attached without a disk\n",
-			   (unsigned)maximum_lun);
+		kern_logf_debug(KERN_LOG_CLASS_USB,
+			"usb-storage: LUNs 0-%u have no medium; reader "
+			"attached without a disk\n",
+			(unsigned)maximum_lun);
 	}
 
 	/* Succeeded. */

@@ -22,7 +22,7 @@
  * are painted again, as a scene holds no more runs of its list painted apart (past either, the page is painted whole).
  */
 #define PAGE_MOVED_MAX		1024U
-#define PAGE_REPAINT_MAX	64U
+#define PAGE_REPAINT_MAX	PAINT_REGIONS_MAX
 
 #include "bind/bind.h"
 #include "bind/style-trees.h"

@@ -23,10 +23,9 @@ $compiler -std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror \
 	{ echo "FAIL (build)"; exit 1; }
 home=$(cd "$out/home" && pwd)
 run() {
-	timeout 200 env HOME="$home" XDG_DATA_HOME="$home" XDG_CONFIG_HOME="$home" XDG_CACHE_HOME="$home" \
-	    BROWSER_PAINT_FOLLOW=off "$@"
+	timeout 200 env HOME="$home" XDG_DATA_HOME="$home" XDG_CONFIG_HOME="$home" XDG_CACHE_HOME="$home" "$@"
 }
-run BROWSER_LAYOUT_CACHE=off "$out/test" "$out" off || { echo "FAIL"; exit 1; }
+run BROWSER_LAYOUT_CACHE=off BROWSER_PAINT_FOLLOW=off "$out/test" "$out" off || { echo "FAIL"; exit 1; }
 run "$out/test" "$out" on || { echo "FAIL"; exit 1; }
 run BROWSER_LAYOUT_CACHE=verify BROWSER_LAYOUT_CACHE_STATS=1 "$out/test" "$out" verify 2>"$out/verify.log" || { echo "FAIL"; exit 1; }
 if ! grep -q ' scenes=[1-9]' "$out/verify.log"; then

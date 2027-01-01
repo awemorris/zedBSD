@@ -8,6 +8,7 @@
  "paths": {
   "src/kern/fs/fat.c": "unicode",
   "src/libc/columns.h": "unicode",
+  "src/kern/tty/tty-columns.h": "unicode",
   "userland/desktop/terminal/ambiguous.h": "unicode",
   "userland/desktop/calendar/core/windows-zones.c": "unicode",
   "userland/base/unzip/cp932-table.h": "unicode",

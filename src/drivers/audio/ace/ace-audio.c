@@ -1150,7 +1150,7 @@ audio_restart(
 	if (error == 0) {
 		/* Logs where the hardware begins after the stream's reset. */
 		position = ctl->io.read32(ctl->io.context, ACE_STREAM_DPIB(item->hda->index));
-		kern_logf("ace: stream %u resume at frag %u dpib %u\n", item->hda->index, base, (unsigned)position);
+		kern_logf_debug(KERN_LOG_CLASS_AUDIO, "ace: stream %u resume at frag %u dpib %u\n", item->hda->index, base, (unsigned)position);
 
 		error = audio_run(ctl, dir);
 	}

@@ -203,7 +203,7 @@ struct paint_gpu_group {
 };
 
 /* The most group pictures remembered at once. */
-#define GPU_GROUPS_MAX	256U
+#define GPU_GROUPS_MAX	1024U
 
 /*
  * One level of the staging: the page, or the picture of a group that is open.  Its items are cut by its own clips,
@@ -2602,16 +2602,16 @@ gpu_group_holds_blend(
 }
 
 /*
- * What is done with a group no picture can be had for.  A group that only turns is drawn as it is (flat).  A
- * filtered group is drawn apart by the CPU renderer, whether it is in the page or inside a picture (its items
- * would show what the filters hide).
+ * What is done with a group no picture can be had for.  One whose items are where they belong without it (one that
+ * only fades) is drawn as it is (flat).  A turned or filtered group is drawn apart by the CPU renderer, whether it is
+ * in the page or inside a picture: its items would be drawn unturned, or show what the filters hide.
  */
 static void
 gpu_layer_fallback(
-	int filtered,
+	int apart,
 	int *outcome)
 {
-	if (!filtered) {
+	if (!apart) {
 		wb_stats_add(WB_STAT_GPU_GROUP_FLAT_COUNT, 1);
 		*outcome = GPU_LAYER_FLAT;
 		return;
@@ -2962,9 +2962,10 @@ gpu_fade_open(
  * group is the group's item in the current level's coordinates and group_scroll how far up the level's items
  * are scrolled (the page's scroll of the item; 0 in a picture).  outcome says what the caller does with the
  * group: GPU_LAYER_OPENED (stage its items now), GPU_LAYER_DONE (the picture is kept: skip its items),
- * GPU_LAYER_SKIP (it draws nothing: skip its items), GPU_LAYER_FLAT (draw its items as they are, unturned; never
- * for a filtered group, whose items would show what the filters hide) or GPU_LAYER_APART (a filtered group that no
- * picture can be had for: the CPU renderer draws it, whether it is in the page or inside a picture).
+ * GPU_LAYER_SKIP (it draws nothing: skip its items), GPU_LAYER_FLAT (draw its items as they are; never
+ * for a turned or filtered group, whose items would be out of place or show what the filters hide) or GPU_LAYER_APART
+ * (such a group that no picture can be had for: the CPU renderer draws it, whether it is in the page or inside a
+ * picture).
  * Returns 0, or an errno (the host is out of memory).
  */
 static int
@@ -3039,6 +3040,7 @@ gpu_stage_layer(
 	int filtered;
 	int programmed;
 	int keep;
+	int apart;
 	int error;
 	int k;
 
@@ -3078,8 +3080,11 @@ gpu_stage_layer(
 	/* The filters spread the group's pixels past its rectangle: it grows by how far, before it is mapped. */
 	filtered = gpu_group_filtered(group);
 
-	/* A group that must not be drawn flat: a filtered one, and one of the page that blends or isolates what it holds (the CPU renderer draws it). */
+	/* A group that keeps its texels when room is short: a filtered one, and one of the page that blends or isolates what it holds (the CPU renderer draws it sharp). */
 	keep = filtered || (stager->depth == 0 && (group->blend != 0 || group->isolate));
+
+	/* A group that must not be drawn flat: those, and any that is turned. */
+	apart = keep || group->transformed;
 	grow_left = 0;
 	grow_top = 0;
 	grow_right = 0;
@@ -3179,9 +3184,9 @@ gpu_stage_layer(
 	if (bounds_right <= bounds_x || bounds_bottom <= bounds_y)
 		return 0;
 
-	/* A picture inside pictures this deep, or one whose filters the device cannot make, is not made: the group is drawn as it is, or (its filters would be lost) apart. */
+	/* A picture inside pictures this deep, or one whose filters the device cannot make, is not made: the group is drawn as it is, or (its turn or its filters would be lost) apart. */
 	if (stager->depth >= PAINT_GPU_LAYER_DEPTH || !layer_filters_ready(gpu, group->filters, group->filter_count)) {
-		gpu_layer_fallback(keep, outcome);
+		gpu_layer_fallback(apart, outcome);
 		return 0;
 	}
 
@@ -3202,9 +3207,9 @@ gpu_stage_layer(
 	scale = 1U;
 
 	/*
-	 * Fewer texels are for a group whose blur hides them, and for one that would otherwise be drawn unturned or,
-	 * filtered inside a picture, apart by the CPU renderer.  Any other group keeps its texels: the CPU renderer
-	 * draws it sharp.
+	 * Fewer texels are for a group whose blur hides them, for one that only turns (it is drawn in every frame as it
+	 * turns, which the CPU renderer is slow at) and for one filtered inside a picture.  Any other group keeps its
+	 * texels: the CPU renderer draws it sharp.
 	 */
 	limit = 1U;
 	if (filtered)
@@ -3285,7 +3290,7 @@ retry:
 		while (scale < limit && (width > (int)(PAINT_GPU_LAYER_EDGE * scale) || height > (int)(PAINT_GPU_LAYER_EDGE * scale)))
 			scale *= 2U;
 		if (width > (int)(PAINT_GPU_LAYER_EDGE * scale) || height > (int)(PAINT_GPU_LAYER_EDGE * scale)) {
-			gpu_layer_fallback(keep, outcome);
+			gpu_layer_fallback(apart, outcome);
 			return 0;
 		}
 	}
@@ -3323,11 +3328,11 @@ retry:
 		if (error == ENOMEM && gpu_layer_smaller(gpu, filtered, limit, &cut, &scale))
 			goto retry;
 
-		/* No picture is to be had (none room, or pictures are off): the group is drawn as it is, or (its filters would be lost) apart.  The frame is not drawn again from its record, as a later frame may have the room. */
+		/* No picture is to be had (none room, or pictures are off): the group is drawn as it is, or (its turn or its filters would be lost) apart.  The frame is not drawn again from its record, as a later frame may have the room. */
 		if (error == ENOMEM)
 			gpu->layer_short = 1;
 		gpu->replay_blocked = 1;
-		gpu_layer_fallback(keep, outcome);
+		gpu_layer_fallback(apart, outcome);
 
 		/* Inside a picture, a group drawn flat for lack of room leaves the pictures around it not to be kept. */
 		if (*outcome == GPU_LAYER_FLAT && stager->depth > 0) {
@@ -3430,7 +3435,7 @@ retry:
 				goto retry;
 			if (error == ENOMEM)
 				gpu->layer_short = 1;
-			gpu_layer_fallback(keep, outcome);
+			gpu_layer_fallback(apart, outcome);
 			return 0;
 		}
 	}
@@ -4122,8 +4127,8 @@ gpu_stage(
 		 * holds a video a layer shows (the layer is a hole in the page, which a picture cannot make), or that has no
 		 * room for a picture, is only its items.  A group of the page that holds a backdrop filter is drawn apart by the
 		 * CPU renderer, which draws the page up to the backdrop inside it: a picture cannot.  So is one that blends in a way
-		 * the device cannot compose.  A masked group, and a filtered one that no picture can be had for (the device cannot
-		 * draw its filters, pictures are too deep, too many or too large), is drawn apart too, inside a picture as in the
+		 * the device cannot compose.  A masked group, and a turned or filtered one that no picture can be had for (the device
+		 * cannot draw its filters, pictures are too deep, too many or too large), is drawn apart too, inside a picture as in the
 		 * page: only that group, the pictures around it staying the GPU's.
 		 */
 		if (item->kind == PAINT_GROUP) {
@@ -4186,6 +4191,8 @@ gpu_stage(
 			}
 			if (!skipped)
 				index = whole;
+			else if (used->faded)
+				gpu_fade_open(&stager, end, used->fade);
 			continue;
 		}
 
@@ -4954,7 +4961,7 @@ gpu_stage_group(
 }
 
 /*
- * Stages a group inside a picture that is drawn apart (a masked one, or a filtered one no picture can be had for)
+ * Stages a group inside a picture that is drawn apart (a masked one, or a turned or filtered one no picture can be had for)
  * as gpu_stage_group does one of the page, from a copy of its items in the picture's coordinates.  The group's
  * blend is taken off the copy: the CPU renderer would compose it with pixels under it that the copy does not have.
  * One that blends because the device cannot draw its filters is not here: the CPU draws the page's group around it

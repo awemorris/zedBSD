@@ -331,7 +331,7 @@ retire_disk(
 
 	/* Says the card is gone once. */
 	if (!slot->gone_reported) {
-		kern_logf("mmc-slot: %s: the card is gone\n", slot->disk->d_name);
+		kern_logf_debug(KERN_LOG_CLASS_STORAGE, "mmc-slot: %s: the card is gone\n", slot->disk->d_name);
 		slot->gone_reported = 1;
 		slot->next_retire = 0;
 	}
@@ -404,7 +404,7 @@ attach_card(
 	slot->retired = 0;
 	slot->detect_trusted = line_trusted(slot);
 	slot->next_check = deadline_after(now, SLOT_CHECK_MS);
-	kern_logf("mmc-slot: a card is in, published as %s\n", disk->d_name);
+	kern_logf_debug(KERN_LOG_CLASS_STORAGE, "mmc-slot: a card is in, published as %s\n", disk->d_name);
 }
 
 /* Tells whether the slot's line says present now, while a card is known to work. */

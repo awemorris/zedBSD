@@ -1852,8 +1852,10 @@ them or of their passes in a frame, too large, or no memory for them) is drawn
 by the CPU alone in the same way, inside the pictures around it. When the CPU's
 picture has no memory either, or the group blends, its items are drawn without
 the filter or the blend, and the pictures around them are not kept: the next
-frame draws them again.  A group with no filter that has no picture is drawn as
-its items are, not turned and not blended; inside a picture, when room in the
+frame draws them again.  A turned group is drawn by the CPU too, so that it is
+turned however many a page has; it is drawn again in every frame.  A group that
+only fades, and one that blends inside a picture without being turned or
+filtered, is drawn as its items are instead; inside a picture, when room in the
 frame was lacking, the pictures around it are not kept either.
 
 An element's `opacity` below 1 fades the element and all it holds as one picture,
@@ -1983,7 +1985,14 @@ The views of an instance that run their own threads share a registry of their
 top-level windows (`view/opener.c`): a window is a number, and the pages of
 one see another (`window.open`, `window.opener`) as an object made of that
 number.  Messages and navigations wait in the receiver's row and are carried
-out by its script thread; `window.close` asks the program.  A document's
+out by its script thread; `window.close` asks the program.  A message port
+sent to another view's window is bridged: an end of the view's port registry
+stands for the other side, and the view's script thread carries what it
+receives through the registry (at most 1,024 bridges a view; a bridge ends
+with its ports, and a new document does not drop its messages).  A page is not
+kept for Back and Forward while its view has a bridge.  A port past the
+receiver's most arrives silent, and a message that cannot go cuts its bridge
+with a line in the sender's console.  A document's
 cross-origin opener policy gives its window a new number, apart from the
 others.  `BROWSER_POPUP_OPENER=0` keeps the pages of a view from reaching any
 other window.

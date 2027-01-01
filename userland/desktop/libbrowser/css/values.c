@@ -2310,11 +2310,12 @@ static int values_scroll_snap(int property, const struct css_token *tokens, size
 static int values_scrollbar_gutter(const struct css_token *tokens, size_t count, struct css_value *value);
 static int values_display_words(const struct css_token *tokens, size_t count, struct css_value *value);
 static int values_unit(const struct css_token *token, int *unit);
-static int values_length(const struct css_token *token, int allow_keywords, struct css_value *value);
+static int values_length(const struct css_token *token, unsigned int keywords, struct css_value *value);
 static int values_flex_basis(const struct css_token *token, struct css_value *value);
 static int values_list_type(struct css_parse *parse, const struct css_token *token, struct css_value *value);
 static int values_content_is_reserved(const struct css_token *token);
 static int values_single(struct css_parse *parse, int property, const struct css_token *tokens, size_t count, struct css_value *value);
+static int values_calc_size(struct css_parse *parse, int property, const struct css_token *tokens, size_t count, struct css_value *value);
 static int values_families(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_value *value);
 static size_t values_components(const struct css_token *tokens, size_t count, size_t *starts, size_t *lengths, size_t max);
 static int values_transform(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
@@ -10411,20 +10412,20 @@ values_unit(
 	return 0;
 }
 
-/* Parses a length or percentage (and, when allowed, auto, none and normal). */
+/* Parses a length or percentage, or one of auto, none and normal whose unit has its bit in keywords. */
 static int
 values_length(
 	const struct css_token *token,
-	int allow_keywords,
+	unsigned int keywords,
 	struct css_value *value)
 {
 	int found;
 
 	/* Keywords. */
 	value->kind = CSS_VALUE_LENGTH;
-	if (token->type == CSS_TOKEN_IDENT && allow_keywords) {
+	if (token->type == CSS_TOKEN_IDENT) {
 		found = values_keyword(values_length_keywords, token, &value->keyword);
-		if (!found)
+		if (!found || (keywords & (1U << value->keyword)) == 0)
 			return EINVAL;
 		value->kind = CSS_VALUE_KEYWORD;
 		return 0;
@@ -10488,7 +10489,7 @@ values_flex_basis(
 	}
 
 	/* Parses the existing width-like keywords and literal lengths. */
-	error = values_length(token, 1, value);
+	error = values_length(token, 1U << CSS_UNIT_AUTO, value);
 	if (error != 0)
 		return error;
 
@@ -10505,6 +10506,78 @@ values_flex_basis(
 
 	/* Succeeded: the token is one accepted flex basis. */
 	return 0;
+}
+
+/*
+ * Parses calc-size(basis, calculation), where size in the calculation is the basis, as the value it is equal to: the basis
+ * alone for a calculation of size, or a calc() with a length in the place of size.  A calculation from a size of the content
+ * (an auto or a max-content) has no such value: it is refused, so that a declaration before it holds.
+ * https://drafts.csswg.org/css-values-5/#calc-size
+ */
+static int
+values_calc_size(
+	struct css_parse *parse,
+	int property,
+	const struct css_token *tokens,
+	size_t count,
+	struct css_value *value)
+{
+	static const uint16_t calc[] = { 'c', 'a', 'l', 'c' };
+	struct css_token *made;
+	size_t start;
+	size_t comma;
+	size_t end;
+	size_t index;
+	size_t at;
+	size_t uses;
+	int any;
+
+	/* Only a size of a box takes one, which is the whole value. */
+	if ((property < CSS_PROP_WIDTH || property > CSS_PROP_MAX_HEIGHT) && property != CSS_PROP_FLEX_BASIS)
+		return EINVAL;
+	end = count - 1U;
+	if (tokens[end].type != CSS_TOKEN_CLOSE_PAREN || values_split_at(tokens + 1, end - 1U, CSS_TOKEN_CLOSE_PAREN, 0) != end - 1U)
+		return EINVAL;
+
+	/* The basis, which any leaves out: a value of the property that is a size. */
+	start = values_skip_space(tokens, end, 1U);
+	comma = 1U + values_split_at(tokens + 1, end - 1U, CSS_TOKEN_COMMA, 0);
+	any = css_ident_equal(&tokens[start], "any");
+	if (comma >= end || css_ident_equal(&tokens[start], "none") ||
+	    (!any && values_single(parse, property, tokens + start, comma - start, value) != 0))
+		return EINVAL;
+
+	/* How often the calculation uses it. */
+	index = values_skip_space(tokens, end, comma + 1U);
+	uses = 0;
+	for (at = index; at < end; at++)
+		uses += tokens[at].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[at], "size");
+
+	/* The size itself is the basis; a calculation of it has to be of a length. */
+	if (!any && uses == 1U && css_ident_equal(&tokens[index], "size") && values_skip_space(tokens, end, index + 1U) == end)
+		return 0;
+	if (index == end || (uses != 0 && (any || value->kind == CSS_VALUE_KEYWORD)))
+		return EINVAL;
+
+	/* A calc() of the calculation, with the basis in parentheses for each size. */
+	made = wb_arena_alloc(parse->arena, (end - index + 2U + uses * (comma - start + 2U)) * sizeof(*made));
+	if (made == NULL)
+		return ENOMEM;
+	at = 0;
+	made[at] = tokens[0];
+	made[at].text = calc;
+	made[at++].length = 4U;
+	for (; index < end; index++) {
+		made[at++] = tokens[index];
+		if (tokens[index].type != CSS_TOKEN_IDENT || !css_ident_equal(&tokens[index], "size"))
+			continue;
+		made[at - 1U].type = CSS_TOKEN_OPEN_PAREN;
+		memcpy(made + at, tokens + start, (comma - start) * sizeof(*made));
+		at += comma - start;
+		made[at++] = tokens[end];
+	}
+	made[at++] = tokens[end];
+	return values_single(parse, property, made, at, value);
 }
 
 /* Parses a longhand's value. */
@@ -10535,6 +10608,7 @@ values_single(
 	int is_safe;
 	int is_unsafe;
 	int is_gradient;
+	unsigned int keywords;
 	float flex_factor;
 	struct values_fixed fixed;
 	struct css_token number_token;
@@ -10589,6 +10663,12 @@ values_single(
 	if (count == 0)
 		return EINVAL;
 	memset(value, 0, sizeof(*value));
+
+	/* A calc-size() is the value it stands for. */
+	if (tokens[0].type == CSS_TOKEN_FUNCTION && css_ident_equal(&tokens[0], "calc-size")) {
+		error = values_calc_size(parse, property, tokens, count, value);
+		return error;
+	}
 
 	/* The rest of a border image's longhands have a grammar of their own. */
 	if (property == CSS_PROP_BORDER_IMAGE_SLICE ||
@@ -12924,7 +13004,7 @@ values_single(
 
 		/* Or a length, or normal. */
 		/* Parse the selected component with its established native grammar. */
-		error = values_length(&tokens[0], 1, value);
+		error = values_length(&tokens[0], 1U << CSS_UNIT_NORMAL, value);
 		if (error != 0)
 			return error;
 
@@ -12966,8 +13046,13 @@ values_single(
 		}
 	}
 
+	/* A largest size can be none and the others auto, but no padding has a keyword. */
+	keywords = property == CSS_PROP_MAX_WIDTH || property == CSS_PROP_MAX_HEIGHT ? 1U << CSS_UNIT_NONE : 1U << CSS_UNIT_AUTO;
+	if (property >= CSS_PROP_PADDING_TOP && property <= CSS_PROP_PADDING_LEFT)
+		keywords = 0;
+
 	/* Padding cannot be negative; reject the declaration before it replaces an earlier value. */
-	error = values_length(&tokens[0], 1, value);
+	error = values_length(&tokens[0], keywords, value);
 	if (error != 0)
 		return error;
 	if (property >= CSS_PROP_PADDING_TOP &&
@@ -17920,7 +18005,7 @@ values_size_side(
 	}
 
 	/* A single token. */
-	error = values_length(&part->tokens[0], 1, value);
+	error = values_length(&part->tokens[0], 1U << CSS_UNIT_AUTO, value);
 	if (error != 0)
 		return error;
 	if (value->kind == CSS_VALUE_LENGTH && value->number < 0)
@@ -24393,7 +24478,7 @@ values_clip(
 			continue;
 		if (made == 4U)
 			return EINVAL;
-		error = values_length(&tokens[index], 1, &inset->lengths[made]);
+		error = values_length(&tokens[index], 1U << CSS_UNIT_AUTO, &inset->lengths[made]);
 		if (error != 0)
 			return error;
 		made++;

@@ -925,21 +925,45 @@ kern_random_read(
 	return 0;
 }
 
+static void
+log_line(
+	const char *format,
+	va_list arguments)
+{
+	char line[512];
+
+	log_lines++;
+	vsnprintf(line, sizeof(line), format, arguments);
+	printf("  log: %s", line);
+	if (strlen(log_text) + strlen(line) < sizeof(log_text))
+		strcat(log_text, line);
+}
+
 void
 kern_logf(
 	const char *format,
 	...)
 {
-	char line[512];
 	va_list arguments;
 
-	log_lines++;
 	va_start(arguments, format);
-	vsnprintf(line, sizeof(line), format, arguments);
+	log_line(format, arguments);
 	va_end(arguments);
-	printf("  log: %s", line);
-	if (strlen(log_text) + strlen(line) < sizeof(log_text))
-		strcat(log_text, line);
+}
+
+void
+kern_logf_debug(
+	enum kern_log_class log_class,
+	const char *format,
+	...)
+{
+	va_list arguments;
+
+	/* A diagnostic line is in the ring as every line is, so the model keeps it too. */
+	(void)log_class;
+	va_start(arguments, format);
+	log_line(format, arguments);
+	va_end(arguments);
 }
 
 void

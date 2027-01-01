@@ -15,14 +15,16 @@ keep. All paths are relative to `userland/desktop/libbrowser/`.
 
 WebAssembly 2.0 without SIMD: the integer and floating-point instructions,
 multiple results, sign extension, saturating truncation, bulk memory and
-reference types (`funcref` and `externref`, several tables). A module may have
-at most one memory. An operation on floating-point values that gives a NaN
-(arithmetic, roundings, `min`, `max`, `promote`, `demote`) gives the canonical
-one with the sign clear, while `abs`, `neg`, `copysign`, reinterpretations,
-loads and stores keep a NaN's bits.
+reference types (`funcref` and `externref`, several tables). Of 3.0 it runs
+exception handling, both forms, and tail calls (`return_call` and
+`return_call_indirect`). A module may have at most one memory. An operation on
+floating-point values that gives a NaN (arithmetic, roundings, `min`, `max`,
+`promote`, `demote`) gives the canonical one with the sign clear, while `abs`,
+`neg`, `copysign`, reinterpretations, loads and stores keep a NaN's bits.
 
-There are no threads and shared memories, no SIMD, no 64-bit memories, no
-exceptions, no tail calls and no types of the garbage-collection proposal.
+There are no threads and shared memories, no SIMD, no 64-bit memories, no typed
+function references (`return_call_ref` with them) and no types of the
+garbage-collection proposal.
 A module that uses any of them is refused when it is read or checked, with a
 `CompileError`.
 
@@ -75,6 +77,36 @@ A call's arguments and results are passed as a run of number registers and a run
 of reference registers. A code unit is checked against its instance when it is
 made, so the loop does not check a register, function, table or segment number
 again.
+
+## Exceptions
+
+A tag (`wasm/api-tag.c`, `wasm/module.c`) is a type with identity: two tags of
+the same parameters are two tags, and `WebAssembly.JSTag` is the one that
+catches what a script threw. `throw` makes a `WebAssembly.Exception` that
+carries the tag's numbers and references; a `catch` or a `try_table` clause
+takes it apart again. What a handler holds, an `exnref` among it, is a
+reference: any value a script threw, or that object. A null `exnref` is no
+exception (`throw_ref` of it traps), so a caught `null` of a script is kept as
+a mark of its own and thrown again as `null`.
+
+Both forms are run: `try`/`catch`/`rethrow`/`delegate`, and `try_table` with
+`throw_ref`. A function that mixes them is refused. Both become handlers of the
+code unit (ranges of instructions, the innermost first) and ordinary branches
+that test the tag, so a `try` that is entered costs nothing. A throw leaves the
+frames of WebAssembly and of JavaScript by the same walk.
+
+Some errors no handler of WebAssembly catches, though a script does: traps and
+the `RangeError` of a stack that ran out, also when a script throws them again.
+A request to end a task (a closed page, a terminated Worker) reaches no handler
+at all.
+
+## Tail calls
+
+`return_call` and `return_call_indirect` put the callee's frame in the place of
+the running one (`vm/raw.c`), so calls of this kind do not grow the stack. The
+callee's results must be the caller's. The handlers of the replaced function are
+gone, and an exception of the callee goes to the caller's caller. A call that
+finds no room for the callee's frame throws from the running frame, whole.
 
 ## Memory
 
