@@ -8,15 +8,15 @@
 # the COLRv1 one (vector paints, about 5 MB), whose gradients, transforms
 # and compositing would need far more code in libtruetype.
 #
-# The font is the release's file as published (NotoColorEmoji-2.047.ttf, beside
+# The font is the release's file as published (NotoColorEmoji-2.051.ttf, beside
 # this Makefile); nothing converts it.  It is under the SIL Open Font License
 # 1.1, whose text (the release's fonts/LICENSE) is LICENSE.txt beside it.  It is
 # installed as /usr/share/fonts/keiland-emoji.ttf, the path libkeiland's text
 # and the compositor open.
 #
-# Origin: Noto Emoji v2.047 (Unicode 16.0), fonts/NotoColorEmoji.ttf,
-#   https://github.com/googlefonts/noto-emoji/raw/v2.047/fonts/NotoColorEmoji.ttf
-#   size 10643852, SHA-256 39ee3c587e10e89669b9ff32703261d10d5f9c4dd5ad147b6b5a1c5200591817
+# Origin: Noto Emoji v2.051 (Unicode 17.0), fonts/NotoColorEmoji.ttf,
+#   https://github.com/googlefonts/noto-emoji/raw/v2.051/fonts/NotoColorEmoji.ttf
+#   size 10673480, SHA-256 72a635cb3d2f3524c51620cdde406b217204e8a6a06c6a096ff8ed4b5fd6e27b
 #
 # To update: take fonts/NotoColorEmoji.ttf of a newer tag of
 # https://github.com/googlefonts/noto-emoji, replace the file here, record its
@@ -25,7 +25,7 @@ NOTO_COLOR_EMOJI_MAKEFILE := $(lastword $(MAKEFILE_LIST))
 NOTO_COLOR_EMOJI_DIR := $(patsubst %/,%,$(dir $(NOTO_COLOR_EMOJI_MAKEFILE)))
 include $(NOTO_COLOR_EMOJI_DIR)/../../../base/package.mk
 
-NOTO_COLOR_EMOJI_FONT := $(abspath $(NOTO_COLOR_EMOJI_DIR)/NotoColorEmoji-2.047.ttf)
+NOTO_COLOR_EMOJI_FONT := $(abspath $(NOTO_COLOR_EMOJI_DIR)/NotoColorEmoji-2.051.ttf)
 NOTO_COLOR_EMOJI_LICENSE := $(abspath $(NOTO_COLOR_EMOJI_DIR)/LICENSE.txt)
 
 # Nothing is made: the font is the committed file.

@@ -331,7 +331,7 @@ set(MIKUTERM_SHARE
 
 # Noto Color Emoji and GNU Unifont, the files of their font directories.
 list(APPEND MIKUTERM_SHARE
-	"fonts/keiland-emoji.ttf=${MIKUTERM_ROOT}/userland/desktop/fonts/noto-color-emoji/NotoColorEmoji-2.047.ttf"
+	"fonts/keiland-emoji.ttf=${MIKUTERM_ROOT}/userland/desktop/fonts/noto-color-emoji/NotoColorEmoji-2.051.ttf"
 	"fonts/unifont.ttf=${MIKUTERM_ROOT}/userland/desktop/fonts/unifont/unifont_jp-15.0.06.ttf")
 
 # On arm64 clang compiles the H.264 decoder's NEON code with its <arm_neon.h>, whose permission notice goes with it
