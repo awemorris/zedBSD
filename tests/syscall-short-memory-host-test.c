@@ -15,7 +15,8 @@
  * each piece at the end it has then, and a synchronous file is synced once.
  * A page that is not there stops the call with the pieces before it, or
  * EFAULT when there are none.  A pipe, a socket, a direct file and every
- * read keep ENOMEM.  Every pin is released.
+ * read keep ENOMEM.  Every pin is released.  The pins of a readv or writev of
+ * more than two elements come from the heap, and go back to it.
  *
  * No pin happens while the calling thread holds a file's I/O lock: a fault
  * on a mapping of a file takes that lock.  Two cases write a file from a
@@ -36,6 +37,8 @@
 
 int printf(const char *, ...);
 void exit(int) __attribute__((noreturn));
+void *malloc(unsigned long);
+void free(void *);
 int pthread_create(unsigned long *, const void *, void *(*)(void *), void *);
 int pthread_join(unsigned long, void **);
 
@@ -97,6 +100,11 @@ static int short_second;
 static int fsync_error;
 static size_t foreign_bytes;
 
+/* Whether the heap gives memory in this case, what it gave and what it has not got back. */
+static int heap_works;
+static unsigned heap_given;
+static int heap_held;
+
 /* What kind of file this case has. */
 static int test_direct_mode;
 static int test_pipe_mode;
@@ -109,6 +117,7 @@ static void test_whole_writes(void);
 static void test_vector_writes(void);
 static void test_bad_pages(void);
 static void test_kept_failures(void);
+static void test_vector_pins(void);
 static void test_split_writes(void);
 static void test_split_append_and_sync(void);
 static void test_own_mapping(void);
@@ -135,6 +144,7 @@ main(void)
 	test_own_mapping();
 	test_crossed_mappings();
 	test_kept_failures();
+	test_vector_pins();
 
 	/* Succeeded: every check held. */
 	printf("syscall-short-memory-host-test: PASS\n");
@@ -430,20 +440,32 @@ copyin_pinned(
 	return 0;
 }
 
-/* The heap and the pool give nothing. */
+/* The heap gives nothing, unless the case says so, and the pool nothing at all. */
 void *
 kern_malloc(
 	size_t size)
 {
-	(void)size;
-	return NULL;
+	void *memory;
+
+	if (!heap_works)
+		return NULL;
+	memory = malloc(size);
+	CHECK(memory != NULL);
+	kern_memset(memory, 0xa5, size);
+	heap_given++;
+	heap_held++;
+	return memory;
 }
 
 void
 kern_free(
 	void *pointer)
 {
-	CHECK(pointer == NULL);
+	if (pointer == NULL)
+		return;
+	CHECK(heap_held > 0);
+	heap_held--;
+	free(pointer);
 }
 
 void *
@@ -668,6 +690,9 @@ world_init(
 	foreign_bytes = 0;
 	test_direct_mode = 0;
 	test_pipe_mode = 0;
+	heap_works = 0;
+	heap_given = 0;
+	heap_held = 0;
 }
 
 /* The content from offset is the caller's bytes from address_offset. */
@@ -1009,4 +1034,77 @@ test_kept_failures(
 	CHECK(call(KERN_SYS_pread, 0, 300U * 1024U, 0) == -ENOMEM);
 	CHECK(call_vector(KERN_SYS_readv, offsets, lengths, 1) == -ENOMEM);
 	CHECK(transfer_calls == 0U);
+}
+
+/*
+ * The pins of a call's elements: two need no heap; more are taken from it
+ * and given back whatever becomes of the call.  Without it a regular file's
+ * write takes the reserved pins, in one transaction, and anything else
+ * answers ENOMEM before a byte moves.
+ */
+static void
+test_vector_pins(
+	void)
+{
+	size_t offsets[16];
+	size_t lengths[16];
+	int i;
+
+	for (i = 0; i < 16; i++) {
+		offsets[i] = (size_t)i * 3U * PAGE;
+		lengths[i] = 10U;
+	}
+
+	/* A pipe takes two elements without the heap, and no more. */
+	world_init();
+	test_files[0].f_inode = NULL;
+	test_pipe_mode = 1;
+	CHECK(call_vector(KERN_SYS_writev, offsets, lengths, 2) == 20);
+	check_content(0, offsets[0], 10U);
+	check_content(10U, offsets[1], 10U);
+	CHECK(transfer_calls == 1U);
+	CHECK(call_vector(KERN_SYS_writev, offsets, lengths, 3) == -ENOMEM);
+	CHECK(call_vector(KERN_SYS_readv, offsets, lengths, 3) == -ENOMEM);
+	CHECK(transfer_calls == 1U);
+
+	/* A regular file's write takes every element in one transaction; its read fails. */
+	world_init();
+	CHECK(call_vector(KERN_SYS_writev, offsets, lengths, 16) == 160);
+	for (i = 0; i < 16; i++)
+		check_content((size_t)i * 10U, offsets[i], 10U);
+	CHECK(begin_calls == 1U);
+	CHECK(call_vector(KERN_SYS_readv, offsets, lengths, 3) == -ENOMEM);
+	CHECK(begin_calls == 1U);
+
+	/* With the heap, the pins are its one block, for a pipe and a file. */
+	world_init();
+	heap_works = 1;
+	test_files[0].f_inode = NULL;
+	test_pipe_mode = 1;
+	CHECK(call_vector(KERN_SYS_writev, offsets, lengths, 2) == 20);
+	CHECK(heap_given == 0U);
+	CHECK(call_vector(KERN_SYS_writev, offsets, lengths, 16) == 160);
+	CHECK(heap_given == 1U && heap_held == 0);
+	check_content(20U + 150U, offsets[15], 10U);
+	world_init();
+	heap_works = 1;
+	CHECK(call_vector(KERN_SYS_writev, offsets, lengths, 16) == 160);
+	CHECK(heap_given == 1U && heap_held == 0);
+	check_content(150U, offsets[15], 10U);
+
+	/* A page that is not there gives back the pins before it, and their memory. */
+	world_init();
+	heap_works = 1;
+	bad_byte = offsets[9];
+	CHECK(call_vector(KERN_SYS_writev, offsets, lengths, 16) == -EFAULT);
+	CHECK(heap_given == 1U && heap_held == 0);
+	CHECK(transfer_calls == 0U);
+
+	/* So does an element that the heap has no records for, which the reserved ones then take. */
+	world_init();
+	heap_works = 1;
+	lengths[3] = 3U * PAGE;
+	CHECK(call_vector(KERN_SYS_writev, offsets, lengths, 4) == (intptr_t)(30U + 3U * PAGE));
+	CHECK(heap_held == 0);
+	check_content(30U, offsets[3], 3U * PAGE);
 }
