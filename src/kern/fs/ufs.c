@@ -81,6 +81,9 @@
 #define UFS_TAILS			64U
 /* The files out of memory a mount remembers a loss of content of. */
 #define UFS_LOST_FILES			32U
+/* How many free blocks that took no zeroes a mount passes over, and how many of them one allocation tries. */
+#define UFS_UNWRITABLE_BLOCKS		16U
+#define UFS_UNWRITABLE_TRIES		4U
 
 #define UFS_NDADDR			12U
 #define UFS_NIADDR			3U
@@ -1238,6 +1241,15 @@ struct ufs_mount_state {
 	 */
 	uint32_t alloc_hint_cg;
 	uint32_t alloc_hint_fragment;
+	/*
+	 * The free blocks whose zeroes the disk refused on a volume that writes
+	 * through, named by their first fragment (0 in an entry not used), which
+	 * the allocation of a single block passes over for the life of the
+	 * mount; unwritable_next is the entry a further one takes.  ms->lock
+	 * guards both.
+	 */
+	uint64_t unwritable[UFS_UNWRITABLE_BLOCKS];
+	unsigned unwritable_next;
 	struct ufs_journal journal;
 	struct kern_pmem journal_memory;
 	struct ufs_snapshot snapshot;
@@ -1687,6 +1699,10 @@ static int adjust_directory_count(struct mount *mountp, uint32_t ino, int delta)
 static uint64_t quota_now(void);
 static int zero_new_block(struct mount *mountp, struct ufs_mount_state *ms, uint64_t fragment);
 static int zero_block(struct mount *mountp, struct ufs_mount_state *ms, uint64_t fragment);
+static int zeroes_go_through(struct mount *mountp, const struct ufs_mount_state *ms);
+static void zeroes_give_up(struct mount *mountp, struct ufs_mount_state *ms, uint64_t fragment);
+static int block_unwritable(const struct ufs_mount_state *ms, uint64_t fragment);
+static void block_unwritable_add(struct ufs_mount_state *ms, uint64_t fragment);
 static int allocate_block_compat(struct mount *mountp, uid_t uid, gid_t gid, uint64_t *result);
 static void allocation_begin(struct ufs_allocation *context, struct mount *mountp, uid_t uid, gid_t gid);
 static int allocation_allocate(struct ufs_allocation *context, uint64_t *result);
@@ -6546,7 +6562,13 @@ zero_new_block(
 	return 0;
 }
 
-/* Writes zeroes over one block, as content. */
+/*
+ * Writes zeroes over one block, as content.
+ *
+ * Zeroes that could not be written through are given up here: every caller
+ * gives the block back, and zeroes left waiting in the cache would fail the
+ * next barrier, which belongs to another change.
+ */
 static int
 zero_block(
 	struct mount *mountp,
@@ -6558,15 +6580,100 @@ zero_block(
 	/* Writes the mount's block of zeroes over the new block; zeroes are no file's content. */
 	error = write_content_block(mountp, fragment, ms->zero, 0);
 
-	/* Reports why the block could not be zeroed. */
-	if (error != 0)
+	/* Reports why the block could not be zeroed, and leaves none of the zeroes waiting. */
+	if (error != 0) {
+		zeroes_give_up(mountp, ms, fragment);
+
+		/* Failed. */
 		return error;
+	}
 
 	/* Succeeded: the block reads as zeroes. */
 	return 0;
 }
 
-/* Takes one block, charging it to an owner's quota. */
+/*
+ * Tells whether zeroes go to the volume's own blocks on the disk as they are
+ * written.  They wait in the cache on a volume whose writes are delayed, and
+ * go through the journal on one with the tail journal.
+ */
+static int
+zeroes_go_through(
+	struct mount *mountp,
+	const struct ufs_mount_state *ms)
+{
+	/* The cache keeps them for the flusher or a commit. */
+	if ((mountp->m_disk->d_flags & DISK_WRITE_CACHED) != 0)
+		return 0;
+
+	/* The tail journal writes them first, and stops the volume when it cannot. */
+	if (ms->journal_enabled)
+		return 0;
+
+	/* Succeeded: the disk has answered for them. */
+	return 1;
+}
+
+/* Drops the zeroes a block could not take from the cache, as the block goes back. */
+static void
+zeroes_give_up(
+	struct mount *mountp,
+	struct ufs_mount_state *ms,
+	uint64_t fragment)
+{
+	struct buf_left left;
+	uint64_t block;
+	uint32_t blocks;
+
+	/* Leaves them where the disk was not asked yet. */
+	if (!zeroes_go_through(mountp, ms))
+		return;
+
+	/* A line in use keeps them, and a later write of the line tries them again. */
+	kern_memset(&left, 0, sizeof(left));
+	ufs_sector_blocks(mountp->m_disk,
+			  fragment << ms->super.fsbtodb,
+			  ms->super.bsize / UFS_SECTOR_SIZE,
+			  &block,
+			  &blocks);
+	(void)buf_discard_range(mountp->m_disk, block, blocks, &left);
+}
+
+/* Asks whether the disk refused the zeroes of a free block during this mount; ms->lock is held. */
+static int
+block_unwritable(
+	const struct ufs_mount_state *ms,
+	uint64_t fragment)
+{
+	unsigned index;
+
+	/* Looks the block up among those remembered. */
+	for (index = 0; index < UFS_UNWRITABLE_BLOCKS; index++) {
+		if (ms->unwritable[index] == fragment)
+			return 1;
+	}
+
+	/* Reports that nothing is known against the block. */
+	return 0;
+}
+
+/* Remembers a free block that took no zeroes, in place of the oldest one; ms->lock is held. */
+static void
+block_unwritable_add(
+	struct ufs_mount_state *ms,
+	uint64_t fragment)
+{
+	ms->unwritable[ms->unwritable_next] = fragment;
+	ms->unwritable_next = (ms->unwritable_next + 1U) % UFS_UNWRITABLE_BLOCKS;
+}
+
+/*
+ * Takes one block, charging it to an owner's quota.
+ *
+ * On a volume that writes through, a block the disk refuses the zeroes of is
+ * left free and the next one is tried; EIO is reported when as many as
+ * UFS_UNWRITABLE_TRIES in one call took none.
+ */
 static int
 allocate_block_compat(
 	struct mount *mountp,
@@ -6584,6 +6691,8 @@ allocate_block_compat(
 	uint32_t cg;
 	uint32_t attempt;
 	uint64_t old_total;
+	unsigned refused;
+	int unwritable;
 	int error;
 
 	/* Takes the mount state this call runs against. */
@@ -6594,6 +6703,7 @@ allocate_block_compat(
 	if (error != 0)
 		return error;
 	error = ENOSPC;
+	refused = 0;
 
 	mutex_lock(&ms->lock);
 
@@ -6616,7 +6726,8 @@ allocate_block_compat(
 
 		/*
 		 * Walks the group for a run of free fragments a whole block
-		 * wide; a block a commit not yet durable freed is passed over.
+		 * wide; a block a commit not yet durable freed is passed over,
+		 * and so is one that took no zeroes before.
 		 */
 		for (fragment = (ms->super.dblkno + ms->super.frag - 1U) &
 			     ~(ms->super.frag - 1U);
@@ -6633,7 +6744,10 @@ allocate_block_compat(
 			/* A run shorter than a block cannot hold one. */
 			if (n != ms->super.frag)
 				continue;
-			if (j3_block_pending(ms, cgstart(&ms->super, cg) + fragment))
+			absolute = cgstart(&ms->super, cg) + fragment;
+			if (j3_block_pending(ms, absolute))
+				continue;
+			if (block_unwritable(ms, absolute))
 				continue;
 
 			/* Marks every fragment of the run as used. */
@@ -6666,9 +6780,12 @@ allocate_block_compat(
 			error = write_cg(mountp);
 
 			/* Zeroes the block once the group records it as used. */
-			absolute = cgstart(&ms->super, cg) + fragment;
-			if (error == 0)
+			unwritable = 0;
+			if (error == 0) {
 				error = zero_new_block(mountp, ms, absolute);
+				if (error == EIO && zeroes_go_through(mountp, ms))
+					unwritable = 1;
+			}
 
 			/*
 			 * Puts the run back when the group could not be written
@@ -6685,8 +6802,21 @@ allocate_block_compat(
 					  ms->super.swapped);
 				ms->super.cstotal_nbfree = old_total;
 				error = write_cg_rollback(mountp, error);
+
+				/*
+				 * Goes on to the next free block past one that
+				 * took no zeroes, while the volume takes writes.
+				 */
+				if (unwritable && j3_writable(ms)) {
+					block_unwritable_add(ms, absolute);
+					refused++;
+					if (refused < UFS_UNWRITABLE_TRIES) {
+						error = ENOSPC;
+						continue;
+					}
+				}
 			} else {
-				*result = cgstart(&ms->super, cg) + fragment;
+				*result = absolute;
 				ms->rotor_cg = cg;
 
 				/* Orders the zeroes in the cache before the commit that publishes the block. */

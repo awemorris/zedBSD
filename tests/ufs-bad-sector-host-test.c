@@ -83,6 +83,8 @@
  *   count-reset       metadata written again starts its count over
  *   tail-bad          a bad sector under a small file's bytes is that file's loss
  *   through-bad       the same on a volume that writes through, without a journal
+ *   through-free-bad  a new block there whose zeroes cannot be written is passed over
+ *   through-free-bad-all  when none of the next ones takes them, the change fails alone
  *   through-slow      a barrier cut short by slow bad content fails its change
  *   edge-home         bad content beside directories on a volume off its lines
  *   edge-home-aligned the same on a volume that starts on a line
@@ -314,6 +316,8 @@ static void scenario_count_journaled(void);
 static void scenario_count_reset(void);
 static void scenario_tail_bad(void);
 static void scenario_through_bad(void);
+static void scenario_through_free_bad(void);
+static void scenario_through_free_bad_all(void);
 static void scenario_through_slow(void);
 static void scenario_edge_home(void);
 static void scenario_edge_home_aligned(void);
@@ -478,6 +482,8 @@ static void reclaim_short(int flags);
 static void volume_room(uint64_t *blocks, uint64_t *files);
 static void scenario_reclaim_short(void);
 static void scenario_reclaim_short_through(void);
+static uint64_t volume_free_blocks(void);
+static uint64_t volume_block_sectors(void);
 static int small_write(struct inode *inode, unsigned bytes, uint8_t value);
 static uint64_t small_sector(struct inode *inode, unsigned bytes);
 static uint64_t find_value(uint8_t value);
@@ -572,6 +578,8 @@ static const struct scenario scenarios[] = {
 	{ "count-reset", scenario_count_reset },
 	{ "tail-bad", scenario_tail_bad },
 	{ "through-bad", scenario_through_bad },
+	{ "through-free-bad", scenario_through_free_bad },
+	{ "through-free-bad-all", scenario_through_free_bad_all },
 	{ "through-slow", scenario_through_slow },
 	{ "edge-home", scenario_edge_home },
 	{ "edge-home-aligned", scenario_edge_home_aligned },
@@ -2481,6 +2489,28 @@ small_write(
 	return 0;
 }
 
+/* The whole free blocks of the volume, as statvfs(2) counts them. */
+static uint64_t
+volume_free_blocks(void)
+{
+	struct statvfs state;
+
+	kern_memset(&state, 0, sizeof(state));
+	ANSWER(mount_statvfs(volume, &state), 0);
+	return state.f_bfree * state.f_frsize / state.f_bsize;
+}
+
+/* How many sectors one block of the volume has. */
+static uint64_t
+volume_block_sectors(void)
+{
+	struct statvfs state;
+
+	kern_memset(&state, 0, sizeof(state));
+	ANSWER(mount_statvfs(volume, &state), 0);
+	return state.f_bsize / TEST_SECTOR;
+}
+
 /* Makes a file of some bytes in the volume's root. */
 static struct inode *
 small_file(
@@ -2729,6 +2759,96 @@ scenario_through_bad(void)
 	ANSWER(unmount("/vol", 0), 0);
 	volume_mount(0);
 	CHECK(have_directory("d") && have_directory("d2") && have_directory("e"));
+}
+
+/*
+ * On a volume that writes through, a free block whose sector went bad is not
+ * taken: the next one is, for a file and for a directory, and the volume goes
+ * on.  The block stays free for a later mount.
+ */
+static void
+scenario_through_free_bad(void)
+{
+	struct inode *a;
+	struct inode *b;
+	uint64_t sa;
+	uint64_t free_blocks;
+
+	volume_mount(MOUNT_NO_JOURNAL | MOUNT_WRITE_THROUGH);
+	a = small_file("a", 3000, 7);
+	ANSWER(mount_sync_all(), 0);
+	sa = find_value(7);
+	ANSWER(a->i_op->truncate(a, 0), 0);
+	ANSWER(mount_sync_all(), 0);
+	free_blocks = volume_free_blocks();
+
+	/* The block the next change would take goes bad. */
+	bad(sa + 1, 1);
+	b = small_file("b", 3000, 9);
+	make_directory(volume->m_root, "d", NULL);
+	make_directory(volume->m_root, "e", NULL);
+	ANSWER(mount_sync_all(), 0);
+	CHECK(stops_said == 0);
+	CHECK(find_value(9) != sa);
+	CHECK(volume_free_blocks() == free_blocks - 3);
+	inode_release(a);
+	inode_release(b);
+	ANSWER(unmount("/vol", 0), 0);
+
+	/* The changes are on the disk.  The next mount makes a journal, which is to meet no bad sector here. */
+	bad(sa + 1, 0);
+	volume_mount(0);
+	CHECK(have_directory("d") && have_directory("e"));
+	ANSWER(unmount("/vol", 0), 0);
+}
+
+/*
+ * When more new blocks in a row cannot be written than one change tries, the
+ * change fails with EIO and takes no block, and nothing it left behind stops
+ * the volume: the next change tries the blocks after those.
+ */
+static void
+scenario_through_free_bad_all(void)
+{
+	struct inode *a;
+	struct inode *b;
+	uint64_t sa;
+	uint64_t block;
+	uint64_t free_blocks;
+	unsigned n;
+
+	volume_mount(MOUNT_NO_JOURNAL | MOUNT_WRITE_THROUGH);
+	block = volume_block_sectors();
+	a = small_file("a", 3000, 7);
+	b = small_file("b", 0, 0);
+	ANSWER(mount_sync_all(), 0);
+	sa = find_value(7);
+	ANSWER(a->i_op->truncate(a, 0), 0);
+	ANSWER(mount_sync_all(), 0);
+	free_blocks = volume_free_blocks();
+
+	/* The next six blocks are bad: one change tries four of them. */
+	for (n = 0; n < 6; n++)
+		bad(sa + n * block + 1, 1);
+	ANSWER(small_write(b, 3000, 9), EIO);
+	CHECK(volume_free_blocks() == free_blocks);
+	ANSWER(mount_sync_all(), 0);
+	CHECK(stops_said == 0);
+
+	/* The next change goes past them. */
+	make_directory(volume->m_root, "d", NULL);
+	ANSWER(small_write(b, 3000, 9), 0);
+	ANSWER(mount_sync_all(), 0);
+	CHECK(volume_free_blocks() == free_blocks - 2);
+	CHECK(stops_said == 0);
+	inode_release(a);
+	inode_release(b);
+	ANSWER(unmount("/vol", 0), 0);
+	for (n = 0; n < 6; n++)
+		bad(sa + n * block + 1, 0);
+	volume_mount(0);
+	CHECK(have_directory("d"));
+	ANSWER(unmount("/vol", 0), 0);
 }
 
 /*
