@@ -393,25 +393,57 @@ keiui_compose_draw(
 	uint32_t ink,
 	unsigned size)
 {
+	struct kl_text_span spans[KL_TEXT_SPANS];
 	struct kl_rect part;
-	int left;
-	int right;
+	unsigned count;
+	unsigned index;
 
-	/* Where the part stands across. */
-	left = kl_text_width(style->text, text, from, size, 0);
-	right = kl_text_width(style->text, text, to, size, 0);
-	if (right <= left)
-		return;
+	/* Where the part stands across (more than one place in a line with right-to-left text). */
+	count = kl_text_spans(style->text, text, length, from, to, size, 0, spans);
 
-	/* The ground, then the line over it, only within the part. */
-	part.x = x + left;
-	part.y = y;
-	part.width = right - left;
-	part.height = height;
-	kl_canvas_clip_push(style->canvas, &part);
-	kl_canvas_fill(style->canvas, &part, ground);
-	(void)kl_text_draw(style->text, style->canvas, x, baseline, text, length, size, 0, ink);
-	kl_canvas_clip_pop(style->canvas);
+	/* The ground, then the line over it, only within each. */
+	for (index = 0; index < count; index++) {
+		part.x = x + spans[index].left;
+		part.y = y;
+		part.width = spans[index].right - spans[index].left;
+		part.height = height;
+		kl_canvas_clip_push(style->canvas, &part);
+		kl_canvas_fill(style->canvas, &part, ground);
+		(void)kl_text_draw(style->text, style->canvas, x, baseline, text, length, size, 0, ink);
+		kl_canvas_clip_pop(style->canvas);
+	}
+}
+
+/*
+ * Draws the selection's ground behind the characters of a line from one byte
+ * to another.  x is where the whole line is drawn from, y the ground's top.
+ */
+static inline void
+keiui_selection_draw(
+	const struct kl_style *style,
+	const char *text,
+	size_t length,
+	int x,
+	int y,
+	int height,
+	size_t from,
+	size_t to,
+	unsigned size)
+{
+	struct kl_text_span spans[KL_TEXT_SPANS];
+	unsigned count;
+	unsigned index;
+
+	/* A ground for each part the characters are drawn in. */
+	count = kl_text_spans(style->text, text, length, from, to, size, 0, spans);
+	for (index = 0; index < count; index++)
+		kl_canvas_round(style->canvas,
+				(float)(x + spans[index].left),
+				(float)y,
+				(float)(spans[index].right - spans[index].left),
+				(float)height,
+				2.0f,
+				style->theme->selection);
 }
 
 /*

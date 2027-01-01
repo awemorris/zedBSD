@@ -257,17 +257,18 @@ fm_field_draw(
 	unsigned pixels,
 	const char *placeholder)
 {
+	struct kl_text_span spans[KL_TEXT_SPANS];
 	size_t first;
 	size_t last;
+	unsigned count;
+	unsigned index;
 	int baseline;
 	int cursor_x;
-	int start_x;
-	int end_x;
 	int shift;
 
 	/* The baseline, the text's left end, and the cursor's place in it. */
 	baseline = kl_text_center(pixels, rect->y, rect->height);
-	cursor_x = kl_text_width(app->text, field->text, field->cursor, pixels, 0);
+	cursor_x = kl_text_place(app->text, field->text, field->length, field->cursor, pixels, 0);
 
 	/* The text moves left when the cursor would be past the right end. */
 	shift = 0;
@@ -288,10 +289,17 @@ fm_field_draw(
 			last = field->anchor;
 		}
 
-		/* Where the selection starts and ends on the screen. */
-		start_x = kl_text_width(app->text, field->text, first, pixels, 0);
-		end_x = kl_text_width(app->text, field->text, last, pixels, 0);
-		kl_canvas_round(canvas, (float)(rect->x + start_x - shift), (float)(rect->y + 3), (float)(end_x - start_x), (float)(rect->height - 6), 3.0f, KL_RGBA(FM_COLOR_ACCENT, 70));
+		/* Each part the selection is drawn in. */
+		count = kl_text_spans(app->text, field->text, field->length, first, last, pixels, 0, spans);
+		for (index = 0; index < count; index++) {
+			kl_canvas_round(canvas,
+					(float)(rect->x + spans[index].left - shift),
+					(float)(rect->y + 3),
+					(float)(spans[index].right - spans[index].left),
+					(float)(rect->height - 6),
+					3.0f,
+					KL_RGBA(FM_COLOR_ACCENT, 70));
+		}
 	}
 
 	/* The text and the cursor. */
