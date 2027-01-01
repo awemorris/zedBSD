@@ -515,6 +515,7 @@ static int front_resubmit_push(struct browser_view *view, uint64_t id, int numbe
 static void front_focus_left(void *context, struct browser_view *view, int backward);
 static void front_drag_text(void *context, struct browser_view *view, const struct browser_clipboard_item *items, size_t count);
 static int front_drag_start(void *context, struct browser_view *view, const struct browser_drag *drag);
+static struct browser_image *front_picture_copy(const struct browser_image *picture);
 static void front_drag_answer(void *context, struct browser_view *view, unsigned action);
 static void front_context_menu(void *context, struct browser_view *view, float x, float y, unsigned edits, const char *link);
 static void front_zoom(void *context, struct browser_view *view, int step);
@@ -5615,12 +5616,61 @@ front_drag_start(
 	note.clipboard = view_clipboard_request_copy(&request);
 	if (note.clipboard == NULL)
 		return ENOMEM;
+
+	/* The picture and the point of it under the pointer; one that cannot be copied leaves the drag without. */
+	if (drag->picture != NULL) {
+		note.image = front_picture_copy(drag->picture);
+		note.caret[0] = (float)drag->hot_x;
+		note.caret[1] = (float)drag->hot_y;
+	}
+
+	/* The notification, which lets what it owns go when it cannot be queued. */
 	error = front_note(context, &note);
 	if (error != 0)
 		return error;
 
 	/* Succeeded: the program hears of it on its thread. */
 	return 0;
+}
+
+/* Copies the picture of a drag into a block of its own, with its pixels and URL; NULL for no room. */
+static struct browser_image *
+front_picture_copy(
+	const struct browser_image *picture)
+{
+	struct browser_image *copy;
+	const char *url;
+	size_t size;
+
+	/* The record. */
+	copy = calloc(1, sizeof(*copy));
+	if (copy == NULL)
+		return NULL;
+
+	/* The pixels. */
+	size = (size_t)picture->width * (size_t)picture->height * sizeof(*copy->pixels);
+	copy->pixels = malloc(size);
+	if (copy->pixels == NULL) {
+		free(copy);
+		return NULL;
+	}
+	memcpy(copy->pixels, picture->pixels, size);
+	copy->width = picture->width;
+	copy->height = picture->height;
+
+	/* The URL. */
+	url = picture->url;
+	if (url == NULL)
+		url = "";
+	copy->url = strdup(url);
+	if (copy->url == NULL) {
+		browser_view_image_release(copy);
+		free(copy);
+		return NULL;
+	}
+
+	/* Succeeded: the caller owns the copy. */
+	return copy;
 }
 
 /* The answer about a drag (on the script thread): the program is told on its thread when it changed. */
@@ -5996,6 +6046,11 @@ front_tell(
 		drag.items = note->clipboard->items;
 		drag.count = note->clipboard->item_count;
 		drag.actions = (unsigned)note->state;
+		if (note->image != NULL) {
+			drag.picture = note->image;
+			drag.hot_x = (int)note->caret[0];
+			drag.hot_y = (int)note->caret[1];
+		}
 		error = calls->drag_start(calls->context, view, &drag);
 
 		/* A drag the program did not start is over: the script thread tells the page. */

@@ -1067,6 +1067,8 @@ static int view_file_ask(void *context, struct browser_file_request *request, ui
 static void view_file_cancel(void *context, uint64_t id);
 static int view_drag_keep(struct browser_view *view, struct page *page, const struct bind_clipboard_data *data);
 static int view_drag_start(void *context, struct page *page, const struct bind_clipboard_data *data, unsigned allowed);
+static int view_image_copy(const struct img_bitmap *bitmap, const struct wb_buffer *source, struct browser_image *image);
+static int view_drag_picture(struct page *page, struct browser_image *picture);
 static void view_drag_forget(struct browser_view *view);
 static int view_offer_valid(const struct browser_drop *drop);
 static void view_drag_round(struct browser_view *view);
@@ -8571,17 +8573,8 @@ browser_view_image_at(
 	struct browser_image *image)
 {
 	const struct img_bitmap *bitmap;
-	struct img_bitmap shown;
 	struct page_pointer pointer;
 	struct wb_buffer source;
-	const char *url;
-	uint32_t pixel;
-	uint32_t alpha;
-	uint32_t red;
-	uint32_t green;
-	uint32_t blue;
-	size_t count;
-	size_t index;
 	int error;
 	int windowed;
 
@@ -8600,54 +8593,16 @@ browser_view_image_at(
 	view_pointer_at(view, x, y, BROWSER_BUTTON_PRIMARY, 0U, &pointer);
 	wb_buffer_init(&source);
 	error = page_image_at(view->page, pointer.x, pointer.y, &bitmap, &source);
-
-	/* A canvas's record is drawn into pixels, which are copied. */
-	if (error == 0 && bitmap != NULL && (bitmap->record != NULL || bitmap->drawn != NULL)) {
-		error = canvas_shown(bitmap, &shown);
-		bitmap = &shown;
-	}
-	if (error != 0 ||
-	    bitmap == NULL ||
-	    bitmap->pixels == NULL) {
+	if (error != 0) {
 		wb_buffer_release(&source);
-		if (error != 0)
-			return error;
-		return ENOENT;
+		return error;
 	}
 
-	/* The pixels, copied and multiplied by their alpha. */
-	count = (size_t)bitmap->width * (size_t)bitmap->height;
-	image->pixels = malloc(count * sizeof(*image->pixels));
-	if (image->pixels == NULL) {
-		wb_buffer_release(&source);
-		return ENOMEM;
-	}
-
-	/* Each pixel's colours times its alpha. */
-	for (index = 0; index < count; index++) {
-		pixel = bitmap->pixels[index];
-		alpha = pixel >> 24;
-		red = (((pixel >> 16) & 0xffU) * alpha + 127U) / 255U;
-		green = (((pixel >> 8) & 0xffU) * alpha + 127U) / 255U;
-		blue = ((pixel & 0xffU) * alpha + 127U) / 255U;
-		image->pixels[index] = (alpha << 24) | (red << 16) | (green << 8) | blue;
-	}
-
-	/* Its size. */
-	image->width = bitmap->width;
-	image->height = bitmap->height;
-
-	/* The source's URL, copied (empty when the element has none). */
-	url = wb_buffer_string(&source);
-	if (url == NULL)
-		url = "";
-	image->url = strdup(url);
+	/* The copy of its pixels and of the URL. */
+	error = view_image_copy(bitmap, &source, image);
 	wb_buffer_release(&source);
-	if (image->url == NULL) {
-		free(image->pixels);
-		image->pixels = NULL;
-		return ENOMEM;
-	}
+	if (error != 0)
+		return error;
 
 	/* Succeeded: the image. */
 	return 0;
@@ -14993,7 +14948,9 @@ view_drag_start(
 {
 	struct browser_view *view;
 	const struct browser_clipboard_item *plain;
+	struct browser_image picture;
 	struct browser_drag drag;
+	int picture_error;
 	int error;
 
 	/* Only the page shown has a person dragging. */
@@ -15001,7 +14958,7 @@ view_drag_start(
 	if (page != view->page)
 		return ENOTSUP;
 
-	/* A program that takes any drag gets the data and what may be done with it; the page has no picture. */
+	/* A program that takes any drag gets the data, what may be done with it, and the picture of an image dragged. */
 	if (view->callbacks.drag_start != NULL) {
 		error = view_drag_keep(view, page, data);
 		if (error != 0)
@@ -15010,7 +14967,18 @@ view_drag_start(
 		drag.items = data->items;
 		drag.count = data->count;
 		drag.actions = allowed;
+
+		/* The picture under the pointer, at its middle; one that cannot be copied leaves the drag without. */
+		memset(&picture, 0, sizeof(picture));
+		picture_error = view_drag_picture(page, &picture);
+		if (picture_error == 0) {
+			drag.picture = &picture;
+			drag.hot_x = picture.width / 2;
+			drag.hot_y = picture.height / 2;
+		}
+
 		error = view->callbacks.drag_start(view->callbacks.context, view, &drag);
+		browser_view_image_release(&picture);
 		if (error != 0)
 			view_drag_forget(view);
 		return error;
@@ -15030,6 +14998,108 @@ view_drag_start(
 	view->callbacks.drag_text(view->callbacks.context, view, data->items, data->count);
 
 	/* Succeeded: the program has the forms. */
+	return 0;
+}
+
+/*
+ * Copies the picture of the image the page drags by itself (not a selection's
+ * drag) into *picture, which is empty on a failure.  Returns 0, ENOENT when the
+ * drag is of no picture, or ENOMEM.
+ */
+static int
+view_drag_picture(
+	struct page *page,
+	struct browser_image *picture)
+{
+	const struct img_bitmap *bitmap;
+	struct wb_buffer source;
+	int error;
+
+	/* A selection's drag, or an element's of another kind, has no picture. */
+	if (page->drag.kept || page->drag.source != NULL || page->drag.node == NULL)
+		return ENOENT;
+
+	/* The image's picture as it is now, after the listeners ran. */
+	wb_buffer_init(&source);
+	error = page_node_image(page, page->drag.node, &bitmap, &source);
+	if (error == 0)
+		error = view_image_copy(bitmap, &source, picture);
+	wb_buffer_release(&source);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the picture is copied. */
+	return 0;
+}
+
+/*
+ * Copies a decoded bitmap into *image: its pixels premultiplied 0xAARRGGBB
+ * words (the decoder's are straight), and the URL of its source.  *image is
+ * empty on a failure.  Returns 0, ENOENT for a bitmap with no pixels, or ENOMEM.
+ */
+static int
+view_image_copy(
+	const struct img_bitmap *bitmap,
+	const struct wb_buffer *source,
+	struct browser_image *image)
+{
+	struct img_bitmap shown;
+	const char *url;
+	uint32_t pixel;
+	uint32_t alpha;
+	uint32_t red;
+	uint32_t green;
+	uint32_t blue;
+	size_t count;
+	size_t index;
+	int error;
+
+	/* A canvas's record is drawn into pixels, which are copied. */
+	memset(image, 0, sizeof(*image));
+	error = 0;
+	if (bitmap != NULL && (bitmap->record != NULL || bitmap->drawn != NULL)) {
+		error = canvas_shown(bitmap, &shown);
+		bitmap = &shown;
+	}
+	if (error != 0)
+		return error;
+
+	/* A bitmap with no pixels has no picture to give. */
+	if (bitmap == NULL || bitmap->pixels == NULL)
+		return ENOENT;
+
+	/* The pixels, copied and multiplied by their alpha. */
+	count = (size_t)bitmap->width * (size_t)bitmap->height;
+	image->pixels = malloc(count * sizeof(*image->pixels));
+	if (image->pixels == NULL)
+		return ENOMEM;
+
+	/* Each pixel's colours times its alpha. */
+	for (index = 0; index < count; index++) {
+		pixel = bitmap->pixels[index];
+		alpha = pixel >> 24;
+		red = (((pixel >> 16) & 0xffU) * alpha + 127U) / 255U;
+		green = (((pixel >> 8) & 0xffU) * alpha + 127U) / 255U;
+		blue = ((pixel & 0xffU) * alpha + 127U) / 255U;
+		image->pixels[index] = (alpha << 24) | (red << 16) | (green << 8) | blue;
+	}
+
+	/* Its size. */
+	image->width = bitmap->width;
+	image->height = bitmap->height;
+
+	/* The source's URL, copied (empty when the element has none). */
+	url = wb_buffer_string(source);
+	if (url == NULL)
+		url = "";
+	image->url = strdup(url);
+	if (image->url == NULL) {
+		free(image->pixels);
+		image->pixels = NULL;
+		return ENOMEM;
+	}
+
+	/* Succeeded: the copy is the caller's. */
 	return 0;
 }
 

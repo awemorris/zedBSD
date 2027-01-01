@@ -28,10 +28,12 @@
  * (bind_drag_begin) and each event has its own view of it.
  *
  * It starts at the selected text (selecting.c) or, for a program that takes
- * elements, at the element with draggable="true" the press is on: the first
- * one outward from the node pressed.  An image or a link with no attribute on
- * the way drags nothing of the page's, a field's press is the field's, and a
- * selection under the pointer wins over an element or a link.
+ * elements, at the element with draggable="true" or the image showing a
+ * picture the press is on: the first one outward from the node pressed.  An
+ * image starts with its URL as the data, and the program is given its picture.
+ * A link with no attribute on the way drags nothing of the page's, a field's
+ * press is the field's, and a selection under the pointer wins over an element,
+ * an image or a link.
  *
  * Each move of the drag over the page fires drag at the source, dragenter and
  * dragleave as the element under the pointer changes, and dragover at it,
@@ -75,6 +77,7 @@ static int drag_files_drop(struct page *page, const struct bind_file *files, siz
 static int drag_file_input(struct dom_node *node);
 static int drag_offer_add(struct page *page, const struct browser_clipboard_item *item);
 static int drag_step(const struct page *page, uint32_t began);
+static int drag_image_forms(struct page *page, struct dom_node *node, struct bind_clipboard_data *forms);
 static int drag_enter(struct page *page, struct dom_node *found, const struct page_pointer *pointer, const struct bind_clipboard_data *forms);
 static int drag_default(struct page *page, const struct page_pointer *pointer, const struct bind_clipboard_data *forms, unsigned *effect);
 static unsigned drag_insert_action(const struct page *page, unsigned action);
@@ -111,6 +114,8 @@ page_drag_start(
 	int *started)
 {
 	struct bind_clipboard_data given;
+	struct bind_clipboard_data image_forms;
+	const struct bind_clipboard_data *first;
 	struct bind_window *window;
 	struct dom_element *source;
 	uint32_t began;
@@ -136,8 +141,22 @@ page_drag_start(
 	drag_place(page, press);
 	began = page->drag.generation;
 
-	/* The data, with the selection's forms; a window without the prelude's hook has none, and drags nothing. */
-	error = bind_drag_begin(page_input_window(page, node), forms, &page->drag.store);
+	/* An image dragged by itself starts its data with its URL; another element's starts with none. */
+	bind_clipboard_data_init(&image_forms);
+	first = forms;
+	if (forms == NULL) {
+		error = drag_image_forms(page, node, &image_forms);
+		if (error != 0) {
+			page_drag_forget(page);
+			return error;
+		}
+		if (image_forms.count != 0U)
+			first = &image_forms;
+	}
+
+	/* The data, with the selection's or the image's forms; a window without the prelude's hook has none, and drags nothing. */
+	error = bind_drag_begin(page_input_window(page, node), first, &page->drag.store);
+	bind_clipboard_data_release(&image_forms);
 	if (error != 0 || page->drag.store == NULL) {
 		page_drag_forget(page);
 		return error;
@@ -209,7 +228,7 @@ page_drag_start(
 	return 0;
 }
 
-/* The move of a press on a draggable element drags it (page.h). */
+/* The move of a press on a draggable element or an image drags it (page.h). */
 int
 page_drag_press(
 	struct page *page,
@@ -219,6 +238,8 @@ page_drag_press(
 	struct bind_clipboard_data data;
 	struct page_pointer_state *state;
 	const struct bind_clipboard_data *forms;
+	const struct img_bitmap *bitmap;
+	struct wb_buffer source;
 	struct dom_element *element;
 	struct dom_element *found;
 	struct dom_node *walk;
@@ -280,10 +301,21 @@ page_drag_press(
 		if (draggable == 0)
 			continue;
 
-		/* An image and a link with no attribute are dragged by their own nature, which the page does not do yet. */
+		/* An image that shows a picture is dragged by its own nature, the innermost thing that is; one with none drags nothing. */
 		image = dom_element_is(walk, DOM_NS_HTML, DOM_TAG_IMG);
-		if (image)
-			return 0;
+		if (image) {
+			wb_buffer_init(&source);
+			error = page_node_image(page, walk, &bitmap, &source);
+			wb_buffer_release(&source);
+			if (error == ENOMEM)
+				return error;
+			if (error != 0)
+				return 0;
+			found = element;
+			break;
+		}
+
+		/* A link with no attribute is dragged by its own nature too, which the page does not do yet. */
 		draggable = bind_element_draggable(element);
 		if (draggable) {
 			link = 1;
@@ -304,7 +336,7 @@ page_drag_press(
 			return error;
 	}
 
-	/* The node the drag starts at and its forms (NULL: an element's). */
+	/* The node the drag starts at and its forms (NULL: an element's or an image's). */
 	forms = NULL;
 	if (some) {
 		node = page_hit_node(page, state->down_x, state->down_y, &offset_x, &offset_y);
@@ -834,6 +866,77 @@ page_drag_type(
 
 	/* Not a type the page is given. */
 	return NULL;
+}
+
+/*
+ * Gives what an image dragged by itself starts its data with: its URL as a
+ * list of URLs, in the web data.  Nothing for another node, a picture with no
+ * URL, or a URL too long to carry.  Returns 0 or ENOMEM.
+ */
+static int
+drag_image_forms(
+	struct page *page,
+	struct dom_node *node,
+	struct bind_clipboard_data *forms)
+{
+	const struct img_bitmap *bitmap;
+	struct wb_buffer source;
+	struct wb_buffer web;
+	const char *url;
+	const char *at;
+	unsigned char byte;
+	int error;
+
+	/* The URL of the picture the node shows; a node that shows none starts with nothing. */
+	wb_buffer_init(&source);
+	error = page_node_image(page, node, &bitmap, &source);
+	if (error != 0 || source.length == 0U) {
+		wb_buffer_release(&source);
+		if (error == ENOMEM)
+			return error;
+		return 0;
+	}
+
+	/* The web data up to the URL. */
+	wb_buffer_init(&web);
+	error = wb_buffer_append_string(&web, "{\"event\":{\"text/uri-list\":\"");
+
+	/* The URL as a JSON string: a quote and a backslash escaped, a control byte by its number. */
+	url = wb_buffer_string(&source);
+	for (at = url;
+	     error == 0 && *at != '\0';
+	     at++) {
+		byte = (unsigned char)*at;
+
+		/* A control byte is written by its number. */
+		if (byte < 0x20U) {
+			error = wb_buffer_printf(&web, "\\u%04x", (unsigned)byte);
+			continue;
+		}
+
+		/* A quote and a backslash have a backslash before them. */
+		if (byte == '"' || byte == '\\')
+			error = wb_buffer_append_byte(&web, '\\');
+		if (error == 0)
+			error = wb_buffer_append_byte(&web, byte);
+	}
+
+	/* The end of the web data. */
+	if (error == 0)
+		error = wb_buffer_append_string(&web, "\"}}");
+
+	/* The form, which a URL over the limit leaves out. */
+	if (error == 0)
+		error = bind_clipboard_data_add(forms, bind_clipboard_types[BIND_CLIPBOARD_WEB], wb_buffer_string(&web), web.length);
+	wb_buffer_release(&web);
+	wb_buffer_release(&source);
+	if (error == EFBIG)
+		return 0;
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the image's data starts with its URL. */
+	return 0;
 }
 
 /* Carries out the drop of the drag under way. */
