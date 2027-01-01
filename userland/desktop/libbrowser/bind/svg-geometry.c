@@ -424,7 +424,10 @@ bind_svg_get_element_by_id(
 	const struct dom_node *root;
 	struct vm_string *wanted;
 	struct vm_string *value;
+	struct dom_element *first;
 	size_t mark;
+	int several;
+	int told;
 	int equal;
 	int error;
 
@@ -446,9 +449,10 @@ bind_svg_get_element_by_id(
 		return vm_pin_return(realm->heap, mark, error);
 
 	/* The elements inside the svg element, in tree order. */
-	found = NULL;
 	root = &element->node;
-	node = wanted->length == 0 ? NULL : root->first_child;
+	told = dom_lookup_id_below(root, wanted, 0, wanted->length, &first, &several);
+	found = first;
+	node = told ? NULL : root->first_child;
 	while (node != NULL && found == NULL) {
 		if (node->type == DOM_ELEMENT) {
 			value = dom_attribute_ascii((const struct dom_element *)node, "id");

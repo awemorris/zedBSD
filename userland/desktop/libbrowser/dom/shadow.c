@@ -1068,10 +1068,22 @@ dom_tree_element_by_id(
 {
 	const struct dom_node *node;
 	const struct vm_string *id;
+	struct dom_element *first;
 	size_t index;
+	int several;
+	int told;
 
 	if (start >= end)
 		return NULL;
+
+	/* The document's table of ids tells for its own tree. */
+	if (root->type == DOM_DOCUMENT) {
+		told = dom_lookup_id_below(root, value, start, end, &first, &several);
+		if (told)
+			return first;
+	}
+
+	/* A walk of another tree. */
 	node = root;
 	while (node != NULL) {
 		if (node->type == DOM_ELEMENT) {

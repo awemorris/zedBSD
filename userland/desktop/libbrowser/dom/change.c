@@ -609,12 +609,17 @@ change_record(
 			document->embed_generation++;
 		if (child == NULL) {
 			document->tree_generation++;
+			document->ids_valid = 0;
 		} else if ((affected & (DOM_LOOKUP_EMBEDDER | DOM_LOOKUP_ID)) != 0U) {
-			/* One that came in is counted into the table of ids where it can be; one that went out makes it again. */
+			/* One that came in has places for its iframes. */
 			if (child->parent != NULL)
 				dom_lookup_inserted(document, child);
 			else
 				document->tree_generation++;
+
+			/* The table of ids follows the document's own tree (a node of a shadow tree has a host for its anchor). */
+			if (anchor == node && (affected & DOM_LOOKUP_ID) != 0U)
+				dom_lookup_ids_subtree(document, child, child->parent != NULL);
 		}
 
 		/* The elements the document answers to by a name: a child not known may be one or hold one. */
@@ -625,6 +630,8 @@ change_record(
 		}
 	} else if (kind == DOM_CHANGE_ATTRIBUTE && (attribute == NULL || change_name_is(attribute, "id"))) {
 		document->tree_generation++;
+		if (anchor == node && node->type == DOM_ELEMENT && (ns == DOM_NS_NONE || ns < 0))
+			dom_lookup_ids_changed((struct dom_element *)node, old_value);
 	}
 
 	/* A name or an id of an element the document answers to by a name changed (an attribute not known may be one). */

@@ -1971,6 +1971,7 @@ static void cascade_query_prepare(struct css_query *query);
 static const struct dom_attribute *cascade_query_find_attr(const struct dom_element *element, const struct vm_string *name);
 static struct dom_node *cascade_query_next(const struct dom_node *node, const struct dom_node *root);
 static int cascade_query_fast_matches(struct css_engine *engine, struct dom_element *element, const struct css_query_fast *fast);
+static int cascade_query_by_id(const struct css_engine *engine, const struct dom_node *root, const struct css_query *query, struct dom_element **named, int *several);
 static int cascade_attribute_matches(const struct vm_string *value, const struct css_simple *simple, int insensitive);
 static int cascade_has_class(const struct vm_string *classes, const struct vm_string *name);
 static int cascade_type_folds(const struct dom_element *element);
@@ -10922,6 +10923,35 @@ css_engine_query_matches(
 }
 
 /*
+ * Finds the first descendant element of root that a query of a single #id
+ * matches, by its document's table of ids (dom_lookup_id_below).  Reports 0
+ * when the table does not tell or the query is another one: the caller
+ * walks.  Quirks mode folds the case of ids, which the table does not.
+ */
+static int
+cascade_query_by_id(
+	const struct css_engine *engine,
+	const struct dom_node *root,
+	const struct css_query *query,
+	struct dom_element **named,
+	int *several)
+{
+	const struct vm_string *name;
+	int told;
+
+	/* One #id, in a document that compares ids as they are. */
+	if (query->single_standalone == 0U || engine->work.scope_any == 0 || query->fast[0].kind != CSS_QUERY_FAST_ID ||
+	    root->document->quirks == DOM_QUIRKS) {
+		return 0;
+	}
+
+	/* The table's answer. */
+	name = query->fast[0].name;
+	told = dom_lookup_id_below(root, name, 0, name->length, named, several);
+	return told;
+}
+
+/*
  * Finds the first descendant element of root matching query in tree order,
  * or NULL when none matches.
  */
@@ -10932,8 +10962,21 @@ css_engine_query_first(
 	const struct css_query *query)
 {
 	struct dom_node *walk;
+	struct dom_element *named;
 	const struct css_query_fast *fast;
+	int several;
+	int told;
 	int matches;
+
+	/* A single #id is what the document's table of ids tells. */
+	told = cascade_query_by_id(engine, root, query, &named, &several);
+	if (told) {
+		if (named == NULL)
+			return NULL;
+
+		/* The first that has it. */
+		return &named->node;
+	}
 
 	/* Uses a tight standalone loop when the query is a single standalone selector. */
 	walk = cascade_query_next(root, root);
@@ -10978,9 +11021,24 @@ css_engine_query_all(
 	struct wb_vector *found)
 {
 	struct dom_node *walk;
+	struct dom_element *named;
 	const struct css_query_fast *fast;
+	int several;
+	int told;
 	int matches;
 	int status;
+
+	/* A single #id that one element has, or none, is what the document's table of ids tells. */
+	told = cascade_query_by_id(engine, root, query, &named, &several);
+	if (told && !several) {
+		if (named == NULL)
+			return 0;
+
+		/* The only one that has it. */
+		walk = &named->node;
+		status = wb_vector_push(found, &walk);
+		return status;
+	}
 
 	/* Uses a tight standalone loop when the query is a single standalone selector. */
 	walk = cascade_query_next(root, root);

@@ -1232,13 +1232,16 @@ bind_element_by_id(
 	vm_value *result)
 {
 	struct dom_node *walk;
+	struct dom_element *first;
 	struct dom_attribute *attribute;
 	struct vm_string *id;
 	struct vm_string *name;
 	struct vm_cell *id_root;
+	int several;
+	int told;
 	int status;
 
-	/* The id, which is required, and the attribute's name. */
+	/* The id, which is required. */
 	if (count == 0) {
 		status = vm_throw_type_error(realm, root->type == DOM_DOCUMENT ?
 		    "Failed to execute 'getElementById' on 'Document': 1 argument required, but only 0 present." :
@@ -1248,6 +1251,18 @@ bind_element_by_id(
 	status = bind_to_string(realm, args[0], &id);
 	if (status != 0)
 		return status;
+
+	/* A document's table of ids tells at once. */
+	if (root->type == DOM_DOCUMENT) {
+		told = dom_lookup_id_below(root, id, 0, id->length, &first, &several);
+		if (told) {
+			walk = first != NULL ? &first->node : NULL;
+			status = bind_wrap_or_null(bind_window_of(realm), walk, result);
+			return status;
+		}
+	}
+
+	/* Another tree is walked: the attribute's name. */
 	id_root = &id->cell;
 	status = vm_heap_add_root(realm->heap, &id_root);
 	if (status != 0)
