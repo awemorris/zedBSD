@@ -139,6 +139,15 @@ dom_tree_root(
 	return (struct dom_node *)node;
 }
 
+/* The trees of this test have no root kept, so each look walks up as dom_tree_root does. */
+__attribute__((no_instrument_function))
+struct dom_node *
+dom_tree_root_changing(
+	const struct dom_node *node)
+{
+	return dom_tree_root(node);
+}
+
 /* No tree of this test is a shadow tree. */
 __attribute__((no_instrument_function))
 struct dom_element *
