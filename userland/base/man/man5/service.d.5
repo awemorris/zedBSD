@@ -70,6 +70,13 @@ Required.
 It must be an absolute path and shorter than 256 bytes.
 The program is started with this path as its own name
 .RI ( argv[0] ).
+Its standard output is
+.IR /dev/null ;
+its standard input and standard error are the console, so a program reports a
+failure on the standard error.
+A program that uses the console opens
+.I /dev/console
+itself.
 .TP
 .BI arguments= list
 The arguments of the program, separated by spaces or tabs, in fewer than
@@ -185,8 +192,8 @@ do not hold the others back.
 .TP
 .BI last= yes|no
 Marks the login of the console.
-The system starts it after every other service, so that what they write on
-the console stands over the login prompt.
+The system starts it after every other service, so that what they write to
+their standard error stands over the login prompt.
 No service can be ordered after one with this mark.
 .TP
 .BI desktop= yes|no

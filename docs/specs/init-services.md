@@ -143,6 +143,16 @@ are loaded, each with at most 16 argument fields.
 | `late` | `yes` for a service the login does not need at once (network, sound, Bluetooth, removable media, sshd, cron, the clock, `homes`) |
 | `last` | `yes` for the console's login (`getty_console`): it is started when every other service has been started. No service can be ordered after it |
 
+**Standard streams.** Init starts a service, at the boot, again after its end
+and for `service start` alike, with its standard output on `/dev/null` and its
+standard input and standard error on the console. What a program says of its
+usual work therefore does not reach the console, while the reason of a failure,
+written to the standard error, does. A program run by hand keeps its output. A
+service that is meant to use the console opens `/dev/console` itself, as `getty`
+does; no key in the definition is needed. What must be read later belongs in the
+system log. If `/dev/null` cannot be opened, the service is started with the
+console as its standard output.
+
 Daemons must stay in the foreground: init tracks the child PID directly, and
 pidfiles and double-forking are not used. `service reload` reloads the YAML
 policy only; it does not re-read definition files edited after boot.
@@ -169,8 +179,8 @@ rounds:
    round at once.
 
 The console getty (`last=yes`) starts after both rounds, and after init has
-written `init: system running`, in every boot. What the services write while
-they start, and why one did not start, then stands over the login prompt, and
+written `init: system running`, in every boot. What the services write to their
+standard error while they start, and why one did not start, then stands over the login prompt, and
 the prompt is the last line. A graphical login that gives the screen back
 during the rounds is followed by the getty in the same place; one that ends
 later is followed by it at once. A daemon keeps what it reports after its start
