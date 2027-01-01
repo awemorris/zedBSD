@@ -3841,8 +3841,15 @@ page_paint_frame_focus(
  */
 static void
 input_scroll_shown_touch(
+	struct page *page,
 	struct dom_node *node)
 {
+	/* The view draws the page's own place, apart from the list: nothing is painted again for it. */
+	if (node == &page->document->node) {
+		page->scroll_mark_ended = 1;
+		return;
+	}
+
 	/* An element that left the document has no list to change. */
 	if (node->type == DOM_ELEMENT && !dom_is_connected(node))
 		return;
@@ -4045,7 +4052,7 @@ page_scroll_shown_note(
 {
 	/* Another scroller than the one shown: the list that held the old place is made again. */
 	if (page->scroll_shown != NULL && page->scroll_shown != scroller)
-		input_scroll_shown_touch(page->scroll_shown);
+		input_scroll_shown_touch(page, page->scroll_shown);
 	page->scroll_shown = scroller;
 	page->scroll_shown_due = page->now + PAGE_SCROLL_SHOWN_MS;
 }
@@ -4065,7 +4072,7 @@ page_scroll_shown_expire(
 	page->scroll_shown = NULL;
 	page->scroll_shown_due = 0.0;
 	if (node != NULL)
-		input_scroll_shown_touch(node);
+		input_scroll_shown_touch(page, node);
 }
 
 /*
@@ -4114,11 +4121,88 @@ input_scroll_thumb(
 }
 
 /*
+ * Tells whether the view draws the place of the page's own document over the
+ * page (PAGE_SCROLL_MARK_*), as the page is laid out now.
+ */
+int
+page_scroll_mark_state(
+	const struct page *page)
+{
+	const struct layout_box *root;
+	int user_x;
+	int user_y;
+
+	/* A page whose overflow keeps the person from scrolling it has no place to show. */
+	page_viewport_user_axes(&page->layout, &user_x, &user_y);
+	if (!user_y)
+		return PAGE_SCROLL_MARK_NEVER;
+
+	/* Nor has one whose root element asks for no scrollbar. */
+	root = page->layout.root;
+	if (root != NULL && root->style != NULL && root->style->scrollbar_width == CSS_SCROLLBAR_NONE)
+		return PAGE_SCROLL_MARK_NEVER;
+
+	/* It shows for a while after the person moved the page. */
+	if (page->scroll_shown == &page->document->node)
+		return PAGE_SCROLL_MARK_SHOWN;
+	return PAGE_SCROLL_MARK_HIDDEN;
+}
+
+/*
+ * Makes the thumb that shows the place of a document of a height, scrolled by
+ * scroll_y, in a view of a size: the rectangle to draw over the view, from the
+ * view's top left.  It is the thumb an element's place has.  Returns 0 when
+ * the document fits the view, or the view has no room for a thumb.
+ */
+int
+page_scroll_mark_place(
+	layout_unit width,
+	layout_unit height,
+	layout_unit document_height,
+	layout_unit scroll_y,
+	struct paint_item *mark)
+{
+	layout_unit gap;
+	layout_unit thin;
+	layout_unit at;
+	layout_unit length;
+	double largest;
+	int corner;
+	int shown;
+
+	/* The thumb on a track along the whole height. */
+	gap = INPUT_SCROLL_SHOWN_GAP * LAYOUT_UNIT;
+	thin = INPUT_SCROLL_SHOWN_THIN * LAYOUT_UNIT;
+	largest = (double)document_height - (double)height;
+	shown = input_scroll_thumb(height - 2 * gap, (double)height, (double)scroll_y, 0.0, largest, &at, &length);
+	if (!shown)
+		return 0;
+
+	/* The rectangle at the right edge, its ends round. */
+	memset(mark, 0, sizeof(*mark));
+	mark->kind = PAINT_RECT;
+	mark->x = width - gap - thin;
+	mark->y = gap + at;
+	mark->width = thin;
+	mark->height = length;
+	mark->color = INPUT_SCROLL_SHOWN_COLOR;
+	mark->rounded = 1;
+	for (corner = 0; corner < 4; corner++) {
+		mark->radius[corner][0] = thin / 2;
+		mark->radius[corner][1] = thin / 2;
+	}
+
+	/* Succeeded: the thumb has its rectangle. */
+	return 1;
+}
+
+/*
  * Adds the place of the scroller the person moved last over a display list,
  * as a thumb along each axis it scrolls on, at the edges of its padding box
  * (an element) or of the viewport (an iframe's document), when the scroller
- * is of the list's document.  The page's own document is not shown: the view
- * scrolls it.
+ * is of the list's document.  The page's own document has none here: the view
+ * scrolls it without painting it again, and draws its thumb over the list
+ * (page_scroll_mark_place).
  */
 int
 page_paint_scroll_shown(

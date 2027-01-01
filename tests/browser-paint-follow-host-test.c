@@ -213,7 +213,7 @@ write_page(const char *path, const struct page_case *page)
 	file = fopen(path, "w");
 	if (file == NULL)
 		return -1;
-	fprintf(file, "<!DOCTYPE html><html><head><meta charset=utf-8><style>body{margin:8px;font:14px sans-serif}"
+	fprintf(file, "<!DOCTYPE html><html><head><meta charset=utf-8><style>html{scrollbar-width:none}body{margin:8px;font:14px sans-serif}"
 	    ".r{display:flex;gap:6px;padding:3px;border-bottom:1px solid #ddd}.r span{flex:1}%s</style></head>"
 	    "<body><div id=h>%s</div><div>", page->style, page->head);
 	for (row = 0; row < ROWS; row++) {

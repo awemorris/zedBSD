@@ -182,11 +182,11 @@ band_color(int band)
 	return (red << 16) | (green << 8) | blue;
 }
 
-/* Starts a page: its keydown handler holds the view's thread up for a key (a: SPIN_MS, b: twice that); more is what the page adds to its head and its script. */
+/* Starts a page: its keydown handler holds the view's thread up for a key (a: SPIN_MS, b: twice that); more is what the page adds to its head and its script.  The thumb of the page's place, which is over the picture for a second only, is left out (scrollbar-width). */
 static void
 page_head(FILE *file, const char *more_script, const char *more_head)
 {
-	fprintf(file, "<!DOCTYPE html><html><head><script>"
+	fprintf(file, "<!DOCTYPE html><html style=\"scrollbar-width:none\"><head><script>"
 	    "document.onkeydown=function(e){%s"
 	    "var n=e.key=='a'?%d:(e.key=='b'?%d:0);if(!n)return;var t=Date.now();while(Date.now()-t<n);};"
 	    "</script>%s</head><body style=\"margin:0\">", more_script, SPIN_MS, 2 * SPIN_MS, more_head);

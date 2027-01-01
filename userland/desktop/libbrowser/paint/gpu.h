@@ -285,6 +285,14 @@ struct paint_gpu {
 	uint32_t origin_y;
 	uint32_t pass_origin_y;
 
+	/*
+	 * The rectangle drawn over the page, which is not in its list (paint_gpu_over; over_set 0: none), and how many
+	 * instances of the frame staged last are its own, after the list's (the command that draws them is the last one).
+	 */
+	struct paint_item over;
+	int over_set;
+	size_t over_staged;
+
 	/* The Vulkan call that failed last, for the error line. */
 	const char *operation;
 };
@@ -321,6 +329,7 @@ struct paint_offscreen {
 VkResult paint_gpu_open(struct paint_gpu *gpu, VkInstance instance, VkPhysicalDevice physical, uint32_t family, VkDevice device, VkFormat format, VkImageLayout final_layout, size_t layer_budget);
 VkResult paint_gpu_prepare(struct paint_gpu *gpu, const struct paint_list *list, struct text_system *text, layout_unit scroll_y, VkExtent2D extent, struct paint_video_state *video);
 VkResult paint_gpu_prepare_at(struct paint_gpu *gpu, const struct paint_list *list, struct text_system *text, const struct paint_scroll *scroll, VkExtent2D extent, struct paint_video_state *video);
+void paint_gpu_over(struct paint_gpu *gpu, const struct paint_item *rect);
 void paint_gpu_record(struct paint_gpu *gpu, VkCommandBuffer commands, const struct paint_list *list, VkFramebuffer framebuffer, VkExtent2D extent);
 VkResult paint_gpu_draw(struct paint_gpu *gpu, const struct paint_list *list, struct text_system *text, layout_unit scroll_y, VkFramebuffer framebuffer, VkExtent2D extent, VkSemaphore wait, VkSemaphore signal, struct paint_video_state *video);
 void paint_gpu_forget_glyphs(struct paint_gpu *gpu);

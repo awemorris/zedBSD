@@ -1112,6 +1112,7 @@ static int view_render_gpu(struct browser_view *view, const struct browser_targe
 static int view_render_cpu(struct browser_view *view, uint32_t *pixels, unsigned width, unsigned height, size_t stride);
 static int view_render_text(struct browser_view *view, struct text_bytes *const *faces, const struct text_adjust *adjust, uint32_t page_serial, int *changed);
 static int view_render_place(const struct view_commit *commit, const struct view_draw *draw, struct paint_scroll *scroll);
+static int view_render_mark(const struct view_commit *commit, const struct paint_scroll *scroll, struct paint_item *mark);
 static void view_render_counted(struct browser_view *view, const struct view_commit *commit, int placed);
 static void view_gpu_glyphs(struct browser_view *view, const struct text_system *text);
 static int view_turn_list(const struct paint_list *list, float degrees, struct paint_list *copy, const struct paint_list **used);
@@ -2932,6 +2933,9 @@ view_process_round(
 		changed = page_needs_paint(view->page);
 	if (!changed)
 		changed = view->page->scroll_requested;
+	if (!changed)
+		changed = view->page->scroll_mark_ended;
+	view->page->scroll_mark_ended = 0;
 	if (!changed)
 		return;
 
@@ -7051,7 +7055,7 @@ browser_view_render(
 
 	error = view_render_gpu(view, target, commands, serial);
 	if (error != 0)
-		view_front_drawing(view, NULL, 0, 0);
+		view_front_drawing(view, NULL, 0, 0, 0);
 
 	wb_mutex_unlock(&view->render_lock);
 	if (error != 0)
@@ -7447,6 +7451,32 @@ view_render_place(
 	return 1;
 }
 
+/*
+ * Makes the thumb of the page's place for a drawing of a committed frame at a
+ * scroll (page_scroll_mark_place): while the frame has it, and at once at a
+ * scroll the program placed, which the view's thread has yet to tell the
+ * page.  Returns 0 when none is drawn.
+ */
+static int
+view_render_mark(
+	const struct view_commit *commit,
+	const struct paint_scroll *scroll,
+	struct paint_item *mark)
+{
+	int shown;
+
+	/* Not over a page that shows none, nor over one that rests. */
+	if (commit->scroll_mark == PAGE_SCROLL_MARK_NEVER)
+		return 0;
+	if (commit->scroll_mark == PAGE_SCROLL_MARK_HIDDEN &&
+	    scroll->pin_scroll == commit->layout_scroll)
+		return 0;
+
+	/* The place in the document, without a shift past an end. */
+	shown = page_scroll_mark_place(layout_from_px((float)commit->width), layout_from_px((float)commit->height), commit->document_height, scroll->pin_scroll, mark);
+	return shown;
+}
+
 /* Counts a drawing at a placed scroll, or one the frame's list refused (and why), for the view's counters. */
 static void
 view_render_counted(
@@ -7479,9 +7509,11 @@ view_render_gpu(
 	struct paint_video_state video;
 	struct paint_list turned;
 	const struct paint_list *list;
+	struct paint_item mark;
 	VkFramebuffer framebuffer;
 	VkExtent2D extent;
 	VkResult result;
+	int marked;
 	int placed;
 	int changed;
 	int error;
@@ -7495,7 +7527,8 @@ view_render_gpu(
 	/* The scroll it is drawn at: the program's placement when the view's thread has not run it yet (a list whose groups are turned is drawn again at each drawing). */
 	placed = view_render_place(commit, &draw, &scroll);
 	view_render_counted(view, commit, placed);
-	view_front_drawing(view, view->turn_degrees != 0.0f ? NULL : commit, scroll.scroll_y, scroll.pin_scroll);
+	marked = view_render_mark(commit, &scroll, &mark);
+	view_front_drawing(view, view->turn_degrees != 0.0f ? NULL : commit, scroll.scroll_y, scroll.pin_scroll, marked);
 
 	/* The frames of other agents its list shows, the drawing's faces for the fonts, the renderer for the target, and the framebuffer over it. */
 	view_render_frames(view, scene, &drawing);
@@ -7532,6 +7565,10 @@ view_render_gpu(
 	if (view->video != NULL)
 		view_video_state_open(view->video, commit->serial, &video);
 	view->gpu.turned = view->turn_degrees != 0;
+	if (marked)
+		paint_gpu_over(&view->gpu, &mark);
+	else
+		paint_gpu_over(&view->gpu, NULL);
 	result = paint_gpu_prepare_at(&view->gpu, list, &view->render_text, &scroll, extent, view->video != NULL ? &video : NULL);
 	if (view->video != NULL)
 		view_video_state_close(view->video, &video, result == VK_SUCCESS);
@@ -7581,11 +7618,13 @@ view_render_cpu(
 	struct view_draw draw;
 	struct paint_scroll scroll;
 	struct paint_drawing drawing;
+	struct paint_item mark;
 	struct paint_bitmap bitmap;
 	struct paint_video_state video;
 	const struct paint_list *list;
 	unsigned char *row_start;
 	unsigned row;
+	int marked;
 	int placed;
 	int kept;
 	int changed;
@@ -7599,7 +7638,8 @@ view_render_cpu(
 	/* The scroll it is drawn at: the program's placement when the view's thread has not run it yet. */
 	placed = view_render_place(commit, &draw, &scroll);
 	view_render_counted(view, commit, placed);
-	view_front_drawing(view, commit, scroll.scroll_y, scroll.pin_scroll);
+	marked = view_render_mark(commit, &scroll, &mark);
+	view_front_drawing(view, commit, scroll.scroll_y, scroll.pin_scroll, marked);
 
 	/* The frames of other agents its list shows, and the drawing's faces for the fonts (a GPU atlas of other glyphs starts over). */
 	view_render_frames(view, commit->scene, &drawing);
@@ -7647,6 +7687,10 @@ view_render_cpu(
 	}
 	if (view->video != NULL)
 		view_video_state_close(view->video, &video, error == 0);
+
+	/* The page's place, over the picture and not in the kept one. */
+	if (error == 0 && marked)
+		paint_software_over(&bitmap, &mark);
 
 	/* A packed bitmap is copied into the caller's rows and goes. */
 	if (bitmap.pixels != pixels) {
@@ -8237,6 +8281,7 @@ view_commit_scene(
 	place->overscroll = view->overscroll_y;
 	place->document_height = view->page->layout.document_height;
 	place->user_fixed = !view_user_scrolls(view);
+	place->scroll_mark = page_scroll_mark_state(view->page);
 	place->page_serial = view->page_serial;
 	return 0;
 }
@@ -8673,7 +8718,7 @@ browser_view_render_pixels(
 
 	error = view_render_cpu(view, pixels, width, height, stride);
 	if (error != 0)
-		view_front_drawing(view, NULL, 0, 0);
+		view_front_drawing(view, NULL, 0, 0, 0);
 
 	wb_mutex_unlock(&view->render_lock);
 	if (error != 0)
@@ -14058,6 +14103,13 @@ static void
 view_take_scroll(
 	struct browser_view *view)
 {
+	struct page_scroll_motion *motion;
+
+	/* A scroll that moves by itself shows the page's place, as an element's does. */
+	motion = page_scroll_motion_find(view->page, &view->page->document->node);
+	if (motion != NULL)
+		page_scroll_shown_note(view->page, &view->page->document->node);
+
 	/* The place. */
 	view->page->scroll_requested = 0;
 	view->scroll_y = layout_place_from_px((float)view->page->scroll_y);
@@ -14073,11 +14125,18 @@ view_clamp_scroll(
 	struct browser_view *view,
 	int user)
 {
+	double before;
+
 	/* The place, within the furthest the page scrolls. */
 	view->scroll_y = view_scroll_clamped(view->scroll_y, view->page->layout.document_height, view->height);
 
 	/* The page's scripts see where the view is. */
+	before = view->page->scroll_y;
 	page_set_scroll(view->page, view->page->scroll_x, layout_to_px(view->scroll_y), user);
+
+	/* The place shows over the page for a while after the person moved it. */
+	if (user && view->page->scroll_y != before)
+		page_scroll_shown_note(view->page, &view->page->document->node);
 }
 
 /* Reports the furthest a document of a height scrolls in a view of a height: the document's height less the view's (0 when it fits). */

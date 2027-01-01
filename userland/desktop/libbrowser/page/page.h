@@ -494,6 +494,11 @@ struct page_frame_calls {
 /* How often a list box scrolls while a drag from a press in it holds the pointer near or past its top or bottom (ms, about a frame). */
 #define PAGE_LIST_SCROLL_MS 16.0
 
+/* Whether the place of the page's own document is drawn over it by the view: never (the person cannot scroll it, or it asks for no scrollbar), not now, or now. */
+#define PAGE_SCROLL_MARK_NEVER	0
+#define PAGE_SCROLL_MARK_HIDDEN	1
+#define PAGE_SCROLL_MARK_SHOWN	2
+
 /* How long the position of a scroller the person moved stays shown over it after the last move, in milliseconds. */
 #define PAGE_SCROLL_SHOWN_MS 1000.0
 
@@ -1853,6 +1858,8 @@ struct page {
 	/* The scroller the person moved last (an element or a frame's document, a root of the heap; NULL: none), whose position the painting shows over it until scroll_shown_due (the page's time; 0: none). */
 	struct dom_node *scroll_shown;
 	double scroll_shown_due;
+	/* Whether the time the page's own place is shown ended since the view looked last: the view, which draws that place over the page, draws again without it. */
+	int scroll_mark_ended;
 	/* The node the person pressed last (a root of the heap; NULL: none), which a key's scroll starts at while no element of its document has the focus. */
 	struct dom_node *scroll_from;
 	size_t autofocus_count;
@@ -2974,6 +2981,8 @@ int page_paint_caret_in(struct page *page, struct paint_list *list, const struct
 int page_paint_frame_focus(struct page *page, struct paint_list *list, const struct layout_tree *tree, const struct dom_document *document);
 void page_scroll_shown_note(struct page *page, struct dom_node *scroller);
 void page_scroll_shown_expire(struct page *page);
+int page_scroll_mark_state(const struct page *page);
+int page_scroll_mark_place(layout_unit width, layout_unit height, layout_unit document_height, layout_unit scroll_y, struct paint_item *mark);
 int page_paint_scroll_shown(struct page *page, struct paint_list *list, const struct layout_tree *tree, const struct dom_document *document);
 struct dom_element *page_text_element(struct page *page);
 struct dom_element *page_compose_element(struct page *page);

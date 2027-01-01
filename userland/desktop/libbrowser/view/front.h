@@ -101,6 +101,7 @@ struct view_commit {
 	int64_t nav;
 	uint32_t page_serial;
 	int user_fixed;			/* 1 when the page's overflow keeps the person from scrolling it (a placed scroll is not drawn) */
+	int scroll_mark;		/* whether the page's place is drawn over it (PAGE_SCROLL_MARK_*; hidden: only at a scroll the program placed since) */
 };
 
 /*
@@ -134,6 +135,7 @@ struct view_place {
 	layout_unit document_height;
 	uint32_t page_serial;
 	int user_fixed;			/* 1 when the page's overflow keeps the person from scrolling it */
+	int scroll_mark;		/* whether the page's place is drawn over it (PAGE_SCROLL_MARK_*) */
 };
 
 /*
@@ -304,7 +306,7 @@ void view_front_presented(struct browser_view *view, uint64_t serial);
 void view_front_drawn(struct browser_view *view, const struct view_commit *commit, layout_unit drawn_scroll, int64_t place_us);
 
 /* The drawing thread's note of the picture it starts to draw, a committed frame at a scroll (view.c; NULL when the drawing failed or is drawn again at each drawing). */
-void view_front_drawing(struct browser_view *view, const struct view_commit *commit, layout_unit scroll, layout_unit pin);
+void view_front_drawing(struct browser_view *view, const struct view_commit *commit, layout_unit scroll, layout_unit pin, int marked);
 
 /* The scroll the drawing thread drew last (front.c), from any thread. */
 layout_unit view_front_drawn_scroll(const struct browser_view *view);

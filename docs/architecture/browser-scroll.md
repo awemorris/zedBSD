@@ -55,6 +55,16 @@ run no round (`struct shell_touch_pace`), or each round would bring the next one
 of times a second. An input, and an answer of the page or the view that the fingers wait for, still have their round at
 once, and a glide whose frames are not drawn goes on by the clock.
 
+## The thumb that shows the place
+
+A scroller the person moves shows where it is for a second after the last move: a thin round thumb at its edge, over the
+content, that takes no room (`page->scroll_shown`, `page/input.c`). An element's and an iframe's are items of the display
+list, which their scroll paints again. The page's own is not in the list, since the page's scroll paints nothing: each
+committed frame says whether it shows (`view_commit.scroll_mark`), the drawing thread works out its rectangle from the scroll
+it draws at (`view_render_mark`, `page_scroll_mark_place`) and draws it over the page (`paint_software_over`,
+`paint_gpu_over`). A frame drawn at a scroll the page has not heard of yet has it too. When its time ends the same scene is
+committed without it. A page the person cannot scroll, or whose root asks for `scrollbar-width: none`, has none.
+
 ## What stops and what goes on
 
 - A scroll made at once, a person's input that moves the page, and a finger's gesture on it stop the motion where the
