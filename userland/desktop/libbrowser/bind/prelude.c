@@ -567,7 +567,7 @@ prelude_set_url(
 
 	/* A frame's URL belongs to its frame (a loaded frame's document keeps it in its own record), a page's to the page's host. */
 	window = bind_window_of(realm);
-	if (window->owned ? window->document->resource_url == NULL : window->host.url_set == NULL)
+	if (!window->owned && window->host.url_set == NULL)
 		return 0;
 
 	/* The href as UTF-8. */
@@ -604,7 +604,11 @@ prelude_set_url(
 	}
 
 	/* The frame's document, or the page's host, takes the new URL. */
-	if (window->owned) {
+	if (window->owned && window->document->resource_url == NULL) {
+		/* A blank document stays one. */
+		status = bind_document_set_blank_url(window->document, wb_buffer_string(&text));
+		window->document->url_epoch++;
+	} else if (window->owned) {
 		url = vm_string_from_utf8(window->document->heap, wb_buffer_string(&text), text.length);
 		if (url == NULL) {
 			status = ENOMEM;

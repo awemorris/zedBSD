@@ -251,6 +251,7 @@ static int frame_load_begin(struct page *page, struct dom_element *element, stru
 static void frame_load_leaving(struct page *page, struct bind_window *window, const char *url);
 static int frame_load_stream_queue(struct page *page, struct dom_element *element, struct bind_window *window);
 static int frame_load_stream(struct frame_load *load);
+static struct bind_window *frame_blank_first(struct dom_element *element);
 static int frame_load_asks(struct dom_element *element, struct vm_string *target);
 static int frame_load_ask_unload(struct page *page, struct wb_vector *asked);
 static int frame_unload_collect(struct wb_vector *windows, struct wb_vector *remotes, struct bind_window *window, int with_root);
@@ -608,6 +609,27 @@ frame_threads_walk(
 }
 
 /*
+ * Gives the window of the initial about:blank an iframe shows while its first load, which its element has not heard
+ * yet, is still to complete it where it stands.  NULL for a frame that shows none or another document, and once that
+ * load ended: a blank document asked for later is a new one.
+ */
+static struct bind_window *
+frame_blank_first(
+	struct dom_element *element)
+{
+	struct bind_window *child;
+
+	child = bind_frame_child(&element->node);
+	if (child == NULL || child->detached || child->element_loaded)
+		return NULL;
+	if (child->document->resource_url != NULL || child->document->blank_navigated)
+		return NULL;
+
+	/* Succeeded: the first load completes this document. */
+	return child;
+}
+
+/*
  * Tells whether the documents an iframe or object shows are to hear
  * beforeunload before a load of target replaces them: all but an initial
  * about:blank the load completes in place.
@@ -643,7 +665,7 @@ frame_load_asks(
 		return 1;
 
 	/* The initial about:blank that is completed in place: its own document hears nothing. */
-	blank = element->tag == DOM_TAG_IFRAME && dom_attribute_ascii(element, "srcdoc") == NULL &&
+	blank = element->child_initiator == NULL && frame_blank_first(element) != NULL && element->tag == DOM_TAG_IFRAME && dom_attribute_ascii(element, "srcdoc") == NULL &&
 	    (target == NULL || frame_load_blank(target) || vm_string_equal_ascii(target, "about:blank"));
 	if (blank)
 		return 0;
@@ -2473,11 +2495,15 @@ frame_load_fragment(
 		remote = 1;
 	}
 
-	/* A document this page's thread shows is moved in place (one of a fallback base of its own is loaded). */
+	/* A document this page's thread shows is moved in place, and a blank one once its first load ended (any other of a fallback base of its own is loaded). */
 	child = NULL;
 	if (!remote) {
 		child = bind_frame_child(&element->node);
-		if (child == NULL || child->detached || child->base_url != NULL || child->document->resource_url == NULL)
+		if (child == NULL || child->detached)
+			return 0;
+		if (child->document->resource_url == NULL && !child->element_loaded)
+			return 0;
+		if (child->document->resource_url != NULL && child->base_url != NULL)
 			return 0;
 	}
 
@@ -4847,7 +4873,6 @@ frame_load_activate(
 	struct bind_text_arrival arrival;
 	const char *decided;
 	char *directive;
-	struct wb_buffer held;
 	const char *kept;
 	int differs;
 	int shown;
@@ -5125,20 +5150,16 @@ frame_load_activate(
 		registered++;
 	}
 
-	/* A previously observed initial blank pair completes in place once, preserving synchronous DOM edits. */
+	/* The initial blank document a script saw already completes in place once, with what the script put in it. */
 	document = NULL;
 	window = NULL;
 	parent = load->element->node.document->view;
 	if (parent != NULL)
 		roots[2] = &parent->realm->cell;
-	realm = (struct vm_realm *)load->element->child_context;
-	if (realm != NULL) {
-		window = realm->host;
-		if (window->document->resource_url != NULL)
-			window = NULL;
-	}
+	if (load->blank && !load->initiated)
+		window = frame_blank_first(load->element);
 
-	/* A blank document whose sandbox is not what the element and its parent give now is not reused: a new one is made. */
+	/* One whose sandbox is not what the element and its parent give now is not reused: a new one is made. */
 	if (window != NULL) {
 		flags = bind_frame_sandbox_flags(load->element);
 		if (parent != NULL)
@@ -5149,31 +5170,8 @@ frame_load_activate(
 			window = NULL;
 	}
 
-	/* Nor is one of another origin than the window that navigated it to about:blank. */
-	if (window != NULL && load->initiated && !bind_origin_same(&load->initiator, bind_window_origin(window)))
-		window = NULL;
-
-	/* Nor one under other policies than those the document that navigated it gives. */
-	if (window != NULL && load->initiated && load->inherited != NULL) {
-		wb_buffer_init(&held);
-		error = bind_csp_carry(window, &held);
-		if (error == 0) {
-			differs = strcmp(wb_buffer_string(&held), load->inherited);
-			if (differs != 0)
-				window = NULL;
-		}
-
-		wb_buffer_release(&held);
-		if (error != 0)
-			goto release_roots;
-	}
-
-	/* Nor, when the parent's attribute points the frame at about:blank, one that another origin's window made its own. */
-	if (window != NULL && !load->initiated && parent != NULL && (window->sandbox & BIND_SANDBOX_ORIGIN) == 0U && !bind_origin_same(bind_window_origin(window), bind_window_origin(parent)))
-		window = NULL;
-
 	/* Existing initial blank ownership is distinct from replacement of a loaded resource. */
-	if (load->blank && window != NULL) {
+	if (window != NULL) {
 		load->in_place = 1;
 
 		/* The document shown is the one of this attempt from now on: nothing is to replace it. */
@@ -5192,9 +5190,6 @@ frame_load_activate(
 			bind_session_note_url(window, load->blank_url);
 		}
 	} else {
-		/* No earlier blank context can stand in for a refused response. */
-		window = NULL;
-
 		/* Strict XML projection finishes before realm publication or script execution. */
 		memset(&choice, 0, sizeof(choice));
 		error = frame_load_parse(load, &document, &choice);
@@ -5294,7 +5289,7 @@ frame_load_activate(
 		leaving = NULL;
 		if (realm != NULL)
 			leaving = realm->host;
-		if (load->blank && (leaving != NULL || load->initiated))
+		if (load->blank && (leaving != NULL || load->initiated || load->element->frame_blank != NULL))
 			document->blank_navigated = 1;
 		if (leaving != NULL) {
 			/* A document generated from a javascript: URL replaces the current history entry instead of pushing. */
