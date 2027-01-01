@@ -366,6 +366,12 @@ clone_shallow(
 			dom_node_barrier(copy, copy_element->inline_style_source);
 		}
 
+		/* A nonce its attribute does not show is the copy's too. */
+		if (element->nonce != NULL) {
+			copy_element->nonce = element->nonce;
+			dom_node_barrier(copy, copy_element->nonce);
+		}
+
 		/* Dirty input text and caret keep their established independent-buffer semantics. */
 		error = dom_input_clone_value(copy_element, element);
 		if (error != 0)

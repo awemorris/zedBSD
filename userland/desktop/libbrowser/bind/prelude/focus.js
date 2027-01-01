@@ -54,16 +54,7 @@
   // the same one.  A window whose page keeps none (a frame's) keeps it here, as focused.
   (function () {
     var NS_HTML = 'http://www.w3.org/1999/xhtml', NS_SVG = 'http://www.w3.org/2000/svg', NS_XLINK = 'http://www.w3.org/1999/xlink';
-    var focused = null;
-    // The nonce slot: the value the IDL setter gave, until the content attribute changes (an observer of the element tells).
-    var nonces = new WeakMap();
-    var nonceObserver = typeof g.MutationObserver === 'function' ? new g.MutationObserver(forgetNonces) : null;
-    function forgetNonces(records) {
-      for (var i = 0; i < records.length; i++) WEAK_MAP_DELETE(nonces, MUTATION_RECORD_TARGET(records[i]));
-    }
-    function takeNonceRecords() {
-      if (nonceObserver) forgetNonces(MUTATION_OBSERVER_TAKE_RECORDS(nonceObserver));
-    }
+    var focused = null, NONCE = native.nonce, SET_NONCE = native.setNonce;
     // The tabindex attribute by the rules for parsing integers, or null when it is absent, not a number or out of a long's range.
     function parsedTabIndex(el) {
       var v = el.getAttribute('tabindex'), m, n;
@@ -150,19 +141,13 @@
         check(this);
         if (v) this.setAttribute('autofocus', ''); else this.removeAttribute('autofocus');
       });
+      // The nonce is kept beside the attribute, which a document whose policy a header gave shows empty.
       accessor(P, 'nonce', function () {
-        var v;
         check(this);
-        takeNonceRecords();
-        if (nonces.has(this)) return nonces.get(this);
-        v = this.getAttribute('nonce');
-        return v === null ? '' : v;
+        return NONCE(this);
       }, function (v) {
         check(this);
-        v = '' + v;
-        takeNonceRecords();
-        nonces.set(this, v);
-        if (nonceObserver) MUTATION_OBSERVER_OBSERVE(nonceObserver, this, { attributes: true, attributeFilter: ['nonce'] });
+        SET_NONCE(this, '' + v);
       });
       member(P, 'focus', function focus() {
         var old = focused, options = arguments[0], how = 1, visible;
@@ -215,13 +200,6 @@
         return isEditable(this);
       }, undefined);
     }
-    // The nonce a script gave an element through its nonce property, for the content security policy's check of the script (null when it gave none).
-    native.setNonceReader(function (el) {
-      var v;
-      takeNonceRecords();
-      v = WEAK_MAP_GET(nonces, el);
-      return typeof v === 'string' ? v : null;
-    });
     if (typeof document === 'undefined') return;
     install(g.HTMLElement, NS_HTML);
     installEditable(g.HTMLElement, NS_HTML);

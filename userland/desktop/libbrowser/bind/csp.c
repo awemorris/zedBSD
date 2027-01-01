@@ -216,7 +216,7 @@ static int csp_console(struct bind_window *window, int level, const char *first,
 static int csp_parse(struct bind_window *window, const char *text, size_t length, int report_only, int from_meta, const char *self, struct bind_csp_policy **out);
 static int csp_upgrade_url(struct wb_buffer *url);
 static int csp_append(struct bind_csp_policy ***table, size_t *count, struct bind_csp_policy *policy);
-static void csp_govern(struct bind_window *window);
+static int csp_govern(struct bind_window *window);
 static int csp_requires_trusted(const struct bind_window *window);
 static int csp_styles_walk(struct dom_node *node);
 static int csp_carry_text(const char *text, struct wb_buffer *out);
@@ -227,7 +227,6 @@ static int csp_hop_lines(const struct bind_csp_policy *policy, const struct csp_
 static int csp_self_url(const struct bind_csp_policy *policy, struct net_url *self);
 static int csp_request_url(struct csp_check *check);
 static int csp_element_nonce(struct csp_check *check);
-static int csp_slot_nonce(struct csp_check *check, int *found);
 static int csp_check_run(struct bind_window *window, const struct bind_csp_request *request, int *allowed, struct wb_buffer *directive, int *trusted);
 static int csp_digest(struct csp_check *check, int algorithm, const char **digest);
 static int csp_nonce_matches(struct csp_check *check, const char *list, size_t length, int *matches);
@@ -274,7 +273,9 @@ bind_csp_add(
 		return error;
 
 	/* A document under a policy asks it of its style attributes. */
-	csp_govern(window);
+	error = csp_govern(window);
+	if (error != 0)
+		return error;
 
 	/* Succeeded: the policies of the value are the window's. */
 	return 0;
@@ -1174,7 +1175,9 @@ bind_csp_take(
 	}
 
 	/* A document under a policy asks it of its style attributes. */
-	csp_govern(to);
+	error = csp_govern(to);
+	if (error != 0)
+		return error;
 
 	/* Succeeded: the window is under the carried policies. */
 	return 0;
@@ -2904,12 +2907,14 @@ csp_append(
  * Makes a window's document record policy governance for its style attributes and style elements, and the window
  * whether its sinks require trusted values.
  */
-static void
+static int
 csp_govern(
 	struct bind_window *window)
 {
 	uint64_t attr_governed;
 	uint64_t elem_governed;
+	size_t index;
+	int error;
 
 	/* The sinks ask one field, not the policies. */
 	window->trusted_required = csp_requires_trusted(window);
@@ -2920,11 +2925,21 @@ csp_govern(
 		dom_document_hooks_follow(window->document);
 	}
 
+	/* A policy a header gave, to this document or to the one it took them from, hides the nonces. */
+	for (index = 0; window->document != NULL && index < window->csp_count; index++) {
+		if (window->csp[index]->from_meta)
+			continue;
+		error = dom_nonces_hide(window->document);
+		if (error != 0)
+			return error;
+		break;
+	}
+
 	/* Checks whether any policy covers style attributes or style elements. */
 	attr_governed = bind_csp_governs(window, BIND_CSP_STYLE_ATTR);
 	elem_governed = bind_csp_governs(window, BIND_CSP_STYLE_ELEM);
 	if (attr_governed == 0U && elem_governed == 0U)
-		return;
+		return 0;
 
 	/* Installs the attribute hook and element flag, propagating to the template document as well. */
 	if (attr_governed != 0U)
@@ -2932,6 +2947,9 @@ csp_govern(
 	if (elem_governed != 0U)
 		window->document->style_elem_governed = 1;
 	dom_document_hooks_follow(window->document);
+
+	/* Succeeded: the document is under its window's policies. */
+	return 0;
 }
 
 /* Tells whether a policy of a window, one that only reports included, requires trusted values at the script sinks. */
@@ -3150,72 +3168,12 @@ csp_request_url(
 	return 0;
 }
 
-/*
- * Reads the nonce the page's script gave the element through its nonce property, which the prelude keeps in a slot of its
- * own; *found tells whether the slot held one (it holds none once the nonce attribute changed).
- */
-static int
-csp_slot_nonce(
-	struct csp_check *check,
-	int *found)
-{
-	struct bind_window *window;
-	struct vm_realm *realm;
-	struct vm_cell *root;
-	struct vm_string *string;
-	vm_value argument;
-	vm_value returned;
-	size_t mark;
-	int status;
-
-	/* Without the prelude's reader there is no slot. */
-	*found = 0;
-	window = check->window;
-	if (window->nonce_reader == NULL || window->realm == NULL)
-		return 0;
-	realm = window->realm;
-
-	/* Keeps in slots what is read after a call that may collect. */
-	mark = vm_pin_enter(realm->heap);
-	vm_pin_local(realm->heap, &argument);
-	vm_pin_local(realm->heap, &returned);
-
-	/* The element stays alive through the wrapping and the call (no stack is scanned). */
-	root = &check->request->element->node.cell;
-	status = vm_heap_add_root(realm->heap, &root);
-	if (status != 0)
-		return vm_pin_return(realm->heap, mark, status);
-	status = bind_wrap(window, &check->request->element->node, &argument);
-	returned = VM_VALUE_NULL;
-	if (status == 0)
-		status = vm_call(realm, vm_value_cell(window->nonce_reader), VM_VALUE_UNDEFINED, &argument, 1, &returned);
-
-	/* A reader that throws has no slot to give. */
-	if (status == VM_THROWN) {
-		realm->exception = VM_VALUE_UNDEFINED;
-		status = 0;
-		returned = VM_VALUE_NULL;
-	}
-	if (status == 0 && vm_value_is_string(returned)) {
-		status = vm_to_string(realm, returned, &string);
-		if (status == 0)
-			status = vm_string_to_utf8(string, &check->nonce);
-		if (status == 0)
-			*found = 1;
-	}
-	vm_heap_remove_root(realm->heap, &root);
-
-	/* Succeeded, or memory ran out. */
-	return vm_pin_return(realm->heap, mark, status);
-}
-
-/* Reads the nonce of the element that asks, once: the slot the nonce property writes, else the nonce attribute. */
+/* Reads the nonce of the element that asks, once: the one beside its attribute, else the nonce attribute. */
 static int
 csp_element_nonce(
 	struct csp_check *check)
 {
-	struct vm_string *attribute;
-	int found;
+	struct vm_string *nonce;
 	int error;
 
 	/* Once is enough. */
@@ -3235,16 +3193,11 @@ csp_element_nonce(
 	if (check->request->element == NULL)
 		return 0;
 
-	/* The property's value when a script set it. */
-	error = csp_slot_nonce(check, &found);
-	if (error != 0 || found)
-		return error;
-
-	/* The element's nonce attribute. */
-	attribute = dom_attribute_ascii(check->request->element, "nonce");
-	if (attribute == NULL)
+	/* The element's nonce. */
+	nonce = dom_element_nonce(check->request->element);
+	if (nonce == NULL)
 		return 0;
-	error = vm_string_to_utf8(attribute, &check->nonce);
+	error = vm_string_to_utf8(nonce, &check->nonce);
 	if (error != 0)
 		return error;
 

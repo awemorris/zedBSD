@@ -644,6 +644,8 @@ struct dom_element {
 	struct dom_control *control;
 	/* Inline declaration precision survives canonical attribute serialization until an external style mutation. */
 	struct vm_string *inline_style_source;
+	/* The nonce a script gave through the nonce property, or the one hidden from the attribute (NULL: the nonce attribute is the nonce). */
+	struct vm_string *nonce;
 	/* CSSOM's updating flag prevents its own attribute commit from reparsing rounded output. */
 	int inline_style_updating;
 	/* The pass of the animation events that last told the animations of the element while it was of display: contents. */
@@ -1468,6 +1470,8 @@ struct dom_document {
 	int style_elem_governed;
 	/* Nonzero once the document's window requires trusted values: its parsers keep the text of the scripts they leave unstarted. */
 	int script_texts_kept;
+	/* The empty string the nonce attributes of connected elements take, once a header gave the document a Content-Security-Policy (NULL: they stay). */
+	struct vm_string *nonce_hidden;
 	/* Nonzero while document-order XML script and meta execution is walking this document. */
 	int xml_scripts_running;
 	/*
@@ -1780,6 +1784,8 @@ struct dom_node *dom_event_parent(const struct dom_node *node, const struct dom_
 int dom_shadow_including_ancestor(const struct dom_node *a, const struct dom_node *b);
 struct dom_node *dom_retarget(struct dom_node *a, const struct dom_node *b);
 int dom_is_connected(const struct dom_node *node);
+int dom_nonces_hide(struct dom_document *document);
+struct vm_string *dom_element_nonce(const struct dom_element *element);
 int dom_is_connected_changing(const struct dom_node *node);
 struct dom_node *dom_shadow_following(const struct dom_node *node, const struct dom_node *root);
 const struct dom_adopted *dom_adopted_sheets(const struct dom_node *root);
