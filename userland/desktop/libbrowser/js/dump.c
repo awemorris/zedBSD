@@ -33,7 +33,7 @@ static const char *const dump_kinds[JS_NODE_KINDS] = {
 	"Null", "True", "False", "This", "Super", "Array", "Hole", "Object", "Property", "Function", "Class", "Method",
 	"Field", "StaticBlock", "Unary", "Update", "Binary", "Logical", "Assign", "Conditional", "Call", "New", "Member",
 	"OptionalChain", "Sequence", "Spread", "Yield", "Await", "MetaProperty", "ImportCall", "Parenthesized",
-	"ArrayPattern", "ObjectPattern", "AssignmentPattern", "Rest"
+	"ArrayPattern", "ObjectPattern", "AssignmentPattern", "Rest", "Outline"
 };
 
 /* The spellings of the operators, in the order of enum js_punctuator. */

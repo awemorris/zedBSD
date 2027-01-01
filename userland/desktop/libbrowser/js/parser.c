@@ -18,6 +18,7 @@
  */
 
 #include "js/internal.h"
+#include "js/lazy.h"
 #include "base/stats.h"
 
 #include <errno.h>
@@ -134,7 +135,10 @@ parser_run(
 {
 	struct js_parser *parser;
 	int stopped;
+	int restart;
 	int jumped;
+	int lazy_mode;
+	int status;
 
 	/* An empty tree and no error yet. */
 	memset(program, 0, sizeof(*program));
@@ -165,6 +169,11 @@ parser_run(
 	if ((how & JS_PARSE_MODULE) != 0U)
 		parser->module = 1;
 
+	/* The bodies of functions are given back only where js_compile makes stubs: in a script with its source, while stubs are made at all. */
+	lazy_mode = js_lazy_mode();
+	if ((how & JS_PARSE_OUTLINE) != 0U && lazy_mode != JS_LAZY_MODE_OFF && program->source != NULL && !program->scoped && !parser->module)
+		parser->outline = 1;
+
 	/* Modules and strict scripts are strict code; a module is async at its top (await is a keyword). */
 	parser->context.strict = 0;
 	if ((how & (JS_PARSE_STRICT | JS_PARSE_MODULE)) != 0U)
@@ -187,9 +196,18 @@ parser_run(
 	jumped = setjmp(parser->failure);
 	if (jumped) {
 		stopped = parser->stopped;
+		restart = parser->restart;
 		js_lexer_release(&parser->lexer);
 		wb_arena_release(&program->arena);
 		memset(&program->arena, 0, sizeof(program->arena));
+
+		/* A script whose functions are no stubs after all is parsed again with every body (js_outline_stop). */
+		if (restart) {
+			status = parser_run(source, length, how & ~JS_PARSE_OUTLINE, line, column, stop, stop_context, program, error);
+			return status;
+		}
+
+		/* Stopped, out of memory, or a syntax error. */
 		if (stopped)
 			return ECANCELED;
 		if (error->out_of_memory)
@@ -902,6 +920,25 @@ js_leave(
 {
 	/* One level out. */
 	parser->depth--;
+}
+
+/*
+ * Stops giving back the bodies of functions: a with statement or a direct
+ * eval was met, and the script that holds one makes no stubs.  When a body
+ * was given back already, the parse starts again and keeps them all.
+ */
+void
+js_outline_stop(
+	struct js_parser *parser)
+{
+	/* Nothing more is given back. */
+	parser->outline = 0;
+	if (!parser->outlined)
+		return;
+
+	/* The parse starts again (parser_run). */
+	parser->restart = 1;
+	longjmp(parser->failure, 1);
 }
 
 /*

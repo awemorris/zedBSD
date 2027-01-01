@@ -35,7 +35,9 @@
 #include "js/compile.h"
 #include "js/lazy.h"
 
+#include <errno.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* The length of the name arguments. */
@@ -43,6 +45,9 @@
 
 /* The fewest bindings a scope has before its names are found through a hash index. */
 #define SCOPE_INDEX_MIN		16U
+
+/* The fewest UTF-16 units of source of a function's body that is given back (js_outline_body): a shorter one holds little. */
+#define SCOPE_OUTLINE_MIN	64U
 
 /* The slots a set of names starts with (a power of two). */
 #define SCOPE_NAMES_MIN		16U
@@ -81,6 +86,9 @@ static void scope_declare_var(struct js_compiler *compiler, struct js_function_i
 static void scope_declarations(struct js_compiler *compiler, struct js_function_info *info, struct js_node *list, const struct scope_enclosing *enclosing, int top);
 static int scope_is_module(const struct js_function_info *info);
 static int scope_reads_name(struct js_compiler *compiler, const struct js_scope *scope, struct js_node *list);
+static int scope_outline_reads(const struct js_scope *scope, const struct js_outline *outline);
+static int scope_outline_pass(struct js_parser *parser, struct js_node *function, struct js_name_set *names, struct js_scope *around);
+static struct js_outline *scope_outline_make(const struct js_parser *parser, const struct js_name_set *names, int uses_this, size_t *size, int *out_of_memory);
 static int scope_target_has_name(const struct js_node *target, const uint16_t *name, size_t length);
 static int scope_list_declares_lexical(const struct js_node *list, const uint16_t *name, size_t length, int functions);
 static void scope_annex_b(struct js_compiler *compiler, struct js_function_info *info, struct js_node *node, const struct scope_enclosing *enclosing);
@@ -89,6 +97,7 @@ static void scope_check_lexicals(struct js_compiler *compiler, const struct js_s
 static void scope_declare_function(struct js_compiler *compiler, struct js_function_info *info, struct js_node *node);
 static void scope_declare_target(struct js_compiler *compiler, struct js_function_info *info, struct js_node *target);
 static void scope_visit_list(struct js_compiler *compiler, struct js_scope *scope, struct js_node *list);
+static void scope_visit_outline(struct js_compiler *compiler, struct js_scope *scope, const struct js_outline *outline);
 static void scope_visit(struct js_compiler *compiler, struct js_scope *scope, struct js_node *node);
 static void scope_visit_try(struct js_compiler *compiler, struct js_scope *scope, struct js_node *node);
 static int scope_reference(struct js_compiler *compiler, struct js_scope *scope, const uint16_t *name, size_t length);
@@ -1257,6 +1266,9 @@ scope_visit(
 	case JS_NODE_FUNCTION_DECLARATION:
 		scope_function(compiler, scope, node, 0);
 		return;
+	case JS_NODE_OUTLINE:
+		scope_visit_outline(compiler, scope, node->outline);
+		return;
 	case JS_NODE_TRY:
 		scope_visit_try(compiler, scope, node);
 		return;
@@ -1392,6 +1404,7 @@ scope_reference(
 	struct js_binding *binding;
 	int is_arguments;
 	int own_arguments;
+	int listed;
 
 	/* Outwards through the scopes. */
 	is_arguments = js_text_is(name, length, "arguments");
@@ -1436,7 +1449,12 @@ scope_reference(
 		}
 	}
 
-	/* No scope declares it: a global. */
+	/* No scope declares it: a global, or a name of the code around the one function the pass runs over, which its outline keeps. */
+	if (compiler->free_names != NULL) {
+		listed = scope_name_listed(compiler->free_names, name, length);
+		if (!listed)
+			scope_name_list(compiler, compiler->free_names, name, length);
+	}
 	return 0;
 }
 
@@ -1787,6 +1805,7 @@ scope_reads_name(
 	struct js_node *node;
 	size_t count;
 	size_t index;
+	int reads;
 
 	for (node = list; node != NULL; node = node->next) {
 		js_compile_check_stack(compiler, node);
@@ -1797,6 +1816,14 @@ scope_reads_name(
 		}
 		if (node->kind == JS_NODE_CALL && js_is_direct_eval(node))
 			return 1;
+
+		/* A body that was given back: the names it uses and does not declare. */
+		if (node->kind == JS_NODE_OUTLINE) {
+			reads = scope_outline_reads(scope, node->outline);
+			if (reads)
+				return 1;
+			continue;
+		}
 
 		/* A long row of operators, without recursion. */
 		if (node->kind == JS_NODE_BINARY || node->kind == JS_NODE_LOGICAL) {
@@ -3494,4 +3521,235 @@ js_scope_analyze_stub(
 {
 	/* The function is not the program: its scope's parent is the innermost put-back scope. */
 	return scope_function(compiler, outer, root, 0);
+}
+
+/*
+ * Gives back the tree of a function's body, just parsed, when the function
+ * becomes a stub: its first call parses its text again, so the script's
+ * compile needs of the body only the names it uses and does not declare.
+ *
+ * body is the list of its statements, mark the arena before the first of
+ * them, and start where their text starts.  The scope pass runs over this
+ * one function, and a node of the names left (JS_NODE_OUTLINE) takes the
+ * place of the tree.  Bodies inside it have been given back before, so each
+ * name is carried outwards and no tree is walked twice.  Reports the list
+ * that is the function's body from now on: that node, or body itself when
+ * the tree stays.
+ */
+struct js_node *
+js_outline_body(
+	struct js_parser *parser,
+	struct js_node *function,
+	struct js_node *body,
+	struct wb_arena_mark mark,
+	uint32_t start)
+{
+	struct js_name_set names;
+	struct js_scope around;
+	struct js_binding *binding;
+	struct js_outline *made;
+	struct js_outline *outline;
+	struct js_node *node;
+	size_t size;
+	int out_of_memory;
+	int error;
+	int uses_this;
+	int is_this;
+
+	/* A function that is likely called at once, or that runs a class's field, is compiled with the script; a short body holds little. */
+	if (body == NULL || (function->flags & JS_FLAG_EAGER) != 0U || parser->field_depth != 0U)
+		return body;
+	if (parser->lexer.token.start - start < SCOPE_OUTLINE_MIN)
+		return body;
+
+	/* A function in it kept its tree for a reason that holds for this one too. */
+	if (parser->outline_kept == JS_OUTLINE_KEPT_CLASS)
+		return body;
+	if (parser->outline_kept == JS_OUTLINE_KEPT_ARROW && (function->flags & JS_FLAG_ARROW) != 0U)
+		return body;
+
+	/* The pass over the function, as the whole of a program. */
+	function->second = body;
+	if (parser->context.strict)
+		function->flags |= JS_FLAG_STRICT;
+	error = scope_outline_pass(parser, function, &names, &around);
+	function->second = NULL;
+	function->scope = NULL;
+	if (error == ENOMEM)
+		js_fail_out_of_memory(parser);
+
+	/* A private name of the class around it, or an error, which the script's own pass reports in its turn. */
+	if (error != 0) {
+		parser->outline_kept = JS_OUTLINE_KEPT_CLASS;
+		return body;
+	}
+
+	/* Of the function around an arrow function, an outline tells only the use of its this. */
+	uses_this = 0;
+	for (binding = around.bindings; binding != NULL; binding = binding->next) {
+		is_this = js_text_equal(binding->name, binding->length, js_this_name, JS_THIS_NAME_LENGTH);
+		if (!is_this) {
+			parser->outline_kept = JS_OUTLINE_KEPT_ARROW;
+			return body;
+		}
+		uses_this = 1;
+	}
+
+	/* The names, outside the arena while the tree goes. */
+	made = scope_outline_make(parser, &names, uses_this, &size, &out_of_memory);
+	if (out_of_memory)
+		js_fail_out_of_memory(parser);
+	if (made == NULL) {
+		parser->outline_kept = JS_OUTLINE_KEPT_CLASS;
+		return body;
+	}
+
+	/* The tree goes, and the names take its place. */
+	wb_arena_rewind(parser->arena, mark);
+	outline = wb_arena_alloc(parser->arena, size);
+	if (outline != NULL)
+		memcpy(outline, made, size);
+	free(made);
+	if (outline == NULL)
+		js_fail_out_of_memory(parser);
+
+	/* Their node. */
+	node = js_node_new(parser, JS_NODE_OUTLINE);
+	node->outline = outline;
+	parser->outlined = 1;
+	parser->outline_kept = JS_OUTLINE_KEPT_NONE;
+
+	/* Succeeded: the node is the body. */
+	return node;
+}
+
+/* Runs the scope pass over one function: names gets the names it does not declare, and around what it takes of the function around it.  Reports 0, or why the pass stopped. */
+static int
+scope_outline_pass(
+	struct js_parser *parser,
+	struct js_node *function,
+	struct js_name_set *names,
+	struct js_scope *around)
+{
+	struct js_syntax_error error;
+	struct js_compiler *compiler;
+	struct js_function_info info;
+	int jumped;
+
+	/* The compiler lives in the arena (its jump buffer must outlive setjmp's frame). */
+	compiler = wb_arena_zalloc(parser->arena, sizeof(*compiler));
+	if (compiler == NULL)
+		return ENOMEM;
+
+	/* A program of nothing but the function. */
+	memset(&error, 0, sizeof(error));
+	memset(&info, 0, sizeof(info));
+	memset(names, 0, sizeof(*names));
+	memset(around, 0, sizeof(*around));
+	compiler->arena = parser->arena;
+	compiler->error = &error;
+	compiler->stack_start = parser->stack_start;
+	compiler->free_names = names;
+	info.program = 1;
+	info.scope = around;
+	around->function = &info;
+	around->kind = JS_SCOPE_FUNCTION;
+
+	/* A failure comes back here. */
+	jumped = setjmp(compiler->failure);
+	if (jumped)
+		return compiler->status;
+
+	/* The pass. */
+	scope_function(compiler, around, function, 0);
+
+	/* Succeeded: the names and the bindings are in the arena. */
+	return 0;
+}
+
+/*
+ * Makes an outline of the names a pass left, outside the arena, with its
+ * size.  Reports NULL when memory ran out (*out_of_memory is then 1), or
+ * when a name is not in the source (it was written with an escape, and its
+ * text would go with the tree).
+ */
+static struct js_outline *
+scope_outline_make(
+	const struct js_parser *parser,
+	const struct js_name_set *names,
+	int uses_this,
+	size_t *size,
+	int *out_of_memory)
+{
+	struct js_outline *outline;
+	const struct js_name_slot *held;
+	const uint16_t *source;
+	uint32_t index;
+
+	/* Room for each name. */
+	*out_of_memory = 0;
+	*size = sizeof(*outline) + names->count * sizeof(outline->names[0]);
+	outline = malloc(*size);
+	if (outline == NULL) {
+		*out_of_memory = 1;
+		return NULL;
+	}
+
+	/* The names, from the slots of the set that hold one. */
+	source = parser->lexer.source;
+	outline->count = 0;
+	outline->uses_this = uses_this;
+	for (index = 0; names->slots != NULL && index <= names->mask; index++) {
+		held = &names->slots[index];
+		if (held->name == NULL)
+			continue;
+		if (held->name < source || held->name >= source + parser->lexer.length) {
+			free(outline);
+			return NULL;
+		}
+		outline->names[outline->count].text = held->name;
+		outline->names[outline->count].length = held->length;
+		outline->count++;
+	}
+
+	/* Succeeded: the outline. */
+	return outline;
+}
+
+/* Uses the names of a body that was given back, as the pass over its tree would. */
+static void
+scope_visit_outline(
+	struct js_compiler *compiler,
+	struct js_scope *scope,
+	const struct js_outline *outline)
+{
+	size_t index;
+
+	/* Each name the body uses and does not declare. */
+	for (index = 0; index < outline->count; index++)
+		scope_reference(compiler, scope, outline->names[index].text, outline->names[index].length);
+
+	/* An arrow function's use of the this around it. */
+	if (outline->uses_this)
+		scope_arrow_this(compiler, scope);
+}
+
+/* Tells whether a body that was given back uses a name a scope declares. */
+static int
+scope_outline_reads(
+	const struct js_scope *scope,
+	const struct js_outline *outline)
+{
+	const struct js_binding *binding;
+	size_t index;
+
+	/* Each name the body uses and does not declare. */
+	for (index = 0; index < outline->count; index++) {
+		binding = scope_find(scope, outline->names[index].text, outline->names[index].length);
+		if (binding != NULL)
+			return 1;
+	}
+
+	/* The scope declares none of them. */
+	return 0;
 }

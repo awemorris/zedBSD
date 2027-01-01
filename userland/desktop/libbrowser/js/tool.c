@@ -1040,9 +1040,13 @@ tool_dump_code(
 	struct wb_buffer out;
 	struct vm_function *made;
 	size_t mark;
+	int lazy_mode;
 	int status;
 
-	/* The tree. */
+	/* The tree, without the bodies of stubs when the dump is to go through them (--lazy-all). */
+	lazy_mode = js_lazy_mode();
+	if (lazy_mode == JS_LAZY_MODE_ALL)
+		how |= JS_PARSE_OUTLINE;
 	status = js_parse(units->data, units->length, how, &program, error);
 	if (status != 0)
 		return status;

@@ -3212,7 +3212,7 @@ window_run_source(
 	if (prepared != NULL) {
 		status = js_prepare_compile(realm, prepared, &function, &syntax);
 	} else {
-		status = js_parse_at(source, length, 0, line, column, &program, &syntax);
+		status = js_parse_at(source, length, JS_PARSE_OUTLINE, line, column, &program, &syntax);
 		if (status == 0) {
 			status = js_compile(realm, &program, &function, &syntax);
 			js_program_release(&program);
