@@ -15766,7 +15766,8 @@ bind_custom_concerns(
 /*
  * Adds the elements under root (and root, when an element) a definition concerns, in shadow-including tree order: a
  * shadow tree, closed ones too, right after its host and before the host's children.  Each shadow root met goes to
- * roots, when given, in the same order.
+ * roots, when given, in the same order.  The shadow trees may be as deep as the page made them, so the walk goes on
+ * from node to node and not by a call for each.
  */
 static int
 prelude_custom_walk(
@@ -15777,37 +15778,32 @@ prelude_custom_walk(
 {
 	struct dom_element *element;
 	struct dom_node *node;
+	int concerned;
 	int status;
 
-	node = root->type == DOM_ELEMENT ? root : root->first_child;
-	while (node != NULL) {
-		if (node->type == DOM_ELEMENT) {
-			element = (struct dom_element *)node;
-			if (bind_custom_concerns(element, name)) {
-				status = wb_vector_push(elements, &node);
-				if (status != 0)
-					return status;
-			}
-			if (element->shadow_root != NULL) {
-				status = roots != NULL ? wb_vector_push(roots, &element->shadow_root) : 0;
-				if (status == 0)
-					status = prelude_custom_walk(element->shadow_root, name, elements, roots);
-				if (status != 0)
-					return status;
-			}
+	/* Each node of the subtree, the root first. */
+	for (node = root; node != NULL; node = dom_shadow_following(node, root)) {
+		if (node->type != DOM_ELEMENT)
+			continue;
+
+		/* An element the definition concerns. */
+		element = (struct dom_element *)node;
+		concerned = bind_custom_concerns(element, name);
+		if (concerned) {
+			status = wb_vector_push(elements, &node);
+			if (status != 0)
+				return status;
 		}
 
-		/* The next node in tree order: a first child, else a next sibling of the node or of an ancestor below root. */
-		if (node->first_child != NULL) {
-			node = node->first_child;
-			continue;
+		/* Its shadow root, which the walk goes into next. */
+		if (element->shadow_root != NULL && roots != NULL) {
+			status = wb_vector_push(roots, &element->shadow_root);
+			if (status != 0)
+				return status;
 		}
-		while (node != root && node->next == NULL)
-			node = node->parent;
-		if (node == root)
-			break;
-		node = node->next;
 	}
+
+	/* Succeeded: every element and shadow root is listed. */
 	return 0;
 }
 
