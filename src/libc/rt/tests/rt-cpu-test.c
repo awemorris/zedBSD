@@ -196,6 +196,7 @@ check_decisions(void)
 	/* Decides each state for a processor that answers every bit. */
 	failures = 0;
 	for (row = 0; row < sizeof(cases) / sizeof(cases[0]); row++) {
+		/* Starts from a processor that answers every bit. */
 		for (word = 0; word < LEAF_WORDS; word++)
 			leaves[word] = 0xffffffffU;
 
