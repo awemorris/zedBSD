@@ -45,7 +45,7 @@ fi
 # external-properties.c.
 if ! "$CC" -std=gnu11 -D_GNU_SOURCE $CFLAGS $SANITIZE -Wl,--gc-sections \
     -I"$WORK/vulkan-include" -I"$ROOT/include" -I"$ROOT" -I"$LIB" \
-    "$ROOT/tests/vulkan-video-vp9-host-device.c" "$LIB/wire.c" "$LIB/objects.c" "$LIB/codec.c" "$LIB/dispatch.c" \
+    "$ROOT/tests/vulkan-video-vp9-host-device.c" "$LIB/wire.c" "$LIB/objects.c" "$LIB/codec.c" \
     -pthread -o "$WORK/test-device"; then
 	echo "the test DID NOT BUILD"
 	exit 1
