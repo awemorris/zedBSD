@@ -1980,7 +1980,13 @@ struct page {
 	struct wb_vector media;
 	/* When a media of the page was last heard (microseconds, monotonic), 0 before any was. */
 	int64_t media_sounded_us;
-	/* The document's loader_generation at the last walk for new media, which met no iframe (media_walked: it still holds while the two agree). */
+	/*
+	 * The document's loader_generation at the last walk for new media (media_walked: the walk still holds while the
+	 * two agree), and the <iframe>, <object> and <embed> elements of the document that the walk met (struct dom_element *),
+	 * which stay in the document's tree as long: a document one of them shows has a generation of its own, and may
+	 * have been replaced, so it is walked each time.
+	 */
+	struct wb_vector media_frames;
 	uint32_t media_walked_loaders;
 	int media_walked;
 	/*
