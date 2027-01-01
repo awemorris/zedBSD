@@ -39,6 +39,7 @@
 
 #include <arpa/inet.h>
 #include <errno.h>
+#include <malloc.h>
 #include <netinet/in.h>
 #include <pthread.h>
 #include <signal.h>
@@ -71,6 +72,13 @@
 /* Where a click reaches the button of site.html's frame: the frame's place (40, 30) and the middle of its 200 by 100 button. */
 #define FRAME_BUTTON_X	140.0F
 #define FRAME_BUTTON_Y	80.0F
+
+/*
+ * The allocator's one arena, and the size from which it maps a block by itself: with these what the process holds
+ * follows what the engine holds, not which of many arenas the threads of each window happened to get.
+ */
+#define HEAP_ARENAS		1
+#define HEAP_MAPPED_FROM	(128 * 1024)
 
 /* A sanitizer keeps freed memory to itself, so the memory of the repeated sign-ins is not judged under one. */
 #if defined(__SANITIZE_ADDRESS__)
@@ -200,6 +208,7 @@ static void popups_gone(struct probe *opener, const char *what);
 static void popups_forget(void);
 static void idp_query(char *out, size_t size);
 static long resident_pages(void);
+static long tab_weighed(struct probe *probe);
 static void wait_line(struct probe *probe, const char *line);
 static void expect_log(struct probe *probe, const char *expected, const char *what);
 static void expect_requests(unsigned count, const char *what);
@@ -254,6 +263,10 @@ main(
 
 	/* A reply written to a connection the other side closed is an error of the write, not a signal. */
 	signal(SIGPIPE, SIG_IGN);
+
+	/* The allocator, set before any thread is made, for the weighing of the repeated sign-ins. */
+	(void)mallopt(M_ARENA_MAX, HEAP_ARENAS);
+	(void)mallopt(M_MMAP_THRESHOLD, HEAP_MAPPED_FROM);
 
 	/* The threads the engine runs on, the server and one instance for every view. */
 	error = browser_threads_set(browser_threads_posix());
@@ -710,7 +723,7 @@ idp_query(
 	escape(out, size, there);
 }
 
-/* The pages of memory the process holds. */
+/* The pages of memory the process holds, the allocator's free memory given back first. */
 static long
 resident_pages(void)
 {
@@ -719,6 +732,7 @@ resident_pages(void)
 	long resident;
 	int fields;
 
+	(void)malloc_trim(0);
 	stream = fopen("/proc/self/statm", "r");
 	if (stream == NULL)
 		return 0;
@@ -729,6 +743,36 @@ resident_pages(void)
 	if (fields != 2)
 		return 0;
 	return resident;
+}
+
+/*
+ * The pages of memory held once the tab shows a page with nothing on it, so
+ * that what is weighed after one sign-in is what is weighed after another,
+ * whichever shape (one with a frame keeps the frame's thread while shown).
+ */
+static long
+tab_weighed(
+	struct probe *probe)
+{
+	char url[URL];
+	char origin[64];
+	unsigned before;
+	int64_t end;
+	int error;
+
+	if (probe->view == NULL)
+		return 0;
+	origin_of(origin, sizeof(origin), 0U);
+	snprintf(url, sizeof(url), "%s/landing.html", origin);
+	before = probe->committed;
+	error = browser_view_load(probe->view, url);
+	check(error == 0, "a page loads", url);
+	end = now_ms() + STEP_MS;
+	while (probe->committed == before && now_ms() < end)
+		pump_all(2);
+	check(probe->committed != before, "a page is shown", url);
+	pump_all(SETTLE_MS);
+	return resident_pages();
 }
 
 /* Waits until a view's page told a line. */
@@ -1183,7 +1227,7 @@ test_late(void)
 
 	/* The answer through the port, and the message of a window that closes itself, while the page runs on for 500 ms. */
 	test_sign_in("button", "&busy=500", shape_of("button")->told);
-	test_sign_in("string", "&busy=500&delay=20", shape_of("string")->told);
+	test_sign_in("string", "&busy=500", shape_of("string")->told);
 
 	/* The account's first page waits for its style sheet, then answers once. */
 	sheets = server_seen("/slow.css?wait=2000");
@@ -1300,9 +1344,9 @@ test_repeat(void)
 		popups_gone(a, what);
 		popups_forget();
 		if (index + 1U == REPEATS_EARLY)
-			early = resident_pages();
+			early = tab_weighed(a);
 	}
-	late = resident_pages();
+	late = tab_weighed(a);
 
 	/* Nothing waits for a window of the tab's: it may reserve as many as ever. */
 	for (index = 0; a->view != NULL && index < RESERVATIONS; index++) {

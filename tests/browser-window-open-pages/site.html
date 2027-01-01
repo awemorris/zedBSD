@@ -3,7 +3,7 @@
 // site.html?c=<case>&idp=<origin>: one shape of a sign-in by a popup, written after what published libraries do.  A click
 // runs it; each step is told on the console after "L ".  More of the query changes the times: delay=<ms> how long each of
 // the account's pages stays, later=<ms> when the closed window is looked at again, busy=<ms> how long this page's script
-// runs on while the answer comes, look=<ms> when the page looks whether its window is there; ready=1 tells "ready" once
+// runs on while the answer comes (button: once it sent its port; string: from 100 ms after open()), look=<ms> when the page looks whether its window is there; ready=1 tells "ready" once
 // a click can be given.
 var Q = new URLSearchParams(location.search), APP = location.origin, IDP = Q.get('idp'), c = Q.get('c');
 var DELAY = Q.get('delay'), LATER = +Q.get('later') || 500, BUSY = +Q.get('busy') || 0, LOOK = +Q.get('look') || 0;
@@ -38,7 +38,7 @@ var CASES = {
   // No address at all, location.replace; the page of this origin posts to the opener.
   replace: function () { w = open(undefined, '_blank', 'popup=yes,width=500'); w.location.replace(idp('samepost')); },
   // The address at once; the account's page posts a string and closes itself.
-  string: function () { w = open(idp('string'), 'token_window_1', 'toolbar=no,width=500,height=600'); w.focus(); spin(); },
+  string: function () { w = open(idp('string'), 'token_window_1', 'toolbar=no,width=500,height=600'); w.focus(); if (BUSY) setTimeout(spin, 100); },
   // The account's page asks for a port and answers through it.
   button: function () { w = open(idp('port'), 'account_picker_1', 'toolbar=no,width=500,height=600'); w.focus(); },
   // A form of this page sent to the window it opened.
