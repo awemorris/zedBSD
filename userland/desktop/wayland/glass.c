@@ -517,13 +517,13 @@ struct kwl_glass {
 	int emoji_face;
 	/* The face each script's font was opened as (-1: none), and the scripts tried (bit enum truetype_script - 1). */
 	int script_faces[TRUETYPE_SCRIPTS];
-	unsigned scripts_tried;
+	uint64_t scripts_tried;
 	/*
 	 * The scripts' fonts being read by the glyph worker (bit enum
 	 * truetype_script - 1, from the ask until the bytes are taken), and
 	 * the paths asked for, which the worker's jobs read from here.
 	 */
-	unsigned scripts_loading;
+	uint64_t scripts_loading;
 	char script_paths[TRUETYPE_SCRIPTS][sizeof(KEILAND_DATADIR) + 64U];
 	/*
 	 * The fallback and the emoji fonts being read by the glyph worker
@@ -5178,7 +5178,7 @@ glass_script_find(
 	unsigned *which)
 {
 	char *path;
-	unsigned bit;
+	uint64_t bit;
 	unsigned id;
 	int index;
 	int error;
@@ -5189,7 +5189,7 @@ glass_script_find(
 
 	/* The script's file is asked for once; one that does not open is not tried again. */
 	index = (int)script - 1;
-	bit = 1U << index;
+	bit = (uint64_t)1 << index;
 	if ((glass->scripts_tried & bit) == 0U) {
 		glass->scripts_tried |= bit;
 		path = glass->script_paths[index];
@@ -5227,14 +5227,14 @@ glass_script_loading(
 	const struct kwl_glass *glass,
 	enum truetype_script script)
 {
-	unsigned bit;
+	uint64_t bit;
 
 	/* No script has no font. */
 	if (script == TRUETYPE_SCRIPT_NONE)
 		return 0;
 
 	/* The script's bit, from the ask until the bytes are taken. */
-	bit = 1U << ((int)script - 1);
+	bit = (uint64_t)1 << ((int)script - 1);
 	return (glass->scripts_loading & bit) != 0U;
 }
 
@@ -5389,7 +5389,7 @@ glass_take_script(
 
 	/* The script the bytes are of, read no longer. */
 	index = job->kind - GLASS_JOB_SCRIPT;
-	glass->scripts_loading &= ~(1U << index);
+	glass->scripts_loading &= ~((uint64_t)1 << index);
 
 	/* The face over the bytes (which are the look's from now on), or the reason there is none. */
 	error = job->error;

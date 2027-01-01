@@ -100,7 +100,7 @@
 #define TEXT_PATHS		(TEXT_FACE_WEB + 2)
 
 _Static_assert(TEXT_FACES <= 512, "a face's number fits the 9 bits of a glyph's key");
-_Static_assert(TRUETYPE_SCRIPTS <= 32, "the scripts still to try fit the bits of one word");
+_Static_assert(TRUETYPE_SCRIPTS < 64, "the scripts still to try fit the bits of one 64-bit word");
 
 /*
  * The code points past Unicode's last from which text_glyph takes a glyph
@@ -779,7 +779,7 @@ struct text_system {
 	/* Whether the Japanese fallback (text_default_path) is still to be tried when a character first needs it. */
 	int fallback_ja_wanted;
 	/* The scripts whose font (text_default_path) is still to be tried when a character first needs it (bit enum truetype_script - 1). */
-	unsigned scripts_wanted;
+	uint64_t scripts_wanted;
 	/* Whether the colour emoji font (text_default_path) is still to be tried when a character first needs it. */
 	int emoji_wanted;
 	/* Whether a font text_select_font selects takes the Japanese fallback first (the user's language is Japanese). */

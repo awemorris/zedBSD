@@ -62,6 +62,7 @@ static const char *const script_fonts[] = {
  */
 _Static_assert((int)TRUETYPE_SCRIPT_THAANA == TRUETYPE_SCRIPTS, "the count of scripts is the last script");
 _Static_assert(sizeof(script_fonts) / sizeof(script_fonts[0]) == 1U + TRUETYPE_SCRIPTS, "each script names its font's file");
+_Static_assert(TRUETYPE_SCRIPTS < 64, "a bit for each script fits the 64-bit word a program keeps of the fonts it tried");
 
 /*
  * Names the script of a code point whose font is looked in before the
