@@ -21,11 +21,10 @@
  * space, with a timeline page in the GGTT for its breadcrumbs.
  *
  * A request that hangs or fails has its engine reset and resumed by the
- * worker, and the session it came from runs nothing more on that engine.  The
- * video decode engine is stopped after a bound of hangs.  The render engine
- * is stopped only when its reset fails: its hangs are counted against the
- * process that opened the session, and a process that hangs it again and
- * again is refused new sessions for a while, so the others draw on.
+ * worker, and the session it came from runs nothing more on that engine.  An
+ * engine is stopped only when its reset fails: its hangs are counted against
+ * the process that opened the session, and a process that hangs it again and
+ * again is refused new contexts of it for a while, so the others go on.
  *
  * XXX: the copy engine is a record only, requests on it fail; the ring never
  * wraps and is rewound when an idle context's ring is nearly full.
