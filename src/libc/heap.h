@@ -60,6 +60,16 @@ struct heap_memory_ops {
 	size_t trim_keep;
 	/* Nonzero when map gives memory that reads as zero (a fresh anonymous mapping). */
 	int map_zeroed;
+	/*
+	 * Gives back the pages of a range that stays the heap's: 0, or nonzero
+	 * when they stay.  What was in them is lost; the memory stays committed,
+	 * so a later store in it cannot fail.  NULL when the system has no such call.
+	 */
+	int (*discard)(void *context, void *address, size_t size);
+	/* The least capacity of a free block whose pages are given back. */
+	size_t discard_minimum;
+	/* How much free memory in pages the heap keeps, whatever it has in use. */
+	size_t discard_keep;
 };
 
 /*
@@ -102,6 +112,14 @@ struct heap_allocator {
 	uint8_t *spare;
 	/* The end of the memory the heap was given at the start: giving back never goes below it. */
 	uint8_t *brk_floor;
+	/* Of the free blocks whose pages are given back, the bytes that may be in memory. */
+	size_t touched_bytes;
+	/* How many of them the heap may hold, and the count at which it next gives pages back. */
+	size_t touched_limit;
+	size_t touched_mark;
+	/* What the last round gave back, and how much of it was allocated again since. */
+	size_t discarded_bytes;
+	size_t retaken_bytes;
 };
 
 void heap_allocator_init(struct heap_allocator *heap, void *base, size_t size);

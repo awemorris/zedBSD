@@ -56,10 +56,24 @@
 /* How many blocks of a power-of-two free list an allocation looks at before it takes the next list. */
 #define HEAP_FIT_LOOKS 16U
 
+/*
+ * The free memory in pages a heap may hold before it gives some back: the
+ * bytes in use divided by the first, and at the most the second times that.
+ */
+#ifndef HEAP_DISCARD_SHARE
+#define HEAP_DISCARD_SHARE 16U
+#define HEAP_DISCARD_MOST 4U
+#endif
+
 struct heap_block {
 	uint32_t magic;
 	uint32_t state;
 	size_t capacity;
+	/*
+	 * In a block in use, the bytes asked for.  In a free block, how many of
+	 * its bytes may be in memory: what was in use and has not been given back
+	 * since (an estimate once the block was cut, never more than the capacity).
+	 */
 	size_t used;
 	struct heap_block *previous_physical;
 	struct heap_block *next_physical;
@@ -125,6 +139,12 @@ static _Thread_local struct heap_cache thread_cache;
 static int block_in_range(const uint8_t *low, const uint8_t *high, const struct heap_block *block);
 static int block_in_brk(const struct heap_allocator *heap, const struct heap_block *block);
 static struct heap_block *pointer_block(const struct heap_allocator *heap, void *pointer);
+static int block_is_counted(const struct heap_allocator *heap, const struct heap_block *block);
+static size_t touched_share(const struct heap_block *block, size_t part);
+static void note_retaken(struct heap_allocator *heap, const struct heap_block *block, size_t capacity);
+static void discard_free(struct heap_allocator *heap);
+static void discard_limit_update(struct heap_allocator *heap);
+static void discard_block(struct heap_allocator *heap, struct heap_block *block);
 static int extend_heap(struct heap_allocator *heap, size_t minimum, int allow_segment);
 static int extend_brk(struct heap_allocator *heap, size_t minimum);
 static int segment_create_shared(struct heap_allocator *heap, size_t minimum);
@@ -305,6 +325,8 @@ remove_free(struct heap_allocator *heap, struct heap_block *block)
 {
 	unsigned bin;
 
+	if (block_is_counted(heap, block))
+		heap->touched_bytes -= block->used;
 	bin = free_bin(block->capacity);
 	if (block->previous_free != NULL)
 		block->previous_free->next_free = block->next_free;
@@ -325,6 +347,8 @@ insert_free(struct heap_allocator *heap, struct heap_block *block)
 {
 	unsigned bin;
 
+	if (block_is_counted(heap, block))
+		heap->touched_bytes += block->used;
 	bin = free_bin(block->capacity);
 	block->previous_free = NULL;
 	block->next_free = heap->free_bins[bin];
@@ -421,8 +445,13 @@ find_free(
 	return NULL;
 }
 
+/*
+ * Cuts a block after a capacity and makes what follows a free block, of which
+ * at most touched bytes may be in memory.  Returns the free block, or NULL
+ * when the rest is too small for one.
+ */
 static struct heap_block *
-split_block(struct heap_allocator *heap, struct heap_block *block, size_t capacity)
+split_block(struct heap_allocator *heap, struct heap_block *block, size_t capacity, size_t touched)
 {
 	struct heap_block *tail;
 	size_t header = block_header_size();
@@ -434,7 +463,7 @@ split_block(struct heap_allocator *heap, struct heap_block *block, size_t capaci
 	tail->magic = HEAP_MAGIC;
 	tail->state = HEAP_FREE;
 	tail->capacity = block->capacity - capacity - header;
-	tail->used = 0;
+	tail->used = touched < tail->capacity ? touched : tail->capacity;
 	tail->previous_physical = block;
 	tail->next_physical = block->next_physical;
 	if (tail->next_physical != NULL)
@@ -449,21 +478,29 @@ split_block(struct heap_allocator *heap, struct heap_block *block, size_t capaci
 	return tail;
 }
 
-static void
+/*
+ * Joins the free block after a block to it.  Returns how many of the bytes
+ * that gives the block may be in memory, 0 when nothing was joined.
+ */
+static size_t
 merge_with_next(struct heap_allocator *heap, struct heap_block *block)
 {
 	struct heap_block *next = block->next_physical;
+	size_t touched;
 
 	if (next == NULL || next->state != HEAP_FREE)
-		return;
+		return 0;
 	remove_free(heap, next);
+	touched = block_header_size() + next->used;
 
 	/* A free block leaves its list while its capacity, and so its list, changes. */
 	if (block->state == HEAP_FREE)
 		remove_free(heap, block);
 	block->capacity += block_header_size() + next->capacity;
-	if (block->state == HEAP_FREE)
+	if (block->state == HEAP_FREE) {
+		block->used += touched;
 		insert_free(heap, block);
+	}
 
 	block->next_physical = next->next_physical;
 	if (block->next_physical != NULL)
@@ -471,6 +508,185 @@ merge_with_next(struct heap_allocator *heap, struct heap_block *block)
 	else if (block_in_brk(heap, block))
 		heap->last = block;
 	next->magic = 0;
+	return touched;
+}
+
+/* Returns whether a free block is large enough that its pages are counted and given back. */
+static int
+block_is_counted(
+	const struct heap_allocator *heap,
+	const struct heap_block *block)
+{
+	/* A heap that cannot give pages back counts none. */
+	if (heap->ops == NULL || heap->ops->discard == NULL)
+		return 0;
+	if (block->capacity < heap->ops->discard_minimum)
+		return 0;
+	return 1;
+}
+
+/*
+ * Returns how many of a part's bytes may be in memory when the part is cut
+ * from a free block: the block's count in proportion to the part.
+ */
+static size_t
+touched_share(
+	const struct heap_block *block,
+	size_t part)
+{
+	uint64_t share;
+
+	/* All or nothing needs no proportion. */
+	if (block->used == 0)
+		return 0;
+	if (block->used == block->capacity)
+		return part;
+
+	/* The proportion in kibibytes, so that the product fits; a kibibyte is never lost. */
+	share = (uint64_t)(part / 1024U + 1U) * (uint64_t)(block->used / 1024U + 1U);
+	share = share / (uint64_t)(block->capacity / 1024U + 1U) + 1U;
+	return (size_t)share * 1024U;
+}
+
+/*
+ * Counts the bytes an allocation takes again from pages that were given back,
+ * before it takes the block off its list.  The end of the grown memory is left
+ * out: what is untouched there was never given back.
+ */
+static void
+note_retaken(
+	struct heap_allocator *heap,
+	const struct heap_block *block,
+	size_t capacity)
+{
+	size_t touched;
+
+	/* Only a counted block whose pages went back holds any. */
+	if (heap->discarded_bytes == 0 || block == heap->last)
+		return;
+	if (!block_is_counted(heap, block))
+		return;
+	touched = touched_share(block, capacity);
+	if (touched < capacity)
+		heap->retaken_bytes += capacity - touched;
+}
+
+/*
+ * Sets how many bytes of free memory in pages the heap may hold.
+ *
+ * The least is the amount to keep, or a share of the bytes in use when that is
+ * more.  When half or more of what the last round gave back was allocated
+ * again, the limit doubles, up to HEAP_DISCARD_MOST times the least: a program
+ * that fills and empties the same memory over and over then keeps it.  When
+ * less was, the limit comes back by halves.
+ */
+static void
+discard_limit_update(
+	struct heap_allocator *heap)
+{
+	size_t least;
+	size_t limit;
+
+	/* The least the heap may hold. */
+	least = heap->current_bytes / HEAP_DISCARD_SHARE;
+	if (least < heap->ops->discard_keep)
+		least = heap->ops->discard_keep;
+
+	/* The last round is judged once: up when it was for nothing, down when it was not. */
+	limit = heap->touched_limit;
+	if (heap->discarded_bytes != 0) {
+		if (heap->retaken_bytes >= heap->discarded_bytes / 2U)
+			limit *= 2U;
+		else
+			limit /= 2U;
+		heap->discarded_bytes = 0;
+		heap->retaken_bytes = 0;
+	}
+
+	/* Between the least and its most. */
+	if (limit < least)
+		limit = least;
+	if (limit > least * HEAP_DISCARD_MOST)
+		limit = least * HEAP_DISCARD_MOST;
+	heap->touched_limit = limit;
+}
+
+/* Gives back the whole pages of a free block; its header and the edges stay. */
+static void
+discard_block(
+	struct heap_allocator *heap,
+	struct heap_block *block)
+{
+	uintptr_t begin;
+	uintptr_t end;
+	uintptr_t page;
+	size_t size;
+	int error;
+
+	/* The whole pages between the header and the next block. */
+	page = heap->ops->page_size;
+	begin = ((uintptr_t)block_payload(block) + page - 1U) & ~(page - 1U);
+	end = ((uintptr_t)block_payload(block) + block->capacity) & ~(page - 1U);
+	if (end <= begin)
+		return;
+	size = (size_t)(end - begin);
+
+	/* A range the system keeps (a locked page, for one) counts as given back too: it is not asked about again until it is used. */
+	error = heap->ops->discard(heap->ops->context, (void *)begin, size);
+	heap->touched_bytes -= block->used;
+	if (error == 0)
+		heap->discarded_bytes += block->used < size ? block->used : size;
+	block->used = block->capacity - size;
+	heap->touched_bytes += block->used;
+}
+
+/*
+ * Gives pages of large free blocks back to the system when the heap holds
+ * more of them than its limit, down to half of the limit, the largest blocks
+ * first.  The blocks stay free and the memory stays committed, so that a later
+ * allocation takes them as before and no store in them can fail.
+ */
+static void
+discard_free(
+	struct heap_allocator *heap)
+{
+	struct heap_block *block;
+	size_t target;
+	unsigned lowest;
+	unsigned bin;
+
+	/* Nothing to do below the mark, which is where nearly every free ends. */
+	if (heap->touched_bytes <= heap->touched_mark)
+		return;
+
+	/* The limit follows the bytes in use and what the last round achieved. */
+	discard_limit_update(heap);
+	heap->touched_mark = heap->touched_limit;
+	if (heap->touched_bytes <= heap->touched_mark)
+		return;
+
+	/* From the largest list down, each block with enough to give back. */
+	target = heap->touched_limit / 2U;
+	lowest = free_bin(heap->ops->discard_minimum);
+	bin = HEAP_FREE_BINS;
+	while (bin > lowest) {
+		bin--;
+		for (block = heap->free_bins[bin]; block != NULL; block = block->next_free) {
+			if (block->used < heap->ops->discard_minimum)
+				continue;
+			discard_block(heap, block);
+			if (heap->touched_bytes <= target)
+				return;
+		}
+	}
+
+	/*
+	 * What is left lies in pieces too small to give back.  Another round
+	 * waits until as much again was freed, or each free would look at every
+	 * block once more.
+	 */
+	if (heap->touched_mark < heap->touched_bytes + target)
+		heap->touched_mark = heap->touched_bytes + target;
 }
 
 /*
@@ -1154,6 +1370,8 @@ trim_brk(
 	/* The last block and the heap's end are what is left. */
 	remove_free(heap, last);
 	last->capacity -= amount;
+	if (last->used > last->capacity)
+		last->used = last->capacity;
 	insert_free(heap, last);
 	__atomic_store_n(&heap->end, heap->end - amount, __ATOMIC_RELEASE);
 	heap->original_size -= amount;
@@ -1288,8 +1506,9 @@ alloc_block(struct heap_allocator *heap, size_t size, int *zeroed)
 			heap->largest_failed_allocation = requested;
 		return NULL;
 	}
+	note_retaken(heap, block, capacity);
 	remove_free(heap, block);
-	(void)split_block(heap, block, capacity);
+	(void)split_block(heap, block, capacity, touched_share(block, block->capacity - capacity));
 	return block_publish(heap, block, requested);
 }
 
@@ -1338,6 +1557,7 @@ heap_allocator_aligned_alloc(struct heap_allocator *heap, size_t alignment,
 	size_t requested = size;
 	size_t capacity;
 	size_t extension;
+	size_t touched;
 	int allow_segment;
 
 	if (heap == NULL || alignment == 0 ||
@@ -1411,7 +1631,9 @@ retry:
 		goto retry;
 	}
 
+	note_retaken(heap, block, capacity);
 	remove_free(heap, block);
+	touched = touched_share(block, block->capacity);
 	payload = block_payload(block);
 	if (aligned_payload == (uintptr_t)payload) {
 		aligned_block = block;
@@ -1421,13 +1643,16 @@ retry:
 
 		aligned_block = (struct heap_block *)(aligned_payload -
 		    block_header_size());
+		block->used = touched_share(block, (size_t)((uint8_t *)aligned_block - payload));
 		block->capacity = (size_t)((uint8_t *)aligned_block - payload);
+		if (block->used > block->capacity)
+			block->used = block->capacity;
 		block->next_physical = aligned_block;
 		aligned_block->magic = HEAP_MAGIC;
 		aligned_block->state = HEAP_FREE;
 		aligned_block->capacity = (size_t)(old_end -
 		    (uint8_t *)aligned_payload);
-		aligned_block->used = 0;
+		aligned_block->used = aligned_block->capacity;
 		aligned_block->previous_physical = block;
 		aligned_block->next_physical = next;
 		aligned_block->previous_free = NULL;
@@ -1438,7 +1663,7 @@ retry:
 			heap->last = aligned_block;
 		insert_free(heap, block);
 	}
-	(void)split_block(heap, aligned_block, capacity);
+	(void)split_block(heap, aligned_block, capacity, touched);
 	return block_publish(heap, aligned_block, requested);
 
 fail:
@@ -1497,7 +1722,9 @@ heap_allocator_free(struct heap_allocator *heap, void *pointer)
 		heap->observer(heap->observer_context, pointer, block->used,
 			       KERN_HEAP_FREED);
 	heap->current_bytes -= block->used;
-	block->used = 0;
+
+	/* All of a freed block may be in memory. */
+	block->used = block->capacity;
 
 	/* A block with a mapping of its own goes back with the mapping. */
 	in_brk = block_in_brk(heap, block);
@@ -1508,12 +1735,13 @@ heap_allocator_free(struct heap_allocator *heap, void *pointer)
 			return;
 		}
 	}
-	merge_with_next(heap, block);
+	block->used += merge_with_next(heap, block);
 	block->state = HEAP_FREE;
 	previous = block->previous_physical;
 	if (previous != NULL && previous->state == HEAP_FREE) {
 		remove_free(heap, previous);
 		previous->capacity += block_header_size() + block->capacity;
+		previous->used += block_header_size() + block->used;
 		previous->next_physical = block->next_physical;
 		if (previous->next_physical != NULL)
 			previous->next_physical->previous_physical = previous;
@@ -1529,6 +1757,9 @@ heap_allocator_free(struct heap_allocator *heap, void *pointer)
 		shared_block_freed(heap, block);
 	else
 		trim_brk(heap);
+
+	/* The pages of what stays free may go back. */
+	discard_free(heap);
 }
 
 /*
@@ -1636,6 +1867,7 @@ dedicated_free(
 		/* The mapping stays: its block is free memory of a shared mapping. */
 		segment->kind = HEAP_SEGMENT_SHARED;
 		block->state = HEAP_FREE;
+		block->used = block->capacity;
 		insert_free(heap, block);
 		return;
 	}
@@ -1782,7 +2014,7 @@ extend_last_block(
 		return 0;
 
 	/* The block takes the free block that follows it. */
-	merge_with_next(heap, block);
+	(void)merge_with_next(heap, block);
 	if (block->capacity < capacity)
 		return 0;
 
@@ -1863,7 +2095,7 @@ take_previous_free(
 	}
 
 	/* Gives back what the size does not need, and counts the bytes. */
-	(void)split_block(heap, previous, capacity);
+	(void)split_block(heap, previous, capacity, have);
 	account_resize(heap, old_used, size);
 	return previous;
 }
@@ -1878,6 +2110,7 @@ heap_allocator_realloc(struct heap_allocator *heap, void *pointer, size_t size)
 	size_t capacity;
 	size_t old_used;
 	size_t index;
+	size_t touched;
 	int grown;
 	int resized;
 	int dedicated;
@@ -1917,9 +2150,9 @@ heap_allocator_realloc(struct heap_allocator *heap, void *pointer, size_t size)
 	}
 
 	if (capacity <= block->capacity) {
-		tail = split_block(heap, block, capacity);
+		tail = split_block(heap, block, capacity, block->capacity);
 		if (tail != NULL)
-			merge_with_next(heap, tail);
+			(void)merge_with_next(heap, tail);
 		block->used = size;
 		account_resize(heap, old_used, size);
 
@@ -1932,8 +2165,8 @@ heap_allocator_realloc(struct heap_allocator *heap, void *pointer, size_t size)
 	    block->next_physical->state == HEAP_FREE &&
 	    block->capacity + block_header_size() +
 	    block->next_physical->capacity >= capacity) {
-		merge_with_next(heap, block);
-		(void)split_block(heap, block, capacity);
+		touched = merge_with_next(heap, block);
+		(void)split_block(heap, block, capacity, touched);
 		block->used = size;
 		account_resize(heap, old_used, size);
 		return pointer;
@@ -1953,7 +2186,7 @@ heap_allocator_realloc(struct heap_allocator *heap, void *pointer, size_t size)
 	/* A block at the end of the heap grows by growing the heap under it. */
 	grown = extend_last_block(heap, block, capacity);
 	if (grown) {
-		(void)split_block(heap, block, capacity);
+		(void)split_block(heap, block, capacity, 0);
 		block->used = size;
 		account_resize(heap, old_used, size);
 		return pointer;
