@@ -68,6 +68,7 @@ static void check_layouts(void);
 static void check_requirements(void);
 static void check_writes(void);
 static void check_kept(void);
+static void check_form(void);
 static void check_async(void);
 static void check_client(void);
 static void check_memory(void);
@@ -92,6 +93,7 @@ test_render_cases(
 	check_requirements();
 	check_writes();
 	check_kept();
+	check_form();
 	check_async();
 	check_client();
 	check_memory();
@@ -387,6 +389,47 @@ inputs_of(
 		used += (size_t)snprintf(source + used, room - used, "@location(%u) a%u: f32,\n", (unsigned int)index, (unsigned int)index);
 
 	snprintf(source + used, room - used, ") -> @location(0) vec4f { return vec4f(); }\n");
+}
+
+/* The shape of a pipeline's descriptors: a buffer both stages use is one descriptor of both. */
+static void
+check_form(
+	void)
+{
+	static const char vertex[] =
+	    "@group(0) @binding(0) var<uniform> u: vec4f;\n"
+	    "@vertex fn main() -> @builtin(position) vec4f { return u; }";
+	static const char fragment[] =
+	    "@group(0) @binding(0) var<uniform> u: vec4f;\n"
+	    "@fragment fn main() -> @location(0) vec4f { return u; }";
+	struct webgpu_device *device;
+	struct webgpu_module *first;
+	struct webgpu_module *second;
+	struct webgpu_render_pipeline *pipeline;
+	struct webgpu_render_descriptor descriptor;
+	const struct webgpu_form_entry *entry;
+
+	/* The layout is the default one of the two stages. */
+	device = open_device(0);
+	first = make_module(device, vertex);
+	second = make_module(device, fragment);
+	test_forget_replies(&on);
+	plain(&descriptor);
+	pipeline = make_pipeline(device, NULL, first, second, &descriptor, 0);
+	test_check("form: a render pipeline has a shape", pipeline->object.invalid == 0 && pipeline->form != NULL);
+	if (pipeline->form != NULL) {
+		test_check("form: one descriptor for the buffer of both stages", pipeline->form->entries.count == 1U);
+		if (pipeline->form->entries.count == 1U) {
+			entry = wb_vector_at(&pipeline->form->entries, 0);
+			test_check("form: both stages use it", entry->stages == (WEBGPU_STAGE_VERTEX | WEBGPU_STAGE_FRAGMENT));
+		}
+	}
+
+	release_object(&pipeline->object);
+	release_object(&first->object);
+	release_object(&second->object);
+	test_check("form: the shape goes with its pipeline", device->forms.count == 0U);
+	close_device(device);
 }
 
 /* Something to draw into: a target that is not null or a depth-stencil. */

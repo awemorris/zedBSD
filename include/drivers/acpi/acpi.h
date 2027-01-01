@@ -555,6 +555,10 @@ drv_acpi_power_attach(void);
 int
 drv_acpi_intel_hid_attach(void);
 
+/* The form of a 2-in-1 (acpi-intel-hid.c): read again after a sleep, and added to the power's state. */
+void
+drv_acpi_intel_hid_resumed(void);
+
 /* The brightness keys of the display outputs' notifications (acpi-video.c). */
 int
 drv_acpi_video_attach(void);
@@ -567,6 +571,10 @@ struct system_power_info;
 
 void
 drv_acpi_power_get(
+	struct system_power_info *info);
+
+void
+drv_acpi_intel_hid_form(
 	struct system_power_info *info);
 
 #endif
