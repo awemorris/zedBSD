@@ -88,7 +88,7 @@ mutate refused-raw "$SCSI" 's/(if \(sticky_error == 0\)\n\t\treturn 0;\n\n[^\n]*
 mutate refused-zero "$SCSI" 's/(if \(sticky_error == 0\)\n\t\treturn 0;\n\n[^\n]*\n\t)return EROFS;/$1return 0;/' \
     bot:timed-out-flush uas:timed-out-flush uas:timed-out-write bot:other-error uas:other-error bot:refusal uas:refusal uas:lost-transport
 # A failed UAS write is not remembered.
-mutate forget-write "$UAS" 's/(\} else \{\n)\t\t\towner->flush_error = error;\n(\t\t\tuas_log_refusal\(disk, error\);\n\t\t\}\n\t\}\n\ndone:)/$1$2/' \
+mutate forget-write "$UAS" 's/\t\t\towner->flush_error = error;\n(\t\t\tuas_log_refusal\(disk, error\);\n\t\t\}\n\t\}\n\ndone:)/$1/' \
     uas:timed-out-write uas:uncertain-write uas:attention-write
 # A bad sector makes the UAS disk refuse as well.
 mutate remember-bad-sector "$UAS" 's/return 1;/return 0;/' uas:bad-sector

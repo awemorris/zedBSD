@@ -67,7 +67,7 @@ mutate M9 src/kern/dev/pmem.c 's/if \(!result && pmem_verify_dropped != 0\)\n\t\
 # M10: kern_pmem_alloc() does not record its run.
 mutate M10 src/kern/dev/pmem.c 's/(\trun->size = size;\n)#ifdef CONFIG_VM_COMMIT_VERIFY\n\tpmem_verify_add\(run\);\n#endif\n(\treturn 0;\n\}\n\n\/\*\n \* Allocates one physical RAM run a device)/$1$2/'
 # M11: the tmpfs tree never frees a data page of a subtree.
-mutate M11 src/kern/tmpfs/tmpfs-pages.c 's/free_data_page\(table\[slot\]\);\n\t\t\tfreed\+\+;/freed++;/'
+mutate M11 src/kern/tmpfs/tmpfs-pages.c 's/free_leaf\(pages, table\[slot\]\);\n\t\t\tfreed\+\+;/freed++;/'
 
 # M12: kern_pmem_alloc() does not count its pages.
 mutate M12 src/kern/dev/pmem.c 's/(kern_pmem_alloc\(.*?)\tif \(vm_phys_kernel_take\(pages\) != 0\)\n\t\treturn ENOMEM;/$1/s'
