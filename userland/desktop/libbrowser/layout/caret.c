@@ -66,6 +66,7 @@ static int caret_break_rect(const struct layout_tree *tree, const struct layout_
 static int caret_atom_rect(const struct layout_tree *tree, const struct layout_finder *find, const struct dom_node *node, int after, struct layout_rect *rect);
 static int caret_empty_rect(const struct layout_tree *tree, const struct layout_finder *find, const struct dom_node *node, struct layout_rect *rect);
 static int caret_edge_rect(const struct layout_tree *tree, const struct layout_finder *find, const struct dom_node *node, int after, struct layout_rect *rect, int depth);
+static int caret_line_before(const struct layout_tree *tree, const struct layout_finder *find, const struct dom_node *node, struct layout_rect *rect);
 static int caret_is_block_stack(const struct layout_box *box);
 static const struct layout_box *caret_block_child(const struct layout_box *box, const struct dom_node *root, layout_unit x, layout_unit y);
 static const struct layout_box *caret_descend_blocks(const struct layout_box *box, const struct dom_node *root, layout_unit x, layout_unit y);
@@ -829,6 +830,61 @@ caret_edge_rect(
 }
 
 /*
+ * Finds the caret's rectangle before a node where a line ends and a block
+ * starts: the place after what the line holds is on that line, not in the
+ * block.  Returns 0 where the node does not start a block, where no line is
+ * before it, and where a line break has already ended that line.
+ */
+static int
+caret_line_before(
+	const struct layout_tree *tree,
+	const struct layout_finder *find,
+	const struct dom_node *node,
+	struct layout_rect *rect)
+{
+	const struct dom_node *before;
+	const struct dom_node *after;
+	const struct dom_node *last;
+	const struct dom_element *element;
+	const struct layout_box *box;
+	struct layout_rect drawn;
+
+	/* What comes next: the first box that is not white space drawn as nothing. */
+	box = NULL;
+	for (after = node; after != NULL; after = after->next) {
+		box = caret_box(tree, find, after);
+		if (box == NULL)
+			continue;
+		if (after->type != DOM_TEXT || caret_text_rect(tree, find, after, 0, &drawn))
+			break;
+	}
+	if (after == NULL || box->parent == NULL || box->parent->children_inline || box->floating || box->out_of_flow)
+		return 0;
+
+	/* What came before it, in the same way. */
+	for (before = node->previous; before != NULL; before = before->previous) {
+		box = caret_box(tree, find, before);
+		if (box == NULL || box->floating || box->out_of_flow)
+			continue;
+		if (before->type != DOM_TEXT || caret_text_rect(tree, find, before, 0, &drawn))
+			break;
+	}
+	if (before == NULL || box->parent == NULL || !box->parent->children_inline)
+		return 0;
+
+	/* After a line break the place is the next line's. */
+	last = before;
+	while (last->type == DOM_ELEMENT && last->last_child != NULL)
+		last = last->last_child;
+	if (last->type == DOM_ELEMENT) {
+		element = (const struct dom_element *)last;
+		if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_BR)
+			return 0;
+	}
+	return caret_edge_rect(tree, find, before, 1, rect, 0);
+}
+
+/*
  * Finds the caret's rectangle (zero wide, or in a vertical line zero tall)
  * at a boundary point, in layout units from the document's top left.  A text node's offset is the unit's
  * place in the text; an element's offset is between its children, which is
@@ -869,6 +925,10 @@ layout_caret_rect(
 		child = node->first_child;
 		for (index = 0; child != NULL && index < offset; index++)
 			child = child->next;
+
+		/* The end of the line before a block. */
+		if (child != NULL && child != skip && caret_line_before(tree, find, child, rect))
+			return 1;
 
 		/* The children from the offset on, from their start. */
 		while (child != NULL) {
