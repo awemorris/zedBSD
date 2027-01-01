@@ -1267,6 +1267,7 @@ kwl_screenshot_trigger(
 			return;
 	}
 
+	/* The output's buffer first: without it there is nothing to take. */
 	error = screenshot_buffer(server->compose, &screenshots[0], server->compose->output.width, server->compose->output.height);
 	if (error != 0) {
 		printf("KWL SCREENSHOT error=buffer errno=%d\n", error);
@@ -1278,6 +1279,7 @@ kwl_screenshot_trigger(
 		return;
 	}
 
+	/* Waited for until a frame draws it. */
 	screenshots[0].stage = SCREENSHOT_REQUESTED;
 
 	/* The displays beside it, each in a file of its own. */
@@ -1299,9 +1301,11 @@ kwl_screenshot_record(
 	struct kwl_list *command,
 	VkImage image)
 {
+	/* Only when the output is waited for. */
 	if (screenshots[0].stage != SCREENSHOT_REQUESTED)
 		return;
 
+	/* The copy of the finished image. */
 	screenshot_copy(command, &screenshots[0], image);
 
 	/* The image is the panel's: a desktop the compositor turns is in it turned. */
