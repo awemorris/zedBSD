@@ -306,8 +306,15 @@ layout_scroll_measure(
 	flow_top = INT32_MAX;
 	flow_right = INT32_MIN;
 	flow_bottom = INT32_MIN;
-	if (scrolls)
+	if (scrolls && first->grid_flow_known) {
+		/* A grid's tracks, whatever of them its items fill, where the scroll has moved them. */
+		flow_left = scroll_clamp_unit((int64_t)pad_left + first->padding[CSS_LEFT] + first->grid_flow[CSS_LEFT] - moved_x);
+		flow_top = scroll_clamp_unit((int64_t)pad_top + first->padding[CSS_TOP] + first->grid_flow[CSS_TOP] - moved_y);
+		flow_right = scroll_clamp_unit((int64_t)pad_left + first->padding[CSS_LEFT] + first->grid_flow[CSS_RIGHT] - moved_x);
+		flow_bottom = scroll_clamp_unit((int64_t)pad_top + first->padding[CSS_TOP] + first->grid_flow[CSS_BOTTOM] - moved_y);
+	} else if (scrolls) {
 		scroll_inflow(first, &flow_left, &flow_top, &flow_right, &flow_bottom);
+	}
 
 	/* The flow's places, moved back by the scroll, with the padding around them. */
 	if (flow_left <= flow_right && flow_top <= flow_bottom) {
