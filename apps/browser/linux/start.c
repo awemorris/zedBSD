@@ -26,14 +26,15 @@ main(
 	int status;
 
 	/*
-	 * One heap for all threads.  glibc gives each thread a heap of its own
-	 * otherwise, and what a parse thread allocates and another frees (a
-	 * script's tree holds hundreds of megabytes) would stay in the heap of
-	 * the thread that made it, where no other can use it again.  It must be
-	 * said before the first thread starts.
+	 * A few heaps for all threads.  glibc makes up to eight for each
+	 * processor otherwise, and what a parse thread allocates and another
+	 * frees (a script's tree holds many megabytes) would stay in heaps few
+	 * threads use again.  With a single one the workers of a page wait for
+	 * each other at every allocation.  It must be said before the first
+	 * thread starts.
 	 */
 #ifdef M_ARENA_MAX
-	(void)mallopt(M_ARENA_MAX, 1);
+	(void)mallopt(M_ARENA_MAX, 8);
 #endif
 
 	/* The program's own entry does everything. */
