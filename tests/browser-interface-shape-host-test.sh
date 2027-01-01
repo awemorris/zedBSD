@@ -172,6 +172,22 @@ check('another window reads a Request and a Response, and fetch takes one', gett
 [['Request', Request.prototype.text], ['Response', Response.prototype.json], ['Response blob', Response.prototype.blob]].forEach(function (entry) {
 	entry[1].call({}).then(function () { check('no ' + entry[0] + ' body', false); }, function (error) { check('no ' + entry[0] + ' body: ' + error.name, error.name === 'TypeError'); });
 });
+var piece = new other.ReadableStream({ start: function (c) { c.enqueue(1); c.close(); } }), taken = ReadableStream.prototype.getReader.call(piece);
+var sink = new other.WritableStream(), put = WritableStream.prototype.getWriter.call(sink);
+check('another window reads and writes a stream', getter(ReadableStream, 'locked').call(piece) && getter(WritableStream, 'locked').call(sink) &&
+	getter(CountQueuingStrategy, 'highWaterMark').call(new other.CountQueuingStrategy({ highWaterMark: 3 })) === 3);
+[[ReadableStream, 'locked'], [ReadableStream, 'getReader'], [ReadableStream, 'tee'], [ReadableStream, 'values'], [ReadableStream, 'pipeThrough'], [ReadableStreamDefaultReader, 'releaseLock'],
+ [ReadableStreamDefaultController, 'enqueue'], [WritableStream, 'locked'], [WritableStream, 'getWriter'], [WritableStreamDefaultWriter, 'desiredSize'], [WritableStreamDefaultController, 'signal'],
+ [TransformStream, 'readable'], [TransformStreamDefaultController, 'terminate'], [CountQueuingStrategy, 'highWaterMark'], [ByteLengthQueuingStrategy, 'size']].forEach(function (entry) {
+	var member = Object.getOwnPropertyDescriptor(entry[0].prototype, entry[1]);
+	try { (member.get || member.value).call(Object.create(entry[0].prototype)); constructed = 'made'; } catch (error) { constructed = error.name; }
+	check('no ' + entry[0].name + ' ' + entry[1] + ': ' + constructed, constructed === 'TypeError');
+});
+[[ReadableStream, 'cancel'], [ReadableStream, 'pipeTo'], [ReadableStreamDefaultReader, 'read'], [ReadableStreamDefaultReader, 'closed'], [WritableStream, 'abort'], [WritableStreamDefaultWriter, 'write'],
+ [WritableStreamDefaultWriter, 'ready']].forEach(function (entry) {
+	var member = Object.getOwnPropertyDescriptor(entry[0].prototype, entry[1]), label = 'no ' + entry[0].name + ' ' + entry[1];
+	(member.get || member.value).call(Object.create(entry[0].prototype)).then(function () { check(label, false); }, function (error) { check(label + ': ' + error.name, error.name === 'TypeError'); });
+});
 var task = new TaskController();
 task.abort('done');
 check('a TaskController aborts its signal', task.signal.aborted && task.signal.reason === 'done' && task.signal instanceof TaskSignal);
@@ -305,10 +321,7 @@ check('supportedEntryTypes', PerformanceObserver.supportedEntryTypes.indexOf('ma
 		AnimationEvent: '_name _elapsed _pseudo', TransitionEvent: '_property _elapsed _pseudo', FormDataEvent: '_formData',
 		Animation: animation, ElementAnimate: animation, KeyframeEffect: '_target _keyframes _named _timing _composite _pseudo _anim',
 		DocumentTimeline: '_origin', Timeline: '_origin',
-		ReadableStream: '_state _reader _disturbed _storedError _bytes _controller', ReadableStreamReader: '_stream _requests _closedResolve _closedReject _closedPromise',
-		WritableStream: '_state _storedError _writer _writeRequests _inFlightWriteRequest _closeRequest _inFlightCloseRequest _pendingAbortRequest _backpressure _controller',
-		WritableStreamWriter: '_stream _ready _closed', TransformStream: '_controller _backpressure _bpChange _rc _writable _readable',
-		ByteLengthQueuingStrategy: '_hwm', CountQueuingStrategy: '_hwm', MediaSource: '_id _state _element _sb _active', TimeRanges: '_r',
+		MediaSource: '_id _state _element _sb _active', TimeRanges: '_r',
 		ViewTransition: '_ready _done _finished _phase _held _types', History: '__zedHistory', CookieStore: 'addEventListener removeEventListener',
 		CSSStyleRule: rule + ' _children _declText', CSSMediaRule: rule + ' _children', CSSKeyframesRule: rule + ' _children _indexed',
 		CSSKeyframeRule: '_kind _sheet _parent _commit _text _prelude _declText', CSSFontFaceRule: rule + ' _rawList',

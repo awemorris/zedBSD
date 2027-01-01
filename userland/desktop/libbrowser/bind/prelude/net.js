@@ -952,7 +952,7 @@
     function consume(record) {
       var live;
       if (record.used) return PROMISE_REJECT(new TypeError('Body has already been consumed.'));
-      if (record.stream && (record.stream.locked || record.stream._disturbed)) return PROMISE_REJECT(new TypeError('Body is unusable: Body has already been read'));
+      if (record.stream && (record.stream.locked || STREAMS.disturbed(record.stream))) return PROMISE_REJECT(new TypeError('Body is unusable: Body has already been read'));
       // A body whose fetch was aborted cannot be read any more, and is not used by the try.
       if (record.abort.aborted) return PROMISE_REJECT(record.abort.reason);
       if (record.body === STREAM_BODY) { record.used = true; return STREAMS.readAll(record.stream); }
@@ -969,7 +969,7 @@
     }
     OBJECT_DEFINE_PROPERTY(P, 'bodyUsed', { __proto__: null, get: function () {
       var record = recordOf(this);
-      return record.body !== null && (!!record.used || (!!record.stream && record.stream._disturbed));
+      return record.body !== null && (!!record.used || (!!record.stream && STREAMS.disturbed(record.stream)));
     }, configurable: true });
     OBJECT_DEFINE_PROPERTY(P, 'body', { __proto__: null,
       get: function () {
@@ -977,7 +977,7 @@
         if (record.body === null) return null;
         if (!record.stream) {
           record.stream = bodyStream(record);
-          if (record.used) { record.stream.getReader(); record.stream._disturbed = true; }
+          if (record.used) { record.stream.getReader(); STREAMS.disturb(record.stream); }
         }
         return record.stream;
       },
@@ -1049,7 +1049,7 @@
     get type() { return responseOf(this).type; }
     clone() {
       var s = responseOf(this), r, copy, branches;
-      if (s.used || (s.stream && (s.stream.locked || s.stream._disturbed))) throw new TypeError("Failed to execute 'clone' on 'Response': Response body is already used");
+      if (s.used || (s.stream && (s.stream.locked || STREAMS.disturbed(s.stream)))) throw new TypeError("Failed to execute 'clone' on 'Response': Response body is already used");
       // The status is put in afterwards: one from the network may be outside what the constructor takes.
       r = new Response(null, { __proto__: null, status: 200, statusText: s.statusText, headers: s.headers });
       copy = responseOf(r);
@@ -1106,7 +1106,7 @@
       type = HEADERS_GET(record.headers, 'content-type');
       if (type === null || lower(trimHTTP(type)) !== 'application/wasm')
         throw new SAFE_TYPE_ERROR(WHERE + "Incorrect response MIME type. Expected 'application/wasm'.");
-      if (record.used || (record.stream && (record.stream.locked || record.stream._disturbed)))
+      if (record.used || (record.stream && (record.stream.locked || STREAMS.disturbed(record.stream))))
         throw new SAFE_TYPE_ERROR(WHERE + 'Cannot compile WebAssembly.Module from an already read Response');
       return PROMISE_THEN(consumeResponse(record), function (src) { return typeof src === 'string' ? utf8Encode(src) : src; });
     });
@@ -1205,7 +1205,7 @@
           b = extractBody(givenBody);
         }
       } else if (src && src.body !== null) {
-        if (src.used || (src.stream && (src.stream.locked || src.stream._disturbed)))
+        if (src.used || (src.stream && (src.stream.locked || STREAMS.disturbed(src.stream))))
           throw new SAFE_TYPE_ERROR("Failed to construct 'Request': Cannot construct a Request with a Request object that has already been used.");
         b = { src: src.body, type: null };
       } else {
@@ -1237,7 +1237,7 @@
       signal = followSignal(baseSignal);
       keepalive = givenKeepalive !== undefined ? !!givenKeepalive : (src ? !!src.keepalive : false);
       // A request that may outlive its page has its whole body at once.
-      if (keepalive && (b.src === STREAM_BODY || (ReadableStreamClass && givenBody instanceof ReadableStreamClass)))
+      if (keepalive && (b.src === STREAM_BODY || (STREAMS && STREAMS.is(givenBody))))
         throw new SAFE_TYPE_ERROR("Failed to construct 'Request': Keepalive request with a streaming body is not allowed.");
       REQUEST_SLOT.put(this, {
         __proto__: null,
@@ -1254,7 +1254,7 @@
           src.body = '';
         } else if (src.stream) {
           if (!src.stream.locked) src.stream.getReader();
-          src.stream._disturbed = true;
+          STREAMS.disturb(src.stream);
         }
         src.used = true;
       }
@@ -1275,7 +1275,7 @@
     get integrity() { return requestOf(this).integrity; }
     clone() {
       var s = requestOf(this), r, copy, branches;
-      if (s.used || (s.stream && (s.stream.locked || s.stream._disturbed)))
+      if (s.used || (s.stream && (s.stream.locked || STREAMS.disturbed(s.stream))))
         throw new SAFE_TYPE_ERROR("Failed to execute 'clone' on 'Request': Request body is already used");
       r = OBJECT_CREATE(Request.prototype);
       copy = {
@@ -1449,7 +1449,7 @@
             if (response && answer.body !== null && !answer.abort.aborted) {
               answer.abort.aborted = true;
               answer.abort.reason = abortReason();
-              if (answer.stream && answer.stream._state === 'readable') answer.stream._controller.error(answer.abort.reason);
+              if (answer.stream) STREAMS.error(answer.stream, answer.abort.reason);
             }
             return;
           }
@@ -1480,7 +1480,7 @@
       NAVIGATOR_CHECK(this);
       if (arguments.length < 1) throw new TypeError(WHERE + '1 argument required, but only 0 present.');
       url = SAFE_STRING(url);
-      if (ReadableStreamClass && data instanceof ReadableStreamClass) throw new TypeError(WHERE + 'A beacon cannot have a ReadableStream body.');
+      if (STREAMS && STREAMS.is(data)) throw new TypeError(WHERE + 'A beacon cannot have a ReadableStream body.');
       body = extractBody(data);
       try { address = absoluteURL(url, apiBase()); } catch (e) { throw new TypeError(WHERE + 'The URL argument is ill-formed or unsupported.'); }
       if (!isWebURL(address)) throw new TypeError(WHERE + 'Beacons are only supported over HTTP(S).');
