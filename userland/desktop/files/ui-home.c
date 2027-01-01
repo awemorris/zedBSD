@@ -60,6 +60,10 @@
  */
 #define HOME_MARK_MAX		256U
 
+/* The hours the afternoon and the evening begin at, for the greeting. */
+#define HOME_AFTERNOON		12
+#define HOME_EVENING		18
+
 /* The first card index of the removable devices (the folders' cards are 0.., the recent folders' 100..). */
 #define HOME_DEVICE_CARD	200
 
@@ -219,6 +223,7 @@ fm_home_gather(
 	memset(&today, 0, sizeof(today));
 	if (converted != NULL)
 		today = *converted;
+	board->hours = fm_home_hours(now);
 	opened_today = 0;
 	count = 0;
 	error = kl_recent_list(home_recent_items, sizeof(home_recent_items) / sizeof(home_recent_items[0]), &count);
@@ -285,10 +290,10 @@ fm_home_gather(
 		fclose(file);
 
 	/* The greeting by the time of day, and the line about the files. */
-	if (today.tm_hour < 12) {
+	if (today.tm_hour < HOME_AFTERNOON) {
 		greeting = kl_tr("Good morning");
 		named = kl_tr("Good morning, {1}");
-	} else if (today.tm_hour < 18) {
+	} else if (today.tm_hour < HOME_EVENING) {
 		greeting = kl_tr("Good afternoon");
 		named = kl_tr("Good afternoon, {1}");
 	} else {
@@ -964,10 +969,39 @@ home_hero(
 }
 
 /*
- * Tells whether a folder of the dashboard's cards changed since its items
- * were counted: its time moved, or was the very moment of the count, when a
- * later change may have the same time.  A server's folder is not asked
- * about.
+ * Numbers the part of a day a time lies in, as the greeting has them: the
+ * morning, the afternoon and the evening.  Another day's are other numbers;
+ * a time without a local one has 0.
+ */
+long
+fm_home_hours(
+	time_t when)
+{
+	const struct tm *local;
+	long part;
+
+	/* The local time. */
+	local = localtime(&when);
+	if (local == NULL)
+		return 0;
+
+	/* The part of the day. */
+	part = 0;
+	if (local->tm_hour >= HOME_AFTERNOON)
+		part = 1;
+	if (local->tm_hour >= HOME_EVENING)
+		part = 2;
+
+	/* Its number, with its day's. */
+	return ((long)local->tm_year * 1000L + (long)local->tm_yday) * 3L + part;
+}
+
+/*
+ * Tells whether the dashboard is to be gathered again: its greeting and the
+ * files opened today are another part of the day's, or a folder of its cards
+ * changed since its items were counted: its time moved, or was the very
+ * moment of the count, when a later change may have the same time.  A
+ * server's folder is not asked about.
  */
 int
 fm_home_stale(
@@ -975,9 +1009,15 @@ fm_home_stale(
 {
 	const struct fm_home_card *card;
 	struct stat status;
+	long hours;
 	int index;
 	int served;
 	int error;
+
+	/* The greeting's part of the day, or the day, has passed. */
+	hours = fm_home_hours(app->wall);
+	if (hours != app->dashboard.hours)
+		return 1;
 
 	/* Each card's folder. */
 	for (index = 0; index < app->dashboard.card_count; index++) {
