@@ -95,9 +95,7 @@ tmpfs_pages_lookup(
 	entry = slot_find(pages, index);
 
 	/* A hole has no page, and neither has a reserved one. */
-	if (entry == 0)
-		return NULL;
-	if (entry == TMPFS_PAGES_RESERVED)
+	if (entry == 0 || entry == TMPFS_PAGES_RESERVED)
 		return NULL;
 
 	/* Succeeded: the entry names the data page. */

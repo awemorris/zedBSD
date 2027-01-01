@@ -2115,9 +2115,8 @@ tmpfs_store_reserve(
 	int reserved;
 	int error;
 
-	node = tmpfs_node(inode);
-
 	/* Rejects anything but a page of a regular tmpfs file, named by its start. */
+	node = tmpfs_node(inode);
 	if (node == NULL ||
 	    inode->i_type != INODE_REG ||
 	    offset < 0 ||
@@ -2575,6 +2574,8 @@ count_missing_pages(
 		data = tmpfs_pages_lookup(&node->pages, index);
 		if (data == NULL) {
 			missing++;
+
+			/* Counts the missing pages a reservation paid for. */
 			reserved = tmpfs_pages_reserved(&node->pages, index);
 			if (reserved)
 				paid_for++;
@@ -2634,6 +2635,7 @@ take_frames(
 		if (frame_error != 0) {
 			if (count >= prepaid)
 				uncharge_page(state);
+
 			*error = ENOMEM;
 			break;
 		}

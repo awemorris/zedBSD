@@ -1079,16 +1079,22 @@ vm_object_store_reserve(
 	error = EOPNOTSUPP;
 	if (io.content_inode == inode && inode->i_op != NULL) {
 		if (inode->i_op->store_reserve != NULL) {
+			/* Asks for the file's bytes of the page. */
 			length = (uint64_t)(size - offset);
 			if (length > PAGE_SIZE)
 				length = PAGE_SIZE;
+
+			/* The room kept is reported as a run over what was asked. */
 			error = inode->i_op->store_reserve(inode, offset, (size_t)length);
 			extent.offset = offset;
 			extent.length = length;
 		} else if (inode->i_op->data_map != NULL) {
+			/* Asks for the rest of the window within the file. */
 			length = (uint64_t)(size - offset);
 			if (length > VM_OBJECT_STORE_WINDOW)
 				length = VM_OBJECT_STORE_WINDOW;
+
+			/* Has the blocks under those bytes allocated. */
 			error = inode->i_op->data_map(inode, offset, length,
 			    INODE_DATA_ALLOCATE, &io.context, &extent);
 		}
