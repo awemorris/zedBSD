@@ -1128,6 +1128,7 @@ vp_draw(
 	int bar;
 	int frame_due;
 	int rides;
+	int suspended;
 
 	/* A decoder failure is a user-visible playback state, rather than an apparent end of the file. */
 	kl_mutex_lock(&player->media.lock);
@@ -1204,6 +1205,17 @@ vp_draw(
 	playing = 0;
 	if (state == VP_PLAYING)
 		playing = 1;
+
+	/*
+	 * A window that is not seen draws nothing: the clock, the sound and the
+	 * pictures went on above, and a frame is owed for when it is seen again.
+	 */
+	suspended = kl_window_suspended(player->window);
+	if (suspended) {
+		player->dirty = 1;
+		player->ride_us = 0U;
+		return;
+	}
 
 	/* Draw only when something changed, the playing bar's time moved, or the bar just hid. */
 	bar = vp_bar_visible(player, now_us);
@@ -2026,11 +2038,15 @@ vp_wait(
 	unsigned state;
 	double until;
 	int wait;
+	int suspended;
+
+	/* A window that is not seen draws nothing, so a frame it owes does not shorten the wait. */
+	suspended = kl_window_suspended(player->window);
 
 	/* Something to draw now; a frame the compositor could not take yet waits for a buffer it gives back, which arrives as an event. */
-	if (player->dirty && player->present_busy)
+	if (!suspended && player->dirty && player->present_busy)
 		return 10;
-	if (player->dirty && player->ride_us == 0U)
+	if (!suspended && player->dirty && player->ride_us == 0U)
 		return 0;
 
 	/* While playing, the pictures' pace (a frame's time at most). */

@@ -56,6 +56,9 @@ struct mview_window {
 	int configured;
 	int resized;
 	int closed;
+
+	/* Nonzero while the compositor says that the window is not seen (xdg-shell 6). */
+	int suspended;
 };
 
 /* One swapchain attachment, whose VkImage is borrowed from the swapchain. */
