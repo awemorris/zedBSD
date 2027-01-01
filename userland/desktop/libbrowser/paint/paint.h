@@ -990,6 +990,8 @@ void paint_image_place(const struct layout_box *box, layout_unit *left, layout_u
 int paint_build(struct paint_list *list, const struct layout_tree *tree);
 void paint_release(struct paint_list *list);
 void paint_list_init(struct paint_list *list);
+/* Makes the list of an empty page: no items, and the canvas color of a page that gives none (dark: the dark scheme's). */
+void paint_list_empty_page(struct paint_list *list, int dark);
 /*
  * Paints again the runs of the stacking contexts around some boxes of the list's tree, each into a region pushed to
  * regions (struct paint_region *, initialized by the caller).  Reports 0, EAGAIN (the page is painted whole) or ENOMEM;

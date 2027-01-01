@@ -8242,6 +8242,34 @@ view_commit_scene(
 }
 
 /*
+ * Makes the scene of an empty page, which a view shows while its first page
+ * has not come, in the program's color scheme.  Reports 0 with the scene
+ * held for the caller, ENOENT when there is a page, or ENOMEM.
+ */
+int
+view_empty_scene(
+	const struct browser_view *view,
+	struct paint_scene **scene)
+{
+	struct paint_list list;
+	int error;
+
+	/* A page is shown as it is. */
+	*scene = NULL;
+	if (view->page != NULL)
+		return ENOENT;
+
+	/* The canvas alone, which needs no fonts. */
+	paint_list_empty_page(&list, view->dark);
+	error = paint_scene_make(&list, NULL, scene);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the empty page's scene. */
+	return 0;
+}
+
+/*
  * Tells, on the script thread, whether the page shown keeps its last
  * picture (1): a view transition of its document has the old state and
  * not the new one yet, so what the update callback changes is not shown

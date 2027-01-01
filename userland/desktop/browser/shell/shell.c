@@ -859,7 +859,7 @@ shell_window_create(
 		return error;
 	}
 
-	/* The first tab, with its view, which the window shows.  A view without a page commits no frame, so no wake is lost before the tab is selected. */
+	/* The first tab, with its view, which the window shows.  A view just made commits no frame for a while, so no wake is lost before the tab is selected. */
 	error = shell_tab_create(state, open, &tab);
 	if (error != 0) {
 		shell_render_close(&state->render);
