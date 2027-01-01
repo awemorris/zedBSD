@@ -126,20 +126,12 @@ generate or compare a CPU reference rendering.
 
 ## Portable offscreen verification
 
-On Linux with Vulkan development headers and a system Vulkan implementation:
+The application also runs on Linux with a system Vulkan implementation and
+draws offscreen. Standard loader configuration such as `VK_DRIVER_FILES` can
+select an installed driver. This shows portable rendering and readback, not
+direct display ownership or guest WSI correctness.
 
-    sh plan/ws014/tests/run-vkdemo-vulkan-test.sh /tmp/vkdemo-evidence
-
-The runner compiles these same application sources against the system
-`libvulkan`, renders six offscreen frames, checks the actual exported GPU pixels
-with the existing independent ray/texture oracle, closes the session, then runs
-ordinary animation in a second invocation. Standard loader configuration such
-as `VK_DRIVER_FILES` can select an installed driver. The result records the
-reported device and driver selection; software Vulkan and physical GPU results
-remain distinct. This verifies portable rendering and readback, not direct
-display ownership or guest WSI correctness.
-
-The equivalent explicit application options are:
+The options are:
 
     vkdemo --offscreen --time-ms=1000 --hold=0 --output=/tmp/frame.ppm
     vkdemo --offscreen --verify-session --output=/tmp/frame.ppm
@@ -196,19 +188,3 @@ Primary references:
 
 - [Shaderc command-line compiler](https://github.com/google/shaderc/blob/main/glslc/README.asciidoc)
 - [Khronos SPIR-V Tools](https://github.com/KhronosGroup/SPIRV-Tools)
-
-Focused parser validation:
-
-    sh plan/ws014/tests/run-vkdemo-cli-test.sh
-
-Its stub deliberately fails before acquiring a GPU; parser success is distinct
-from the real guest rendering and image evidence recorded by the remote loop.
-
-Focused recording-path validation:
-
-    sh plan/ws014/tests/run-vkdemo-recording-test.sh
-
-This executes the real renderer with an independent Vulkan command observer,
-checking that normal frames draw the same cuboid and transition directly to
-presentation without a pixel copy or host-read barrier, while diagnostic and
-offscreen frames retain their GPU readback operations.

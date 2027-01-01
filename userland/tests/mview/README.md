@@ -204,19 +204,3 @@ pixel for pixel.
   device or surface does not advertise sRGB.
 - Blend materials are drawn after all others but are not sorted far to near.
 - A resize keeps the camera; the initial fit is computed for the first size.
-
-## Test
-
-`plan/ws031/tests/run-mview-host-test.sh` builds the model reader, camera and
-input handling on the host (ASan/UBSan) and checks the fixture in
-`models/test/` (a textured cube with opaque, cutout and blend faces and a
-second mesh), malformed models, the initial fit, the front-face winding, and
-that `R` restores the view bit for bit. It also loads `models/qs40/` when
-present.
-
-`tests/run-rig-host-test.sh` builds the `rig.txt` reader and CPU skinning
-reference on the host (ASan/UBSan) and checks valid `mview-rig 1` and
-`mview-rig 2` rigs, malformed inputs (truncated files, out-of-range indices,
-parent ordering, non-finite values, zero quaternions, unnormalized weights and
-trailing lines), CPU-vs-tool vertex agreement across all keys and midpoints,
-crossfade continuity, and walk cycle ground/slide/wrap bounds.

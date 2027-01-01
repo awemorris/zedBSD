@@ -93,28 +93,3 @@ unobserved, suppressed or discarded keymap event closes it in the library.
 `wl_fixed_from_double` are exported functions rather than inline helpers.
 Custom event bindings use the public dispatcher contract. This is a minimal
 client SDK, not full Wayland or desktop conformance.
-
-Focused production-source test:
-
-```sh
-plan/ws014/phase006/tests/run-wayland-client.sh
-```
-
-The independent socket peer verifies default/private queue isolation, wrapper
-inheritance, callback destruction before dispatch, delete_id lifetime,
-fragmented messages, 4096 dynamic object identities, 60016-byte partial sends
-with exactly one descriptor transfer, sender-close and callback-fd ownership,
-CLOEXEC, delayed rights after complete message bytes, unsent-fd cleanup,
-two-thread prepared-reader cancellation, malformed protocol rejection, compositor disconnect,
-and the seat/pointer/keyboard request encoding, typed event dispatch, keymap fd
-ownership and version gating of pointer v5 events. Ordinary and ASan/UBSan executions
-pass. Public Wayland utility layouts and the Vulkan Wayland creation record
-are checked on ILP32/LP64 in C and C++ by
-`plan/ws014/phase006/tests/run-wayland-abi.sh`; that runner accepts the pinned
-reference core directory and Vulkan Wayland header paths as arguments.
-The full zedBSD target build and QEMU compositor acceptance are recorded
-by the owning p006 result; host fixtures alone do not prove guest GPU display.
-
-The p006 [implementation handoff](../../../plan/ws014/phase006/wayland-implementation.md)
-records the private buffer factory, WSI image ownership, supported extents,
-focused acceptance evidence and the remaining whole-Phase runtime verification.

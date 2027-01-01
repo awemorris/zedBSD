@@ -30,8 +30,7 @@ byte-identical to the blobs the driver was brought up with. It installs them
 together with the complete `LICENSE.i915`, WHENCE, and
 manifest. `LICENSE.i915` permits redistribution of the unmodified binaries
 only, with its notice, so these bytes belong to this package and not to the
-kernel. Its focused check is
-`plan/ws233/tests/run-i915-firmware-package-test.sh`. `xe/` (package
+kernel. `xe/` (package
 `xe-firmware`) uses the same official commit and installs every firmware file
 the xe driver names: for Lunar Lake the GuC, HuC and GSC images below
 `/lib/firmware/xe/` (`lnl_guc_70.bin`, GuC 70.60.0; `lnl_huc.bin`, HuC 9.4.13;
@@ -51,8 +50,7 @@ Bluetooth controller, and, as copies of the same verified bytes, the eight
 names WHENCE links to them, because the image builder installs files only.
 `LICENCE.ibt_firmware` permits redistribution of the unmodified binaries
 with its notice and forbids reverse engineering; bluetoothd reads only the
-HCI command frames a `.sfi` file is made of. Its focused check is
-`plan/ws143/tests/intelbt-firmware-package-test.sh`. `brcmbt/` (package
+HCI command frames a `.sfi` file is made of. `brcmbt/` (package
 `brcmbt-firmware`) installs `brcm/BCM4345C0.hcd`, the patch file bluetoothd
 loads into the Bluetooth part of the Raspberry Pi 4's BCM43455 over its
 UART, from Raspberry Pi's `RPi-Distro/bluez-firmware` commit
@@ -64,7 +62,6 @@ saved page shows), the tree's `debian/copyright`, and the manifest. The EULA per
 redistribution of the object code only, solely for use with Cypress
 integrated circuits, and forbids modification and reverse engineering;
 the Raspberry Pi 4 image configuration is the only one that selects it.
-Its focused check is `plan/ws215/tests/brcmbt-firmware-package-test.sh`.
 `bcm43455/` (package `bcm43455-firmware`) installs the three files the
 Raspberry Pi 4's on-board WiFi driver writes into the BCM43455:
 `cypress/cyfmac43455-sdio-minimal.bin` (firmware 7.45.241, the variant
@@ -79,11 +76,9 @@ package installs the plain `LICENCE.cypress` and `GPL-2` of the official
 linux-firmware commit above together with the full `debian/copyright` and
 the manifest. Turning on the Raspberry Pi 4 or Raspberry Pi 5 Wi-Fi driver
 selects it.
-Its focused check is `plan/ws206/tests/bcm43455-firmware-package-test.sh`.
 `nvidia-gsp/` (package `nvidia-gsp-firmware`) uses the same official
 linux-firmware commit and installs NVIDIA's GSP-RM firmware 570.144 for
-Turing, Ampere and Ada, which the nvrtx driver boots
-(plan/ws037/nvrtx-design.md section 9, plan/ws242/phase001/phase.md):
+Turing, Ampere and Ada, which the nvrtx driver boots:
 below `nvidia/tu102/` the Turing GSP-RM image `gsp/gsp-570.144.bin`,
 `gsp/bootloader-570.144.bin`, `gsp/booter_load-570.144.bin`,
 `gsp/booter_unload-570.144.bin` and `acr/bl.bin`; below `nvidia/tu116/`
@@ -101,7 +96,7 @@ images.
 `powervr/` (package `powervr-firmware`) installs Imagination's PowerVR Rogue
 firmware 1.1.OS@6976702 for the BXE-4-32 (BVNC 36.50.54.182) of the
 VisionFive 2's StarFive JH7110, which the powervr driver loads
-(`CONFIG_DRIVER_VF2_GPU_VPU`, plan/ws269/design.md sections 3.3 and 4):
+(`CONFIG_DRIVER_VF2_GPU_VPU`):
 `powervr/rogue_36.50.54.182_v1.fw`, together with the complete
 `LICENSE.powervr`, WHENCE, and manifest. The file is not in kernel.org's
 linux-firmware; the upstream is Imagination's fork
