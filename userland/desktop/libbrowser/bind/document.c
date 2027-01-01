@@ -40,6 +40,7 @@ static int document_stream_pointless(const struct bind_window *window);
 static int document_stream_script(struct vm_cover cover, void *context, struct dom_element *script, uint32_t line, uint32_t column);
 static int document_stream_image(void *context, struct dom_element *image);
 static struct dom_element *document_html_child(const struct dom_document *document, int tag);
+static struct dom_element *document_body_element(const struct dom_document *document);
 static struct dom_node *document_find_title(const struct dom_document *document);
 static int document_element(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int document_root_element(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -1915,6 +1916,36 @@ document_html_child(
 	return NULL;
 }
 
+/* Finds the body element: the first child of the document's <html> element that is a <body> or a <frameset>. */
+static struct dom_element *
+document_body_element(
+	const struct dom_document *document)
+{
+	struct dom_element *root;
+	struct dom_node *child;
+	int matches;
+
+	/* The root must be an HTML <html>. */
+	root = bind_first_element_child(&document->node);
+	matches = 0;
+	if (root != NULL)
+		matches = dom_element_is(&root->node, DOM_NS_HTML, DOM_TAG_HTML);
+	if (!matches)
+		return NULL;
+
+	/* The one that comes first of the two, whichever it is. */
+	for (child = root->node.first_child; child != NULL; child = child->next) {
+		matches = dom_element_is(child, DOM_NS_HTML, DOM_TAG_BODY);
+		if (!matches)
+			matches = dom_element_is(child, DOM_NS_HTML, DOM_TAG_FRAMESET);
+		if (matches)
+			return (struct dom_element *)child;
+	}
+
+	/* None. */
+	return NULL;
+}
+
 /* Finds the document's first <title> element in tree order. */
 static struct dom_node *
 document_find_title(
@@ -2054,10 +2085,8 @@ document_body(
 	if (status != 0)
 		return status;
 
-	/* The <body> child of <html>, or its <frameset>, or null. */
-	body = document_html_child(document, DOM_TAG_BODY);
-	if (body == NULL)
-		body = document_html_child(document, DOM_TAG_FRAMESET);
+	/* The <body> or <frameset> child of <html> that comes first, or null. */
+	body = document_body_element(document);
 	status = bind_wrap_or_null(bind_window_of(realm), (struct dom_node *)body, result);
 	if (status != 0)
 		return status;
@@ -4680,9 +4709,15 @@ document_color_body(
 	struct dom_document *document)
 {
 	struct dom_element *body;
+	int matches;
 
-	/* Only an HTML body carries them. */
-	body = document_html_child(document, DOM_TAG_BODY);
+	/* The body element, which carries them only when it is an HTML body. */
+	body = document_body_element(document);
+	if (body == NULL)
+		return NULL;
+	matches = dom_element_is(&body->node, DOM_NS_HTML, DOM_TAG_BODY);
+	if (!matches)
+		return NULL;
 	return body;
 }
 
