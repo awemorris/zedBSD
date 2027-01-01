@@ -41,6 +41,9 @@
 							: (text))))
 #define puts(text) printf("%s\n", (text))
 
+/* The columns a line takes before the process's command. */
+#define TOP_COMMAND_COLUMN 66
+
 /* How long the first draw waits between its two samples of the processes' CPU time, in nanoseconds. */
 #define TOP_FIRST_SAMPLE_NANOSECONDS 250000000L
 
@@ -88,6 +91,7 @@ struct top_memory {
 
 static void draw(int fd, int batch);
 static int snapshot(int fd, struct process_info **p, size_t *n);
+static int command_room(int batch);
 static void memory_text(int fd, int32_t pid, uint64_t total, struct top_memory *text);
 static int grow(void **items, size_t *capacity, size_t element_size, size_t wanted);
 static void human(uint64_t bytes, char out[16]);
@@ -229,6 +233,7 @@ draw(
 	char total[16], freeb[16], used[16], swap[16], swapfree[16];
 	char swap_used[16], swap_limit[16], pin_used[16], pin_limit[16];
 	int have_commit;
+	int room;
 
 	count = 0;
 	cursor = 0;
@@ -304,8 +309,9 @@ draw(
 	       (unsigned long long)vm.vm_page_in,
 	       (unsigned long long)vm.vm_page_out,
 	       (unsigned long long)vm.vm_swapped);
-	puts("    PID USER      PR  NI    VIRT    RES    SHR    GPU S  %CPU %MEM     "
-	     "TIME+ COMMAND");
+	puts("  PID USER      NI  VIRT   RES   SHR   GPU S  %CPU %MEM     TIME+ "
+	     "COMMAND");
+	room = command_room(batch);
 
 	/* Process each remaining element. */
 	for (i = 0; i < count; i++) {
@@ -313,15 +319,15 @@ draw(
 		human(p[i].virtual_bytes, virt);
 		memory_text(fd, p[i].pid, vm.physical_total, &memory);
 		ticks = p[i].cpu_ticks;
-		printf("%7d %-8.8s  20   0 %7s %6s %6s %6s %c %5.1f %4s "
-		       "%3llu:%02llu.%02llu %s\n",
-		       p[i].pid, u, virt, memory.resident, memory.shared, memory.gpu,
+		printf("%5d %-8.8s %3d %5s %5s %5s %5s %c %5.1f %4s "
+		       "%3llu:%02llu.%02llu %.*s\n",
+		       p[i].pid, u, (int)p[i].nice_value, virt, memory.resident, memory.shared, memory.gpu,
 		       state_letter(&p[i]),
 		       cpu_percent(&p[i], elapsed, &cursor), memory.share,
 		       (unsigned long long)(ticks / KERN_PROCESS_TIMES_HZ / 60U),
 		       (unsigned long long)(ticks / KERN_PROCESS_TIMES_HZ % 60U),
 		       (unsigned long long)(ticks % KERN_PROCESS_TIMES_HZ * 100U / KERN_PROCESS_TIMES_HZ),
-		       p[i].command[0] ? leaf(p[i].command)
+		       room, p[i].command[0] ? leaf(p[i].command)
 				       : (p[i].pid == 0 ? "kernel" : "(unknown)"));
 	}
 	fflush(stdout);
@@ -329,6 +335,33 @@ draw(
 	/* This draw's CPU times are what the next one measures from. */
 	cpu_remember(p, count, &now);
 	free(p);
+}
+
+/*
+ * Reports how many characters of a command a line has room for: what the
+ * terminal's width leaves, and all of them in batch mode or where the
+ * terminal does not tell its width.
+ */
+static int
+command_room(
+	int batch)
+{
+	struct winsize size;
+	int status;
+
+	/* A file or a pipe takes the whole command. */
+	if (batch)
+		return KERN_SYSTEM_PROCESS_COMMAND_MAX;
+	status = ioctl(STDOUT_FILENO, TIOCGWINSZ, &size);
+	if (status != 0 || size.ws_col == 0)
+		return KERN_SYSTEM_PROCESS_COMMAND_MAX;
+
+	/* A terminal narrower than the columns before it shows the first letter. */
+	if (size.ws_col <= TOP_COMMAND_COLUMN)
+		return 1;
+
+	/* Succeeded: what is left of the line. */
+	return (int)size.ws_col - TOP_COMMAND_COLUMN;
 }
 
 /*

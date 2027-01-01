@@ -608,8 +608,11 @@ check_memory_line(
 	while (line > text && line[-1] != '\n')
 		line--;
 
-	/* PID USER PR NI VIRT RES SHR GPU S %CPU %MEM. */
-	matched = sscanf(line, "%*s %*s %*s %*s %*s %15s %15s %15s %*s %*s %15s", fields[0], fields[1], fields[2], fields[3]);
+	/* The columns before the command leave an 80-column line room for it. */
+	check_number("the command's column", (uint64_t)(end + 1 - line), TOP_COMMAND_COLUMN);
+
+	/* PID USER NI VIRT RES SHR GPU S %CPU %MEM. */
+	matched = sscanf(line, "%*s %*s %*s %*s %15s %15s %15s %*s %*s %15s", fields[0], fields[1], fields[2], fields[3]);
 	snprintf(actual, sizeof(actual), "%s %s %s %s", fields[0], fields[1], fields[2], fields[3]);
 	if (matched != 4 || strcmp(actual, expected) != 0) {
 		failures++;
