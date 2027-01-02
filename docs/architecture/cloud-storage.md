@@ -151,6 +151,14 @@ they are the same bytes, and the shown name keeps that text when the service
 renames the item.  The URL is kept only for documents and shortcuts, which are
 the only links whose page is read.
 
+What the service has is indexed through the objects themselves, by their numbers
+in the arena.  Each folder heads a list of its service children, and one table of
+heads chains the objects by folder and stored name; the name is compared with
+ASCII letters folded, and no folded copy is kept.  The table is widened as it
+fills; when there is no memory for a wider one, the chains only grow longer.
+Neither list has an order, and a walk through one holds only while the tree does
+not change.
+
 ## Sending changes
 
 Queued operations are structured so retries are idempotent.  `order.[ch]`
@@ -723,7 +731,8 @@ details, and opens `http:`/`https:` `.url` files directly via `browser`.
 - `tests/cloud-arena-host-test.{c,sh}`: the tree's arena alone, plainly and
   under ASan+UBSan with given-back places poisoned: numbers, reuse, every text
   length up to 600 and the longest one a piece holds, refused pieces, and 200,000
-  random takes, gives, stores and drops against a plain list.
+  random takes, gives, stores and drops against a plain list; the poisoned build
+  also stops a text or a record given back twice.
 - `tests/cloud-tree-host-test.{c,sh}` and
   `tests/cloud-tree-host-test-mutations.sh`: test tree visibility rules,
   collision disambiguation, `cl_tree_became`, `cl_tree_forked`, cycle and
@@ -732,8 +741,10 @@ details, and opens `http:`/`https:` `.url` files directly via `browser`.
   rules, `cl_order_waits` and `cl_order_early` edge cases, 3-wide parallel queue
   simulation against a conflict-checking fake service, and 300,000-item /
   100,000-change scale performance; the names shared with the shown names, each
-  new piece of the arena refused in turn, and the reuse of places.  Each run is
-  made plainly and under ASan+UBSan with given-back places poisoned.
+  new piece of the arena refused in turn, and the reuse of places; the service's
+  lists of a folder and of a name against a plain model, with five thousand
+  objects of one name, and again with the table of name chains never widened.
+  Each run is made plainly and under ASan+UBSan with given-back places poisoned.
 - `tests/cloud-store-host-test.{c,sh}` and
   `tests/cloud-store-host-test-mutations.sh`: test `store.[ch]` against real
   `ol_db` and `ol_queue` across all transition and recovery rows with `SIGKILL`

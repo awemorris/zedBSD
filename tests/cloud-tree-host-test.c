@@ -30,6 +30,11 @@
 #define TEST_REFUSE_FOLDERS	50U
 #define TEST_REFUSE_NAME	140U
 #define TEST_REFUSE_PIECE	(1024U * 1024U)
+#define TEST_SAME_NAMES		5000U
+#define TEST_LIST_POOL		192U
+#define TEST_LIST_FOLDERS	6U
+#define TEST_LIST_BECOME	120U
+#define TEST_LIST_STEPS		2000U
 
 /*
  * Simulated object state used by the slow rebuild-from-scratch reference model.
@@ -84,9 +89,32 @@ struct ref_world {
 };
 
 /*
+ * What the service holds of one object of the service-list test.
+ */
+struct list_model {
+	int present;
+	unsigned parent;		/* the folder's place in list_folders */
+	const char *name;		/* NULL: the service gave none */
+};
+
+/* The folders of the service-list test; the first is the top. */
+static const char *const list_folders[TEST_LIST_FOLDERS] = { "root", "d1", "d2", "d3", "d4", "big-real" };
+
+/*
  * Total failed assertions across all test sections.
  */
 static int test_failures;
+
+#ifdef CL_TREE_TEST_HOOKS
+/* While set, the tree is refused a wider table of name chains. */
+static int test_refuse_grow;
+
+/* How many times the tree has asked for a wider table. */
+static unsigned long test_grow_calls;
+
+int cl_tree_test_grow(void);
+int cl_tree_test_chains(const struct cl_tree *tree);
+#endif
 
 #ifdef CL_ARENA_TEST_HOOKS
 /* The request for a new piece to refuse, counted from 1; 0: none. */
@@ -112,6 +140,20 @@ static void ref_solve_world(struct ref_world *w);
 static void test_tree_rules(void);
 static void test_tree_texts(void);
 static void test_tree_given_back(void);
+static void same_name(char *name, const char *base, unsigned number);
+static unsigned same_count(struct cl_tree *tree, const char *name, unsigned char *found);
+static void same_check(struct cl_tree *tree, unsigned renamed, unsigned dropped, const char *section);
+static void chains_check(const struct cl_tree *tree, const char *section);
+static void test_service_same_names(void);
+static void list_id(unsigned number, char *id);
+static int list_number(const char *id);
+static void list_put(struct cl_tree *tree, struct list_model *model, unsigned number, const char *parent);
+static void list_check_one(struct cl_tree *tree, const struct list_model *model, unsigned folder, const char *name, const char *section);
+static void list_check(struct cl_tree *tree, const struct list_model *model, const char *section);
+static void test_service_lists(void);
+static void test_service_narrow(void);
+static void gone_put(struct cl_tree *tree, const char *object, const char *parent, int present);
+static void test_service_gone(void);
 static void expect_named(struct cl_tree *tree, const char *object, const char *name, const char *section);
 #ifdef CL_ARENA_TEST_HOOKS
 static void refuse_name(char *name, unsigned number);
@@ -152,6 +194,10 @@ main(
 	test_tree_rules();
 	test_tree_texts();
 	test_tree_given_back();
+	test_service_same_names();
+	test_service_lists();
+	test_service_narrow();
+	test_service_gone();
 #ifdef CL_ARENA_TEST_HOOKS
 	test_tree_refusal();
 	test_tree_reuse();
@@ -1111,6 +1157,486 @@ test_tree_texts(void)
 	if (error != 0 || seen.url == NULL)
 		fail_msg("texts", "a file become a document has no URL");
 	cl_tree_free(tree);
+}
+
+/* Writes base with the letters capitalised that the bits of number choose. */
+static void
+same_name(
+	char *name,
+	const char *base,
+	unsigned number)
+{
+	size_t at;
+	unsigned bit;
+
+	/* Takes one bit of the number for each letter in turn. */
+	bit = 0U;
+	for (at = 0U; base[at] != '\0'; at++) {
+		name[at] = base[at];
+		if (base[at] < 'a' || base[at] > 'z')
+			continue;
+		if (bit < 16U && ((number >> bit) & 1U) != 0U)
+			name[at] = (char)(base[at] - 'a' + 'A');
+		bit++;
+	}
+	name[at] = '\0';
+}
+
+/* Counts what the folder holds under name, marking each object; a second answer for one is a failure. */
+static unsigned
+same_count(
+	struct cl_tree *tree,
+	const char *name,
+	unsigned char *found)
+{
+	const char *object;
+	unsigned long number;
+	unsigned count;
+	size_t at;
+	int error;
+
+	memset(found, 0, TEST_SAME_NAMES);
+	at = 0U;
+	count = 0U;
+	for (;;) {
+		error = name != NULL ?
+		    cl_tree_service_holder(tree, "same-dir", name, &at, &object) :
+		    cl_tree_service_inside(tree, "same-dir", &at, &object);
+		if (error != 0)
+			break;
+		number = strtoul(object + 1, NULL, 10);
+		if (object[0] != 's' || number >= TEST_SAME_NAMES || found[number] != 0U) {
+			fail_msg("same names", "an object was given twice or is not one");
+			break;
+		}
+		found[number] = 1U;
+		count++;
+	}
+	if (error != 0 && error != ENOENT)
+		fail_msg("same names", "the walk ended with another error");
+	return count;
+}
+
+/* Checks that the tree's chains of names are linked both ways. */
+static void
+chains_check(
+	const struct cl_tree *tree,
+	const char *section)
+{
+#ifdef CL_TREE_TEST_HOOKS
+	int broken;
+
+	broken = cl_tree_test_chains(tree);
+	if (broken != 0)
+		fail_msg(section, "a chain of names is broken");
+#else
+	static int said;
+
+	/* A build without the hook says once that the chains were not looked at. */
+	(void)tree;
+	(void)section;
+	if (said == 0)
+		printf("cloud-tree: skipped the chain checks, which need CL_TREE_TEST_HOOKS\n");
+	said = 1;
+#endif
+}
+
+/*
+ * Checks the three lists: the even numbers below renamed hold the other name,
+ * and the objects below dropped that are odd have gone.
+ */
+static void
+same_check(
+	struct cl_tree *tree,
+	unsigned renamed,
+	unsigned dropped,
+	const char *section)
+{
+	static unsigned char first[TEST_SAME_NAMES];
+	static unsigned char second[TEST_SAME_NAMES];
+	static unsigned char all[TEST_SAME_NAMES];
+	unsigned number;
+	unsigned in_first;
+	unsigned in_second;
+	unsigned gone;
+
+	chains_check(tree, section);
+	(void)same_count(tree, "THE-SAME-NAME-OF-ALL.TXT", first);
+	(void)same_count(tree, "The-Other-Name.txt", second);
+	(void)same_count(tree, NULL, all);
+	for (number = 0U; number < TEST_SAME_NAMES; number++) {
+		gone = number % 2U == 1U && number < dropped;
+		in_second = number % 2U == 0U && number < renamed;
+		in_first = gone == 0U && in_second == 0U;
+		if (first[number] != in_first || second[number] != in_second || all[number] != (gone == 0U)) {
+			fail_msg(section, "a list of the folder is wrong");
+			return;
+		}
+	}
+}
+
+/* Gives five thousand objects of one folder one name in many cases, then renames and drops half. */
+static void
+test_service_same_names(void)
+{
+	struct cl_tree *tree;
+	struct cl_item item;
+	char id[32];
+	char name[32];
+	unsigned number;
+	int error;
+
+	error = cl_tree_new("root", 1ULL, &tree);
+	if (error != 0) {
+		fail_msg("same names", "tree_new failed");
+		return;
+	}
+
+	/* Fills the folder; no two stored names need to be the same bytes. */
+	memset(&item, 0, sizeof(item));
+	item.parent = "root";
+	item.name = "same-dir";
+	item.kind = CL_FOLDER;
+	(void)cl_tree_put(tree, "same-dir", &item, NULL, 0U, NULL);
+	item.parent = "same-dir";
+	item.kind = CL_FILE;
+	item.name = name;
+	for (number = 0U; number < TEST_SAME_NAMES; number++) {
+		snprintf(id, sizeof(id), "s%u", number);
+		same_name(name, "the-same-name-of-all.txt", number);
+		error = cl_tree_put(tree, id, &item, NULL, 0U, NULL);
+		if (error != 0) {
+			fail_msg("same names", "a put failed");
+			cl_tree_free(tree);
+			return;
+		}
+	}
+	same_check(tree, 0U, 0U, "same names filled");
+
+	/* Renames every even one, which takes it out of the middle of the name. */
+	for (number = 0U; number < TEST_SAME_NAMES; number += 2U) {
+		snprintf(id, sizeof(id), "s%u", number);
+		same_name(name, "the-other-name.txt", number);
+		(void)cl_tree_put(tree, id, &item, NULL, 0U, NULL);
+	}
+	same_check(tree, TEST_SAME_NAMES, 0U, "same names renamed");
+
+	/* Drops every odd one of the lower half. */
+	for (number = 1U; number < TEST_SAME_NAMES / 2U; number += 2U) {
+		snprintf(id, sizeof(id), "s%u", number);
+		(void)cl_tree_put(tree, id, NULL, NULL, 0U, NULL);
+	}
+	same_check(tree, TEST_SAME_NAMES, TEST_SAME_NAMES / 2U, "same names dropped");
+	cl_tree_free(tree);
+}
+
+/* Writes the id of object number: the first are the folders themselves. */
+static void
+list_id(
+	unsigned number,
+	char *id)
+{
+	if (number + 1U < TEST_LIST_FOLDERS)
+		snprintf(id, 32U, "%s", list_folders[number + 1U]);
+	else
+		snprintf(id, 32U, "l%u", number);
+}
+
+/* Reads the number back from an id; -1: not one of the test's. */
+static int
+list_number(
+	const char *id)
+{
+	unsigned number;
+	char made[32];
+
+	for (number = 0U; number + 1U < TEST_LIST_FOLDERS; number++) {
+		if (strcmp(id, list_folders[number + 1U]) == 0)
+			return (int)number;
+	}
+	if (id[0] != 'l')
+		return -1;
+	number = (unsigned)strtoul(id + 1, NULL, 10);
+	if (number >= TEST_LIST_POOL)
+		return -1;
+	list_id(number, made);
+	if (strcmp(id, made) != 0)
+		return -1;
+	return (int)number;
+}
+
+/* Tells the tree what the model holds of one object; parent overrides the folder's id. */
+static void
+list_put(
+	struct cl_tree *tree,
+	struct list_model *model,
+	unsigned number,
+	const char *parent)
+{
+	struct cl_item item;
+	char id[32];
+	int error;
+
+	list_id(number, id);
+	if (model[number].present == 0) {
+		error = cl_tree_put(tree, id, NULL, NULL, 0U, NULL);
+	} else {
+		memset(&item, 0, sizeof(item));
+		item.parent = (char *)(parent != NULL ? parent : list_folders[model[number].parent]);
+		item.name = (char *)model[number].name;
+		item.kind = number + 1U < TEST_LIST_FOLDERS ? CL_FOLDER : CL_FILE;
+		error = cl_tree_put(tree, id, &item, NULL, 0U, NULL);
+	}
+	if (error != 0)
+		fail_msg("service lists", "a put failed");
+}
+
+/* Compares one list, of all in the folder or of those under name, with the model. */
+static void
+list_check_one(
+	struct cl_tree *tree,
+	const struct list_model *model,
+	unsigned folder,
+	const char *name,
+	const char *section)
+{
+	unsigned char found[TEST_LIST_POOL];
+	const char *object;
+	unsigned number;
+	unsigned wanted;
+	size_t at;
+	int made;
+	int error;
+
+	/* Walks the list, refusing a second answer for one object. */
+	memset(found, 0, sizeof(found));
+	at = 0U;
+	for (;;) {
+		if (name != NULL)
+			error = cl_tree_service_holder(tree, list_folders[folder], name, &at, &object);
+		else
+			error = cl_tree_service_inside(tree, list_folders[folder], &at, &object);
+		if (error != 0)
+			break;
+		made = list_number(object);
+		if (made < 0 || found[made] != 0U) {
+			fail_msg(section, "an object was given twice or is not one");
+			return;
+		}
+		found[made] = 1U;
+	}
+	if (error != ENOENT) {
+		fail_msg(section, "the walk ended with another error");
+		return;
+	}
+
+	/* Every object of the model is there exactly when it should be. */
+	for (number = 0U; number < TEST_LIST_POOL; number++) {
+		wanted = model[number].present != 0 && model[number].parent == folder;
+		if (wanted != 0U && name != NULL)
+			wanted = model[number].name != NULL && cl_name_same_folded(model[number].name, name) != 0;
+		if (found[number] != wanted) {
+			fail_msg(section, name != NULL ? "a holder list is wrong" : "an inside list is wrong");
+			return;
+		}
+	}
+}
+
+/* Compares every list of every folder with the model. */
+static void
+list_check(
+	struct cl_tree *tree,
+	const struct list_model *model,
+	const char *section)
+{
+	static const char *const asked[4] = { "aLPHA", "beta", "GAMMA.TXT", "absent" };
+	unsigned folder;
+	unsigned name;
+
+	chains_check(tree, section);
+	for (folder = 0U; folder < TEST_LIST_FOLDERS; folder++) {
+		list_check_one(tree, model, folder, NULL, section);
+		for (name = 0U; name < 4U; name++)
+			list_check_one(tree, model, folder, asked[name], section);
+	}
+}
+
+/*
+ * Moves a folder of many onto another with cl_tree_became, then changes objects
+ * at random, comparing the service lists with a plain model after each step.
+ */
+static void
+test_service_lists(void)
+{
+	static const char *const names[7] = { "alpha", "Alpha", "ALPHA", "beta", "Beta", "gamma.txt", NULL };
+	static struct list_model model[TEST_LIST_POOL];
+	struct cl_tree *tree;
+	struct cl_item item;
+	uint64_t state;
+	const char *object;
+	unsigned number;
+	unsigned parent;
+	unsigned step;
+	unsigned count;
+	size_t at;
+	int error;
+
+	error = cl_tree_new("root", 1ULL, &tree);
+	if (error != 0) {
+		fail_msg("service lists", "tree_new failed");
+		return;
+	}
+	memset(model, 0, sizeof(model));
+
+	/* Makes the folders, and a folder made here that has many in it and many beside. */
+	for (number = 0U; number + 1U < TEST_LIST_FOLDERS; number++) {
+		model[number].present = 1;
+		model[number].parent = 0U;
+		model[number].name = names[number % 6U];
+		list_put(tree, model, number, NULL);
+	}
+	memset(&item, 0, sizeof(item));
+	item.parent = "root";
+	item.name = "becoming";
+	item.kind = CL_FOLDER;
+	(void)cl_tree_put(tree, "new-big", &item, NULL, 0U, NULL);
+	for (number = TEST_LIST_FOLDERS - 1U; number < TEST_LIST_FOLDERS - 1U + TEST_LIST_BECOME; number++) {
+		model[number].present = 1;
+		model[number].parent = TEST_LIST_FOLDERS - 1U;
+		model[number].name = names[number % 7U];
+		list_put(tree, model, number, number % 4U != 0U ? "new-big" : NULL);
+	}
+
+	/* The made folder becomes the other, and all in it are found there. */
+	error = cl_tree_became(tree, "new-big", "big-real");
+	if (error != 0)
+		fail_msg("service lists", "became failed");
+	list_check(tree, model, "lists after became");
+	at = 0U;
+	count = 0U;
+	while (cl_tree_service_inside(tree, "new-big", &at, &object) == 0)
+		count++;
+	if (count != TEST_LIST_BECOME)
+		fail_msg("service lists", "the old id does not list the folder");
+
+	/* Adds, renames, moves and drops at random, a folder among them now and then. */
+	state = 0x5a17c0de11557ULL;
+	for (step = 0U; step < TEST_LIST_STEPS && test_failures == 0; step++) {
+		number = (unsigned)(rng_next(&state) % TEST_LIST_POOL);
+		parent = (unsigned)(rng_next(&state) % TEST_LIST_FOLDERS);
+		if (number + 1U < TEST_LIST_FOLDERS && parent == number + 1U)
+			parent = 0U;
+		model[number].present = rng_next(&state) % 5U != 0U;
+		model[number].parent = parent;
+		model[number].name = names[rng_next(&state) % 7U];
+		list_put(tree, model, number, NULL);
+		list_check(tree, model, "lists at random");
+	}
+	cl_tree_free(tree);
+}
+
+#ifdef CL_TREE_TEST_HOOKS
+/*
+ * Refuses the tree a wider table of name chains while the test asks for it.
+ */
+int
+cl_tree_test_grow(void)
+{
+	/* Counts the request whether it is refused or not. */
+	test_grow_calls++;
+
+	/* Reports whether the table is to stay as it is. */
+	return test_refuse_grow;
+}
+#endif
+
+/* Runs the service-list test again with the first small table of name chains kept. */
+static void
+test_service_narrow(void)
+{
+#ifdef CL_TREE_TEST_HOOKS
+	test_grow_calls = 0UL;
+	test_refuse_grow = 1;
+	test_service_lists();
+	test_refuse_grow = 0;
+	if (test_grow_calls == 0UL)
+		fail_msg("service lists", "the tree never asked for a wider table");
+#else
+	printf("cloud-tree: skipped the refused-table run, which needs CL_TREE_TEST_HOOKS\n");
+#endif
+}
+
+/* Puts object under the one name of the gone test in parent, or drops it. */
+static void
+gone_put(
+	struct cl_tree *tree,
+	const char *object,
+	const char *parent,
+	int present)
+{
+	struct cl_item item;
+	int error;
+
+	memset(&item, 0, sizeof(item));
+	item.parent = (char *)parent;
+	item.name = "twin";
+	item.kind = CL_FILE;
+	error = cl_tree_put(tree, object, present != 0 ? &item : NULL, NULL, 0U, NULL);
+	if (error != 0)
+		fail_msg("gone", "a put failed");
+}
+
+/*
+ * A walk whose last object has gone or left the folder ends: with three of a
+ * name, the first given is dropped, moved, or kept only as a folder of another.
+ * The walk is by name, then of all in the folder.
+ */
+static void
+test_service_gone(void)
+{
+	static const char *const ids[3] = { "g0", "g1", "g2" };
+	struct cl_tree *tree;
+	const char *object;
+	char first[32];
+	unsigned turn;
+	unsigned way;
+	unsigned whole;
+	unsigned number;
+	size_t at;
+	int error;
+
+	for (turn = 0U; turn < 6U; turn++) {
+		way = turn % 3U;
+		whole = turn / 3U;
+		error = cl_tree_new("root", 1ULL, &tree);
+		if (error != 0) {
+			fail_msg("gone", "tree_new failed");
+			return;
+		}
+		for (number = 0U; number < 3U; number++)
+			gone_put(tree, ids[number], "root", 1);
+		at = 0U;
+		error = whole != 0U ?
+		    cl_tree_service_inside(tree, "root", &at, &object) :
+		    cl_tree_service_holder(tree, "root", "TWIN", &at, &object);
+		if (error != 0) {
+			fail_msg("gone", "the walk did not begin");
+			cl_tree_free(tree);
+			return;
+		}
+		snprintf(first, sizeof(first), "%s", object);
+
+		/* The third way leaves the object as a folder that holds another. */
+		if (way == 2U)
+			gone_put(tree, "inner", first, 1);
+		gone_put(tree, first, way == 1U ? "elsewhere" : "root", way == 1U);
+		error = whole != 0U ?
+		    cl_tree_service_inside(tree, "root", &at, &object) :
+		    cl_tree_service_holder(tree, "root", "TWIN", &at, &object);
+		if (error != ENOENT)
+			fail_msg("gone", "a walk went on from an object that left");
+		cl_tree_free(tree);
+	}
 }
 
 #ifdef CL_ARENA_TEST_HOOKS
