@@ -1429,6 +1429,8 @@ onedrive_page(
 		call.request.url = initial_url;
 	}
 
+	/* A page of many items with long names and addresses is larger than the usual limit. */
+	call.request.output_max = (uint64_t)OL_HTTP_BODY_MAX;
 	cl_onedrive_call(line, &call, 0, outcome);
 	if (outcome->kind != OL_DONE)
 		return;
