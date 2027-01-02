@@ -86,6 +86,7 @@ void kl_backend_gpu_resource_free(const struct kl_backend_protocol_host *host, s
 void kwl_import_destroy_with(struct kwl_compose *compose, struct kwl_object *buffer) { (void)compose; (void)buffer; }
 void kwl_perf_vk_outside(struct kwl_server *server, uint64_t cycles) { (void)server; (void)cycles; }
 uint64_t kwl_cycles(void) { return 0U; }
+uint64_t kwl_microseconds(void) { return 1000000U; }
 
 /* Remembers the time the loop is to be woken at. */
 void
