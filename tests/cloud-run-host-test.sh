@@ -119,8 +119,12 @@ cp "$ROOT/userland/desktop/locale/ja/cloudsync.tr" "$OUT/data/keiland/locale/ja/
 
 RUN=$(mktemp -d "$OUT/r.XXXXXX")
 mkdir -p "$ROOT/build/tmp" "$RUN/certs"
-# The control socket's path has to be short.
-HOMES=$(mktemp -d "$ROOT/build/tmp/r.XXX")
+# The control socket's path must fit a socket's name, however long the tree's
+# is, or the daemon ends at its start and every wait of the test runs out.  The
+# homes must be absolute, so the test runs beside them and names them through
+# the current directory.
+cd "$ROOT/build/tmp"
+HOMES=/proc/self/cwd/$(mktemp -d r.XXX)
 online_fake_certs "$RUN/certs"
 printf '{}\n' > "$RUN/data.json"
 online_fake_start_server "$ROOT" "$RUN/certs/server.pem" "$RUN/certs/server.key" \

@@ -1047,6 +1047,7 @@ test_home_link(void)
 	char real[256];
 	char link_path[256];
 	char path[700];
+	char *whole;
 	int fd;
 
 	printf("== test_home_link\n");
@@ -1065,7 +1066,11 @@ test_home_link(void)
 	wait_mounted(&stage.child, stage.place.mount);
 	wait_entry(&stage, stage.place.mount, "zq-a.txt");
 
-	(void)snprintf(path, sizeof(path), "%s/Cloud/OneDrive/zq-a.txt", real);
+	/* The homes are named through a link of their own. */
+	whole = realpath(real, NULL);
+	CHECK(whole != NULL);
+	(void)snprintf(path, sizeof(path), "%s/Cloud/OneDrive/zq-a.txt", whole != NULL ? whole : "");
+	free(whole);
 	fd = open_path(&stage, path, &answer);
 	CHECK(answer.error == 0 && answer.how == CL_STREAM_REMOTE && answer.size == 5U);
 	(void)close(fd);

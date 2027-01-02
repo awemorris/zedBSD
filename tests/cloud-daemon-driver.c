@@ -639,7 +639,20 @@ wait_mounted(
 	struct child *child,
 	const char *mount)
 {
-	CHECK(command(child, NULL, 0U, "wait\t%s", mount) == 0);
+	siginfo_t ended;
+	int error;
+	int status;
+
+	error = command(child, NULL, 0U, "wait\t%s", mount);
+	CHECK(error == 0);
+	if (error == 0)
+		return;
+
+	/* A daemon that ended by itself is told of: every wait after this one runs out. */
+	memset(&ended, 0, sizeof(ended));
+	status = waitid(P_PID, (id_t)child->pid, &ended, WEXITED | WNOHANG | WNOWAIT);
+	if (status == 0 && ended.si_pid == child->pid)
+		printf("the daemon ended before the mount, status %d\n", ended.si_status);
 }
 
 /* Watches the daemon of a case's home. */
