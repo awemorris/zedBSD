@@ -313,6 +313,10 @@ cl_onedrive_call(
 	call->classify = onedrive_classify_hook;
 	if (call->request.cancel == NULL && line->cancel != NULL)
 		call->request.cancel = line->cancel;
+
+	/* Tells the line's owner of the bytes as they arrive. */
+	call->request.progress = line->progress;
+	call->request.context = line->progress_context;
 	ol_session_call(line->session, line->http, call, outcome);
 
 	if (outcome->kind == OL_CANCELLED)
