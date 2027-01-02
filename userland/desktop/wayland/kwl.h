@@ -3801,6 +3801,19 @@ void kwl_online_bar_panel_open(struct kwl_server *server, unsigned slot);
 void kwl_online_bar_close(void);
 struct kl_backend_online_status_watch *kwl_online_bar_watch(void);
 int kwl_online_bar_icon_place(unsigned slot, int32_t *x, int32_t *top, int32_t *width);
+unsigned kwl_online_bar_shown_busy(void);	/* 1: the sync has gone on long enough to be shown */
+void kwl_online_bar_panel_brief(char *text, size_t size);	/* the row's shorter text, empty when it has none */
+
+/* The words of the cloud work under way (cloud-words.c), as the row and the popup say it. */
+struct kl_backend_online_work;
+enum kwl_cloud_way {
+	KWL_CLOUD_WAY_UP,
+	KWL_CLOUD_WAY_DOWN,
+	KWL_CLOUD_WAY_BOTH
+};
+void kwl_cloud_number(int64_t number, char *text, size_t size);	/* a comma between each three digits */
+void kwl_cloud_way_words(const struct kl_backend_online_work *work, unsigned way, unsigned brief, char *text, size_t size);
+void kwl_cloud_list_words(const struct kl_backend_online_work *work, unsigned brief, char *text, size_t size);	/* brief: as the status panel's row says it */
 
 /*
  * The second level of Cloud Storage (cloud-bar.c): what a place of its popup

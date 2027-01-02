@@ -157,3 +157,8 @@ msg	That recovery code is wrong. Try again.
 msg	Use four to six digits.
 msg	The two do not match. Choose again.
 msg	Use at least 8 characters.
+# The states of a cloud account that the popup says under its address.
+msg	Waiting for the service ({1} items so far)
+msg	Offline - the list is not complete ({1} items)
+msg	Off - the list is not complete ({1} items)
+msg	Some files do not appear until this finishes.
