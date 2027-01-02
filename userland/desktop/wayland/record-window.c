@@ -909,28 +909,8 @@ window_covered(
 	if (open)
 		return 1;
 
-	/* The network's. */
-	open = kwl_network_is_open();
-	if (open)
-		return 1;
-
-	/* The Bluetooth's. */
-	open = kwl_bluetooth_is_open();
-	if (open)
-		return 1;
-
 	/* The cloud's. */
 	open = kwl_cloud_is_open();
-	if (open)
-		return 1;
-
-	/* The power menu. */
-	open = kwl_power_menu_is_open();
-	if (open)
-		return 1;
-
-	/* The volume. */
-	open = kwl_volume_is_open();
 	if (open)
 		return 1;
 

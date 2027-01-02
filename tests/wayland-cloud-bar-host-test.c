@@ -1482,7 +1482,7 @@ test_closing(struct kwl_server *server)
 	check(!kwl_cloud_is_open(), "no cloud storage closes");
 	icon_width_stub = 24U;
 	reopen(server);
-	kwl_bar_popups_dismiss(server, KWL_BAR_POPUP_VOLUME, "other");
+	kwl_bar_popups_dismiss(server, KWL_BAR_POPUP_RECORD, "other");
 	check(!kwl_cloud_is_open(), "another popup closes it");
 
 	/* Keyboard alone: Tab to the settings row and Enter. */

@@ -752,7 +752,7 @@ kwl_notify_draw_glass(
 	shape.opacity = opacity;
 	glass_shape_draw(server, command, &shape);
 
-	/* The glass, as white as the volume's popup. */
+	/* The glass, as white as the status panel's. */
 	glass_shape_init(&shape, (float)left, (float)top, (float)width, (float)POPUP_HEIGHT);
 	shape.mode = MODE_GLASS;
 	shape.radius = POPUP_RADIUS;

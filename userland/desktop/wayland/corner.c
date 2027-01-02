@@ -263,16 +263,7 @@ kwl_corner_contact_begin(
 		return 0;
 
 	/* An open menu closes on a press anywhere, the corner too, before the gesture could start. */
-	open = kwl_network_is_open();
-	if (open)
-		return 0;
-	open = kwl_bluetooth_is_open();
-	if (open)
-		return 0;
 	open = kwl_cloud_is_open();
-	if (open)
-		return 0;
-	open = kwl_power_menu_is_open();
 	if (open)
 		return 0;
 	open = kwl_status_panel_is_open();

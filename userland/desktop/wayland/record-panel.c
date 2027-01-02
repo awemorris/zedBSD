@@ -1238,7 +1238,7 @@ panel_draw_open(
 	shape.color[3] = 0.24f;
 	glass_shape_draw(server, command, &shape);
 
-	/* The glass, as white as the volume's popup. */
+	/* The glass, as white as the status panel's. */
 	glass_shape_init(&shape, (float)layout.x, (float)layout.y, (float)layout.width, (float)layout.height);
 	shape.mode = MODE_GLASS;
 	shape.radius = PANEL_RADIUS;
@@ -1328,7 +1328,7 @@ panel_draw_row(
 	panel_draw_switch(server, command, layout->x + layout->width - PANEL_PADDING, top + PANEL_ROW / 2, on, fade);
 }
 
-/* Draws a switch, its right side at right and its middle at middle, as the volume popup's mute. */
+/* Draws a switch, its right side at right and its middle at middle. */
 static void
 panel_draw_switch(
 	struct kwl_server *server,

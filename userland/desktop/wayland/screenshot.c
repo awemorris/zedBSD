@@ -123,7 +123,7 @@ struct screenshot_job {
 	char directory[384];
 	char stem[128];
 	char name[KWL_COMPOSE_NAME];
-	char path[512];
+	char path[640];
 	int error;
 	int latest_error;
 };

@@ -361,9 +361,9 @@ zedBSD's Vulkan implementation integrates natively with Wayland through
      gestures (Wiseview, a corner's hint, the on-screen keyboard, a
      notification's popup), the switcher and window animations, the power,
      Bluetooth pairing and admin dialogs, and a picture of the desktop being
-     taken. The rest (the shell's menus, the network, Bluetooth, power,
-     volume and status panels, the arrangement menu, an application's
-     previews, a titlebar field's suggestions, the input method's candidates,
+     taken. The rest (the shell's menus, the system indicator's popup,
+     Cloud Storage's popup, the screen recording's panel, the arrangement
+     menu, an application's previews, a titlebar field's suggestions, the input method's candidates,
      clients' popups, and what the frames draw at the pointer: a drag's icon
      or badge with the drop's mark, and the cursor while no cursor plane shows
      it) give their place (`kwl_*_box`): on a plane above

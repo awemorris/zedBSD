@@ -750,9 +750,9 @@ scanout_tag_passed(
 /*
  * Tells whether anything is drawn over a fullscreen window: the edges'
  * gestures and what they show (App Home, Wiseview, the keyboard, the
- * corner's hint), the switcher, a menu, the network's and the volume's
- * popups, the power dialog, a system dialog, the lock, the system bar, an
- * animation or a transition, and any popup or sub-surface shown.
+ * corner's hint), the switcher, a menu, the bar's popups, the power dialog,
+ * a system dialog, the lock, the system bar, an animation or a transition,
+ * and any popup or sub-surface shown.
  */
 static int
 scanout_overlay(
@@ -773,22 +773,10 @@ scanout_overlay(
 	showing = kwl_menu_is_open();
 	if (showing)
 		return 1;
-	showing = kwl_network_is_open();
-	if (showing)
-		return 1;
-	showing = kwl_bluetooth_is_open();
-	if (showing)
-		return 1;
 	showing = kwl_cloud_is_open();
 	if (showing)
 		return 1;
-	showing = kwl_power_menu_is_open();
-	if (showing)
-		return 1;
 	showing = kwl_bluetooth_ask_showing();
-	if (showing)
-		return 1;
-	showing = kwl_volume_is_open();
 	if (showing)
 		return 1;
 	showing = kwl_status_panel_is_open();

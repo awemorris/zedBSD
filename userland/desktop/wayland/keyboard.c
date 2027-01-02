@@ -598,7 +598,7 @@ struct keyboard_state {
 	/*
 	 * The field the faces follow: the purpose of the focused field
 	 * when the faces last followed it (0, a text field's, when it has none,
-	 * a password's while the network menu's passphrase is typed), its kind
+	 * a password's while the Wi-Fi page's passphrase is typed), its kind
 	 * (KWL_FIELD_*; a password's or a PIN's is secret), the QWERTY face that
 	 * kind opens on (the symbols' key goes back to it), and the flick face
 	 * the user last had in a text field, which the next text field gets back.
@@ -1545,22 +1545,10 @@ keyboard_contact_begin(
 		return 0;
 
 	/* An open menu closes on a press anywhere, the corners too, before the gesture could start. */
-	open = kwl_network_is_open();
-	if (open)
-		return 0;
-	open = kwl_bluetooth_is_open();
-	if (open)
-		return 0;
 	open = kwl_cloud_is_open();
 	if (open)
 		return 0;
-	open = kwl_power_menu_is_open();
-	if (open)
-		return 0;
 	open = kwl_menu_is_open();
-	if (open)
-		return 0;
-	open = kwl_volume_is_open();
 	if (open)
 		return 0;
 	open = kwl_status_panel_is_open();
@@ -3746,7 +3734,7 @@ keyboard_follow_field(
 	if (titlebar != NULL && (kind == KWL_FIELD_PASSWORD || kind == KWL_FIELD_PIN))
 		purpose = 0;
 
-	/* The network menu's passphrase field is the compositor's own secret field. */
+	/* The Wi-Fi page's passphrase field is the compositor's own secret field. */
 	network = kwl_network_secret();
 	if (network)
 		purpose = KEYBOARD_PURPOSE_PASSWORD;

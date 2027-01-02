@@ -147,7 +147,6 @@ TEST_TAKES_NOTHING(kwl_arrange_bar_press)
 TEST_TAKES_NOTHING(kwl_arrange_button)
 TEST_TAKES_NOTHING(kwl_bar_popups_bar_press)
 TEST_TAKES_NOTHING(kwl_bluetooth_ask_button)
-TEST_TAKES_NOTHING(kwl_bluetooth_button)
 TEST_TAKES_NOTHING(kwl_cloud_button)
 TEST_TAKES_NOTHING(kwl_confirm_ask_button)
 TEST_TAKES_NOTHING(kwl_corner_button)
@@ -156,20 +155,16 @@ TEST_TAKES_NOTHING(kwl_key_ask_button)
 TEST_TAKES_NOTHING(kwl_keyboard_button)
 TEST_TAKES_NOTHING(kwl_media_button)
 TEST_TAKES_NOTHING(kwl_menu_button)
-TEST_TAKES_NOTHING(kwl_network_button)
 TEST_TAKES_NOTHING(kwl_notify_popup_button)
 TEST_TAKES_NOTHING(kwl_plain_bar_release)
 TEST_TAKES_NOTHING(kwl_popup_button)
 TEST_TAKES_NOTHING(kwl_power_dialog_button)
-TEST_TAKES_NOTHING(kwl_power_menu_button)
 TEST_TAKES_NOTHING(kwl_status_panel_button)
 TEST_TAKES_NOTHING(kwl_record_panel_button)
 TEST_TAKES_NOTHING(kwl_record_mark_button)
 TEST_TAKES_NOTHING(kwl_switch_button)
-TEST_TAKES_NOTHING(kwl_volume_button)
 TEST_TAKES_NOTHING(kwl_admin_ask_key)
 TEST_TAKES_NOTHING(kwl_arrange_key)
-TEST_TAKES_NOTHING(kwl_bluetooth_key)
 TEST_TAKES_NOTHING(kwl_cloud_key)
 TEST_TAKES_NOTHING(kwl_confirm_ask_key)
 TEST_TAKES_NOTHING(kwl_displays_key)
@@ -179,12 +174,10 @@ TEST_TAKES_NOTHING(kwl_keyboard_key_typed)
 TEST_TAKES_NOTHING(kwl_menu_grab_key)
 TEST_TAKES_NOTHING(kwl_menu_key)
 TEST_TAKES_NOTHING(kwl_network_key)
-TEST_TAKES_NOTHING(kwl_power_menu_key)
 TEST_TAKES_NOTHING(kwl_volume_media_key)
 TEST_TAKES_NOTHING(kwl_bluetooth_ask_key)
 TEST_TAKES_NOTHING(kwl_power_dialog_key)
 TEST_TAKES_NOTHING(kwl_switch_key)
-TEST_TAKES_NOTHING(kwl_volume_key)
 TEST_TAKES_NOTHING(kwl_status_panel_key)
 TEST_TAKES_NOTHING(kwl_record_panel_key)
 TEST_TAKES_NOTHING(kwl_notify_log_key)
@@ -193,12 +186,8 @@ TEST_TAKES_NOTHING(kwl_edit_key)
 
 /* Nor is anything of the bar's open. */
 int kwl_bar_popups_take_esc_release(uint32_t key, uint32_t state) { (void)key; (void)state; return 0; }
-int kwl_bluetooth_is_open(void) { return 0; }
 int kwl_cloud_is_open(void) { return 0; }
-int kwl_network_is_open(void) { return 0; }
-int kwl_power_menu_is_open(void) { return 0; }
 int kwl_status_panel_is_open(void) { return 0; }
-int kwl_volume_is_open(void) { return 0; }
 int kwl_record_panel_is_open(void) { return 0; }
 int kwl_record_panel_covers(void) { return 0; }
 int kwl_record_panel_showing(void) { return 0; }

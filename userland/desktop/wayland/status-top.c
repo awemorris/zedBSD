@@ -17,7 +17,7 @@
  * acts on the state as it is when it is let go.  Only the event loop's
  * thread calls these.  Nothing here reads a file or waits for an answer
  * (the power mode's name reads its settings file the first time only, as
- * the power menu does).
+ * the Power Mode page does).
  */
 
 #include "glass.h"

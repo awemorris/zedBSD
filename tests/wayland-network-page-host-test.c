@@ -83,6 +83,11 @@ static unsigned stub_scanning;
 static unsigned stub_scanning_calls;
 static unsigned stub_saved_asks;
 static unsigned stub_saves;
+static unsigned stub_window_keys;
+static unsigned stub_changed;
+static struct kl_backend_network_state stub_state;
+static struct kl_backend_network_ap stub_scan[8];
+static size_t stub_scan_count;
 static char stub_save_ssid[64];
 static char stub_save_key[80];
 static unsigned stub_damages;
@@ -274,6 +279,10 @@ uint32_t kwl_notify_system_post(struct kwl_server *s, const char *title, const c
 
 /* The system extension's thread. */
 void kwl_system_bar_saved(struct kwl_server *s) { (void)s; stub_saved_asks++; }
+int kl_backend_network_update(struct kl_backend_network *n, unsigned *changed) { (void)n; *changed = stub_changed; return 0; }
+void kl_backend_network_get_state(const struct kl_backend_network *n, struct kl_backend_network_state *state) { (void)n; *state = stub_state; }
+size_t kl_backend_network_get_scan(const struct kl_backend_network *n, struct kl_backend_network_ap *aps, size_t capacity) { (void)n; (void)capacity; memcpy(aps, stub_scan, stub_scan_count * sizeof(aps[0])); return stub_scan_count; }
+void kwl_system_network_changed(struct kwl_server *s, unsigned changed) { (void)s; (void)changed; }
 
 int
 kwl_system_bar_save_key(
@@ -324,9 +333,6 @@ int kwl_spawn(struct kwl_server *s, const char *command, kwl_spawn_fn *then, voi
 void kwl_glass_raise(struct kwl_server *s, struct kwl_object *surface) { (void)s; (void)surface; }
 
 /* The other popups and what the top pages read. */
-int kwl_bluetooth_is_open(void) { return 0; }
-void kwl_bluetooth_dismiss(struct kwl_server *s, const char *via) { (void)s; (void)via; }
-unsigned kwl_bluetooth_open_output(void) { return KWL_PLANE_SLOTS; }
 int kwl_bluetooth_bar_width(void) { return 0; }
 void kwl_bluetooth_panel_state(unsigned *usable, unsigned *on, char *text, size_t size) { *usable = 0U; *on = 0U; (void)snprintf(text, size, "Off"); }
 int kwl_cloud_is_open(void) { return 0; }
@@ -334,9 +340,6 @@ unsigned kwl_cloud_open_output(void) { return KWL_PLANE_SLOTS; }
 void kwl_cloud_dismiss(struct kwl_server *s, const char *via) { (void)s; (void)via; }
 int kwl_online_bar_width(struct kwl_server *s) { (void)s; return 0; }
 void kwl_online_bar_panel_brief(char *text, size_t size) { (void)snprintf(text, size, "%s", ""); }
-int kwl_volume_is_open(void) { return 0; }
-void kwl_volume_dismiss(struct kwl_server *s, const char *via) { (void)s; (void)via; }
-unsigned kwl_volume_open_output(void) { return KWL_PLANE_SLOTS; }
 void kwl_volume_panel_state(unsigned *value, unsigned *muted, int *sound) { *value = 50U; *muted = 0U; *sound = 1; }
 int kwl_volume_output_name(char *text, size_t size) { (void)snprintf(text, size, "Speaker"); return 0; }
 const char *kwl_power_menu_strategy_label(void) { return "Balanced"; }
@@ -350,9 +353,6 @@ void kwl_status_display_light_draw(struct kwl_server *s, struct kwl_list *comman
 void kwl_status_display_light_act(struct kwl_server *s, const struct kwl_status_item *item) { (void)s; (void)item; }
 void kwl_status_display_light_slide(struct kwl_server *s, const struct kwl_status_item *item, int32_t x, unsigned final) { (void)s; (void)item; (void)x; (void)final; }
 void kwl_status_display_light_wheel(struct kwl_server *s, const struct kwl_status_item *item, int32_t steps) { (void)s; (void)item; (void)steps; }
-int kwl_power_menu_is_open(void) { return 0; }
-unsigned kwl_power_menu_open_output(void) { return KWL_PLANE_SLOTS; }
-void kwl_power_menu_dismiss(struct kwl_server *s, const char *via) { (void)s; (void)via; }
 int32_t kwl_ime_indicator_width(struct kwl_server *s) { (void)s; return 0; }
 unsigned kwl_record_phase(void) { return KWL_RECORD_IDLE; }
 int kwl_record_panel_is_open(void) { return 0; }
@@ -636,6 +636,20 @@ seat_key(
 	if (taken)
 		return;
 	(void)kwl_status_panel_key(&server, key, state);
+}
+
+/*
+ * A key of the on-screen keyboard, sent on as keyboard.c sends it: the
+ * compositor's field first, and only a key it does not take to the window.
+ */
+static void
+osk_key(
+	uint32_t key,
+	uint32_t state)
+{
+	if (server.glass && kwl_network_key(&server, key, state))
+		return;
+	stub_window_keys++;
 }
 
 /* Presses and lets go a key. */
@@ -947,22 +961,6 @@ test_field(void)
 	draw(1U);
 	check(text_of("Key for office") != NULL, "field: still named");
 
-	/* The menu draws the same field with stars. */
-	network_view.scan_count = 5U;
-	network_view.open = 1U;
-	server.view_output = KWL_PLANE_ANCHOR;
-	network_view.output = KWL_PLANE_ANCHOR;
-	{
-		struct kwl_list command;
-
-		memset(&command, 0, sizeof(command));
-		test_text_count = 0U;
-		test_icon_count = 0U;
-		test_solid_count = 0U;
-		kwl_network_draw_menu(&server, &command);
-	}
-	check(text_of("***|") != NULL, "field: the menu still draws stars");
-	network_view.open = 0U;
 	network_key_close();
 }
 
@@ -1011,7 +1009,7 @@ test_lifecycle(void)
 	kwl_status_panel_dismiss(&server, "test");
 	check(network_view.scan_holders == 0U && stub_scanning == 0U && info->due_ms == UINT64_MAX, "life: closing releases them");
 
-	/* The page's key field with no page is no secret; page or menu with the field is. */
+	/* The key field with no page is no secret; the page with the field is. */
 	set_connected();
 	network_view.page_open = 0U;
 	network_view.key_open = 0U;
@@ -1025,6 +1023,63 @@ test_lifecycle(void)
 	check(kwl_network_secret() == 1, "secret: the page's field");
 	network_view.page_open = 0U;
 	network_view.key_open = 0U;
+}
+
+/* The on-screen keyboard's keys go into the open field alone, and to the window while it is shut. */
+static void
+test_osk_keys(void)
+{
+	open_key();
+	stub_window_keys = 0U;
+	osk_key(30U, 1U);
+	osk_key(30U, 0U);
+	check(network_view.key_length == 9U && stub_window_keys == 0U, "osk: a character goes into the field alone");
+
+	/* Shut, the keys are the window's again. */
+	network_key_close();
+	osk_key(30U, 1U);
+	osk_key(30U, 0U);
+	check(stub_window_keys == 2U, "osk: with the field shut a key goes to the window");
+}
+
+/*
+ * News of a state or a scan that leaves the bar's icon as it was draws only
+ * the popup again; news that changes the icon draws the frame.
+ */
+static void
+test_tick(void)
+{
+	kwl_bar_popups_dismiss(&server, KWL_BAR_POPUP_NONE, "test");
+	set_connected();
+	network_view.opened = 1U;
+	kwl_status_panel_open_page(&server, KWL_PLANE_ANCHOR, KWL_STATUS_WIFI, "test");
+	stub_state = network_view.state;
+	memcpy(stub_scan, network_view.scan, 5U * sizeof(stub_scan[0]));
+
+	/* A weaker network goes: the joined one's signal, and so its fan, are as before. */
+	stub_scan_count = 4U;
+	stub_changed = KL_BACKEND_NETWORK_CHANGED_SCAN;
+	server.woken = 1;
+	server.dirty = 0;
+	stub_damages = 0U;
+	kwl_network_tick(&server);
+	check(network_view.scan_count == 4U && server.dirty == 0 && stub_damages != 0U, "tick: a list draws only the popup");
+
+	/* The joined network grows weak (-50 to -80): the fan changes. */
+	stub_scan[0].rssi = -80;
+	server.dirty = 0;
+	kwl_network_tick(&server);
+	check(server.dirty != 0, "tick: a changed fan draws the frame");
+
+	/* Wi-Fi goes off: the icon changes. */
+	stub_state.wifi = KL_BACKEND_WIFI_OFF;
+	stub_state.connected = 0U;
+	stub_changed = KL_BACKEND_NETWORK_CHANGED_STATE;
+	server.dirty = 0;
+	kwl_network_tick(&server);
+	check(server.dirty != 0, "tick: Wi-Fi off draws the frame");
+	server.woken = 0;
+	kwl_bar_popups_dismiss(&server, KWL_BAR_POPUP_NONE, "test");
 }
 
 /* The keys while the field is open. */
@@ -1266,6 +1321,8 @@ main(
 	test_field();
 	test_lifecycle();
 	test_keys();
+	test_osk_keys();
+	test_tick();
 	test_wipe();
 	test_reveal();
 	test_answers();

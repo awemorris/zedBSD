@@ -326,17 +326,11 @@ kwl_bluetooth_bar_answer(
 /* The other popups and what the top pages read. */
 void kwl_network_panel_state(unsigned *usable, unsigned *on, char *text, size_t size) { *usable = 0U; *on = 0U; (void)snprintf(text, size, "%s", ""); }
 void kwl_network_tile_words(char *text, size_t size) { (void)snprintf(text, size, "%s", ""); }
-int kwl_network_is_open(void) { return 0; }
-void kwl_network_dismiss(struct kwl_server *s, const char *via) { (void)s; (void)via; }
-unsigned kwl_network_open_output(void) { return KWL_PLANE_SLOTS; }
 int kwl_cloud_is_open(void) { return 0; }
 unsigned kwl_cloud_open_output(void) { return KWL_PLANE_SLOTS; }
 void kwl_cloud_dismiss(struct kwl_server *s, const char *via) { (void)s; (void)via; }
 int kwl_online_bar_width(struct kwl_server *s) { (void)s; return 0; }
 void kwl_online_bar_panel_brief(char *text, size_t size) { (void)snprintf(text, size, "%s", ""); }
-int kwl_volume_is_open(void) { return 0; }
-void kwl_volume_dismiss(struct kwl_server *s, const char *via) { (void)s; (void)via; }
-unsigned kwl_volume_open_output(void) { return KWL_PLANE_SLOTS; }
 void kwl_volume_panel_state(unsigned *value, unsigned *muted, int *sound) { *value = 50U; *muted = 0U; *sound = 1; }
 int kwl_volume_output_name(char *text, size_t size) { (void)snprintf(text, size, "Speaker"); return 0; }
 const char *kwl_power_menu_strategy_label(void) { return "Balanced"; }
@@ -350,9 +344,6 @@ void kwl_status_display_light_draw(struct kwl_server *s, struct kwl_list *comman
 void kwl_status_display_light_act(struct kwl_server *s, const struct kwl_status_item *item) { (void)s; (void)item; }
 void kwl_status_display_light_slide(struct kwl_server *s, const struct kwl_status_item *item, int32_t x, unsigned final) { (void)s; (void)item; (void)x; (void)final; }
 void kwl_status_display_light_wheel(struct kwl_server *s, const struct kwl_status_item *item, int32_t steps) { (void)s; (void)item; (void)steps; }
-int kwl_power_menu_is_open(void) { return 0; }
-unsigned kwl_power_menu_open_output(void) { return KWL_PLANE_SLOTS; }
-void kwl_power_menu_dismiss(struct kwl_server *s, const char *via) { (void)s; (void)via; }
 int32_t kwl_ime_indicator_width(struct kwl_server *s) { (void)s; return 0; }
 unsigned kwl_record_phase(void) { return KWL_RECORD_IDLE; }
 int kwl_record_panel_is_open(void) { return 0; }
@@ -849,7 +840,7 @@ test_requests(void)
 	check(stub_requests == 0U, "a device that went is left alone");
 }
 
-/* The watching of the state: once for the menu or the page, and let go with the last. */
+/* The watching of the state: while the page shows, and let go with it. */
 static void
 test_watch(void)
 {
@@ -861,18 +852,14 @@ test_watch(void)
 	kwl_status_panel_dismiss(&server, "test");
 	check(stub_watch_calls == 2U && stub_watching == 0U, "closed, it lets go");
 
-	/* A page that comes while the menu is open leaves the watching to the menu, and the last lets go. */
-	kwl_bluetooth_panel_open(&server, KWL_PLANE_ANCHOR);
+	/* A page told twice that it comes, or goes, watches and lets go once. */
 	stub_watch_calls = 0U;
 	kwl_status_bluetooth_page.opened(&server);
-	check(stub_watch_calls == 0U, "menu open: the page asks nothing more");
-	kwl_status_bluetooth_page.closed(&server);
-	check(stub_watch_calls == 0U && stub_watching == 1U, "menu open: the page's going keeps it");
 	kwl_status_bluetooth_page.opened(&server);
-	kwl_bluetooth_dismiss(&server, "test");
-	check(stub_watching == 1U && stub_watch_calls == 0U, "page open: the menu's going keeps it");
+	check(stub_watch_calls == 1U && stub_watching == 1U, "twice come: watches once");
 	kwl_status_bluetooth_page.closed(&server);
-	check(stub_watching == 0U && stub_watch_calls == 1U, "then the page lets go");
+	kwl_status_bluetooth_page.closed(&server);
+	check(stub_watch_calls == 2U && stub_watching == 0U, "twice gone: lets go once");
 
 	/* A controller that goes takes the popup to the controls. */
 	reopen();

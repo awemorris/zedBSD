@@ -98,6 +98,8 @@ static unsigned stub_changed;
 static struct kl_backend_audio_state stub_state;
 static struct kl_backend_audio_endpoint stub_endpoints[KL_BACKEND_AUDIO_ENDPOINTS_MAX];
 static size_t stub_endpoint_count;
+static int32_t stub_damage_bottom;
+static uint32_t stub_output_width = 1920U;
 
 /* The command last started. */
 static char stub_command[256];
@@ -321,8 +323,9 @@ void kwl_timer_set(struct kwl_server *s, struct kwl_timer *timer, uint64_t at_ms
 uint64_t kwl_milliseconds(void) { return stub_now; }
 int kwl_input_secret(struct kwl_server *s) { (void)s; return 0; }
 int kwl_input_alt_held(const struct kwl_server *s) { (void)s; return 0; }
-int kwl_output_rect(struct kwl_server *s, unsigned slot, struct kwl_plane_rect *rect) { (void)s; (void)slot; rect->x = 0; rect->y = 0; rect->width = 1920U; rect->height = 1080U; return 1; }
-void kwl_damage_rect(struct kwl_server *s, int32_t left, int32_t top, int32_t right, int32_t bottom) { (void)s; (void)left; (void)top; (void)right; (void)bottom; }
+int kwl_output_rect(struct kwl_server *s, unsigned slot, struct kwl_plane_rect *rect) { (void)s; (void)slot; rect->x = 0; rect->y = 0; rect->width = stub_output_width; rect->height = 1080U; return 1; }
+/* The lowest edge any damage reached, since it was last set to 0. */
+void kwl_damage_rect(struct kwl_server *s, int32_t left, int32_t top, int32_t right, int32_t bottom) { (void)s; (void)left; (void)top; (void)right; if (bottom > stub_damage_bottom) stub_damage_bottom = bottom; }
 void kwl_overlay_box_add_shadowed(struct kwl_overlay_box *box, int32_t x, int32_t y, uint32_t width, uint32_t height, int32_t drop, int32_t margin) { (void)box; (void)x; (void)y; (void)width; (void)height; (void)drop; (void)margin; }
 void kwl_glass_raise(struct kwl_server *s, struct kwl_object *surface) { (void)s; (void)surface; }
 
@@ -342,13 +345,7 @@ kwl_spawn(
 }
 
 /* The other popups and what the top pages read. */
-int kwl_network_is_open(void) { return 0; }
-void kwl_network_dismiss(struct kwl_server *s, const char *via) { (void)s; (void)via; }
-unsigned kwl_network_open_output(void) { return KWL_PLANE_SLOTS; }
 void kwl_network_panel_state(unsigned *usable, unsigned *on, char *text, size_t size) { *usable = 0U; *on = 0U; (void)snprintf(text, size, "Off"); }
-int kwl_bluetooth_is_open(void) { return 0; }
-void kwl_bluetooth_dismiss(struct kwl_server *s, const char *via) { (void)s; (void)via; }
-unsigned kwl_bluetooth_open_output(void) { return KWL_PLANE_SLOTS; }
 int kwl_bluetooth_bar_width(void) { return 0; }
 void kwl_bluetooth_panel_state(unsigned *usable, unsigned *on, char *text, size_t size) { *usable = 0U; *on = 0U; (void)snprintf(text, size, "Off"); }
 int kwl_cloud_is_open(void) { return 0; }
@@ -357,9 +354,6 @@ void kwl_cloud_dismiss(struct kwl_server *s, const char *via) { (void)s; (void)v
 int kwl_online_bar_width(struct kwl_server *s) { (void)s; return 0; }
 void kwl_online_bar_panel_brief(char *text, size_t size) { (void)snprintf(text, size, "%s", ""); }
 const char *kwl_power_menu_strategy_label(void) { return "Balanced"; }
-int kwl_power_menu_is_open(void) { return 0; }
-unsigned kwl_power_menu_open_output(void) { return KWL_PLANE_SLOTS; }
-void kwl_power_menu_dismiss(struct kwl_server *s, const char *via) { (void)s; (void)via; }
 int32_t kwl_ime_indicator_width(struct kwl_server *s) { (void)s; return 0; }
 unsigned kwl_record_phase(void) { return KWL_RECORD_IDLE; }
 int kwl_record_panel_is_open(void) { return 0; }
@@ -993,30 +987,56 @@ test_popup(void)
 	check(!logged(0L, "Built-in") && !logged(0L, "Headphones") && !logged(0L, "USB") && !logged(0L, "dev:") && !logged(0L, "bt:one"), "log: no device's name");
 }
 
-/* The volume's own popup still chooses as before. */
+/*
+ * A list that changes while its page shows lays the popup out again, and what
+ * is drawn again reaches the lower edge of the box, old or new, with its
+ * shadow (46 below it); the bar, whose icon did not change, is not.  A narrow
+ * output, where the popup grows with its contents.
+ */
 static void
-test_old_popup(void)
+test_damage(void)
 {
-	unsigned index;
+	struct kwl_status_rect before;
+	struct kwl_status_rect after;
 
-	kwl_bar_popups_dismiss(&server, KWL_BAR_POPUP_NONE, "test");
-	set_sound();
-	kwl_plane_place(&volume_view.icons, KWL_PLANE_ANCHOR, 1700, 0);
-	volume_view.icon_width = 30;
-	volume_view.icon_height = 38;
-	kwl_volume_panel_open(&server, KWL_PLANE_ANCHOR);
-	for (index = 0U; index < volume_view.row_count; index++) {
-		if (volume_view.rows[index].kind == VOLUME_ROW_INPUT && volume_view.rows[index].id == 4U)
-			break;
-	}
-	check(index < volume_view.row_count, "old popup: the microphone's row");
-	if (index == volume_view.row_count)
-		return;
-	server.pointer_x = volume_view.popup_x + 40;
-	server.pointer_y = volume_view.rows[index].top + 5;
-	(void)kwl_volume_button(&server, KWL_BUTTON_LEFT, 1U);
-	check(stub_routes == 1U && stub_route_output == 1U && stub_route_input == 4U, "old popup: a microphone chosen");
-	kwl_volume_dismiss(&server, "test");
+	/* Two more outputs: the popup grows, and the damage reaches its new lower edge. */
+	stub_output_width = 400U;
+	reopen();
+	before = kwl_status_panel_view.frame.box;
+	add_endpoint(5U, KL_BACKEND_AUDIO_KIND_OUTPUT, "Dock", "dev:dsp3:out");
+	add_endpoint(6U, KL_BACKEND_AUDIO_KIND_OUTPUT, "Monitor", "dev:dsp4:out");
+	stub_damage_bottom = 0;
+	server.dirty = 0;
+	report(KL_BACKEND_AUDIO_CHANGED_ENDPOINTS);
+	after = kwl_status_panel_view.frame.box;
+	check(after.height > before.height, "damage: the popup grows with its list");
+	check(stub_damage_bottom >= after.y + after.height + 46, "damage: to the new box's lower edge");
+	check(server.dirty == 0, "damage: the bar is not drawn again");
+
+	/* They go: the popup shrinks, and the damage reaches the old lower edge. */
+	before = after;
+	stub_endpoint_count -= 2U;
+	stub_damage_bottom = 0;
+	report(KL_BACKEND_AUDIO_CHANGED_ENDPOINTS);
+	after = kwl_status_panel_view.frame.box;
+	check(after.height < before.height, "damage: the popup shrinks with its list");
+	check(stub_damage_bottom >= before.y + before.height + 46, "damage: to the old box's lower edge");
+
+	/* A list that grows under a held press is laid out when the press ends. */
+	before = after;
+	server.pointer_x = before.x + 4;
+	server.pointer_y = before.y + 4;
+	(void)kwl_status_panel_button(&server, KWL_BUTTON_LEFT, 1U);
+	add_endpoint(5U, KL_BACKEND_AUDIO_KIND_OUTPUT, "Dock", "dev:dsp3:out");
+	add_endpoint(6U, KL_BACKEND_AUDIO_KIND_OUTPUT, "Monitor", "dev:dsp4:out");
+	report(KL_BACKEND_AUDIO_CHANGED_ENDPOINTS);
+	check(kwl_status_panel_view.frame.box.height == before.height, "damage: a held press keeps the popup");
+	stub_damage_bottom = 0;
+	(void)kwl_status_panel_button(&server, KWL_BUTTON_LEFT, 0U);
+	after = kwl_status_panel_view.frame.box;
+	check(after.height > before.height, "damage: laid out at the press's end");
+	check(stub_damage_bottom >= after.y + after.height + 46, "damage: and drawn to its lower edge");
+	stub_output_width = 1920U;
 }
 
 /* Runs each part, the log into the file named and the checks to the real output. */
@@ -1050,7 +1070,7 @@ main(
 	test_act();
 	test_failure();
 	test_popup();
-	test_old_popup();
+	test_damage();
 
 	if (test_failures != 0U) {
 		(void)dprintf(test_output, "FAIL: %u checks\n", test_failures);

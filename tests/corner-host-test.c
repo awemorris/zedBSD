@@ -35,7 +35,6 @@ static unsigned stub_dismiss;
 static char stub_dismiss_via[32];
 static unsigned stub_toggle;
 static unsigned stub_spawn;
-static unsigned stub_open_menu;
 
 /* The compositor's clock, in milliseconds. */
 static uint64_t stub_clock;
@@ -94,25 +93,7 @@ kwl_glass_bar_control_at(struct kwl_server *server, int32_t x, int32_t y)
 }
 
 int
-kwl_network_is_open(void)
-{
-	return stub_open_menu;
-}
-
-int
 kwl_cloud_is_open(void)
-{
-	return 0;
-}
-
-int
-kwl_bluetooth_is_open(void)
-{
-	return 0;
-}
-
-int
-kwl_power_menu_is_open(void)
 {
 	return 0;
 }

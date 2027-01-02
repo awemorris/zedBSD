@@ -6,9 +6,8 @@
  */
 
 /*
- * The network's details for the system bar (ws099-p032, the 2026-10-04
- * user request: "画面右上通知領域のWiFiアイコンをAlt＋クリックすると、IP
- * アドレスや統計情報が出るとうれしいです。").
+ * The network's details for the system bar: the rows of the details the
+ * system indicator's Wi-Fi page shows.
  *
  * The rows, in order, each left out when its value is not known:
  *   the title (Wi-Fi, Ethernet, or Network when nothing is connected);
@@ -21,7 +20,7 @@
  * Wi-Fi's, else the wired one that is up, else the first that is not the
  * loopback.  The router, the access point's BSSID, the channel, the radio's
  * rate, the packet and error counts and the time connected are not shown:
- * libkeiland-backend does not read them yet (plan/ws099/phase032).
+ * libkeiland-backend does not read them yet.
  */
 
 #include "userland/desktop/wayland/network-info.h"

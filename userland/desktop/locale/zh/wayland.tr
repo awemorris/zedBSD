@@ -39,9 +39,9 @@ msg	PDF Viewer	PDF 查看器
 msg	Installer	安装程序
 # userland/desktop/locale/wayland.keys:23
 msg	System Monitor	系统监视器
-# userland/desktop/locale/wayland.keys:26, userland/desktop/wayland/network.c:3213, userland/desktop/wayland/status-top.c:562
+# userland/desktop/locale/wayland.keys:26, userland/desktop/wayland/network.c:1944, userland/desktop/wayland/status-top.c:562
 msg	Network	网络
-# userland/desktop/locale/wayland.keys:27, userland/desktop/wayland/network.c:1311, userland/desktop/wayland/network.c:3216
+# userland/desktop/locale/wayland.keys:27, userland/desktop/wayland/network.c:1947, userland/desktop/wayland/status-top.c:557
 msg	Wi-Fi	Wi-Fi
 # userland/desktop/locale/wayland.keys:28
 msg	Ethernet	以太网
@@ -49,9 +49,9 @@ msg	Ethernet	以太网
 msg	Interface	接口
 # userland/desktop/locale/wayland.keys:30
 msg	Status	状态
-# userland/desktop/locale/wayland.keys:31, userland/desktop/wayland/bluetooth-bar.c:1098, userland/desktop/wayland/network.c:3036
+# userland/desktop/locale/wayland.keys:31, userland/desktop/wayland/network.c:1767
 msg	Connected	已连接
-# userland/desktop/locale/wayland.keys:32, userland/desktop/wayland/network.c:1543
+# userland/desktop/locale/wayland.keys:32, userland/desktop/wayland/network.c:952
 msg	Not connected	未连接
 # userland/desktop/locale/wayland.keys:33
 msg	Network service not running	网络服务未运行
@@ -325,41 +325,31 @@ msg	Type this number on the device, then press Enter.	在设备上输入此数�
 msg	Closes in {1} s	{1} 秒后关闭
 # userland/desktop/wayland/bluetooth-ask.c:636
 msg	Pair	配对
-# userland/desktop/wayland/bluetooth-bar.c:419
+# userland/desktop/wayland/bluetooth-bar.c:262
 msg	On	开启
-# userland/desktop/wayland/bluetooth-bar.c:576, userland/desktop/wayland/bluetooth-bar.c:881, userland/desktop/wayland/cloud-bar.c:2129
+# userland/desktop/wayland/bluetooth-bar.c:318, userland/desktop/wayland/bluetooth-bar.c:397, userland/desktop/wayland/cloud-bar.c:2129
 msg	The request failed.	请求失败。
-# userland/desktop/wayland/bluetooth-bar.c:709
-msg	No paired devices	无已配对设备
-# userland/desktop/wayland/bluetooth-bar.c:712
-msg	{1} more in Settings	在“设置”中查看更多 ({1})
-# userland/desktop/wayland/bluetooth-bar.c:718
-msg	Bluetooth Settings...	蓝牙设置...
-# userland/desktop/wayland/bluetooth-bar.c:879
+# userland/desktop/wayland/bluetooth-bar.c:395
 msg	Bluetooth is busy. Try again.	蓝牙正忙，请重试。
-# userland/desktop/wayland/bluetooth-bar.c:985
+# userland/desktop/wayland/bluetooth-bar.c:427
 msg	Bluetooth is off	蓝牙已关闭
-# userland/desktop/wayland/bluetooth-bar.c:987
+# userland/desktop/wayland/bluetooth-bar.c:429
 msg	Starting...	正在启动...
-# userland/desktop/wayland/bluetooth-bar.c:989
+# userland/desktop/wayland/bluetooth-bar.c:431
 msg	Adapter firmware is missing	缺少适配器固件
-# userland/desktop/wayland/bluetooth-bar.c:991
+# userland/desktop/wayland/bluetooth-bar.c:433
 msg	Adapter not supported	不支持此适配器
-# userland/desktop/wayland/bluetooth-bar.c:993
+# userland/desktop/wayland/bluetooth-bar.c:435
 msg	Bluetooth is not available	蓝牙不可用
-# userland/desktop/wayland/bluetooth-bar.c:1100, userland/desktop/wayland/network.c:3038
-msg	Disconnect	断开连接
-# userland/desktop/wayland/bluetooth-bar.c:1102
-msg	Connect	连接
-# userland/desktop/wayland/bluetooth-bar.c:1231
+# userland/desktop/wayland/bluetooth-bar.c:501
 msg	Other Devices	
-# userland/desktop/wayland/bluetooth-bar.c:1235
+# userland/desktop/wayland/bluetooth-bar.c:505
 msg	Connected Devices	
-# userland/desktop/wayland/bluetooth-bar.c:1250
+# userland/desktop/wayland/bluetooth-bar.c:520
 msg	Nothing connected	
-# userland/desktop/wayland/bluetooth-bar.c:1252
+# userland/desktop/wayland/bluetooth-bar.c:522
 msg	No other devices	
-# userland/desktop/wayland/bluetooth-bar.c:1341, userland/desktop/wayland/status-top.c:579
+# userland/desktop/wayland/bluetooth-bar.c:611, userland/desktop/wayland/status-top.c:579
 msg	Bluetooth	蓝牙
 # userland/desktop/wayland/cloud-bar.c:1014, userland/desktop/wayland/cloud-bar.c:2133, userland/desktop/wayland/online-bar.c:600
 msg	Sync is not running	同步未运行
@@ -619,7 +609,7 @@ msg	OK	确定
 msg	The security key request was cancelled.	安全密钥请求已取消。
 # userland/desktop/wayland/key-ask.c:1283
 msg	The security key request timed out.	安全密钥请求已超时。
-# userland/desktop/wayland/keyboard.c:2542
+# userland/desktop/wayland/keyboard.c:2530
 msg	Keyboard	键盘
 # userland/desktop/wayland/language.c:149
 ctx	month day	{1} {2}	{1}{2}日
@@ -703,81 +693,79 @@ ctx	month	December	12月
 ctx	month	Dec	12月
 # userland/desktop/wayland/media.c:99
 msg	USB drive connected	已连接 USB 驱动器
-# userland/desktop/wayland/network.c:778, userland/desktop/wayland/network.c:1396, userland/desktop/wayland/network.c:3064
+# userland/desktop/wayland/network.c:591, userland/desktop/wayland/network.c:1795
 msg	Wired ({1}): connected	有线 ({1})：已连接
-# userland/desktop/wayland/network.c:780, userland/desktop/wayland/network.c:1398, userland/desktop/wayland/network.c:3066
+# userland/desktop/wayland/network.c:593, userland/desktop/wayland/network.c:1797
 msg	Wired: not connected	有线：未连接
-# userland/desktop/wayland/network.c:994
+# userland/desktop/wayland/network.c:763
 msg	Could not save the key of {1}	无法保存 {1} 的密钥
-# userland/desktop/wayland/network.c:996
+# userland/desktop/wayland/network.c:765
 msg	Could not join {1} ({2})	无法加入 {1} ({2})
-# userland/desktop/wayland/network.c:1314, userland/desktop/wayland/network.c:1537, userland/desktop/wayland/network.c:3042
-msg	Connecting to {1}...	正在连接到 {1}...
-# userland/desktop/wayland/network.c:1327, userland/desktop/wayland/network.c:3110
-msg	Looking for networks...	正在搜索网络...
-# userland/desktop/wayland/network.c:1329, userland/desktop/wayland/network.c:3135
-msg	No networks found	未找到网络
-# userland/desktop/wayland/network.c:1382
-msg	{1} more in Settings > Wi-Fi	在“设置 > Wi-Fi”中查看更多 ({1})
-# userland/desktop/wayland/network.c:1454, userland/desktop/wayland/network.c:3156
-msg	Key for {1}	{1} 的密钥
-# userland/desktop/wayland/network.c:1459, userland/desktop/wayland/network.c:3159
-msg	Enter: join   Esc: cancel	Enter：加入   Esc：取消
-# userland/desktop/wayland/network.c:1515
+# userland/desktop/wayland/network.c:924
 msg	Starting the service...	正在启动网络服务...
-# userland/desktop/wayland/network.c:1521
+# userland/desktop/wayland/network.c:930
 msg	Service not available	网络服务不可用
-# userland/desktop/wayland/network.c:1528
+# userland/desktop/wayland/network.c:937
 msg	No Wi-Fi hardware	无 Wi-Fi 硬件
-# userland/desktop/wayland/network.c:1531
+# userland/desktop/wayland/network.c:940
 msg	Wi-Fi is off	Wi-Fi 已关闭
-# userland/desktop/wayland/network.c:1534
+# userland/desktop/wayland/network.c:943
 msg	Looking for a network...	正在搜索已知网络
-# userland/desktop/wayland/network.c:1540
+# userland/desktop/wayland/network.c:946, userland/desktop/wayland/network.c:1773
+msg	Connecting to {1}...	正在连接到 {1}...
+# userland/desktop/wayland/network.c:949
 msg	Connected to {1}	已连接到 {1}
-# userland/desktop/wayland/network.c:1646, userland/desktop/wayland/network.c:2570
+# userland/desktop/wayland/network.c:1002, userland/desktop/wayland/network.c:1544
 msg	Could not {1} ({2})	无法{1} ({2})
-# userland/desktop/wayland/network.c:1982
-msg	Connecting...	正在连接...
-# userland/desktop/wayland/network.c:2247
+# userland/desktop/wayland/network.c:1222
 ctx	network request	scan	扫描
-# userland/desktop/wayland/network.c:2249
+# userland/desktop/wayland/network.c:1224
 ctx	network request	join	加入
-# userland/desktop/wayland/network.c:2251
+# userland/desktop/wayland/network.c:1226
 ctx	network request	disconnect	断开
-# userland/desktop/wayland/network.c:2253
+# userland/desktop/wayland/network.c:1228
 ctx	network request	turn Wi-Fi on	开启 Wi-Fi
-# userland/desktop/wayland/network.c:2255
+# userland/desktop/wayland/network.c:1230
 ctx	network request	turn Wi-Fi off	关闭 Wi-Fi
-# userland/desktop/wayland/network.c:2257
+# userland/desktop/wayland/network.c:1232
 ctx	network request	save the key	保存密钥
-# userland/desktop/wayland/network.c:2259
+# userland/desktop/wayland/network.c:1234
 ctx	network request	configure wired	配置有线网络
-# userland/desktop/wayland/network.c:2265
+# userland/desktop/wayland/network.c:1240
 ctx	network request	do that	执行此操作
-# userland/desktop/wayland/network.c:2439
+# userland/desktop/wayland/network.c:1414
 msg	The key must be 8 to 63 characters	密钥必须为 8 到 63 个字符
-# userland/desktop/wayland/network.c:2450
+# userland/desktop/wayland/network.c:1425
 msg	Could not save the key ({1})	无法保存密钥 ({1})
-# userland/desktop/wayland/network.c:2480
+# userland/desktop/wayland/network.c:1454
 msg	Could not join {1}	无法加入 {1}
-# userland/desktop/wayland/network.c:2544
+# userland/desktop/wayland/network.c:1518
 msg	Could not join {1}: no saved key	无法加入 {1}：无保存的密钥
-# userland/desktop/wayland/network.c:2549
+# userland/desktop/wayland/network.c:1523
 msg	Wi-Fi is off; turn it on to join	Wi-Fi 已关闭；请开启后再加入
-# userland/desktop/wayland/network.c:2552
+# userland/desktop/wayland/network.c:1526
 msg	This account may not control Wi-Fi	此账户无权控制 Wi-Fi
-# userland/desktop/wayland/network.c:2561
+# userland/desktop/wayland/network.c:1535
 msg	{1} did not accept the key	{1} 未接受该密钥
-# userland/desktop/wayland/network.c:2563
+# userland/desktop/wayland/network.c:1537
 msg	{1} did not accept the key. The saved key was removed.	{1} 未接受该密钥。已移除保存的密钥
-# userland/desktop/wayland/network.c:2567
+# userland/desktop/wayland/network.c:1541
 msg	The Wi-Fi device failed while joining {1}; the key was not checked and not saved	加入 {1} 时 Wi-Fi 设备出错；密钥未验证也未保存
-# userland/desktop/wayland/network.c:3099
+# userland/desktop/wayland/network.c:1769
+msg	Disconnect	断开连接
+# userland/desktop/wayland/network.c:1830
 msg	Other Networks	
-# userland/desktop/wayland/network.c:3101
+# userland/desktop/wayland/network.c:1832
 msg	Networks	
-# userland/desktop/wayland/network.c:3456
+# userland/desktop/wayland/network.c:1841
+msg	Looking for networks...	正在搜索网络...
+# userland/desktop/wayland/network.c:1866
+msg	No networks found	未找到网络
+# userland/desktop/wayland/network.c:1887
+msg	Key for {1}	{1} 的密钥
+# userland/desktop/wayland/network.c:1890
+msg	Enter: join   Esc: cancel	Enter：加入   Esc：取消
+# userland/desktop/wayland/network.c:2187
 msg	Saved	
 # userland/desktop/wayland/notify-log.c:217, userland/desktop/wayland/status-top.c:1089
 msg	No notifications	无通知
@@ -791,7 +779,7 @@ msg	{1} min ago
 msg	Yesterday	
 # userland/desktop/wayland/notify-shell.c:213
 msg	System	系统
-# userland/desktop/wayland/notify-system.c:198, userland/desktop/wayland/record-panel.c:1264, userland/desktop/wayland/shell.c:5101
+# userland/desktop/wayland/notify-system.c:198, userland/desktop/wayland/record-panel.c:1264, userland/desktop/wayland/shell.c:5036
 msg	Window	窗口
 # userland/desktop/wayland/notify-system.c:201
 msg	{1} is not responding	{1} 没有响应
@@ -823,21 +811,21 @@ msg	Could not restart	无法重新启动
 msg	Hold the power button to turn off. Recent changes may be lost.	要关机请长按电源键。最近的更改可能会丢失。
 # userland/desktop/wayland/power-dialog.c:630
 msg	Power Off	关机
-# userland/desktop/wayland/power-menu.c:557, userland/desktop/wayland/power-menu.c:887, userland/desktop/wayland/power-menu.c:1023
-msg	Power Mode	电源模式
-# userland/desktop/wayland/power-menu.c:565, userland/desktop/wayland/power-menu.c:857
+# userland/desktop/wayland/power-menu.c:543
 msg	Power Saving	省电
-# userland/desktop/wayland/power-menu.c:566, userland/desktop/wayland/power-menu.c:862
-msg	Balanced	平衡
-# userland/desktop/wayland/power-menu.c:567, userland/desktop/wayland/power-menu.c:859
+# userland/desktop/wayland/power-menu.c:545
 msg	Performance	性能
-# userland/desktop/wayland/power-menu.c:969, userland/desktop/wayland/power-menu.c:989
+# userland/desktop/wayland/power-menu.c:548
+msg	Balanced	平衡
+# userland/desktop/wayland/power-menu.c:573, userland/desktop/wayland/power-menu.c:709, userland/desktop/wayland/status-top.c:664
+msg	Power Mode	电源模式
+# userland/desktop/wayland/power-menu.c:655, userland/desktop/wayland/power-menu.c:675
 msg	Plugged in	
-# userland/desktop/wayland/power-menu.c:985
+# userland/desktop/wayland/power-menu.c:671
 msg	On battery	
-# userland/desktop/wayland/power-menu.c:987
+# userland/desktop/wayland/power-menu.c:673
 msg	Charging	
-# userland/desktop/wayland/power-menu.c:1012, userland/desktop/wayland/power-menu.c:1050
+# userland/desktop/wayland/power-menu.c:698, userland/desktop/wayland/power-menu.c:736
 msg	This mode cannot be changed.	
 # userland/desktop/wayland/record-panel.c:1006, userland/desktop/wayland/record.c:1371, userland/desktop/wayland/record.c:1443
 msg	This display cannot be captured.	无法截取此显示器的画面。
@@ -855,7 +843,7 @@ msg	Full resolution ({1} × {2})	原始分辨率（{1} × {2}）
 msg	Screen Recording	屏幕录制
 # userland/desktop/wayland/record-panel.c:1277
 msg	System sound	系统声音
-# userland/desktop/wayland/record-panel.c:1279, userland/desktop/wayland/volume.c:1995, userland/desktop/wayland/volume.c:2230
+# userland/desktop/wayland/record-panel.c:1279, userland/desktop/wayland/volume.c:1342, userland/desktop/wayland/volume.c:1577
 msg	Microphone	麦克风
 # userland/desktop/wayland/record-panel.c:1413
 ctx	record	Screen	屏幕
@@ -927,13 +915,13 @@ msg	The Pictures folder cannot be written to.	无法写入图片文件夹。
 msg	Could not write the file ({1}).	无法写入文件（{1}）。
 # userland/desktop/wayland/screenshot.c:1015, userland/desktop/wayland/screenshot.c:1163, userland/desktop/wayland/screenshot.c:1206
 msg	The screen could not be read.	无法读取屏幕内容。
-# userland/desktop/wayland/shell.c:5105
+# userland/desktop/wayland/shell.c:5040
 msg	Administrator: {1}	管理员：{1}
-# userland/desktop/wayland/shell.c:5111
+# userland/desktop/wayland/shell.c:5046
 msg	{1} (not responding)	{1}（无响应）
-# userland/desktop/wayland/shell.c:9980
+# userland/desktop/wayland/shell.c:9903
 msg	No other windows	无其他窗口
-# userland/desktop/wayland/shell.c:9987
+# userland/desktop/wayland/shell.c:9910
 msg	Swipe left or right to choose · Swipe down to open	左右滑动选择 · 向下滑动打开
 # userland/desktop/wayland/sleep.c:738
 msg	This computer cannot sleep.	此计算机无法睡眠。
@@ -995,7 +983,7 @@ msg	Notifications	通知
 msg	More	
 # userland/desktop/wayland/status-top.c:596, userland/desktop/wayland/status-top.c:1128
 msg	Cloud	
-# userland/desktop/wayland/status-top.c:637, userland/desktop/wayland/volume.c:1790
+# userland/desktop/wayland/status-top.c:637
 msg	Input	输入
 # userland/desktop/wayland/status-top.c:638
 msg	Press to change	
@@ -1007,7 +995,7 @@ msg	Saving the recording…	正在保存录制内容…
 msg	Press to stop	
 # userland/desktop/wayland/status-top.c:964
 msg	No sound	无声音
-# userland/desktop/wayland/status-top.c:966, userland/desktop/wayland/volume.c:817
+# userland/desktop/wayland/status-top.c:966
 msg	Muted	已静音
 # userland/desktop/wayland/status-top.c:985
 msg	Volume	
@@ -1017,23 +1005,17 @@ plural	{1} notification	{1} notifications	{1} 条通知
 msg	The PIN was set	已设置 PIN 码
 # userland/desktop/wayland/system.c:1526
 msg	If this was not you, look at Sign-in in Settings.	如果不是您本人操作，请在“设置”的“登录方式”中查看。
-# userland/desktop/wayland/volume.c:812, userland/desktop/wayland/volume.c:1646, userland/desktop/wayland/volume.c:1910
-msg	Sound	声音
-# userland/desktop/wayland/volume.c:839
-msg	Mute	静音
-# userland/desktop/wayland/volume.c:846, userland/desktop/wayland/volume.c:1645, userland/desktop/wayland/volume.c:2009
-msg	Sound service is not running	音频服务未运行
-# userland/desktop/wayland/volume.c:848, userland/desktop/wayland/volume.c:1643, userland/desktop/wayland/volume.c:2011
+# userland/desktop/wayland/volume.c:1165, userland/desktop/wayland/volume.c:1358
 msg	No sound output	无音频输出
-# userland/desktop/wayland/volume.c:888
-msg	Sound Settings...	声音设置...
-# userland/desktop/wayland/volume.c:1789
-msg	Output	输出
-# userland/desktop/wayland/volume.c:1990
+# userland/desktop/wayland/volume.c:1167, userland/desktop/wayland/volume.c:1356
+msg	Sound service is not running	音频服务未运行
+# userland/desktop/wayland/volume.c:1168, userland/desktop/wayland/volume.c:1257
+msg	Sound	声音
+# userland/desktop/wayland/volume.c:1337
 msg	Output Device	
-# userland/desktop/wayland/volume.c:1991
+# userland/desktop/wayland/volume.c:1338
 msg	No output	
-# userland/desktop/wayland/volume.c:1996
+# userland/desktop/wayland/volume.c:1343
 msg	No microphone	
-# userland/desktop/wayland/volume.c:2227
+# userland/desktop/wayland/volume.c:1574
 msg	Speaker	

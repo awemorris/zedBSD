@@ -32,15 +32,7 @@ kwl_plain_shell_popup_open(void)
 	/* Any one of them. */
 	if (kwl_status_panel_is_open())
 		return 1;
-	if (kwl_volume_is_open())
-		return 1;
-	if (kwl_network_is_open())
-		return 1;
-	if (kwl_bluetooth_is_open())
-		return 1;
 	if (kwl_cloud_is_open())
-		return 1;
-	if (kwl_power_menu_is_open())
 		return 1;
 	if (kwl_bluetooth_ask_showing())
 		return 1;
@@ -92,20 +84,9 @@ kwl_plain_shell_button(
 		taken = kwl_status_panel_button(server, button, state);
 		if (taken)
 			return 1;
-		taken = kwl_volume_button(server, button, state);
-		if (taken)
-			return 1;
-		taken = kwl_network_button(server, button, state);
-		if (taken)
-			return 1;
-		taken = kwl_bluetooth_button(server, button, state);
-		if (taken)
-			return 1;
 		taken = kwl_cloud_button(server, button, state);
 		if (taken)
 			return 1;
-		taken = kwl_power_menu_button(server, button, state);
-		(void)taken;
 		return 1;
 	}
 
@@ -154,16 +135,7 @@ kwl_plain_shell_motion(
 	taken = kwl_status_panel_motion(server);
 	if (taken)
 		return 1;
-	taken = kwl_network_motion(server);
-	if (taken)
-		return 1;
-	taken = kwl_bluetooth_motion(server);
-	if (taken)
-		return 1;
 	taken = kwl_cloud_motion(server);
-	if (taken)
-		return 1;
-	taken = kwl_volume_motion(server);
 	if (taken)
 		return 1;
 
@@ -208,19 +180,10 @@ kwl_plain_shell_key(
 	taken = kwl_status_panel_key(server, key, state);
 	if (taken)
 		return 1;
-	taken = kwl_volume_key(server, key, state);
-	if (taken)
-		return 1;
 	taken = kwl_network_key(server, key, state);
 	if (taken)
 		return 1;
-	taken = kwl_bluetooth_key(server, key, state);
-	if (taken)
-		return 1;
 	taken = kwl_cloud_key(server, key, state);
-	if (taken)
-		return 1;
-	taken = kwl_power_menu_key(server, key, state);
 	if (taken)
 		return 1;
 
@@ -262,13 +225,9 @@ kwl_plain_shell_draw_popups(
 	server->draw_section = KWL_SECTION_OTHER;
 	server->keep_colours = 0U;
 
-	/* The pairing's question, the network's, Bluetooth's and Cloud Storage's menus, the power menu, the volume's popup and the control panel. */
+	/* The pairing's question, Cloud Storage's menu and the control panel. */
 	kwl_bluetooth_ask_draw(server, command);
-	kwl_network_draw_menu(server, command);
-	kwl_bluetooth_draw_menu(server, command);
 	kwl_cloud_draw_menu(server, command);
-	kwl_power_menu_draw(server, command);
-	kwl_volume_draw_popup(server, command);
 	kwl_status_panel_draw(server, command);
 }
 

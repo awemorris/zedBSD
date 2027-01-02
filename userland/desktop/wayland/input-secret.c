@@ -56,7 +56,7 @@ kwl_input_secret(
 	if (showing)
 		return 1;
 
-	/* The network's passphrase field of the compositor's own menu (network.c). */
+	/* The network's passphrase field of the compositor's own Wi-Fi page (network.c). */
 	showing = kwl_network_secret();
 	if (showing)
 		return 1;
