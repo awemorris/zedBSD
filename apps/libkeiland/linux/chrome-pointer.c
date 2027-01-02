@@ -368,8 +368,9 @@ chrome_pointer_press(
 	if (button != KL_BUTTON_LEFT)
 		return;
 
-	/* The widget holds the press until the button is let go. */
+	/* The widget holds the press until the button is let go; a control's click reports this serial. */
 	chrome->press_us = 0U;
+	chrome->click_serial = serial;
 	chrome->widget_held = 1;
 	(void)kl_ui_pointer_button(chrome->ui, 1, kl_clock_us());
 	chrome->dirty = 1;

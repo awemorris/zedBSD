@@ -16,8 +16,10 @@
 
 #include "userland/desktop/libkeiland/ui/window.h"
 
+#include "apps/libkeiland/linux/titlebar-place.h"
+
 /* The bar's height over the window, in logical units (a whole number of pixels at 1.25, 1.5, 1.75 and 2 times). */
-#define KEIUI_CHROME_HEIGHT	40
+#define KEIUI_CHROME_HEIGHT	KEIUI_TITLEBAR_HEIGHT
 
 /* The buffers the bar is drawn into, and the most bytes of a title kept. */
 #define KEIUI_CHROME_BUFFERS	3
@@ -25,6 +27,32 @@
 
 /* The most widgets of the bar a press is told apart from its bare ground by. */
 #define KEIUI_CHROME_PLACES	32
+
+/* The most controls of one bar, the most bytes of a label or placeholder kept, and of a box's text. */
+#define KEIUI_CHROME_CONTROLS	16
+#define KEIUI_CHROME_LABEL	128
+#define KEIUI_CHROME_TEXT_MOST	8191U
+
+/*
+ * One control of a window's title bar, as the program declared it through
+ * kl_titlebar_*: its id, role and priority, what it says and whether it
+ * works and is checked, a box's value, text (a copy of its own, NULL for
+ * none) and placeholder, and its place and whether the bar last drawn had
+ * room for it.  It lives from its add_control to its removal.
+ */
+struct chrome_control {
+	uint32_t id;
+	unsigned role;
+	unsigned priority;
+	char label[KEIUI_CHROME_LABEL];
+	int enabled;
+	int checked;
+	unsigned value;
+	char *text;
+	char placeholder[KEIUI_CHROME_LABEL];
+	struct kl_rect place;
+	int shown;
+};
 
 /*
  * The title bar of one window, from keiui_chrome_open to keiui_chrome_close:
@@ -100,10 +128,39 @@ struct keiui_chrome {
 	/* The size the window floated at last (0: none yet), for a configure that leaves it to the window. */
 	uint32_t float_width;
 	uint32_t float_height;
+
+	/*
+	 * The window's title bar as the program declares it (NULL: none): the
+	 * mode it shows (KL_TITLEBAR_MENU or _CONTROLS), the controls in the
+	 * order they were added, whether a transaction is open (the bar is not
+	 * drawn until it ends), and the serial of the press on a control that
+	 * a click reports.  titlebar.c changes them.
+	 */
+	struct kl_titlebar *titlebar;
+	unsigned controls_mode;
+	struct chrome_control controls[KEIUI_CHROME_CONTROLS];
+	unsigned control_count;
+	int updating;
+	uint32_t click_serial;
+
+	/* The next record of the process's bars (chrome.c's list). */
+	struct keiui_chrome *next;
 };
 
 /* The height the bar takes over the window now; 0 when it has none (chrome.c). */
 uint32_t keiui_chrome_top(const struct kl_window *window);
+
+/* Finds the bar of the window a toplevel is, when the toplevel is a window of this library's with one; NULL otherwise (chrome.c). */
+struct keiui_chrome *keiui_chrome_find(struct xdg_toplevel *toplevel);
+
+/* Takes every control away and shows the menu mode again (chrome.c). */
+void keiui_chrome_controls_clear(struct keiui_chrome *chrome);
+
+/* Tells a title bar that its window's bar is gone (titlebar.c). */
+void keiui_titlebar_forget(struct kl_titlebar *titlebar);
+
+/* Tells the program that a control was clicked, with the serial of the press (titlebar.c). */
+void keiui_titlebar_activate(struct kl_titlebar *titlebar, uint32_t id, struct wl_seat *seat, uint32_t serial);
 
 /* Draws the bar, or takes it down, when what it shows changed (chrome.c). */
 void keiui_chrome_draw(struct keiui_chrome *chrome);
