@@ -22,6 +22,7 @@ OUT=$(cd "$1" && pwd -P)
 export TMPDIR="$OUT"
 CC=${CC:-cc}
 TIME_DIV=${CLOUD_RUN_TIME_DIV:-120}
+SANITIZE=${CLOUD_RUN_SANITIZE:-address,undefined}
 # tests/cloud-control-host-test.sh runs this one with its own test program.
 NAME=${CLOUD_DAEMON_TEST:-cloud-run}
 
@@ -78,7 +79,7 @@ STUB
 KEILAND="$ROOT/userland/desktop/libkeiland"
 ONLINE="$ROOT/userland/desktop/libonline"
 CLOUD="$ROOT/userland/desktop/cloudsync"
-FLAGS="-std=c11 -D_DEFAULT_SOURCE -O1 -g -Wall -Wextra -Werror -fno-sanitize-recover=all -fsanitize=address,undefined -I$ROOT -I$ROOT/apps/keiland/include -I$OUT/shim"
+FLAGS="-std=c11 -D_DEFAULT_SOURCE -O1 -g -Wall -Wextra -Werror -fno-sanitize-recover=all -fsanitize=$SANITIZE -I$ROOT -I$ROOT/apps/keiland/include -I$OUT/shim"
 
 "$CC" $FLAGS -D_GNU_SOURCE -c "$KEILAND/platform/platform-posix.c" -o "$OUT/platform-posix.o"
 "$CC" $FLAGS -D_GNU_SOURCE -c "$KEILAND/online-account/connection.c" -o "$OUT/connection.o"
