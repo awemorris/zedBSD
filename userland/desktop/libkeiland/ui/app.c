@@ -264,6 +264,10 @@ kl_app_dispatch(
 	for (window = app->windows; window != NULL; window = window->app_next)
 		keiui_edit_update(window);
 
+	/* On a plain compositor the library draws each window's title bar, when what it shows changed. */
+	for (window = app->windows; window != NULL; window = window->app_next)
+		keiui_chrome_update(window);
+
 	/* Runs what is queued until a read of new events can be reserved. */
 	for (;;) {
 		status = wl_display_dispatch_pending(app->display);
@@ -470,16 +474,27 @@ kl_app_take(
 	struct kl_app *app,
 	struct kl_app_event *event)
 {
-	/* An empty queue. */
-	if (app->event_count == 0U)
-		return 0;
+	int framed;
 
-	/* The oldest event, and the queue moves on (a process may queue its next one). */
-	*event = app->events[app->event_first];
-	app->event_first = (app->event_first + 1U) % KEIUI_APP_EVENTS;
-	app->event_count--;
-	keiui_process_taken(event);
-	keiui_instance_taken(event);
+	/* The oldest event, and the queue moves on (a process may queue its next one); a title bar's input is taken there. */
+	for (;;) {
+		/* An empty queue. */
+		if (app->event_count == 0U)
+			return 0;
+
+		*event = app->events[app->event_first];
+		app->event_first = (app->event_first + 1U) % KEIUI_APP_EVENTS;
+		app->event_count--;
+		keiui_process_taken(event);
+		keiui_instance_taken(event);
+
+		/* On a plain compositor the library draws the windows' title bars, which take their own input. */
+		framed = 0;
+		if (event->kind == KL_APP_WINDOW && event->window != NULL)
+			framed = keiui_chrome_take(event->window, &event->input);
+		if (!framed)
+			break;
+	}
 
 	/* Succeeded: one event taken. */
 	return 1;

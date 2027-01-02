@@ -19,7 +19,7 @@
  *    -Iuserland/desktop/libkeiland/ui -Iapps/keiland/include -no-pie \
  *    -Wl,--unresolved-symbols=ignore-all \
  *    tests/libkeiland-secret-text-host-test.c \
- *    userland/desktop/libkeiland/ui/text-input.c -o <out> -lm && <out>
+ *    userland/desktop/libkeiland/ui/text-input.c userland/desktop/libkeiland/ui/chrome-none.c -o <out> -lm && <out>
  *
  * (Symbols of libraries that are not linked are never reached by the cases.)
  */

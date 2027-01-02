@@ -144,6 +144,13 @@ kl_window_text_input(
 	struct kl_window *window,
 	int enabled)
 {
+	int held;
+
+	/* On a plain compositor the library's title bar has the text input while its field is edited. */
+	held = keiui_chrome_held(window);
+	if (held)
+		return;
+
 	/* The same as before: nothing to say. */
 	enabled = enabled != 0;
 	if (enabled == window->text_wanted)
@@ -256,6 +263,12 @@ kl_window_text_cursor(
 	int32_t sent_y;
 	int32_t sent_width;
 	int32_t sent_height;
+	int held;
+
+	/* On a plain compositor the library's title bar has the text input while its field is edited. */
+	held = keiui_chrome_held(window);
+	if (held)
+		return;
 
 	/* The same as before: nothing to say. */
 	if (window->text_cursor[0] == x && window->text_cursor[1] == y && window->text_cursor[2] == width && window->text_cursor[3] == height)
@@ -304,6 +317,12 @@ kl_window_text_context(
 	int gone;
 	int owed;
 	int queued;
+	int held;
+
+	/* On a plain compositor the library's title bar has the text input while its field is edited. */
+	held = keiui_chrome_held(window);
+	if (held)
+		return;
 
 	/* A secret field's text is not kept or sent, whatever the caller passes. */
 	secret = text_is_secret(hint, purpose);
@@ -400,11 +419,13 @@ text_enter(
 	struct wl_surface *surface)
 {
 	struct kl_window *window;
+	int framed;
 
-	/* Only the window's own surface (a chooser's window has its own). */
+	/* Only the window's own surface or its title bar (a chooser's window has its own). */
 	(void)input;
 	window = data;
-	if (surface != window->surface)
+	framed = keiui_chrome_owns(window, surface);
+	if (surface != window->surface && !framed)
 		return;
 	window->text_entered = 1;
 	text_state(window);
@@ -424,11 +445,13 @@ text_leave(
 	struct kl_window *window;
 	unsigned before;
 	unsigned now;
+	int framed;
 
-	/* Only the window's own surface. */
+	/* Only the window's own surface or its title bar. */
 	(void)input;
 	window = data;
-	if (surface != window->surface)
+	framed = keiui_chrome_owns(window, surface);
+	if (surface != window->surface && !framed)
 		return;
 
 	/* The mode in effect before the text input leaves. */

@@ -18,6 +18,7 @@
 #include <keiland/keiland.h>
 
 #include "declare.h"
+#include "chrome.h"
 #include "internal.h"
 #include "userland/desktop/libkeiland/platform/platform.h"
 #include "present-damage.h"
@@ -918,6 +919,10 @@ struct kl_window {
 	size_t glass_count;
 	int glass_sent;
 
+	/* The library's own title bar (chrome.h; NULL for none), and whether the compositor is Keiland's, which draws it. */
+	struct keiui_chrome *chrome;
+	int keiland;
+
 	/*
 	 * The compositor's scale (window-scale.h, KL_VERSION 114): the
 	 * viewporter and the fractional scale's manager (NULL under a
@@ -995,6 +1000,9 @@ void keiui_declare_window_close(struct kl_window *window);
 struct kl_window *keiui_window_open_shared(struct wl_display *display, struct xdg_toplevel *parent, const struct kl_window_options *options, uint32_t min_width, uint32_t min_height);
 void keiui_window_set_notify(struct kl_window *window, void (*notify)(void *data), void *data);
 void keiui_window_wake(struct kl_window *window);
+
+/* A content size the library's title bar chose without a configure (window.c). */
+void keiui_window_content(struct kl_window *window, uint32_t width, uint32_t height);
 
 /* The window's clock in milliseconds (window.c). */
 uint64_t keiui_clock_ms(void);

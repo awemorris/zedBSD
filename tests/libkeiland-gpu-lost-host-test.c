@@ -22,7 +22,7 @@
  *
  * cc -std=gnu11 -D_GNU_SOURCE -Wall -Wextra -Werror -I. \
  *    -Iuserland/desktop/libkeiland/ui -Iapps/keiland/include \
- *    tests/libkeiland-gpu-lost-host-test.c \
+ *    tests/libkeiland-gpu-lost-host-test.c userland/desktop/libkeiland/ui/chrome-none.c \
  *    -Wl,--unresolved-symbols=ignore-all -o <out> && <out>
  *
  * (Symbols of libraries that are not linked are never reached by the cases.)

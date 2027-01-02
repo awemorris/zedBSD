@@ -18,5 +18,6 @@ $CC -std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror \
     -I. -Iuserland/desktop/libkeiland/ui -Iapps/keiland/include \
     -no-pie -Wl,--unresolved-symbols=ignore-all \
     tests/libkeiland-touch-foreign-host-test.c \
+    userland/desktop/libkeiland/ui/chrome-none.c \
     -o "$WORK/touch-foreign"
 timeout 60 "$WORK/touch-foreign"

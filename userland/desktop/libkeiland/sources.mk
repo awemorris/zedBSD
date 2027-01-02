@@ -41,6 +41,7 @@ LIBKEILAND_SOURCES := userland/desktop/libkeiland/version.c userland/desktop/lib
 	userland/desktop/libkeiland/ui/text-select.c \
 	userland/desktop/libkeiland/ui/ui.c \
 	userland/desktop/libkeiland/ui/window.c \
+	userland/desktop/libkeiland/ui/chrome-none.c \
 	userland/desktop/libkeiland/ui/app.c \
 	userland/desktop/libkeiland/platform/platform-posix.c \
 	userland/desktop/libkeiland/platform/process-posix.c \
