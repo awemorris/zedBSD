@@ -316,9 +316,9 @@ MUTATIONS = [
      "if (thread != NULL && thread->vm_exit_deadline != 0 && 0) {",
      "an ending thread does not try below the reserve"),
     ("D1", RECLAIM,
-     "result = vm_reclaim_direct(NULL);\n\tif (result == 0)\n\t\treturn 0;\n",
-     "result = vm_reclaim_direct(NULL);\n\tif (result == 0)\n\t\treturn 0;\n"
-     "\tif (result != EAGAIN)\n\t\treturn result;\n",
+     "result = vm_reclaim_private_one(NULL);\n\t\tif (result == 0)\n\t\t\treturn 0;\n",
+     "result = vm_reclaim_private_one(NULL);\n\t\tif (result == 0)\n\t\t\treturn 0;\n"
+     "\t\tif (result != EAGAIN)\n\t\t\treturn result;\n",
      "a failed write to swap leaves the object pages alone"),
     ("D6", RECLAIM,
      "if (!storable && (state_class & VM_STAT_DIRTY) != 0) {",

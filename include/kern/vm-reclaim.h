@@ -132,9 +132,11 @@ vm_page_untrack(
 	struct vm_page *page);
 
 /*
- * Gives back one page: what vm_reclaim_direct() can, or else a file's object
- * page, written back.  Only the page-out worker calls this, since that write
- * can need a lock another caller holds.
+ * Gives back one page, in this order: disposable cache; a file's clean page
+ * unused for a while, mapped or not; a private page, to swap; such a file
+ * page again, without waiting, when no private page could be taken; and last
+ * any file's object page, written back.  Only the page-out worker calls this,
+ * since that write can need a lock another caller holds.
  */
 int
 vm_reclaim_one(

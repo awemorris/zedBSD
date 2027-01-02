@@ -31,8 +31,10 @@ TEST = "tests/vm-object-reclaim-host-test.c"
 
 # (id, text to find exactly once, replacement, what the mistake is)
 MUTATIONS = [
-    ("O1", "if (page->locked != 0)\n\t\treturn 0;",
-     "if (page->locked != 0 && 0)\n\t\treturn 0;",
+    ("O1", "/* Passes over a locked page, mapped at the moment or not. */\n"
+     "\tif (page->locked != 0)\n\t\treturn 0;",
+     "/* Passes over a locked page, mapped at the moment or not. */\n"
+     "\tif (page->locked != 0 && 0)\n\t\treturn 0;",
      "a page of a locked range is written back"),
     ("O2", "if (error != EBUSY)\n\t\t\treturn ENOMEM;",
      "if (error != 0)\n\t\t\treturn ENOMEM;",
