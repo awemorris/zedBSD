@@ -62,10 +62,20 @@
  * system extension's thread (the details reading, system.c), at the
  * opening and again each NETWORK_INFO_REFRESH_MS while the details show.
  * A click anywhere, or Esc, closes them.
+ *
+ * The system indicator's popup has a Wi-Fi page (status-panel.c), which
+ * lives here with the network's state: at the left the network in use
+ * with its details and the wired line, at the right the other networks,
+ * and the key field under the one a key is asked for.  While the page
+ * shows it holds the scans and reads the details as the menu and the
+ * details do, and the field takes the keys (also the on-screen
+ * keyboard's, before any window).  The typed key is wiped whenever the
+ * field or the page goes, by whatever way.
  */
 
 #include "glass.h"
 #include "notify.h"
+#include "status-page.h"
 #include "text-wrap.h"
 #include "userland/desktop/wayland/network-info.h"
 
@@ -80,11 +90,15 @@
 /* A parameter a function does not use. */
 #define UNUSED_PARAMETER(name)	((void)(name))
 
-/* The evdev codes of Esc, Backspace, Enter and the keypad's Enter. */
+/* The evdev codes of Esc, Backspace, Enter, the keypad's Enter and N. */
 #define NETWORK_KEY_ESC		1U
 #define NETWORK_KEY_BACKSPACE	14U
 #define NETWORK_KEY_ENTER	28U
 #define NETWORK_KEY_KPENTER	96U
+#define NETWORK_KEY_N		49U
+
+/* The state of a key that repeats while it is held. */
+#define NETWORK_KEY_REPEATED	2U
 
 /* How many evdev codes the character tables cover (up to the space bar). */
 #define NETWORK_KEYS		58U
@@ -99,9 +113,15 @@
 #define NETWORK_SHIFT		0x1U
 #define NETWORK_CAPS		0x2U
 
+/* The depressed Super in the seat's modifier mask: Super+N is the popup's, not the key field's. */
+#define NETWORK_SUPER		0x40U
+
 /* The shortest and the longest WPA passphrase, in characters. */
 #define NETWORK_KEY_MIN		8U
 #define NETWORK_KEY_MAX		63U
+
+/* The most bytes of the mask drawn for a character of the key. */
+#define NETWORK_MASK_MAX	3U
 
 /*
  * The Disconnect button on the row of the network it is on (BUG-148), an
@@ -132,6 +152,29 @@
 /* The lines a failure takes at most. */
 #define NETWORK_FAILURE_LINES	3
 
+/*
+ * The Wi-Fi page's measures: the left's icon, name, text line, gap, button
+ * and detail rows; the right's network, note and key field rows; how many
+ * lines the left's state takes at most, where a detail's value starts at
+ * the leftmost, and how far the words stand from a pane's sides.
+ */
+#define NETWORK_PAGE_ICON	30
+#define NETWORK_PAGE_NAME	26
+#define NETWORK_PAGE_LINE	22
+#define NETWORK_PAGE_GAP	8
+#define NETWORK_PAGE_BUTTON	30
+#define NETWORK_PAGE_DETAIL	24
+#define NETWORK_PAGE_ROW	36
+#define NETWORK_PAGE_NOTE	28
+#define NETWORK_PAGE_KEY	36
+#define NETWORK_PAGE_STATE_LINES	2
+#define NETWORK_PAGE_LABEL	96
+#define NETWORK_PAGE_INSET	10
+
+/* What a press on a place of the Wi-Fi page does. */
+#define NETWORK_PAGE_DISCONNECT	1U
+#define NETWORK_PAGE_JOIN	2U
+
 /* The kinds of row. */
 enum network_row_kind {
 	NETWORK_ROW_SWITCH,
@@ -140,12 +183,19 @@ enum network_row_kind {
 	NETWORK_ROW_AP,
 	NETWORK_ROW_WIRED,
 	NETWORK_ROW_CURRENT,
-	NETWORK_ROW_KEY
+	NETWORK_ROW_KEY,
+	NETWORK_ROW_ICON,
+	NETWORK_ROW_SSID,
+	NETWORK_ROW_BUTTON,
+	NETWORK_ROW_DETAIL,
+	NETWORK_ROW_HEADING,
+	NETWORK_ROW_ALERT
 };
 
 /*
- * One row of the open menu: what it is, its text, its place (from the
- * menu's top), and for a network the scan's entry it shows.
+ * One row of the open menu or of a pane of the Wi-Fi page: what it is, its
+ * text, its place (from the menu's or the pane's top), and for a network
+ * the scan's entry it shows (for a detail, its row of info_rows).
  */
 struct network_row {
 	enum network_row_kind kind;
@@ -208,6 +258,15 @@ struct network_row {
  * sample of the last reading for the rates (info_sample).  They take the
  * menu's place (menu_x, menu_y).
  *
+ * The Wi-Fi page of the system indicator's popup: page_open while it
+ * shows, which holds the scans and reads the details as above.  The menu
+ * and the page never show together, and the page's rows are laid out in
+ * rows, as the menu's.  field_key_taken is the key the page's field took
+ * last, whose release is taken too.  When the field opens or refuses a key
+ * on the page, reveal_pending asks the next drawing to find the field
+ * (reveal_y, reveal_height of the right pane), and reveal_timer scrolls to
+ * it after that drawing.
+ *
  * It lives as long as the compositor; the menu's rows are laid out again each
  * time the menu is drawn, so they always show the state last read.
  */
@@ -257,6 +316,12 @@ struct network_view {
 	struct kwl_network_info_row info_rows[KWL_NETWORK_INFO_ROWS];
 	unsigned info_count;
 	struct kwl_network_info_sample info_sample;
+	unsigned page_open;
+	uint32_t field_key_taken;
+	unsigned reveal_pending;
+	int32_t reveal_y;
+	int32_t reveal_height;
+	struct kwl_timer reveal_timer;
 };
 
 /*
@@ -315,6 +380,7 @@ static void network_draw_check(struct kwl_server *server, struct kwl_list *comma
 static void network_draw_disconnect(struct kwl_server *server, struct kwl_list *command, const struct network_row *row, int32_t top, int on_button);
 static void network_draw_switch(struct kwl_server *server, struct kwl_list *command, int32_t right, int32_t middle, unsigned on);
 static void network_draw_lock(struct kwl_server *server, struct kwl_list *command, int32_t x, int32_t middle, const float *ink);
+static void network_draw_key_field(struct kwl_server *server, struct kwl_list *command, int32_t x, int32_t y, int32_t width, int32_t height, const char *mask);
 static unsigned network_strength(int rssi);
 static const char *network_request_name(unsigned request);
 static const char *network_request_phrase(unsigned request);
@@ -334,6 +400,50 @@ static void network_info_open(struct kwl_server *server);
 static void network_info_close(struct kwl_server *server, const char *via);
 static void network_info_place(struct kwl_server *server);
 static void network_info_draw(struct kwl_server *server, struct kwl_list *command);
+static void network_add_wrapped(struct kwl_server *server, const char *text, int32_t width, unsigned most, int32_t height, enum network_row_kind kind);
+static unsigned network_lit(const struct kl_backend_network_state *state);
+static int network_page_joined(void);
+static void network_page_place(void);
+static int32_t network_page_height(void);
+static int32_t network_page_left(struct kwl_server *server, int32_t width);
+static int32_t network_page_right(struct kwl_server *server, int32_t width);
+static void network_page_key_rows(struct kwl_server *server, int32_t width);
+static const struct network_row *network_page_row(enum network_row_kind kind, int32_t y);
+static unsigned network_hash(const char *ssid);
+static const char *network_page_title(void);
+static void network_page_layout(struct kwl_server *server, unsigned pane, int32_t width, struct kwl_status_list *list);
+static void network_page_draw(struct kwl_server *server, struct kwl_list *command, unsigned pane, const struct kwl_status_area *area, const struct kwl_status_list *list);
+static void network_page_draw_row(struct kwl_server *server, struct kwl_list *command, const struct kwl_status_area *area, const struct network_row *row, int32_t inset);
+static void network_page_draw_icon(struct kwl_server *server, struct kwl_list *command, int32_t x, int32_t middle);
+static void network_page_draw_network(struct kwl_server *server, struct kwl_list *command, const struct kwl_status_area *area, const struct network_row *row);
+static void network_page_find_field(void);
+static void network_page_act(struct kwl_server *server, const struct kwl_status_item *item, int32_t x);
+static int network_page_key(struct kwl_server *server, uint32_t key, uint32_t state);
+static void network_page_opened(struct kwl_server *server);
+static void network_page_closed(struct kwl_server *server);
+static void network_page_head(struct kwl_server *server, struct kwl_status_head *head);
+static void network_page_head_act(struct kwl_server *server);
+static void network_reveal_fired(void *context, struct kwl_timer *timer);
+
+/* The Wi-Fi page of the system indicator's popup (status-panel.c): the network in use at the left, the others and the key field at the right. */
+const struct kwl_status_page_ops kwl_status_wifi_page = {
+	"wifi",
+	"wifi",
+	KWL_STATUS_SIDE,
+	1U,
+	network_page_title,
+	network_page_layout,
+	network_page_draw,
+	network_page_act,
+	NULL,
+	NULL,
+	network_page_key,
+	network_page_opened,
+	network_page_closed,
+	network_page_head,
+	network_page_head_act,
+	NULL
+};
 
 /*
  * Reads what the network watch has brought since the last tick, and makes
@@ -437,9 +547,7 @@ kwl_network_draw_icon(
 	float blue[4];
 	const struct kl_backend_network_state *state;
 	unsigned lit;
-	unsigned index;
 	int32_t middle;
-	int differs;
 
 	/* Where a click on this output's bar opens the menu (a little larger than the drawing). */
 	kwl_plane_place(&network_view.icons, server->view_output, x - 5, top);
@@ -464,16 +572,9 @@ kwl_network_draw_icon(
 		return;
 	}
 
-	/* A connected Wi-Fi's fan is lit as far as its signal is strong (all without a scan of it). */
+	/* A connected Wi-Fi's fan is lit as far as its signal is strong. */
 	if (state->connected && state->kind == KL_BACKEND_NETWORK_WIFI) {
-		lit = 4;
-		for (index = 0; index < network_view.scan_count; index++) {
-			differs = strcmp(network_view.scan[index].ssid, state->ssid);
-			if (differs == 0)
-				lit = network_strength(network_view.scan[index].rssi);
-		}
-
-		/* The fan. */
+		lit = network_lit(state);
 		network_draw_fan(server, command, x, middle, lit, ink, 0.30f);
 		return;
 	}
@@ -482,6 +583,27 @@ kwl_network_draw_icon(
 	network_draw_fan(server, command, x, middle, 0, ink, 0.30f);
 	if (state->reachable && state->wifi == KL_BACKEND_WIFI_OFF)
 		glass_draw_solid(server, command, (float)(x - 1), (float)(middle - 1), 22.0f, 2.0f, 1.0f, ink);
+}
+
+/* Tells how many parts of the fan a joined Wi-Fi's signal lights (all without a scan of its network). */
+static unsigned
+network_lit(
+	const struct kl_backend_network_state *state)
+{
+	unsigned lit;
+	unsigned index;
+	int differs;
+
+	/* The signal of its scan's entry. */
+	lit = 4U;
+	for (index = 0; index < network_view.scan_count; index++) {
+		differs = strcmp(network_view.scan[index].ssid, state->ssid);
+		if (differs == 0)
+			lit = network_strength(network_view.scan[index].rssi);
+	}
+
+	/* Succeeded: the parts lit. */
+	return lit;
 }
 
 /*
@@ -713,8 +835,9 @@ kwl_network_panel_open(
 }
 
 /*
- * Handles a key while the menu is open: Esc closes it, and the others are
- * the menu's too.  Returns 1 when the key was the network's.
+ * Handles a key while the menu is open (Esc closes it, and the others are
+ * the menu's too) or the Wi-Fi page's key field is.  Returns 1 when the
+ * key was the network's.
  */
 int
 kwl_network_key(
@@ -722,6 +845,15 @@ kwl_network_key(
 	uint32_t key,
 	uint32_t state)
 {
+	int taken;
+
+	/* The Wi-Fi page's key field, ahead of every window: the on-screen keyboard's keys come only here. */
+	if (network_view.page_open) {
+		taken = network_page_key(server, key, state);
+		if (taken)
+			return 1;
+	}
+
 	/* While the details show, Esc closes them, and every key is theirs. */
 	if (network_view.info_open) {
 		if (key == NETWORK_KEY_ESC && state != 0) {
@@ -753,14 +885,15 @@ kwl_network_key(
 }
 
 /*
- * Tells whether the menu's key field is open: a network's passphrase is
- * typed into it, and stays out of the log (input-secret.c).
+ * Tells whether the menu's or the Wi-Fi page's key field is open: a
+ * network's passphrase is typed into it, and stays out of the log
+ * (input-secret.c).
  */
 int
 kwl_network_secret(void)
 {
-	/* A menu that is shut has no field. */
-	if (!network_view.open)
+	/* With neither showing there is no field. */
+	if (!network_view.open && !network_view.page_open)
 		return 0;
 
 	/* Succeeded: whether the field shows. */
@@ -983,7 +1116,7 @@ kwl_network_scan_hold(
 /*
  * Takes a reading of the interfaces and the DNS servers the system
  * extension's thread made (system.c), and works out the details' rows from
- * it while they show.
+ * it while they or the Wi-Fi page show.
  */
 void
 kwl_network_details(
@@ -996,8 +1129,8 @@ kwl_network_details(
 	struct kwl_network_info_input input;
 	unsigned index;
 
-	/* Only while the details show. */
-	if (!network_view.info_open)
+	/* Only while the details or the Wi-Fi page show. */
+	if (!network_view.info_open && !network_view.page_open)
 		return;
 
 	/* The reading's counts are of what there is; only what was copied is read. */
@@ -1017,6 +1150,13 @@ kwl_network_details(
 	input.dns_count = dns_count;
 	input.now_ms = kwl_milliseconds();
 	network_view.info_count = kwl_network_info_build(&input, &network_view.info_sample, network_view.info_rows, KWL_NETWORK_INFO_ROWS);
+
+	/* On the Wi-Fi page: drawn again, and only their number logged. */
+	if (!network_view.info_open) {
+		kwl_status_panel_damage_page(server, KWL_STATUS_WIFI);
+		printf("KWL NETWORK info rows=%u\n", network_view.info_count);
+		return;
+	}
 
 	/* Shown, and logged for the tests. */
 	network_info_place(server);
@@ -1327,21 +1467,39 @@ static void
 network_add_failure(
 	struct kwl_server *server)
 {
+	/* Nothing failed. */
+	if (network_view.failure[0] == '\0')
+		return;
+
+	/* A note for each line. */
+	network_add_wrapped(server, network_view.failure, NETWORK_MENU_WIDTH - 28, NETWORK_FAILURE_LINES, NETWORK_NOTE_HEIGHT, NETWORK_ROW_NOTE);
+}
+
+/* Adds a text wrapped into rows of a kind, at most some lines, the last cut where it is drawn. */
+static void
+network_add_wrapped(
+	struct kwl_server *server,
+	const char *text,
+	int32_t width,
+	unsigned most,
+	int32_t height,
+	enum network_row_kind kind)
+{
 	char line[sizeof(network_view.failure)];
 	size_t start[NETWORK_FAILURE_LINES];
 	size_t length[NETWORK_FAILURE_LINES];
 	unsigned lines;
 	unsigned index;
 
-	/* Nothing failed. */
-	if (network_view.failure[0] == '\0')
-		return;
+	/* No more lines than there is room to note. */
+	if (most > NETWORK_FAILURE_LINES)
+		most = NETWORK_FAILURE_LINES;
 
-	/* A note for each line. */
-	lines = kwl_text_wrap(server, SIZE_BAR, network_view.failure, NETWORK_MENU_WIDTH - 28, NETWORK_FAILURE_LINES, start, length);
+	/* A row for each line. */
+	lines = kwl_text_wrap(server, SIZE_BAR, text, width, most, start, length);
 	for (index = 0; index < lines; index++) {
-		(void)snprintf(line, sizeof(line), "%.*s", (int)length[index], network_view.failure + start[index]);
-		network_add_row(NETWORK_ROW_NOTE, line, NETWORK_NOTE_HEIGHT, 0U);
+		(void)snprintf(line, sizeof(line), "%.*s", (int)length[index], text + start[index]);
+		network_add_row(kind, line, height, 0U);
 	}
 }
 
@@ -1720,13 +1878,9 @@ network_draw_row_in(
 	static const float dark[4] = { 0.12f, 0.16f, 0.24f, 1.0f };
 	static const float soft[4] = { 0.40f, 0.46f, 0.56f, 1.0f };
 	static const float line[4] = { 0.12f, 0.16f, 0.24f, 0.16f };
-	static const float field[4] = { 1.0f, 1.0f, 1.0f, 0.95f };
 	float blue[4];
-	float frame[4];
 	const struct kl_backend_network_ap *ap;
 	const char *connecting;
-	char stars[NETWORK_KEY_MAX + 2U];
-	size_t count;
 	float ink[4];
 	int32_t left;
 	int32_t right;
@@ -1737,7 +1891,6 @@ network_draw_row_in(
 	int joining;
 	int current;
 	int on_button;
-	unsigned framed;
 	unsigned inked;
 	unsigned banded;
 
@@ -1853,18 +2006,7 @@ network_draw_row_in(
 
 	/* The key field: a pale box with a star for each character typed and the cursor. */
 	if (row->kind == NETWORK_ROW_KEY) {
-		kwl_accent_colour(server, server->dark, KWL_ACCENT_FILL, 0.70f, frame);
-		framed = kwl_accent_as_is(server);
-		glass_draw_solid(server, command, (float)(left + 11), (float)(top + 2), (float)(NETWORK_MENU_WIDTH - 22), (float)(row->height - 4), 6.0f, frame);
-		kwl_accent_done(server, framed);
-		glass_draw_solid(server, command, (float)(left + 12), (float)(top + 3), (float)(NETWORK_MENU_WIDTH - 24), (float)(row->height - 6), 5.0f, field);
-
-		/* The key is never drawn, only its length. */
-		for (count = 0U; count < network_view.key_length; count++)
-			stars[count] = '*';
-		stars[count] = '|';
-		stars[count + 1U] = '\0';
-		glass_draw_text(server, command, SIZE_BAR, left + 20, baseline, stars, NETWORK_MENU_WIDTH - 40, dark);
+		network_draw_key_field(server, command, left + 11, top + 2, NETWORK_MENU_WIDTH - 22, row->height - 4, "*");
 		return;
 	}
 
@@ -1872,6 +2014,50 @@ network_draw_row_in(
 	inked = network_ink_as_is(server, over);
 	glass_draw_text(server, command, SIZE_BAR, left + 14, baseline, row->text, NETWORK_MENU_WIDTH - 28, ink);
 	kwl_accent_done(server, inked);
+}
+
+/*
+ * Draws the key field in a box: its accent frame, its pale inside, one mask
+ * for each character typed and the cursor.  The key itself is never drawn.
+ */
+static void
+network_draw_key_field(
+	struct kwl_server *server,
+	struct kwl_list *command,
+	int32_t x,
+	int32_t y,
+	int32_t width,
+	int32_t height,
+	const char *mask)
+{
+	static const float dark[4] = { 0.12f, 0.16f, 0.24f, 1.0f };
+	static const float field[4] = { 1.0f, 1.0f, 1.0f, 0.95f };
+	char masked[NETWORK_KEY_MAX * NETWORK_MASK_MAX + 2U];
+	float frame[4];
+	size_t mask_length;
+	size_t length;
+	size_t count;
+	unsigned framed;
+
+	/* The accent's frame. */
+	kwl_accent_colour(server, server->dark, KWL_ACCENT_FILL, 0.70f, frame);
+	framed = kwl_accent_as_is(server);
+	glass_draw_solid(server, command, (float)x, (float)y, (float)width, (float)height, 6.0f, frame);
+	kwl_accent_done(server, framed);
+
+	/* The pale inside, one pixel in. */
+	glass_draw_solid(server, command, (float)(x + 1), (float)(y + 1), (float)(width - 2), (float)(height - 2), 5.0f, field);
+
+	/* A mask for each character typed, then the cursor. */
+	mask_length = strlen(mask);
+	length = 0U;
+	for (count = 0U; count < network_view.key_length; count++) {
+		memcpy(masked + length, mask, mask_length);
+		length += mask_length;
+	}
+	masked[length] = '|';
+	masked[length + 1U] = '\0';
+	glass_draw_text(server, command, SIZE_BAR, x + 9, y + height / 2 + 5, masked, width - 18, dark);
 }
 
 /*
@@ -2161,6 +2347,8 @@ network_key_open(
 	(void)snprintf(network_view.key_ssid, sizeof(network_view.key_ssid), "%s", ssid);
 	network_view.key_open = 1;
 	network_view.failure[0] = '\0';
+	if (network_view.page_open)
+		network_view.reveal_pending = 1U;
 	server->dirty = 1;
 	printf("KWL NETWORK key open ssid=%s\n", network_view.key_ssid);
 }
@@ -2249,6 +2437,8 @@ network_key_submit(
 	/* A WPA key is 8 to 63 characters; a shorter one is said and kept to finish. */
 	if (network_view.key_length < NETWORK_KEY_MIN) {
 		(void)snprintf(network_view.failure, sizeof(network_view.failure), "%s", kl_tr("The key must be 8 to 63 characters"));
+		if (network_view.page_open)
+			network_view.reveal_pending = 1U;
 		server->dirty = 1;
 		return;
 	}
@@ -2726,8 +2916,8 @@ network_switch_fired(
 }
 
 /*
- * The details are read again, each NETWORK_INFO_REFRESH_MS while they
- * show.
+ * The details are read again, each NETWORK_INFO_REFRESH_MS while they or
+ * the Wi-Fi page show.
  */
 static void
 network_info_fired(
@@ -2741,7 +2931,7 @@ network_info_fired(
 
 	/* Closed meanwhile: no reading. */
 	server = context;
-	if (!network_view.info_open)
+	if (!network_view.info_open && !network_view.page_open)
 		return;
 
 	/* The reading, and the next. */
@@ -2750,7 +2940,7 @@ network_info_fired(
 	network_timer_set(server, &network_view.info_timer, network_view.info_asked_ms + NETWORK_INFO_REFRESH_MS);
 }
 
-/* Arms one of the view's timers for at_ms (UINT64_MAX: disarms it), the three readied the first time. */
+/* Arms one of the view's timers for at_ms (UINT64_MAX: disarms it), all readied the first time. */
 static void
 network_timer_set(
 	struct kwl_server *server,
@@ -2762,8 +2952,732 @@ network_timer_set(
 		kwl_timer_init(&network_view.grace_timer, "network-grace", network_grace_fired);
 		kwl_timer_init(&network_view.switch_timer, "network-switch", network_switch_fired);
 		kwl_timer_init(&network_view.info_timer, "network-info", network_info_fired);
+		kwl_timer_init(&network_view.reveal_timer, "network-reveal", network_reveal_fired);
 	}
 
 	/* The timer follows the time. */
 	kwl_timer_set(server, timer, at_ms);
+}
+
+/* Tells whether the Wi-Fi page shows the network in use: joined, with no other being joined. */
+static int
+network_page_joined(void)
+{
+	const struct kl_backend_network_state *state;
+
+	/* A joined Wi-Fi of a daemon that answers. */
+	state = &network_view.state;
+	if (!state->reachable || state->wifi != KL_BACKEND_WIFI_CONNECTED)
+		return 0;
+	if (state->ssid[0] == '\0')
+		return 0;
+
+	/* Another being joined takes its place. */
+	if (network_view.connecting[0] != '\0')
+		return 0;
+
+	/* Succeeded: it shows. */
+	return 1;
+}
+
+/* Places the rows of a pane of the Wi-Fi page one under another from its top. */
+static void
+network_page_place(void)
+{
+	unsigned index;
+	int32_t y;
+
+	/* Each under the last. */
+	y = 0;
+	for (index = 0; index < network_view.row_count; index++) {
+		network_view.rows[index].y = y;
+		y += network_view.rows[index].height;
+	}
+}
+
+/* Gives how tall the rows last placed are. */
+static int32_t
+network_page_height(void)
+{
+	const struct network_row *last;
+
+	/* No rows, no height. */
+	if (network_view.row_count == 0U)
+		return 0;
+
+	/* Succeeded: where the last row ends. */
+	last = &network_view.rows[network_view.row_count - 1U];
+	return last->y + last->height;
+}
+
+/*
+ * Lays out the Wi-Fi page's left pane: the fan or the cable, the network in
+ * use with its button or what the Wi-Fi is doing, a failure, the details
+ * and the wired line.  Returns how tall it is.
+ */
+static int32_t
+network_page_left(
+	struct kwl_server *server,
+	int32_t width)
+{
+	char text[160];
+	unsigned index;
+	int joined;
+	int differs;
+
+	/* The icon first. */
+	network_view.row_count = 0U;
+	network_add_row(NETWORK_ROW_ICON, "", NETWORK_PAGE_ICON, 0U);
+
+	/* The network in use and its button, or what the Wi-Fi is doing. */
+	joined = network_page_joined();
+	if (joined) {
+		network_add_row(NETWORK_ROW_SSID, network_view.state.ssid, NETWORK_PAGE_NAME, 0U);
+		network_add_row(NETWORK_ROW_NOTE, kl_tr("Connected"), NETWORK_PAGE_LINE, 0U);
+		network_add_row(NETWORK_ROW_SEPARATOR, "", NETWORK_PAGE_GAP, 0U);
+		network_add_row(NETWORK_ROW_BUTTON, kl_tr("Disconnect"), NETWORK_PAGE_BUTTON, 0U);
+	} else {
+		network_state_text(&network_view.state, text, sizeof(text));
+		if (network_view.connecting[0] != '\0')
+			(void)kl_tr_format(text, sizeof(text), kl_tr("Connecting to {1}..."), network_view.connecting, (const char *)NULL);
+		network_add_wrapped(server, text, width, NETWORK_PAGE_STATE_LINES, NETWORK_PAGE_LINE, NETWORK_ROW_NOTE);
+	}
+	network_add_row(NETWORK_ROW_SEPARATOR, "", NETWORK_PAGE_GAP, 0U);
+
+	/* The last failure (under the key field instead while it is open). */
+	if (!network_view.key_open && network_view.failure[0] != '\0')
+		network_add_wrapped(server, network_view.failure, width, NETWORK_FAILURE_LINES, NETWORK_PAGE_LINE, NETWORK_ROW_ALERT);
+
+	/* The details read, but for the title, the network's name and the status, which stand above. */
+	for (index = 1U; index < network_view.info_count; index++) {
+		differs = strcmp(network_view.info_rows[index].label, "Network");
+		if (differs == 0)
+			continue;
+		differs = strcmp(network_view.info_rows[index].label, "Status");
+		if (differs == 0)
+			continue;
+		network_add_row(NETWORK_ROW_DETAIL, "", NETWORK_PAGE_DETAIL, index);
+	}
+
+	/* The wired connection's line. */
+	if (network_view.state.wired[0] != '\0') {
+		(void)kl_tr_format(text, sizeof(text), kl_tr("Wired ({1}): connected"), network_view.state.wired, (const char *)NULL);
+	} else {
+		(void)snprintf(text, sizeof(text), "%s", kl_tr("Wired: not connected"));
+	}
+	network_add_row(NETWORK_ROW_WIRED, text, NETWORK_PAGE_DETAIL, 0U);
+
+	/* Succeeded: placed, as tall as its rows. */
+	network_page_place();
+	return network_page_height();
+}
+
+/*
+ * Lays out the Wi-Fi page's right pane: the heading, the networks but the
+ * one in use (or why there are none), and the key field under the network
+ * it is asked for, or at the end when that one is not listed.  Returns how
+ * tall it is.
+ */
+static int32_t
+network_page_right(
+	struct kwl_server *server,
+	int32_t width)
+{
+	const struct kl_backend_network_state *state;
+	char text[160];
+	unsigned index;
+	unsigned listed;
+	unsigned field_shown;
+	int joined;
+	int differs;
+
+	/* The heading: the other networks while one is in use. */
+	state = &network_view.state;
+	network_view.row_count = 0U;
+	joined = network_page_joined();
+	if (joined) {
+		network_add_row(NETWORK_ROW_HEADING, kl_tr("Other Networks"), KWL_STATUS_HEADING, 0U);
+	} else {
+		network_add_row(NETWORK_ROW_HEADING, kl_tr("Networks"), KWL_STATUS_HEADING, 0U);
+	}
+
+	/* Without a daemon or a radio that is on, why; before the first scan, that it is looked for. */
+	field_shown = 0U;
+	if (!state->reachable || state->wifi == KL_BACKEND_WIFI_OFF || state->wifi == KL_BACKEND_WIFI_ABSENT) {
+		network_state_text(state, text, sizeof(text));
+		network_add_row(NETWORK_ROW_NOTE, text, NETWORK_PAGE_ROW, 0U);
+	} else if (!network_view.scan_fresh && network_view.scan_count == 0U) {
+		network_add_row(NETWORK_ROW_NOTE, kl_tr("Looking for networks..."), NETWORK_PAGE_ROW, 0U);
+	} else {
+		/* Each network the scan found but the one in use. */
+		listed = 0U;
+		for (index = 0; index < network_view.scan_count; index++) {
+			if (joined) {
+				differs = strcmp(network_view.scan[index].ssid, state->ssid);
+				if (differs == 0)
+					continue;
+			}
+			network_add_row(NETWORK_ROW_AP, network_view.scan[index].ssid, NETWORK_PAGE_ROW, index);
+			listed++;
+
+			/* The key field under the network it is asked for. */
+			if (!network_view.key_open)
+				continue;
+			differs = strcmp(network_view.scan[index].ssid, network_view.key_ssid);
+			if (differs != 0)
+				continue;
+			network_page_key_rows(server, width);
+			field_shown = 1U;
+		}
+
+		/* A scan that found nothing, with none in use. */
+		if (listed == 0U && !joined)
+			network_add_row(NETWORK_ROW_NOTE, kl_tr("No networks found"), NETWORK_PAGE_ROW, 0U);
+	}
+
+	/* A network the list does not show keeps its field under the list. */
+	if (network_view.key_open && !field_shown)
+		network_page_key_rows(server, width);
+
+	/* Succeeded: placed, as tall as its rows. */
+	network_page_place();
+	return network_page_height();
+}
+
+/* Adds the page's key field rows: whose key, the field, how to finish, and a key refused. */
+static void
+network_page_key_rows(
+	struct kwl_server *server,
+	int32_t width)
+{
+	char text[160];
+
+	/* What the field is for, the field, and the keys that finish it. */
+	(void)kl_tr_format(text, sizeof(text), kl_tr("Key for {1}"), network_view.key_ssid, (const char *)NULL);
+	network_add_row(NETWORK_ROW_NOTE, text, NETWORK_PAGE_NOTE, 0U);
+	network_add_row(NETWORK_ROW_KEY, "", NETWORK_PAGE_KEY, 0U);
+	network_add_row(NETWORK_ROW_NOTE, kl_tr("Enter: join   Esc: cancel"), NETWORK_PAGE_NOTE, 0U);
+
+	/* A failure is said under the field. */
+	if (network_view.failure[0] != '\0')
+		network_add_wrapped(server, network_view.failure, width - 2 * NETWORK_PAGE_INSET, NETWORK_FAILURE_LINES, NETWORK_PAGE_LINE, NETWORK_ROW_ALERT);
+}
+
+/* Finds the row of a kind placed at y among the rows last laid out, or NULL. */
+static const struct network_row *
+network_page_row(
+	enum network_row_kind kind,
+	int32_t y)
+{
+	unsigned index;
+
+	/* The one there. */
+	for (index = 0; index < network_view.row_count; index++) {
+		if (network_view.rows[index].kind == kind && network_view.rows[index].y == y)
+			return &network_view.rows[index];
+	}
+
+	/* None there. */
+	return NULL;
+}
+
+/* Numbers a network's place by its name (32-bit FNV-1a), so that a press finds it in a list that changed. */
+static unsigned
+network_hash(
+	const char *ssid)
+{
+	uint32_t hash;
+
+	/* Each byte of the name. */
+	hash = 2166136261U;
+	for (; *ssid != '\0'; ssid++) {
+		hash ^= (unsigned char)*ssid;
+		hash *= 16777619U;
+	}
+
+	/* Succeeded: the number. */
+	return hash;
+}
+
+/* Gives the page's title: "Wi-Fi", or "Network" on a machine without a radio to switch. */
+static const char *
+network_page_title(void)
+{
+	char text[160];
+	unsigned usable;
+	unsigned on;
+
+	/* Whether there is a radio. */
+	kwl_network_panel_state(&usable, &on, text, sizeof(text));
+	if (!usable)
+		return kl_tr("Network");
+
+	/* Succeeded: the Wi-Fi's page. */
+	return kl_tr("Wi-Fi");
+}
+
+/* Lists the places of a pane of the Wi-Fi page that take a press: the button, or each network. */
+static void
+network_page_layout(
+	struct kwl_server *server,
+	unsigned pane,
+	int32_t width,
+	struct kwl_status_list *list)
+{
+	const struct network_row *row;
+	unsigned index;
+	unsigned number;
+	int32_t wide;
+
+	/* The pane's rows. */
+	if (pane == 0U) {
+		list->height = network_page_left(server, width - 2 * NETWORK_PAGE_INSET);
+	} else {
+		list->height = network_page_right(server, width);
+	}
+
+	/* A place for the button and for each network. */
+	for (index = 0; index < network_view.row_count; index++) {
+		row = &network_view.rows[index];
+		if (row->kind == NETWORK_ROW_BUTTON) {
+			wide = kwl_status_button_width(server, row->text);
+			(void)kwl_status_list_add(list, NETWORK_PAGE_DISCONNECT, 0U, "disconnect", NETWORK_PAGE_INSET, row->y, wide, row->height);
+		} else if (row->kind == NETWORK_ROW_AP) {
+			number = network_hash(row->text);
+			(void)kwl_status_list_add(list, NETWORK_PAGE_JOIN, number, "network", 0, row->y, width, row->height);
+		}
+	}
+}
+
+/* Draws a pane of the Wi-Fi page from its rows, and finds the key field's place when asked. */
+static void
+network_page_draw(
+	struct kwl_server *server,
+	struct kwl_list *command,
+	unsigned pane,
+	const struct kwl_status_area *area,
+	const struct kwl_status_list *list)
+{
+	unsigned index;
+	int32_t top;
+	struct kwl_status_area inner;
+	int32_t inset;
+
+	UNUSED_PARAMETER(list);
+
+	/* The rows of the state last read.  All the left's stand in from its edge; on the right the words alone, as its heading does. */
+	inner = *area;
+	if (pane == 0U) {
+		inner.x += NETWORK_PAGE_INSET;
+		inner.width -= 2 * NETWORK_PAGE_INSET;
+		(void)network_page_left(server, inner.width);
+		inset = 0;
+	} else {
+		(void)network_page_right(server, inner.width);
+		inset = NETWORK_PAGE_INSET;
+	}
+
+	/* Each row seen in the pane. */
+	for (index = 0; index < network_view.row_count; index++) {
+		top = area->y + network_view.rows[index].y;
+		if (top + network_view.rows[index].height <= area->top)
+			continue;
+		if (top >= area->top + area->height)
+			continue;
+		network_page_draw_row(server, command, &inner, &network_view.rows[index], inset);
+	}
+
+	/* The field just opened or refused is scrolled to after this drawing (the popup's layout is then this one). */
+	if (pane != 0U && network_view.reveal_pending && network_view.key_open) {
+		network_view.reveal_pending = 0U;
+		network_page_find_field();
+		network_timer_set(server, &network_view.reveal_timer, kwl_milliseconds());
+	}
+}
+
+/* Draws one row of the Wi-Fi page at its place in a pane. */
+static void
+network_page_draw_row(
+	struct kwl_server *server,
+	struct kwl_list *command,
+	const struct kwl_status_area *area,
+	const struct network_row *row,
+	int32_t inset)
+{
+	const struct kwl_network_info_row *info;
+	struct kwl_status_rect rect;
+	const char *value;
+	int32_t top;
+	int32_t baseline;
+	int32_t value_x;
+	int32_t wide;
+
+	/* The row's top and its words' baseline. */
+	top = area->y + row->y;
+	baseline = top + row->height / 2 + 5;
+
+	/* What the row shows. */
+	switch (row->kind) {
+	case NETWORK_ROW_ICON:
+		network_page_draw_icon(server, command, area->x, top + row->height / 2);
+		break;
+	case NETWORK_ROW_SSID:
+		glass_draw_text(server, command, SIZE_TITLE, area->x, baseline, row->text, area->width, kwl_status_ink);
+		break;
+	case NETWORK_ROW_BUTTON:
+		wide = kwl_status_button_width(server, row->text);
+		rect.x = 0;
+		rect.y = row->y;
+		rect.width = wide;
+		rect.height = row->height;
+		kwl_status_draw_button(server, command, area, &rect, row->text);
+		break;
+	case NETWORK_ROW_DETAIL:
+		/* The label at the left, the value at the right; a long value leaves the label its column. */
+		info = &network_view.info_rows[row->ap];
+		value = kl_tr(info->value);
+		wide = glass_text_width(server, SIZE_BAR, value);
+		value_x = area->x + area->width - wide;
+		if (value_x < area->x + NETWORK_PAGE_LABEL)
+			value_x = area->x + NETWORK_PAGE_LABEL;
+		glass_draw_text(server, command, SIZE_BAR, area->x, baseline, kl_tr(info->label), value_x - area->x - 4, kwl_status_soft);
+		glass_draw_text(server, command, SIZE_BAR, value_x, baseline, value, area->x + area->width - value_x, kwl_status_ink);
+		break;
+	case NETWORK_ROW_HEADING:
+		kwl_status_draw_heading(server, command, area, row->y, row->text);
+		break;
+	case NETWORK_ROW_AP:
+		network_page_draw_network(server, command, area, row);
+		break;
+	case NETWORK_ROW_KEY:
+		network_draw_key_field(server, command, area->x + NETWORK_PAGE_INSET, top + 2, area->width - 2 * NETWORK_PAGE_INSET, row->height - 4, "\xe2\x97\x8f");
+		break;
+	case NETWORK_ROW_NOTE:
+	case NETWORK_ROW_WIRED:
+		glass_draw_text(server, command, SIZE_BAR, area->x + inset, baseline, row->text, area->width - 2 * inset, kwl_status_soft);
+		break;
+	case NETWORK_ROW_ALERT:
+		glass_draw_text(server, command, SIZE_BAR, area->x + inset, baseline, row->text, area->width - 2 * inset, kwl_status_warning);
+		break;
+	default:
+		break;
+	}
+}
+
+/* Draws the left pane's icon: the cable, or the fan lit as far as the signal, struck through when Wi-Fi is off. */
+static void
+network_page_draw_icon(
+	struct kwl_server *server,
+	struct kwl_list *command,
+	int32_t x,
+	int32_t middle)
+{
+	const struct kl_backend_network_state *state;
+	float accent[4];
+	unsigned lit;
+	unsigned kept;
+
+	/* The accent, drawn as it is. */
+	kwl_accent_colour(server, server->dark, KWL_ACCENT_TEXT, 1.0f, accent);
+	kept = kwl_accent_as_is(server);
+
+	/* A wired connection, or a machine without a radio, is the cable's tree. */
+	state = &network_view.state;
+	if ((state->connected && state->kind == KL_BACKEND_NETWORK_WIRED) ||
+	    (state->reachable && state->wifi == KL_BACKEND_WIFI_ABSENT)) {
+		network_draw_wired(server, command, x, middle, accent);
+		kwl_accent_done(server, kept);
+		return;
+	}
+
+	/* The fan, lit by a joined network's signal, struck through when off. */
+	lit = 0U;
+	if (state->connected && state->kind == KL_BACKEND_NETWORK_WIFI)
+		lit = network_lit(state);
+	network_draw_fan(server, command, x, middle, lit, accent, 0.30f);
+	if (state->reachable && state->wifi == KL_BACKEND_WIFI_OFF)
+		glass_draw_solid(server, command, (float)(x - 1), (float)(middle - 1), 22.0f, 2.0f, 1.0f, accent);
+
+	/* The mapping given back. */
+	kwl_accent_done(server, kept);
+}
+
+/*
+ * Draws a network's row of the right pane: its fan, its name, "Saved" for
+ * one with a saved key and a padlock for one that asks for a key, on a pale
+ * ground of the accent while its key is asked for.
+ */
+static void
+network_page_draw_network(
+	struct kwl_server *server,
+	struct kwl_list *command,
+	const struct kwl_status_area *area,
+	const struct network_row *row)
+{
+	const struct kl_backend_network_ap *ap;
+	struct kwl_status_row shown;
+	struct kwl_status_rect rect;
+	float accent[4];
+	float ground[4];
+	unsigned lit;
+	unsigned kept;
+	int32_t top;
+	int differs;
+	int saved;
+
+	/* The network and the row's top. */
+	ap = &network_view.scan[row->ap];
+	top = area->y + row->y;
+
+	/* The pale ground of the network the key is asked for. */
+	differs = 1;
+	if (network_view.key_open)
+		differs = strcmp(ap->ssid, network_view.key_ssid);
+	if (differs == 0) {
+		kwl_accent_colour(server, server->dark, KWL_ACCENT_FILL, 0.16f, ground);
+		kept = kwl_accent_as_is(server);
+		glass_draw_solid(server, command, (float)(area->x + 2), (float)(top + 2), (float)(area->width - 4), (float)(row->height - 4), 9.0f, ground);
+		kwl_accent_done(server, kept);
+	}
+
+	/* The faint whole fan, where the row's icon draws the lit parts over it. */
+	kwl_accent_colour(server, server->dark, KWL_ACCENT_TEXT, 1.0f, accent);
+	kept = kwl_accent_as_is(server);
+	network_draw_fan(server, command, area->x + NETWORK_PAGE_INSET, top + row->height / 2, 0U, accent, 0.30f);
+	kwl_accent_done(server, kept);
+
+	/* The row: the signal, the name, the words and the padlock. */
+	lit = network_strength(ap->rssi);
+	memset(&shown, 0, sizeof(shown));
+	shown.icon = GLASS_ICON_WIFI_1 + lit - 1U;
+	shown.name = row->text;
+	saved = network_key_saved(ap->ssid);
+	if (saved)
+		shown.word = kl_tr("Saved");
+	shown.mark = GLASS_ICON_COUNT;
+	if (ap->secured)
+		shown.mark = GLASS_ICON_LOCK;
+	rect.x = 0;
+	rect.y = row->y;
+	rect.width = area->width;
+	rect.height = row->height;
+	kwl_status_draw_row(server, command, area, &rect, &shown);
+}
+
+/* Finds the key field among the right pane's rows: from its network's row (or its words, at the list's end) to its last line. */
+static void
+network_page_find_field(void)
+{
+	unsigned index;
+	unsigned first;
+	unsigned last;
+	int differs;
+
+	/* The field. */
+	for (index = 0; index < network_view.row_count; index++) {
+		if (network_view.rows[index].kind == NETWORK_ROW_KEY)
+			break;
+	}
+	if (index == network_view.row_count || index == 0U)
+		return;
+
+	/* From the words above it, and the network above them when it is the one asked for. */
+	first = index - 1U;
+	if (first > 0U && network_view.rows[first - 1U].kind == NETWORK_ROW_AP) {
+		differs = strcmp(network_view.rows[first - 1U].text, network_view.key_ssid);
+		if (differs == 0)
+			first--;
+	}
+
+	/* To the line on how to finish and a failure under it. */
+	last = index;
+	while (last + 1U < network_view.row_count &&
+	       (network_view.rows[last + 1U].kind == NETWORK_ROW_NOTE || network_view.rows[last + 1U].kind == NETWORK_ROW_ALERT))
+		last++;
+
+	/* Kept for the reveal. */
+	network_view.reveal_y = network_view.rows[first].y;
+	network_view.reveal_height = network_view.rows[last].y + network_view.rows[last].height - network_view.reveal_y;
+}
+
+/* Takes a press let go on a place: the button leaves the network, a network's row is joined or asks for its key. */
+static void
+network_page_act(
+	struct kwl_server *server,
+	const struct kwl_status_item *item,
+	int32_t x)
+{
+	const struct network_row *row;
+	unsigned number;
+
+	UNUSED_PARAMETER(x);
+
+	/* The button. */
+	if (item->action == NETWORK_PAGE_DISCONNECT) {
+		network_request(server, KL_BACKEND_NETWORK_REQUEST_DISCONNECT, NULL);
+		return;
+	}
+
+	/* Only a network's row besides. */
+	if (item->action != NETWORK_PAGE_JOIN)
+		return;
+
+	/*
+	 * The list may have changed since the press: the row at that place now
+	 * must still be the network pressed.
+	 */
+	(void)network_page_right(server, item->rect.width);
+	row = network_page_row(NETWORK_ROW_AP, item->rect.y);
+	if (row == NULL)
+		return;
+	number = network_hash(row->text);
+	if (number != item->index)
+		return;
+
+	/* Joined, or its key asked for. */
+	network_choose_ap(server, row->ap);
+}
+
+/*
+ * Takes a key for the Wi-Fi page: while its key field is open the keys type
+ * into it, and Esc shuts it alone.  The release of a key it took is taken
+ * too, and so are its repeats, which type only while the field is still
+ * open: an Enter held down saves a key and does no more.  Super+N goes on
+ * to the popup, which closes.  Returns 1 when the key was the page's.
+ */
+static int
+network_page_key(
+	struct kwl_server *server,
+	uint32_t key,
+	uint32_t state)
+{
+	/* The release of a key taken for the field, though the field has shut meanwhile. */
+	if (state == 0U && key != 0U && key == network_view.field_key_taken) {
+		network_view.field_key_taken = 0U;
+		return 1;
+	}
+
+	/* The repeats of a key whose press shut the field do nothing more. */
+	if (state == NETWORK_KEY_REPEATED && key == network_view.field_key_taken && !network_view.key_open)
+		return 1;
+
+	/* With the field shut, every other key goes on. */
+	if (!network_view.key_open) {
+		if (state != 0U)
+			network_view.field_key_taken = 0U;
+		return 0;
+	}
+
+	/* Releases of other keys are the field's too, and the repeats of a press from before it opened. */
+	if (state == 0U)
+		return 1;
+	if (state == NETWORK_KEY_REPEATED && key != network_view.field_key_taken)
+		return 1;
+
+	/* Super+N goes on. */
+	if (key == NETWORK_KEY_N && (server->modifiers & NETWORK_SUPER) != 0U)
+		return 0;
+
+	/* Into the field. */
+	network_view.field_key_taken = key;
+	network_key_type(server, key);
+	kwl_status_panel_damage_page(server, KWL_STATUS_WIFI);
+
+	/* Succeeded: the key was the field's. */
+	return 1;
+}
+
+/* The page comes: the saved networks and details read, the radios kept scanning. */
+static void
+network_page_opened(
+	struct kwl_server *server)
+{
+	/* Only once until it goes. */
+	if (network_view.page_open)
+		return;
+	network_view.page_open = 1U;
+
+	/* A field left open by a join's answer is scrolled to. */
+	network_view.reveal_pending = network_view.key_open;
+
+	/* The saved networks and the first reading, and no rate from an earlier showing. */
+	kwl_system_bar_saved(server);
+	memset(&network_view.info_sample, 0, sizeof(network_view.info_sample));
+	network_view.info_count = 0U;
+	network_view.info_asked_ms = kwl_milliseconds();
+	network_timer_set(server, &network_view.info_timer, network_view.info_asked_ms + NETWORK_INFO_REFRESH_MS);
+
+	/* The page holds the radios scanning until it goes. */
+	network_view.scan_fresh = 0U;
+	kwl_network_scan_hold(1U);
+}
+
+/* The page goes: a key half typed is wiped, the readings and the holding of the scans end. */
+static void
+network_page_closed(
+	struct kwl_server *server)
+{
+	/* Only a page that came. */
+	if (!network_view.page_open)
+		return;
+	network_view.page_open = 0U;
+
+	/* The field and what was typed into it. */
+	network_key_close();
+	network_view.field_key_taken = 0U;
+	network_view.reveal_pending = 0U;
+
+	/* No more readings, and no more holding. */
+	network_timer_set(server, &network_view.info_timer, UINT64_MAX);
+	network_timer_set(server, &network_view.reveal_timer, UINT64_MAX);
+	kwl_network_scan_hold(0U);
+}
+
+/* Gives the head's switch: Wi-Fi's, on a machine with a radio. */
+static void
+network_page_head(
+	struct kwl_server *server,
+	struct kwl_status_head *head)
+{
+	char text[160];
+	unsigned usable;
+	unsigned on;
+
+	UNUSED_PARAMETER(server);
+
+	/* No switch without a radio. */
+	kwl_network_panel_state(&usable, &on, text, sizeof(text));
+	head->kind = KWL_STATUS_HEAD_NONE;
+	if (!usable)
+		return;
+
+	/* The switch as the menu draws it. */
+	head->kind = KWL_STATUS_HEAD_SWITCH;
+	head->usable = 1U;
+	head->on = on;
+}
+
+/* Turns Wi-Fi on or off from the head's switch, as the menu's does. */
+static void
+network_page_head_act(
+	struct kwl_server *server)
+{
+	kwl_network_panel_switch(server);
+}
+
+/* Scrolls the right pane to the key field, after the drawing that found its place. */
+static void
+network_reveal_fired(
+	void *context,
+	struct kwl_timer *timer)
+{
+	/* Only the network's timer comes here. */
+	(void)timer;
+
+	/* The page or the field went meanwhile. */
+	if (!network_view.page_open || !network_view.key_open)
+		return;
+
+	/* The field and its words. */
+	kwl_status_panel_reveal(context, 1U, network_view.reveal_y, network_view.reveal_height);
 }

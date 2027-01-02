@@ -26,6 +26,7 @@
 #include "tablet.h"
 #include "ime.h"
 #include "input-mode.h"
+#include "app-indicator.h"
 #include "touch.h"
 #include "key-ask-rules.h"
 #include "record-window.h"
@@ -579,6 +580,10 @@ kwl_object_destroy(
 	    object->kind == KWL_CONTEXT_MENU ||
 	    object->kind == KWL_MENU)
 		kwl_menu_object_gone(object);
+
+	/* An app indicator's record goes with its object, and no indicator names a menu that goes (app-indicator.c). */
+	if (object->kind == KWL_APP_INDICATOR || object->kind == KWL_MENU)
+		kwl_app_indicator_object_gone(object);
 
 	/* A displays object's held result has nobody to answer (displays-shell.c, BUG-266). */
 	if (object->kind == KWL_SYSTEM_DISPLAYS)

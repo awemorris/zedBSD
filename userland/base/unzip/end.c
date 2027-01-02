@@ -57,7 +57,7 @@ unzip_find_directory(
 	tail = malloc(tail_size);
 	if (tail == NULL)
 		return UNZIP_END_NONE;
-	error = unzip_read_at(archive->fd, tail, tail_size, tail_start);
+	error = unzip_read(archive, tail, tail_size, tail_start);
 	if (error != 0) {
 		free(tail);
 		return UNZIP_END_NONE;
@@ -171,7 +171,7 @@ examine_end(
 	if (size != 0) {
 		if (size < ZIP_CENTRAL_SIZE)
 			return UNZIP_END_NONE;
-		error = unzip_read_at(archive->fd, signature, sizeof(signature), (off_t)(end_at - size));
+		error = unzip_read(archive, signature, sizeof(signature), (off_t)(end_at - size));
 		if (error != 0)
 			return UNZIP_END_NONE;
 		if (unzip_get32(signature) != ZIP_CENTRAL)
@@ -210,7 +210,7 @@ examine_end64(
 	for (i = 0; i < 2; i++) {
 		if (locator < ZIP_END64_SIZE || places[i] > locator - ZIP_END64_SIZE)
 			continue;
-		error = unzip_read_at(archive->fd, record, ZIP_END64_SIZE, (off_t)places[i]);
+		error = unzip_read(archive, record, ZIP_END64_SIZE, (off_t)places[i]);
 		if (error != 0)
 			continue;
 		if (unzip_get32(record) != ZIP_END64)

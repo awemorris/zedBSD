@@ -94,7 +94,7 @@ unzip_charset_parse(
 /*
  * Converts every entry's name to UTF-8.
  *
- * Returns an exit status; a message has been written when it is not success.
+ * Returns UNZIP_SUCCESS, or UNZIP_FAILED when there is no memory.
  */
 int
 unzip_names(
@@ -111,10 +111,8 @@ unzip_names(
 	/* Converts the names one by one. */
 	for (i = 0; i < archive->count; i++) {
 		error = convert_name(&archive->entries[i], charset);
-		if (error != 0) {
-			unzip_report("names", "out of memory");
+		if (error != 0)
 			return UNZIP_FAILED;
-		}
 	}
 
 	/* Succeeded: every entry has its name. */

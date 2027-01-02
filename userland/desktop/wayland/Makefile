@@ -41,6 +41,7 @@ KEILAND_SOURCES := \
 	userland/desktop/wayland/pointer-accel.c \
 	userland/desktop/wayland/network-info.c \
 	userland/desktop/wayland/super-tap.c \
+	userland/desktop/wayland/app-indicator.c \
 	userland/desktop/wayland/apps.c \
 	userland/desktop/wayland/apps-bar.c \
 	userland/desktop/wayland/switcher.c \
@@ -207,6 +208,8 @@ KEILAND_SOURCES := \
 	userland/desktop/wayland/typed-character.c \
 	userland/desktop/wayland/bluetooth-bar.c \
 	userland/desktop/wayland/status-draw.c \
+	userland/desktop/wayland/status-frame.c \
+	userland/desktop/wayland/status-input.c \
 	userland/desktop/wayland/status-panel.c \
 	userland/desktop/wayland/status-rules.c \
 	userland/desktop/wayland/status-top.c \

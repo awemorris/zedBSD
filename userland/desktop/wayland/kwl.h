@@ -415,6 +415,9 @@ enum kwl_kind {
 	/* kl_input_mode_manager_v1 and a text input's kl_input_mode_v1 (input-mode.c). */
 	KWL_INPUT_MODE_MANAGER,
 	KWL_INPUT_MODE,
+	/* kl_app_indicator_manager_v1 and an application's kl_app_indicator_v1 (app-indicator.c). */
+	KWL_APP_INDICATOR_MANAGER,
+	KWL_APP_INDICATOR,
 };
 
 /*
@@ -3769,6 +3772,7 @@ int kwl_status_panel_box(struct kwl_server *server, struct kwl_overlay_box *box)
 void kwl_status_panel_dismiss(struct kwl_server *server, const char *via);
 unsigned kwl_status_panel_open_output(void);
 void kwl_status_panel_open(struct kwl_server *server, unsigned slot);
+int kwl_status_panel_axis(struct kwl_server *server, int32_t vertical, int32_t horizontal, int32_t vertical_fixed, int32_t horizontal_fixed, uint32_t source);	/* 1 when the popup took it */
 
 /* The marks of the running recordings (the bits of kwl_recording_bar_state). */
 #define KWL_RECORDING_MICROPHONE	1U
@@ -3779,6 +3783,10 @@ void kwl_recording_bar_tick(struct kwl_server *server, uint64_t now);
 int kwl_recording_bar_width(void);
 void kwl_recording_bar_draw(struct kwl_server *server, struct kwl_list *command, int32_t x, int32_t top);
 unsigned kwl_recording_bar_state(void);
+
+/* The two marks alone, about a centre (recording-bar.c): the sound's red dot and the microphone's picture. */
+void kwl_record_draw_dot(struct kwl_server *server, struct kwl_list *command, float centre, float middle);
+void kwl_record_draw_microphone(struct kwl_server *server, struct kwl_list *command, float centre, float middle);
 
 /*
  * The screen recording's mark left of those (recording-bar.c): a red dot and

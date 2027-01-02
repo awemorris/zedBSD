@@ -137,16 +137,45 @@ kwl_status_draw_card(
 	int32_t height,
 	unsigned lit)
 {
-	static const float white[4] = { 1.0f, 1.0f, 1.0f, 0.92f };
-
 	/* A lit card is the accent alone, with no white over or under it. */
 	if (lit != 0U) {
 		status_draw_accent_fill(server, command, x, y, width, height, (float)KWL_STATUS_CARD_RADIUS, 1.0f);
 		return;
 	}
 
-	/* The white card. */
-	glass_draw_solid(server, command, (float)x, (float)y, (float)width, (float)height, (float)KWL_STATUS_CARD_RADIUS, white);
+	/* The card of the popup's ground. */
+	kwl_status_draw_plate(server, command, x, y, width, height, (float)KWL_STATUS_CARD_RADIUS);
+}
+
+/*
+ * Draws the empty card the pages and the frame put their words on: white on
+ * the light ground, and in the dark appearance a grey lighter than the
+ * ground, where the glass's own remapping of white would make it black.
+ */
+void
+kwl_status_draw_plate(
+	struct kwl_server *server,
+	struct kwl_list *command,
+	int32_t x,
+	int32_t y,
+	int32_t width,
+	int32_t height,
+	float radius)
+{
+	static const float white[4] = { 1.0f, 1.0f, 1.0f, 0.92f };
+	static const float grey[4] = { 0.20f, 0.24f, 0.30f, 1.0f };
+	unsigned kept;
+
+	/* The dark appearance's, drawn as it is. */
+	if (server->dark) {
+		kept = kwl_accent_as_is(server);
+		glass_draw_solid(server, command, (float)x, (float)y, (float)width, (float)height, radius, grey);
+		kwl_accent_done(server, kept);
+		return;
+	}
+
+	/* The light one's. */
+	glass_draw_solid(server, command, (float)x, (float)y, (float)width, (float)height, radius, white);
 }
 
 /*

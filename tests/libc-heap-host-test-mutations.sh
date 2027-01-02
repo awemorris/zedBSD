@@ -67,6 +67,12 @@ mutate M13 's/\tspare_free = 0;\n\tif \(heap->spare != NULL/\tspare_free = 1;\n\
 mutate M10 's/\tif \(capacity > SIZE_MAX - header\)\n\t\treturn NULL;\n\tneed = header \+ capacity;/\tneed = header + capacity;/'
 # M12: the table gets its room after the mapping was taken, which leaks the mapping when it fails.
 mutate M12 's/\treserved = segment_reserve\(heap\);\n\tif \(!reserved\)\n\t\treturn NULL;\n/\treserved = 1;\n/; s/(\tif \(mapped < need\) \{\n\t\t\(void\)ops->unmap\(ops->context, mapped_start, mapped\);\n\t\treturn NULL;\n\t\}\n)/$1\treserved = segment_reserve(heap);\n\tif (!reserved)\n\t\treturn NULL;\n/'
+# M14: a refill of the thread's cache gives a block with more room than its class back.
+mutate M14 's/(\t\t\t\/\*\n\t\t\t \* The others wait in the class)/\t\t\tif (block->capacity != capacity) {\n\t\t\t\theap_allocator_free(heap, payload);\n\t\t\t\tcontinue;\n\t\t\t}\n$1/'
+# M15: a refill stops at a block with more room than its class.
+mutate M15 's/(\t\t\t\/\*\n\t\t\t \* The others wait in the class)/\t\t\tif (block->capacity != capacity) {\n\t\t\t\theap_allocator_free(heap, payload);\n\t\t\t\tbreak;\n\t\t\t}\n$1/'
+# M16: a block that waits in the thread's cache looks like one in use.
+mutate M16 's/block->used = HEAP_CACHED_USED;/block->used = 0;/g'
 
 echo "mutations: $n, survived or not applied: $survived"
 [ "$survived" -eq 0 ]

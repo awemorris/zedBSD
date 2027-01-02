@@ -204,12 +204,18 @@ top_controls_layout(
 	/* The sound's box starts under the tiles. */
 	top = kwl_status_tiles_height(width, count) + KWL_STATUS_TILE_GAP;
 
-	/* The mute button, the rest of the upper line, and the track, which is dragged. */
-	(void)kwl_status_list_add(list, TOP_ACT_MUTE, 0U, "mute", 0, top, TOP_MUTE_SIDE, TOP_MUTE_SIDE);
-	(void)kwl_status_list_add(list, TOP_ACT_SOUND_MORE, 0U, "sound-more", TOP_MUTE_SIDE, top, width - TOP_MUTE_SIDE, TOP_MUTE_SIDE);
+	/* The mute button and the rest of the upper line, over which the wheel turns the volume. */
+	error = kwl_status_list_add(list, TOP_ACT_MUTE, 0U, "mute", 0, top, TOP_MUTE_SIDE, TOP_MUTE_SIDE);
+	if (error == 0)
+		list->items[list->count - 1U].flags = KWL_STATUS_ITEM_WHEEL;
+	error = kwl_status_list_add(list, TOP_ACT_SOUND_MORE, 0U, "sound-more", TOP_MUTE_SIDE, top, width - TOP_MUTE_SIDE, TOP_MUTE_SIDE);
+	if (error == 0)
+		list->items[list->count - 1U].flags = KWL_STATUS_ITEM_WHEEL;
+
+	/* The track, which is dragged. */
 	error = kwl_status_list_add(list, TOP_ACT_VOLUME, 0U, "volume", TOP_TRACK_LEFT, top + TOP_TRACK_TOP, width - 2 * TOP_TRACK_LEFT, KWL_STATUS_KNOB);
 	if (error == 0)
-		list->items[list->count - 1U].flags = KWL_STATUS_ITEM_SLIDER;
+		list->items[list->count - 1U].flags = KWL_STATUS_ITEM_SLIDER | KWL_STATUS_ITEM_WHEEL;
 
 	/* The tiles, the gap and the box. */
 	list->height = top + KWL_STATUS_SLIDER_HEIGHT;

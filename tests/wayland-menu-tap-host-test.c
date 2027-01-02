@@ -24,7 +24,8 @@
  * press outside still closes each, and the panel's slider still follows a
  * tap drag.  Nor does it close or press the menu that a tap on a row of the
  * status panel opened (network.c, bluetooth-bar.c, cloud-bar.c, volume.c and
- * power-menu.c, linked as they are).  Built and run by tests/wayland-menu-tap-host-test.sh.
+ * power-menu.c, linked as they are, behind the panel's own pages, rules and
+ * drawing).  Built and run by tests/wayland-menu-tap-host-test.sh.
  */
 
 #include "userland/desktop/wayland/input.c"
@@ -121,6 +122,9 @@ int32_t kwl_ime_indicator_width(struct kwl_server *server) { (void)server; retur
 int kwl_online_bar_width(struct kwl_server *server) { (void)server; return 20; }
 void kwl_online_bar_panel_open(struct kwl_server *server, unsigned slot) { kwl_cloud_open(server, slot); }
 unsigned kwl_recording_bar_state(void) { return 0U; }
+unsigned kwl_record_phase(void) { return 0U; }
+void kwl_damage_rect(struct kwl_server *server, int32_t left, int32_t top, int32_t right, int32_t bottom) { (void)server; (void)left; (void)top; (void)right; (void)bottom; }
+void kwl_online_bar_panel_state(unsigned *usable, unsigned *on, unsigned *alert, char *text, size_t size) { *usable = 1U; *on = 1U; *alert = 0U; (void)snprintf(text, size, "Up to date"); }
 void kwl_volume_panel_state(unsigned *value, unsigned *muted, int *sound) { *value = 50U; *muted = 0U; *sound = 1; }
 void kwl_volume_panel_slide(struct kwl_server *server, unsigned value, unsigned final) { (void)server; (void)value; (void)final; test_slides++; }
 int kwl_record_panel_is_open(void) { return 0; }
@@ -130,6 +134,8 @@ void kwl_bluetooth_bar_watch(unsigned on) { (void)on; }
 const char *kl_tr(const char *english) { return english; }
 struct kl_backend_online_status_watch *kwl_online_bar_watch(void) { return NULL; }
 void kwl_timer_wake_at(struct kwl_server *server, struct kwl_timer *timer, const char *name, uint64_t at_ms) { (void)server; (void)timer; (void)name; (void)at_ms; }
+void kwl_timer_init(struct kwl_timer *timer, const char *name, kwl_timer_fire_fn *fire) { timer->name = name; timer->fire = fire; }
+void kwl_timer_set(struct kwl_server *server, struct kwl_timer *timer, uint64_t at_ms) { (void)server; timer->due_ms = at_ms; }
 int kwl_io_device_submit(struct kwl_server *server, struct kwl_lane_job *job, const struct kwl_lane_ops *ops, uint64_t key) { (void)server; (void)ops; (void)key; test_job = job; return 0; }
 void kwl_seat_focus(struct kwl_server *server) { (void)server; }
 int kwl_plane_placed(const struct kwl_plane_places *places, unsigned slot, int32_t *x, int32_t *top) { (void)places; (void)slot; *x = TEST_STATUS_X; *top = 0; return 1; }
@@ -488,10 +494,10 @@ begin(
 	test_presses = 0U;
 	test_moves = 0U;
 	memset(&arrange_menu, 0, sizeof(arrange_menu));
-	status_view.open = 0U;
-	status_view.dragging = 0U;
-	status_view.island_width[KWL_PLANE_ANCHOR] = TEST_STATUS_WIDTH;
-	status_view.island_right[KWL_PLANE_ANCHOR] = TEST_STATUS_X + TEST_STATUS_WIDTH;
+	kwl_status_panel_view.open = 0U;
+	memset(&kwl_status_panel_view.press, 0, sizeof(kwl_status_panel_view.press));
+	kwl_status_panel_view.island_width[KWL_PLANE_ANCHOR] = TEST_STATUS_WIDTH;
+	kwl_status_panel_view.island_right[KWL_PLANE_ANCHOR] = TEST_STATUS_X + TEST_STATUS_WIDTH;
 	kwl_bar_popups_dismiss(&test_server, KWL_BAR_POPUP_NONE, "test");
 	test_server.popup_grab = NULL;
 	test_server.popup_eaten_button = 0U;
@@ -656,62 +662,107 @@ test_popup_stays(
 	check(!popup_open(kind), where, "a mouse's click outside closes it");
 }
 
-/* Tells whether the menu of a row of the status panel is open. */
+/* Gives the middle of a place of the open status panel, by its name; 0 when it has none. */
 static int
-row_open(
-	enum status_row_kind kind)
+status_middle(
+	const char *name,
+	int32_t *x,
+	int32_t *y)
 {
-	if (kind == STATUS_ROW_WIFI)
-		return kwl_network_is_open();
-	if (kind == STATUS_ROW_BLUETOOTH)
+	struct kwl_status_area area;
+	struct kwl_status_rect rect;
+	unsigned pane;
+	unsigned index;
+
+	/* The head's and the foot's. */
+	for (index = 0U; index < kwl_status_panel_view.place_count; index++) {
+		if (strcmp(kwl_status_panel_view.places[index].name, name) != 0)
+			continue;
+		rect = kwl_status_panel_view.places[index].rect;
+		*x = rect.x + rect.width / 2;
+		*y = rect.y + rect.height / 2;
+		return 1;
+	}
+
+	/* The panes'. */
+	for (pane = 0U; pane < kwl_status_panel_view.frame.pane_count; pane++) {
+		kwl_status_area_of(&kwl_status_panel_view.frame, kwl_status_panel_view.scroll, pane, &area);
+		for (index = 0U; index < kwl_status_panel_view.lists[pane].count; index++) {
+			if (strcmp(kwl_status_panel_view.lists[pane].items[index].name, name) != 0)
+				continue;
+			kwl_status_item_place(&area, &kwl_status_panel_view.lists[pane].items[index], &rect);
+			*x = rect.x + rect.width / 2;
+			*y = rect.y + rect.height / 2;
+			return 1;
+		}
+	}
+
+	return 0;
+}
+
+/* The places of the status panel that open a menu or a page of it, and what each opens. */
+enum test_place {
+	TEST_PLACE_WIFI,
+	TEST_PLACE_BLUETOOTH,
+	TEST_PLACE_CLOUD,
+	TEST_PLACE_SOUND,
+	TEST_PLACE_BATTERY
+};
+
+/* The names of those places. */
+static const char *const test_place_names[] = { "wifi-more", "bluetooth-more", "cloud-more", "sound-more", "battery-more" };
+
+/* Tells whether the menu a place opens is open. */
+static int
+place_open(
+	enum test_place place)
+{
+	if (place == TEST_PLACE_WIFI)
+		return kwl_status_panel_showing(KWL_STATUS_WIFI);
+	if (place == TEST_PLACE_BLUETOOTH)
 		return kwl_bluetooth_is_open();
-	if (kind == STATUS_ROW_CLOUD)
+	if (place == TEST_PLACE_CLOUD)
 		return kwl_cloud_is_open();
-	if (kind == STATUS_ROW_SOUND)
+	if (place == TEST_PLACE_SOUND)
 		return kwl_volume_is_open();
 	return kwl_power_menu_is_open();
 }
 
-/* A tap on a row of the status panel opens its menu, and a touch after it moves on without closing it. */
+/* A tap on a place of the status panel opens its menu, and a touch after it moves on without closing it. */
 static void
 test_row_stays(
-	enum status_row_kind kind,
+	enum test_place place,
 	const char *where)
 {
-	const struct status_row *row;
 	uint64_t gap;
-	unsigned index;
+	int32_t x;
+	int32_t y;
 
 	for (gap = 20U; gap <= 400U; gap += 20U) {
-		/* The panel, and the pointer on the row's title. */
+		/* The panel, and the pointer on the place. */
 		begin_popup(TEST_STATUS);
 		tap();
 		test_now += 400U;
-		row = NULL;
-		for (index = 0U; index < status_view.row_count; index++) {
-			if (status_view.rows[index].kind == kind)
-				row = &status_view.rows[index];
-		}
-		if (row == NULL) {
-			check(0, where, "the panel has the row");
+		if (!status_middle(test_place_names[place], &x, &y)) {
+			check(0, where, "the panel has the place");
 			return;
 		}
-		point(row->x + 20, row->y + 6);
+		point(x, y);
 
-		/* The tap opens the row's menu, and the finger comes back and moves on. */
+		/* The tap opens the menu, and the finger comes back and moves on. */
 		tap();
-		check(row_open(kind) && !kwl_status_panel_is_open(), where, "the tap opens the menu");
+		check(place_open(place) && (place == TEST_PLACE_WIFI || !kwl_status_panel_is_open()), where, "the tap opens the menu");
 		test_now += gap;
 		finger(TEST_TO_ROW, 20);
-		check(row_open(kind), where, "it stays open while the finger moves");
+		check(place_open(place), where, "it stays open while the finger moves");
 		lift();
-		check(row_open(kind) && test_server.buttons_down == 0U, where, "it stays open after the lift");
+		check(place_open(place) && test_server.buttons_down == 0U, where, "it stays open after the lift");
 
 		/* A tap away from it closes it. */
 		test_now += 400U;
 		point(100, 900);
 		tap();
-		check(!row_open(kind), where, "a tap outside closes it");
+		check(!place_open(place), where, "a tap outside closes it");
 	}
 }
 
@@ -719,26 +770,27 @@ test_row_stays(
 static void
 test_popup_inside(void)
 {
-	const struct status_row *row;
-	int32_t left;
-	int32_t top;
+	int32_t x;
+	int32_t y;
 
-	/* The panel open, the pointer on the slider's line. */
+	/* The panel open, the pointer on the slider. */
 	begin_popup(TEST_STATUS);
 	tap();
 	test_now += 400U;
-	row = status_sound_row();
-	status_mute_place(row, &left, &top);
-	point(left + STATUS_MUTE_WIDTH + 60, top + 4);
+	if (!status_middle("volume", &x, &y)) {
+		check(0, "slider", "the panel has the slider");
+		return;
+	}
+	point(x - 100, y);
 
 	/* A tap sets the volume, and the quick touch after it drags the slider until it lifts. */
 	tap();
 	check(test_slides != 0U, "slider", "a tap sets the volume");
 	test_now += 60U;
 	finger(TEST_TO_ROW, 10);
-	check(status_view.dragging != 0U && test_server.buttons_down == 1U, "slider", "a tap drag holds the slider");
+	check(kwl_status_panel_view.press.active != 0U && kwl_status_panel_view.press.sliding != 0U && test_server.buttons_down == 1U, "slider", "a tap drag holds the slider");
 	lift();
-	check(status_view.dragging == 0U && kwl_status_panel_is_open(), "slider", "the lift lets it go");
+	check(kwl_status_panel_view.press.active == 0U && kwl_status_panel_is_open(), "slider", "the lift lets it go");
 }
 
 /* What stays as it was. */
@@ -839,11 +891,11 @@ main(void)
 	test_popup_stays(TEST_ARRANGE, "arrangement menu");
 	test_popup_stays(TEST_CLIENT, "client's popup");
 	test_popup_inside();
-	test_row_stays(STATUS_ROW_WIFI, "network menu");
-	test_row_stays(STATUS_ROW_BLUETOOTH, "bluetooth menu");
-	test_row_stays(STATUS_ROW_CLOUD, "cloud popup");
-	test_row_stays(STATUS_ROW_SOUND, "volume popup");
-	test_row_stays(STATUS_ROW_BATTERY, "power menu");
+	test_row_stays(TEST_PLACE_WIFI, "Wi-Fi page");
+	test_row_stays(TEST_PLACE_BLUETOOTH, "bluetooth menu");
+	test_row_stays(TEST_PLACE_CLOUD, "cloud popup");
+	test_row_stays(TEST_PLACE_SOUND, "volume popup");
+	test_row_stays(TEST_PLACE_BATTERY, "power menu");
 
 	/* The result. */
 	printf("wayland-menu-tap: %u checks, %u failures\n", test_checks, test_failures);
