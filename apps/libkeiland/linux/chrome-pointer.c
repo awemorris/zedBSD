@@ -100,6 +100,7 @@ keiui_chrome_pointer_drop(
 		wl_pointer_destroy(chrome->pointer);
 	}
 
+	/* The bar has none until the seat offers one again. */
 	chrome->pointer = NULL;
 }
 
@@ -367,6 +368,7 @@ chrome_pointer_press(
 	if (button != KL_BUTTON_LEFT)
 		return;
 
+	/* The widget holds the press until the button is let go. */
 	chrome->press_us = 0U;
 	chrome->widget_held = 1;
 	(void)kl_ui_pointer_button(chrome->ui, 1, kl_clock_us());
@@ -408,6 +410,7 @@ chrome_pointer_bare_press(
 	/* A second press soon after the last one toggles the maximized state, and starts no move. */
 	now = kl_clock_us();
 	if (chrome->press_us != 0U && now - chrome->press_us <= CHROME_DOUBLE_US) {
+		/* The other state of the one the window is in. */
 		maximize = 1;
 		if (window->maximized)
 			maximize = 0;
@@ -459,6 +462,7 @@ chrome_pointer_cancel(
 	if (!chrome->widget_held)
 		return;
 
+	/* The widget's lighting as a press is drawn again. */
 	chrome->widget_held = 0;
 	held = kl_ui_pointer_cancel(chrome->ui);
 	if (held)

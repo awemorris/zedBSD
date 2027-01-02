@@ -392,6 +392,7 @@ keiui_chrome_seat(
 	if (chrome->pointer != NULL)
 		return;
 
+	/* The bar's own, apart from the window's. */
 	chrome->pointer = wl_seat_get_pointer(seat);
 	if (chrome->pointer != NULL)
 		keiui_chrome_pointer_listen(chrome);
@@ -908,6 +909,7 @@ chrome_paint(
 	if (moving)
 		chrome->dirty = 1;
 
+	/* The drawing is done. */
 	kl_canvas_release(&canvas);
 
 	/* Succeeded: the buffer holds the bar. */
@@ -1021,6 +1023,7 @@ chrome_place(
 	if (chrome->place_count >= KEIUI_CHROME_PLACES)
 		return;
 
+	/* The next one of the frame. */
 	chrome->places[chrome->place_count] = *place;
 	chrome->place_count++;
 }
@@ -1056,6 +1059,7 @@ chrome_act(
 		return;
 	}
 
+	/* The request goes out at once. */
 	(void)wl_display_flush(window->display);
 }
 
