@@ -100,6 +100,7 @@ const char *ol_worker_settings(const struct ol_worker *worker);	/* the copy take
 const char *ol_worker_directory(const struct ol_worker *worker);
 int ol_worker_front(const struct ol_worker *worker, const char *stream);
 void ol_worker_progress(struct ol_worker *worker, int64_t done, int64_t total);
+void ol_worker_work(struct ol_worker *worker, int64_t done, int64_t total, const struct ol_work *work);	/* ol_worker_progress with the work, in one status */
 void ol_worker_notify(struct ol_worker *worker, const struct kl_notification *notification);	/* on the main thread */
 int ol_worker_damaged(const struct ol_worker *worker);	/* 1: the table was found damaged when this worker opened it (also a table lost); the same until end */
 int ol_worker_paused(const struct ol_worker *worker);
