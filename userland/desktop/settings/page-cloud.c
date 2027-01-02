@@ -1666,17 +1666,17 @@ cloud_about(
 	/* What each gives. */
 	switch (service) {
 	case KL_ONLINE_SERVICE_MICROSOFT_WORK:
-		return kl_tr("Work or school account");
+		return kl_tr("Work or school. Mail, calendar, OneDrive");
 	case KL_ONLINE_SERVICE_MICROSOFT_PERSONAL:
-		return kl_tr("Personal Microsoft account");
+		return kl_tr("Personal. Mail, calendar, OneDrive");
 	case KL_ONLINE_SERVICE_GOOGLE:
-		return kl_tr("Gmail, Google Calendar, Google Drive");
+		return kl_tr("Mail, calendar, Drive");
 	default:
 		break;
 	}
 
 	/* Apple's. */
-	return kl_tr("iCloud Calendar");
+	return kl_tr("Calendar");
 }
 
 /* Draws one service's tile: its badge, its name, and what it gives or that this system cannot add it. */
@@ -1759,11 +1759,11 @@ cloud_badge(
 		color = CLOUD_APPLE;
 		break;
 	case KL_ONLINE_SERVICE_MICROSOFT_PERSONAL:
-		letter = "O";
+		letter = "M";
 		color = CLOUD_MICROSOFT;
 		break;
 	default:
-		letter = "M";
+		letter = "E";
 		color = CLOUD_MICROSOFT;
 		break;
 	}
@@ -1801,11 +1801,11 @@ se_cloud_service_name(
 	/* Each service this version knows. */
 	switch (service) {
 	case KL_ONLINE_SERVICE_MICROSOFT_WORK:
-		return kl_tr("Microsoft 365 · Exchange · OneDrive");
+		return kl_tr("Entra ID (Azure AD)");
 	case KL_ONLINE_SERVICE_MICROSOFT_PERSONAL:
-		return kl_tr("Outlook.com · Personal OneDrive");
+		return kl_tr("Microsoft Account");
 	case KL_ONLINE_SERVICE_GOOGLE:
-		return kl_tr("Google");
+		return kl_tr("Google Account");
 	case KL_ONLINE_SERVICE_APPLE:
 		return kl_tr("Apple Account");
 	default:

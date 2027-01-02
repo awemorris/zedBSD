@@ -847,7 +847,7 @@ test_folders_and_words(void)
 
 	/* The shown form. */
 	shown = sample_shown(&s);
-	check("V1 service name", strcmp(shown->name, "Microsoft 365") == 0);
+	check("V1 service name", strcmp(shown->name, "Entra ID") == 0);
 	check("V1 address", strcmp(shown->address, "taro@example.com") == 0);
 	check("V1 allowed none", shown->allowed == 0U);
 	check("V1 none dropped", shown->place_count == 40U);
@@ -1045,7 +1045,7 @@ test_choose_folder(void)
 	}
 	(void)take(&h);
 	check("V3 by hand at first", h.view.online[0] == '\0');
-	check("V3 sidebar draws the account", drew("Microsoft 365", 0) && drew("taro@example.com", 0));
+	check("V3 sidebar draws the account", drew("Entra ID", 0) && drew("taro@example.com", 0));
 	check("V3 other folders folded", drew("Other Folders", 0) && !drew("Newsletters", 0));
 
 	/* The resident's Sent (the last "Sent" of the sidebar). */
@@ -1074,7 +1074,7 @@ test_choose_folder(void)
 	draw(&h);
 	check("V3 row drawn", drew("sent one", TEST_LIST_LEFT) && !drew("Getting mail...", TEST_LIST_LEFT));
 	check("V3 to whom", drew("To: Dee <dee@example.com>", TEST_LIST_LEFT));
-	check("V3 counts", drew("Microsoft 365 \xc2\xb7 1 messages, 0 unread", TEST_LIST_LEFT));
+	check("V3 counts", drew("Entra ID \xc2\xb7 1 messages, 0 unread", TEST_LIST_LEFT));
 
 	/* The Trash; then a late list of Sent comes, and does not show. */
 	row = note_last("Trash", TEST_LIST_LEFT);
@@ -1421,7 +1421,7 @@ test_no_account_by_hand(void)
 	draw(&h);
 	draw(&h);
 	(void)take(&h);
-	check("V8 no form", !drew("Add an Account", 0) && drew("Microsoft 365", 0));
+	check("V8 no form", !drew("Add an Account", 0) && drew("Entra ID", 0));
 	check("V8 inbox asked", taken_of(ML_ACTION_PLACE) == 1U && strcmp(h.view.stream, "inbox") == 0);
 	check("V8 reader pane", drew("No message selected", TEST_READER_LEFT));
 	check("V8 waiting", drew("Getting mail...", TEST_LIST_LEFT));
@@ -1465,9 +1465,9 @@ test_service_rows(void)
 	ml_view_action(&h.view, ML_ACTION_ADD_ACCOUNT, h.now);
 	draw(&h);
 	check("V10 page", drew("Add an Account", 0) && drew("Choose the mail you use.", 0));
-	check("V10 the two Microsoft services", drew("Microsoft 365 \xc2\xb7 Exchange Online", 0) && drew("Work or school account", 0) && drew("Outlook.com", 0) && drew("Personal Microsoft account", 0));
+	check("V10 the two Microsoft services", drew("Entra ID (Azure AD)", 0) && drew("Work or school account", 0) && drew("Microsoft Account", 0) && drew("Outlook.com, Hotmail", 0));
 	check("V10 other", drew("Other (IMAP)", 0) && drew("Enter the servers' names and a password", 0));
-	check("V10 google", drew("Google", 0) && drew("Gmail", 0));
+	check("V10 google", drew("Google Account", 0) && drew("Gmail", 0));
 	check("V10 no service the resident cannot keep", !drew("Apple Account", 0) && !drew("iCloud Mail", 0));
 	check("V10 where the others sign in", drew("The others sign in", 0));
 	check("V10 no form", !drew("IMAP server", 0));
@@ -1492,7 +1492,7 @@ test_service_presses(void)
 	(void)take(&h);
 
 	/* A service's row asks the window for Settings; the page stays. */
-	check("V11 press", click_words(&h, "Outlook.com", 0));
+	check("V11 press", click_words(&h, "Microsoft Account", 0));
 	(void)take(&h);
 	check("V11 one request", taken_of(ML_ACTION_ADD_SERVICE) == 1U && test_taken_count == 1U && test_taken[0].message == (long)KL_ONLINE_SERVICE_MICROSOFT_PERSONAL);
 	check("V11 page stays", drew("Choose the mail you use.", 0));
@@ -1599,7 +1599,7 @@ test_service_keys(void)
 	draw_low(&h, 500);
 	row = note_find("Other (IMAP)", 0);
 	cancel = note_find("Cancel", 0);
-	check("V12 low rows", row != NULL && row->y < 500 && note_find("Outlook.com", 0) != NULL && note_find("Google", 0) != NULL);
+	check("V12 low rows", row != NULL && row->y < 500 && note_find("Microsoft Account", 0) != NULL && note_find("Google Account", 0) != NULL);
 	check("V12 low cancel", cancel != NULL && cancel->y < 500);
 	harness_close(&h);
 }
@@ -1640,7 +1640,7 @@ test_service_offers(void)
 	ml_view_action(&h.view, ML_ACTION_ADD_ACCOUNT, h.now);
 	draw(&h);
 	(void)take(&h);
-	check("V13 unknown", drew("Microsoft 365 \xc2\xb7 Exchange Online", 0) && drew("Outlook.com", 0) && drew("Google", 0) && drew("Other (IMAP)", 0));
+	check("V13 unknown", drew("Entra ID (Azure AD)", 0) && drew("Microsoft Account", 0) && drew("Google Account", 0) && drew("Other (IMAP)", 0));
 
 	/* A choice made before the answer is none once the rows change. */
 	ml_view_key(&h.view, KL_KEY_DOWN, 0U, h.now);
@@ -1651,14 +1651,14 @@ test_service_offers(void)
 	/* No service can be added: Other alone, and no words about the others. */
 	offers_set(&h, 0U);
 	draw(&h);
-	check("V13 other only", drew("Other (IMAP)", 0) && !drew("Outlook.com", 0) && !drew("Google", 0) && !drew("Microsoft 365 \xc2\xb7 Exchange Online", 0));
+	check("V13 other only", drew("Other (IMAP)", 0) && !drew("Microsoft Account", 0) && !drew("Google Account", 0) && !drew("Entra ID (Azure AD)", 0));
 	check("V13 no words below", !drew("The others sign in", 0));
 	check("V13 choice dropped", h.view.choice == -1);
 
 	/* One service: two rows, the second is Other. */
 	offers_set(&h, 1U << KL_ONLINE_SERVICE_MICROSOFT_PERSONAL);
 	draw(&h);
-	check("V13 one service", drew("Outlook.com", 0) && drew("Other (IMAP)", 0) && !drew("Google", 0) && drew("The others sign in", 0));
+	check("V13 one service", drew("Microsoft Account", 0) && drew("Other (IMAP)", 0) && !drew("Google Account", 0) && drew("The others sign in", 0));
 	ml_view_key(&h.view, KL_KEY_DOWN, 0U, h.now);
 	ml_view_key(&h.view, KL_KEY_DOWN, 0U, h.now);
 	check("V13 second chosen", h.view.choice == 1);
@@ -1672,8 +1672,8 @@ test_service_offers(void)
 	offers_set(&h, 0U);
 	(void)snprintf(h.view.offers.off[KL_ONLINE_SERVICE_MICROSOFT_PERSONAL], sizeof(h.view.offers.off[0]), "%s", "jiro@example.org");
 	draw(&h);
-	check("V13 mail off row", drew("Outlook.com", 0) && drew("jiro@example.org is signed in. Turn on Mail in Settings.", 0) && !drew("Personal Microsoft account", 0));
-	check("V13 press the row", click_words(&h, "Outlook.com", 0));
+	check("V13 mail off row", drew("Microsoft Account", 0) && drew("jiro@example.org is signed in. Turn on Mail in Settings.", 0) && !drew("Outlook.com, Hotmail", 0));
+	check("V13 press the row", click_words(&h, "Microsoft Account", 0));
 	(void)take(&h);
 	check("V13 asked for", taken_of(ML_ACTION_ADD_SERVICE) == 1U && test_taken[0].message == (long)KL_ONLINE_SERVICE_MICROSOFT_PERSONAL);
 
@@ -1712,13 +1712,13 @@ test_form_hints(void)
 		const char *address;
 		const char *words;
 	} table[] = {
-		{ "a@outlook.com", "For this address, go back and choose Outlook.com." },
-		{ "a@hotmail.com", "For this address, go back and choose Outlook.com." },
-		{ "a@live.com", "For this address, go back and choose Outlook.com." },
-		{ "a@msn.com", "For this address, go back and choose Outlook.com." },
-		{ "A@OutLook.COM", "For this address, go back and choose Outlook.com." },
-		{ "a@gmail.com", "For this address, go back and choose Google." },
-		{ "a@googlemail.com", "For this address, go back and choose Google." },
+		{ "a@outlook.com", "For this address, go back and choose Microsoft Account." },
+		{ "a@hotmail.com", "For this address, go back and choose Microsoft Account." },
+		{ "a@live.com", "For this address, go back and choose Microsoft Account." },
+		{ "a@msn.com", "For this address, go back and choose Microsoft Account." },
+		{ "A@OutLook.COM", "For this address, go back and choose Microsoft Account." },
+		{ "a@gmail.com", "For this address, go back and choose Google Account." },
+		{ "a@googlemail.com", "For this address, go back and choose Google Account." },
 		{ "a@icloud.com", "With iCloud, use an app-specific password made at account.apple.com." },
 		{ "a@me.com", "With iCloud, use an app-specific password made at account.apple.com." },
 		{ "a@mac.com", "With iCloud, use an app-specific password made at account.apple.com." },

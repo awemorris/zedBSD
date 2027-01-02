@@ -885,19 +885,17 @@ msg	Choose a service	选择服务
 # userland/desktop/settings/page-cloud.c:1562
 msg	iCloud Calendar (with an app-specific password)	iCloud 日历（使用 App 专用密码）
 # userland/desktop/settings/page-cloud.c:1670
-msg	Work or school account	工作或学校账户
+msg	Work or school. Mail, calendar, OneDrive	工作或学校。邮件、日历、OneDrive
 # userland/desktop/settings/page-cloud.c:1672
-msg	Personal Microsoft account	个人 Microsoft 账户
+msg	Personal. Mail, calendar, OneDrive	个人。邮件、日历、OneDrive
 # userland/desktop/settings/page-cloud.c:1674
-msg	Gmail, Google Calendar, Google Drive	Gmail、Google 日历、Google 云端硬盘
-# userland/desktop/settings/page-cloud.c:1680
-msg	iCloud Calendar	iCloud 日历
+msg	Mail, calendar, Drive	邮件、日历、云端硬盘
 # userland/desktop/settings/page-cloud.c:1805
-msg	Microsoft 365 · Exchange · OneDrive	Microsoft 365 · Exchange · OneDrive
+msg	Entra ID (Azure AD)	Entra ID（Azure AD）
 # userland/desktop/settings/page-cloud.c:1807
-msg	Outlook.com · Personal OneDrive	Outlook.com · 个人 OneDrive
+msg	Microsoft Account	Microsoft 账户
 # userland/desktop/settings/page-cloud.c:1809
-msg	Google	Google
+msg	Google Account	Google 账户
 # userland/desktop/settings/page-cloud.c:1811
 msg	Apple Account	Apple Account
 # userland/desktop/settings/page-cloud.c:1849

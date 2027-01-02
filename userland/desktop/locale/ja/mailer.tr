@@ -189,7 +189,11 @@ msg	The others sign in under Online Accounts in Settings. The account then appea
 msg	Finish signing in in Settings. The account appears here by itself.	「設定」でサインインを終えてください。アカウントは自動的にここに表示されます。
 msg	{1} is signed in. Turn on Mail in Settings.	{1} はサインイン済みです。「設定」でメールをオンにしてください。
 msg	Work or school account	会社や学校のアカウント
-msg	Personal Microsoft account	個人の Microsoft アカウント
+msg	Entra ID (Azure AD)	Entra ID（Azure AD）
+msg	Entra ID	Entra ID
+msg	Microsoft Account	Microsoft アカウント
+msg	Outlook.com, Hotmail	Outlook.com, Hotmail
+msg	Google Account	Google アカウント
 msg	Other (IMAP)	その他（IMAP）
 msg	Enter the servers' names and a password	サーバーの名前とパスワードを入力
 msg	Settings could not be opened.	「設定」を開けませんでした。
@@ -202,8 +206,8 @@ msg	Sign In	サインイン
 msg	Sign-in codes	サインインのコード
 msg	Let Browser fill in sign-in codes from the mail that comes in.	届いたメールのサインインのコードを、ブラウザが入力できるようにします。
 msg	Mail reads with IMAP and sends with SMTP. With Gmail, use an app password.	IMAP で受信し、SMTP で送信します。Gmail では、アプリ パスワードを使ってください。
-msg	For this address, go back and choose Outlook.com.	このアドレスでは、前の画面に戻って Outlook.com を選んでください。
-msg	For this address, go back and choose Google.	このアドレスでは、前の画面に戻って Google を選んでください。
+msg	For this address, go back and choose Microsoft Account.	このアドレスでは、前の画面に戻って Microsoft アカウントを選んでください。
+msg	For this address, go back and choose Google Account.	このアドレスでは、前の画面に戻って Google アカウントを選んでください。
 msg	For this address, go back and choose Apple Account.	このアドレスでは、前の画面に戻って Apple Account を選んでください。
 msg	With iCloud, use an app-specific password made at account.apple.com.	iCloud では、account.apple.com で作った「App 用パスワード」を使ってください。
 msg	Write the email address and its password.	メールアドレスとパスワードを入力してください。

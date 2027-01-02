@@ -56,9 +56,9 @@ struct services_row {
 
 /* Every row the page may show, in the order it shows them. */
 static const struct services_row services_table[SERVICES_ROWS] = {
-	{ KL_ONLINE_SERVICE_MICROSOFT_WORK, "M", KL_RGB(0x4a6fa5), "Microsoft 365 \xc2\xb7 Exchange Online", "Work or school account" },
-	{ KL_ONLINE_SERVICE_MICROSOFT_PERSONAL, "O", KL_RGB(0x4a6fa5), "Outlook.com", "Personal Microsoft account" },
-	{ KL_ONLINE_SERVICE_GOOGLE, "G", KL_RGB(0x5a8f6a), "Google", "Gmail" },
+	{ KL_ONLINE_SERVICE_MICROSOFT_WORK, "E", KL_RGB(0x4a6fa5), "Entra ID (Azure AD)", "Work or school account" },
+	{ KL_ONLINE_SERVICE_MICROSOFT_PERSONAL, "M", KL_RGB(0x4a6fa5), "Microsoft Account", "Outlook.com, Hotmail" },
+	{ KL_ONLINE_SERVICE_GOOGLE, "G", KL_RGB(0x5a8f6a), "Google Account", "Gmail" },
 	{ KL_ONLINE_SERVICE_APPLE, "A", KL_RGB(0x6c7a90), "Apple Account", "iCloud Mail" },
 	{ 0U, "@", KL_RGB(0x8a7a60), "Other (IMAP)", "Enter the servers' names and a password" }
 };

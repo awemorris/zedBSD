@@ -89,7 +89,7 @@ static int words_look_buttons;
  * and keys, and the name the form shows for an example.
  */
 static const char *const words_names[] = {
-	"Microsoft 365", "Outlook.com", "Google", "Gmail", "Apple Account", "iCloud Mail", "Cc", "OK", "Alex Example"
+	"Entra ID (Azure AD)", "Entra ID", "Outlook.com, Hotmail", "Google", "Gmail", "Apple Account", "iCloud Mail", "Cc", "OK", "Alex Example"
 };
 
 /* The dates the tests write, newest first: today, yesterday, this week, this year and last year. */

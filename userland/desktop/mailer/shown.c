@@ -160,7 +160,11 @@ shown_sends(
 	return 0;
 }
 
-/* Gives the name an account is shown under: its service's, else its address. */
+/*
+ * Gives the name an account is shown under: its service's, else its address.
+ * It is the English, which the window translates as it draws (this may run
+ * off the window's thread, where the translations are not to be used).
+ */
 static int
 shown_name(
 	const struct ol_card *card,
@@ -172,10 +176,10 @@ shown_name(
 	/* The service's name. */
 	switch (card->service) {
 	case KL_ONLINE_SERVICE_MICROSOFT_WORK:
-		words = "Microsoft 365";
+		words = "Entra ID";
 		break;
 	case KL_ONLINE_SERVICE_MICROSOFT_PERSONAL:
-		words = "Outlook.com";
+		words = "Microsoft Account";
 		break;
 	case KL_ONLINE_SERVICE_GOOGLE:
 		words = "Google";
