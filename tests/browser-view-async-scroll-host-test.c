@@ -18,7 +18,8 @@
  * it: both pictures are the same.  Pages with fixed and sticky boxes in the
  * shapes the drawing handles (and the ones it refuses) are checked the same
  * way, and so are a page that shows a view transition and, when a GPU is
- * given (lavapipe), the drawing on it.
+ * given (lavapipe), the drawing on it.  Pages with a scroller the person
+ * moved are checked for what the drawing says of moving its content.
  *
  *   browser-view-async-scroll-host-test BUILD_DIR
  *
@@ -1455,6 +1456,601 @@ test_gpu(const struct browser_fonts *fonts, const char *directory)
 	}
 }
 
+/*
+ * The scroller the person moved, whose content the drawing may move
+ * (layout/roll.c): each page says which counter the drawing of its frame
+ * moves, scroll.inner.ready or scroll.inner.refused with its flags, and its
+ * picture is the one of the same page scrolled by its script.
+ */
+
+/* What the drawing says of the scroller of a page: it may move it, it may not for exactly these flags, it may not for these among others, or the flags are only printed. */
+#define INNER_READY	0
+#define INNER_ONLY	1
+#define INNER_HAS	2
+#define INNER_PRINT	3
+
+/* How long the thumb of a scroller the person moved is shown at most. */
+#define THUMB_MS	2000.0
+
+/* The scroller's box when it is placed at the top left of the view. */
+#define INNER_BOX	"position:absolute;left:0;top:0;width:500px;height:400px;overflow:auto"
+
+/* The keys of a page of these cases: s scrolls the scroller by its script, r removes it, c changes the color of a box outside it, v changes it in a view transition. */
+#define INNER_SCRIPT \
+	"if(e.key=='s'){document.getElementById('s').scrollTop=120;return;}" \
+	"if(e.key=='r'){var s=document.getElementById('s');s.parentNode.removeChild(s);return;}" \
+	"if(e.key=='c'){window.turns=(window.turns||0)+1;document.getElementById('o').style.background=window.turns%2?'#ff0000':'#0000ff';return;}" \
+	"if(e.key=='v'){document.startViewTransition(function(){document.getElementById('o').style.background='#654321';});return;}"
+
+/* Starts the scroller of the style given. */
+static void
+inner_open(FILE *file, const char *style)
+{
+	fprintf(file, "<div id=\"s\" style=\"%s\">", style);
+}
+
+/* Writes rows of 40 pixels, the fourth of them (or the one given) with a style more. */
+static void
+inner_rows(FILE *file, int count, int which, const char *more)
+{
+	uint32_t color;
+	int index;
+
+	for (index = 0; index < count; index++) {
+		color = band_color(index);
+		fprintf(file, "<div style=\"height:40px;background:#%06x;%s\">row %d</div>", (unsigned)color, index == which ? more : "", index);
+	}
+}
+
+/* The scroller at the top left with its rows, and a box before them. */
+static void
+inner_box(FILE *file, const char *style, const char *first)
+{
+	inner_open(file, style);
+	fputs(first, file);
+	inner_rows(file, 60, -1, "");
+	fputs("</div>", file);
+}
+
+static void
+inner_plain(FILE *file)
+{
+	inner_box(file, INNER_BOX, "");
+}
+
+static void
+inner_sticky(FILE *file)
+{
+	inner_box(file, INNER_BOX, "<div style=\"position:sticky;top:0;height:30px;background:#ff8800\"></div>");
+}
+
+static void
+inner_frame(FILE *file)
+{
+	fputs("<div style=\"position:fixed;left:0;top:0;width:600px;height:400px\">", file);
+	inner_box(file, INNER_BOX, "");
+	fputs("</div>", file);
+}
+
+static void
+inner_scale_inside(FILE *file)
+{
+	inner_open(file, INNER_BOX);
+	inner_rows(file, 60, 5, "transform:scale(.5)");
+	fputs("</div>", file);
+}
+
+static void
+inner_two(FILE *file)
+{
+	inner_box(file, "position:absolute;left:0;top:0;width:200px;height:400px;overflow:auto", "");
+	fputs("<div style=\"position:absolute;left:300px;top:0;width:200px;height:400px;overflow:auto;filter:grayscale(1)\">", file);
+	inner_rows(file, 60, -1, "");
+	fputs("</div>", file);
+}
+
+static void
+inner_document(FILE *file)
+{
+	inner_box(file, INNER_BOX, "");
+	fputs("<div style=\"height:3000px\"></div>", file);
+}
+
+static void
+inner_filter(FILE *file)
+{
+	inner_box(file, INNER_BOX ";filter:grayscale(1)", "");
+}
+
+static void
+inner_scaled(FILE *file)
+{
+	fputs("<div style=\"transform:scale(.8);transform-origin:0 0\">", file);
+	inner_box(file, INNER_BOX, "");
+	fputs("</div>", file);
+}
+
+static void
+inner_nested(FILE *file)
+{
+	inner_box(file, INNER_BOX, "<div style=\"position:sticky;top:0;height:200px;background:#ff8800\"><div style=\"height:60px\"></div>"
+	    "<div style=\"position:sticky;top:5px;height:30px;background:#8800ff\"></div></div>");
+}
+
+static void
+inner_group_sticky(FILE *file)
+{
+	inner_box(file, INNER_BOX, "<div style=\"filter:grayscale(1);height:400px;background:#00ff00\">"
+	    "<div style=\"position:sticky;top:0;height:30px;background:#ff8800\"></div></div>");
+}
+
+static void
+inner_anchor(FILE *file)
+{
+	inner_box(file, INNER_BOX, "<div style=\"height:200px\"></div><div style=\"anchor-name:--a;width:80px;height:40px;background:#00ff00\"></div>");
+	fputs("<div style=\"position:absolute;position-anchor:--a;top:anchor(bottom);left:anchor(left);width:100px;height:20px;background:#8800ff\"></div>", file);
+}
+
+static void
+inner_local(FILE *file)
+{
+	inner_box(file, INNER_BOX ";background:linear-gradient(#fff,#88f) local", "<div style=\"height:60px\"></div>");
+}
+
+static void
+inner_fixed_background(FILE *file)
+{
+	inner_open(file, INNER_BOX);
+	inner_rows(file, 60, 5, "background:linear-gradient(#f00,#00f) fixed");
+	fputs("</div>", file);
+}
+
+static void
+inner_snap(FILE *file)
+{
+	int index;
+
+	inner_open(file, INNER_BOX ";scroll-snap-type:y mandatory");
+	for (index = 0; index < 60; index++)
+		fprintf(file, "<div style=\"height:40px;scroll-snap-align:start;background:#%06x\">row %d</div>", (unsigned)band_color(index), index);
+	fputs("</div>", file);
+}
+
+static void
+inner_across(FILE *file)
+{
+	inner_box(file, INNER_BOX, "<div style=\"width:900px;height:20px;background:#00ff00\"></div>");
+}
+
+static void
+inner_lines(FILE *file, const char *end)
+{
+	int index;
+
+	for (index = 0; index < 80; index++)
+		fprintf(file, "line %d%s", index, end);
+}
+
+static void
+inner_text(FILE *file)
+{
+	inner_open(file, INNER_BOX);
+	inner_lines(file, "<br>");
+	fputs("</div>", file);
+}
+
+static void
+inner_area(FILE *file)
+{
+	fputs("<textarea id=\"s\" style=\"" INNER_BOX "\">", file);
+	inner_lines(file, "\n");
+	fputs("</textarea>", file);
+}
+
+/* The sticky boxes of the document that stick inside one another, and the scroller over them. */
+static void
+inner_pins(FILE *file)
+{
+	page_sticky_nested(file);
+	inner_box(file, INNER_BOX, "");
+}
+
+static void
+inner_opacity(FILE *file)
+{
+	inner_box(file, INNER_BOX ";opacity:.5", "");
+}
+
+/* The scroller in a fixed box, whose color a view transition changes. */
+static void
+inner_in_transition(FILE *file)
+{
+	fputs("<div id=\"o\" style=\"position:fixed;left:0;top:0;width:600px;height:400px;background:#123456\">", file);
+	inner_box(file, "width:500px;height:300px;overflow:auto", "");
+	fputs("</div>", file);
+}
+
+/* A sticky header of the document, a scroller in its flow with a sticky box, and more of the document. */
+static void
+inner_follow(FILE *file)
+{
+	fputs("<div style=\"position:sticky;top:0;height:30px;background:#ff00ff\"></div>", file);
+	inner_box(file, "height:300px;overflow:auto", "<div style=\"position:sticky;top:0;height:30px;background:#ff8800\"></div>");
+	fputs("<div style=\"height:2670px\"></div>", file);
+}
+
+/* The plain scroller and a box beside it. */
+static void
+inner_weight(FILE *file)
+{
+	inner_box(file, INNER_BOX, "");
+	fputs("<div id=\"o\" style=\"position:absolute;left:520px;top:0;width:50px;height:50px;background:#000000\"></div>", file);
+}
+
+/* A page whose scroller the person moves once: its writer, what the drawing says of it, and whether its picture is compared with the one its script scrolled. */
+struct inner_case {
+	const char *name;
+	page_writer write;
+	int expect;
+	long long flags;
+	int pixels;
+};
+
+static const struct inner_case inner_cases[] = {
+	{ "plain", inner_plain, INNER_READY, 0, 1 },
+	{ "sticky", inner_sticky, INNER_READY, 0, 1 },
+	{ "frame", inner_frame, INNER_READY, 0, 1 },
+	{ "inner-scale", inner_scale_inside, INNER_READY, 0, 1 },
+	{ "filter", inner_filter, INNER_ONLY, 0x1, 1 },
+	{ "scaled", inner_scaled, INNER_HAS, 0x1, 1 },
+	{ "nested", inner_nested, INNER_ONLY, 0x2, 1 },
+	{ "group-sticky", inner_group_sticky, INNER_ONLY, 0x2, 1 },
+	{ "anchor", inner_anchor, INNER_ONLY, 0x4, 1 },
+	{ "local", inner_local, INNER_ONLY, 0x8, 1 },
+	{ "fixed-bg", inner_fixed_background, INNER_HAS, 0x8, 1 },
+	{ "snap", inner_snap, INNER_ONLY, 0x10, 0 },
+	{ "across", inner_across, INNER_ONLY, 0x10, 1 },
+	{ "text", inner_text, INNER_ONLY, 0x10, 1 },
+	{ "area", inner_area, INNER_ONLY, 0x10, 0 },
+	{ "pins", inner_pins, INNER_HAS, 0x40, 1 },
+	{ "opacity", inner_opacity, INNER_PRINT, 0, 1 },
+};
+
+/* The counters of the drawings of a list with a scroller it may move, or may not. */
+struct inner_counts {
+	long long ready;
+	long long refused;
+	long long flags;
+};
+
+static struct inner_counts
+inner_read(struct browser_view *view)
+{
+	struct inner_counts counts;
+
+	counts.ready = stat_of(view, "scroll.inner.ready.count");
+	counts.refused = stat_of(view, "scroll.inner.refused.count");
+	counts.flags = stat_of(view, "scroll.inner.flags");
+	return counts;
+}
+
+/* Draws the frame twice and gives how far the counters moved since the counts given (the flags: the last ones). */
+static struct inner_counts
+inner_draw(struct browser_view *view, struct inner_counts before, uint32_t *picture)
+{
+	struct inner_counts after;
+
+	check(render(view, picture) == 0, "inner: the frame is drawn");
+	check(render(view, picture) == 0, "inner: the frame is drawn again");
+	after = inner_read(view);
+	check(after.ready >= 0 && after.refused >= 0, "inner: the view counts the drawings");
+	after.ready -= before.ready;
+	after.refused -= before.refused;
+	return after;
+}
+
+/* Checks what two drawings counted against what a page expects of its scroller. */
+static void
+inner_check(const char *name, struct inner_counts counts, int expect, long long flags)
+{
+	char text[512];
+
+	printf("  inner %s: ready %lld, refused %lld, flags 0x%llx\n", name, counts.ready, counts.refused, (unsigned long long)counts.flags);
+	if (expect == INNER_PRINT)
+		return;
+	if (expect == INNER_READY) {
+		snprintf(text, sizeof(text), "inner %s: the drawing may move the scroller", name);
+		check(counts.ready >= 2 && counts.refused == 0, text);
+		return;
+	}
+	snprintf(text, sizeof(text), "inner %s: the drawing may not move the scroller", name);
+	check(counts.refused >= 2 && counts.ready == 0, text);
+	snprintf(text, sizeof(text), "inner %s: the flags say why (0x%llx expected)", name, (unsigned long long)flags);
+	if (expect == INNER_ONLY)
+		check(counts.flags == flags, text);
+	else
+		check((counts.flags & flags) == flags, text);
+}
+
+/* Presses and lets go of a key. */
+static void
+inner_key(struct browser_view *view, const char *key, const char *code)
+{
+	(void)browser_view_key(view, key, code, key, 1, 0, 0);
+	(void)browser_view_key(view, key, code, key, 0, 0, 0);
+}
+
+/* Writes a page of these cases into the directory and shows it in a new view.  Returns NULL when it could not. */
+static struct browser_view *
+inner_view(const struct browser_fonts *fonts, const char *directory, const char *name, page_writer write)
+{
+	struct browser_view *view;
+	char path[1100];
+	FILE *file;
+	int error;
+
+	snprintf(path, sizeof(path), "%s/inner-%s.html", directory, name);
+	file = fopen(path, "w");
+	check(file != NULL, "inner: the page is written");
+	if (file == NULL)
+		return NULL;
+	page_head(file, INNER_SCRIPT, "<style>::view-transition-old(root),::view-transition-new(root){animation-duration:2s}</style>");
+	write(file);
+	page_tail(file);
+	check(fclose(file) == 0, "inner: the page is closed");
+	error = make_view(&view, fonts);
+	check(error == 0, "inner: view made");
+	if (error != 0)
+		return NULL;
+	error = browser_view_load(view, path);
+	check(error == 0, "inner: view loads");
+	check(wait_for(view, page_shown, SHOWN_LIMIT_MS), "inner: the page is shown");
+	quiesce(view);
+	return view;
+}
+
+/* Turns the wheel over a place of the view by 120 pixels and waits for the frame. */
+static void
+inner_wheel(struct browser_view *view, float x)
+{
+	(void)browser_view_wheel(view, x, 200.0f, 0.0f, 120.0f, 0);
+	usleep(50000);
+	quiesce(view);
+}
+
+/* The picture once the thumbs are gone. */
+static void
+inner_settled(struct browser_view *view, uint32_t *picture)
+{
+	pass_time(view, THUMB_MS);
+	quiesce(view);
+	check(render(view, picture) == 0, "inner: the settled frame is drawn");
+}
+
+static void
+test_inner_case(const struct browser_fonts *fonts, const char *directory, const struct inner_case *page, uint32_t *moved, uint32_t *scripted)
+{
+	struct browser_view *view;
+	struct browser_view *other;
+	struct inner_counts counts;
+	char text[512];
+
+	view = inner_view(fonts, directory, page->name, page->write);
+	if (view == NULL)
+		return;
+	counts = inner_read(view);
+	inner_wheel(view, 200.0f);
+	counts = inner_draw(view, counts, moved);
+	inner_check(page->name, counts, page->expect, page->flags);
+
+	/* The same page with the scroll set by its script, whose scroller the drawing is not told of: the same picture. */
+	if (page->pixels) {
+		inner_settled(view, moved);
+		other = inner_view(fonts, directory, page->name, page->write);
+		if (other != NULL) {
+			inner_key(other, "s", "KeyS");
+			inner_settled(other, scripted);
+			snprintf(text, sizeof(text), "inner %s: the scroll of the person and of the script", page->name);
+			check_same(moved, scripted, text);
+			browser_view_destroy(other);
+		}
+	}
+	browser_view_destroy(view);
+}
+
+/* Two scrollers: the last one the person moved is the one the drawing is told of. */
+static void
+test_inner_two(const struct browser_fonts *fonts, const char *directory, uint32_t *picture)
+{
+	struct browser_view *view;
+	struct inner_counts counts;
+
+	view = inner_view(fonts, directory, "two", inner_two);
+	if (view == NULL)
+		return;
+	counts = inner_read(view);
+	inner_wheel(view, 100.0f);
+	counts = inner_draw(view, counts, picture);
+	inner_check("two (left)", counts, INNER_READY, 0);
+	counts = inner_read(view);
+	inner_wheel(view, 400.0f);
+	counts = inner_draw(view, counts, picture);
+	inner_check("two (right)", counts, INNER_ONLY, 0x1);
+	browser_view_destroy(view);
+}
+
+/* A scroller only a script moved, in a document the program scrolled: nothing is counted. */
+static void
+test_inner_document(const struct browser_fonts *fonts, const char *directory, uint32_t *picture)
+{
+	struct browser_view *view;
+	struct inner_counts counts;
+
+	view = inner_view(fonts, directory, "document", inner_document);
+	if (view == NULL)
+		return;
+	counts = inner_read(view);
+	inner_key(view, "s", "KeyS");
+	quiesce(view);
+	settle_at(view, 50.0, picture);
+	counts = inner_draw(view, counts, picture);
+	printf("  inner document: ready %lld, refused %lld\n", counts.ready, counts.refused);
+	check(counts.ready == 0 && counts.refused == 0, "inner document: a scroller the person did not move is not counted");
+	browser_view_destroy(view);
+}
+
+/* The scroller the person moved is removed: nothing is counted from then on. */
+static void
+test_inner_gone(const struct browser_fonts *fonts, const char *directory, uint32_t *picture)
+{
+	struct browser_view *view;
+	struct inner_counts counts;
+
+	view = inner_view(fonts, directory, "gone", inner_plain);
+	if (view == NULL)
+		return;
+	counts = inner_read(view);
+	inner_wheel(view, 200.0f);
+	counts = inner_draw(view, counts, picture);
+	inner_check("gone (before)", counts, INNER_READY, 0);
+	inner_key(view, "r", "KeyR");
+	usleep(50000);
+	quiesce(view);
+	counts = inner_read(view);
+	counts = inner_draw(view, counts, picture);
+	printf("  inner gone: ready %lld, refused %lld\n", counts.ready, counts.refused);
+	check(counts.ready == 0 && counts.refused == 0, "inner gone: a scroller that is gone is not counted");
+	browser_view_destroy(view);
+}
+
+/* While a view transition is shown the scroller is not moved. */
+static void
+test_inner_transition(const struct browser_fonts *fonts, const char *directory, uint32_t *picture)
+{
+	struct browser_view *view;
+	struct inner_counts counts;
+
+	view = inner_view(fonts, directory, "transition", inner_in_transition);
+	if (view == NULL)
+		return;
+	counts = inner_read(view);
+	inner_wheel(view, 200.0f);
+	counts = inner_draw(view, counts, picture);
+	inner_check("transition (before)", counts, INNER_READY, 0);
+	inner_key(view, "v", "KeyV");
+	pass_time_drawing(view, 600.0, picture);
+	counts = inner_read(view);
+	counts = inner_draw(view, counts, picture);
+	inner_check("transition", counts, INNER_ONLY, 0x20);
+	browser_view_destroy(view);
+}
+
+/* Scrolls the document five times by 100 pixels and gives how far the counters of the followed paint moved. */
+static void
+inner_follow_run(struct browser_view *view, uint32_t *picture, long long *followed, long long *refused)
+{
+	long long followed_before;
+	long long refused_before;
+	int index;
+
+	followed_before = stat_of(view, "paint.follow.count");
+	refused_before = stat_of(view, "paint.follow.refused.count");
+	for (index = 1; index <= 5; index++)
+		settle_at(view, 100.0 * index, picture);
+	*followed = stat_of(view, "paint.follow.count") - followed_before;
+	*refused = stat_of(view, "paint.follow.refused.count") - refused_before;
+}
+
+/* The paint follows a scroll of the document as well with a scroller the person moved as without one. */
+static void
+test_inner_follow(const struct browser_fonts *fonts, const char *directory, uint32_t *picture)
+{
+	struct browser_view *view;
+	long long followed;
+	long long refused;
+	long long still_followed;
+	long long still_refused;
+
+	view = inner_view(fonts, directory, "follow", inner_follow);
+	if (view == NULL)
+		return;
+	inner_follow_run(view, picture, &still_followed, &still_refused);
+	browser_view_destroy(view);
+	view = inner_view(fonts, directory, "follow", inner_follow);
+	if (view == NULL)
+		return;
+	inner_wheel(view, 200.0f);
+	check(render(view, picture) == 0, "inner follow: the frame is drawn");
+	inner_follow_run(view, picture, &followed, &refused);
+	printf("  inner follow: followed %lld (%lld without), refused %lld (%lld without)\n", followed, still_followed, refused, still_refused);
+	check(refused == 0, "inner follow: no followed paint is refused");
+	check(followed == still_followed, "inner follow: as many paints follow as without the scroller moved");
+	browser_view_destroy(view);
+}
+
+/* Painting again and again takes no more of the layout's memory. */
+static void
+test_inner_weight(const struct browser_fonts *fonts, const char *directory, uint32_t *picture)
+{
+	struct browser_view *view;
+	long long commits;
+	long long early;
+	long long late;
+	double end;
+	int index;
+
+	view = inner_view(fonts, directory, "weight", inner_weight);
+	if (view == NULL)
+		return;
+	inner_wheel(view, 200.0f);
+	early = 0;
+	late = 0;
+	for (index = 1; index <= 200; index++) {
+		commits = stat_of(view, "commit.count");
+		inner_key(view, "c", "KeyC");
+		end = now_ms() + 3000.0;
+		while (stat_of(view, "commit.count") == commits && now_ms() < end) {
+			browser_view_process(view);
+			usleep(1000);
+		}
+		check(render(view, picture) == 0, "inner weight: the frame is drawn");
+		if (index == 20)
+			early = stat_of(view, "mem.layout.bytes");
+		if (index == 200)
+			late = stat_of(view, "mem.layout.bytes");
+	}
+	printf("  inner weight: layout bytes %lld after 20 paints, %lld after 200\n", early, late);
+	check(early > 0 && late == early, "inner weight: the layout's memory does not grow with the paints");
+	browser_view_destroy(view);
+}
+
+static void
+test_inner(const struct browser_fonts *fonts, const char *directory)
+{
+	uint32_t *a;
+	uint32_t *b;
+	unsigned index;
+
+	a = calloc(PIXELS, sizeof(uint32_t));
+	b = calloc(PIXELS, sizeof(uint32_t));
+	if (a == NULL || b == NULL) {
+		check(0, "memory for the pictures");
+		free(a);
+		free(b);
+		return;
+	}
+	for (index = 0; index < sizeof(inner_cases) / sizeof(inner_cases[0]); index++)
+		test_inner_case(fonts, directory, &inner_cases[index], a, b);
+	test_inner_two(fonts, directory, a);
+	test_inner_document(fonts, directory, a);
+	test_inner_gone(fonts, directory, a);
+	test_inner_transition(fonts, directory, a);
+	test_inner_follow(fonts, directory, a);
+	test_inner_weight(fonts, directory, a);
+	free(a);
+	free(b);
+}
+
 /* No band has the color of a thing the pages move (a picture that shows nothing of it could not tell). */
 static void
 check_colors(void)
@@ -1520,6 +2116,7 @@ main(int argc, char **argv)
 	for (index = 0; index < sizeof(cases) / sizeof(cases[0]); index++)
 		test_case(&fonts, argv[1], &cases[index]);
 	test_transition(&fonts, transition);
+	test_inner(&fonts, argv[1]);
 	if (getenv("ASYNC_SCROLL_NO_GPU") == NULL)
 		test_gpu(&fonts, argv[1]);
 
