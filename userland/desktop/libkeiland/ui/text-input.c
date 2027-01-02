@@ -500,7 +500,6 @@ text_preedit(
 	text_copy(window->text_preedit, sizeof(window->text_preedit), text);
 	window->text_preedit_begin = begin;
 	window->text_preedit_end = end;
-	window->text_preedit_set = 1;
 }
 
 /* The text to commit, kept for the done. */
@@ -562,11 +561,12 @@ text_done(
 		text_queue_edit(window);
 
 	/*
-	 * The text being composed, when it came or when one shown goes; none
-	 * once the text input is off (a done already on its way then would
-	 * leave a composed text that nothing ends).
+	 * The text being composed, or an empty one when one shown goes: a done
+	 * without a preedit_string says there is none.  None once the text
+	 * input is off (a done already on its way then would leave a composed
+	 * text that nothing ends).
 	 */
-	if (!late && window->text_enabled && window->text_preedit_set && (window->text_preedit[0] != '\0' || window->text_preedit_shown)) {
+	if (!late && window->text_enabled && (window->text_preedit[0] != '\0' || window->text_preedit_shown)) {
 		event = keiui_window_push(window, KL_WINDOW_TEXT_PREEDIT);
 		if (event != NULL) {
 			text_copy(event->text, sizeof(event->text), window->text_preedit);
@@ -586,7 +586,8 @@ text_done(
 	/* Nothing is kept for the next done. */
 	window->text_commit[0] = '\0';
 	window->text_preedit[0] = '\0';
-	window->text_preedit_set = 0;
+	window->text_preedit_begin = 0;
+	window->text_preedit_end = 0;
 	window->text_before = 0U;
 	window->text_after = 0U;
 }

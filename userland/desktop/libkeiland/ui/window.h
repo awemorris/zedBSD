@@ -814,7 +814,6 @@ struct kl_window {
 	char text_preedit[KL_WINDOW_PREEDIT_MAX];
 	int32_t text_preedit_begin;
 	int32_t text_preedit_end;
-	int text_preedit_set;
 	int text_preedit_shown;
 	uint32_t text_before;
 	uint32_t text_after;
