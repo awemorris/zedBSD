@@ -177,6 +177,7 @@ make_home(
 	snprintf(test_home, sizeof(test_home), "%.1023s", path);
 	setenv("HOME", test_home, 1);
 	unsetenv("XDG_DATA_HOME");
+	unsetenv("XDG_CONFIG_HOME");
 }
 
 /* Makes a folder under the home with a mode and gives its path. */
