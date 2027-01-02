@@ -128,6 +128,7 @@ extern const struct kwl_status_page_ops kwl_status_news_page;		/* status-top.c *
 extern const struct kwl_status_page_ops kwl_status_more_page;		/* status-top.c */
 extern const struct kwl_status_page_ops kwl_status_news_alone_page;	/* status-top.c: the second page without cloud storage */
 extern const struct kwl_status_page_ops kwl_status_wifi_page;		/* network.c */
+extern const struct kwl_status_page_ops kwl_status_bluetooth_page;	/* bluetooth-bar.c */
 
 /* status-panel.c: the popup, and what the pages ask of it. */
 void kwl_status_panel_open_page(struct kwl_server *server, unsigned slot, enum kwl_status_page page, const char *via);
