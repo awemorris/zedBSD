@@ -30,6 +30,7 @@
 #include "ime.h"
 #include "activation.h"
 #include "input-mode.h"
+#include "app-indicator.h"
 #include <unistd.h>
 #include <errno.h>
 #include <stdio.h>
@@ -395,6 +396,11 @@ kwl_dispatch(
 	case KWL_INPUT_MODE:
 		/* What the keys type in a text input (input-mode.c). */
 		error = kwl_input_mode_request(object, opcode, bytes, size);
+		break;
+	case KWL_APP_INDICATOR_MANAGER:
+	case KWL_APP_INDICATOR:
+		/* The applications' indicators in the bar (app-indicator.c). */
+		error = kwl_app_indicator_request(object, opcode, bytes, size);
 		break;
 	case KWL_EDIT_MANAGER:
 	case KWL_EDIT:

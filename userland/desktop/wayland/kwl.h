@@ -415,6 +415,9 @@ enum kwl_kind {
 	/* kl_input_mode_manager_v1 and a text input's kl_input_mode_v1 (input-mode.c). */
 	KWL_INPUT_MODE_MANAGER,
 	KWL_INPUT_MODE,
+	/* kl_app_indicator_manager_v1 and an application's kl_app_indicator_v1 (app-indicator.c). */
+	KWL_APP_INDICATOR_MANAGER,
+	KWL_APP_INDICATOR,
 };
 
 /*
