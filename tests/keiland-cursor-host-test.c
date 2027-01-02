@@ -204,6 +204,7 @@ void kl_desktop_ack(struct kl_desktop *desktop, uint32_t serial) { (void)desktop
 void kl_desktop_destroy(struct kl_desktop *desktop) { (void)desktop; }
 void keiui_desktop_frame(struct kl_desktop *desktop, const uint32_t *pixels, size_t stride, uint32_t width, uint32_t height, const struct kl_rect *parts, unsigned count) { (void)desktop; (void)pixels; (void)stride; (void)width; (void)height; (void)parts; (void)count; }
 void keiui_ui_inset_note(uint32_t width, uint32_t height, int right, int bottom, unsigned reason, const int32_t *cursor) { (void)width; (void)height; (void)right; (void)bottom; (void)reason; (void)cursor; }
+size_t keiui_text_cut(const char *text, size_t *cursor, char *part, size_t size, size_t *part_length) { *cursor = 0; snprintf(part, size, "%s", text); *part_length = strlen(part); return 0; }
 int keiui_lock_open(struct keiui_lock *lock) { (void)lock; return 0; }
 void keiui_lock_close(struct keiui_lock *lock) { (void)lock; }
 void keiui_lock_take(struct keiui_lock *lock) { (void)lock; }
