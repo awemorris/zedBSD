@@ -56,6 +56,20 @@ fm_cloud_inside(
 }
 
 /*
+ * Reports zero because no folder is a cloud folder's without the daemon.
+ */
+int
+fm_cloud_folder(
+	const struct fm_app *app,
+	const struct fm_entry *entry)
+{
+	/* No folder is downloaded or freed as a whole. */
+	(void)app;
+	(void)entry;
+	return 0;
+}
+
+/*
  * Reports FM_CLOUD_NONE because no cloud integration is active.
  */
 unsigned

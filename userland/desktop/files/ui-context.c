@@ -118,7 +118,12 @@ fm_ui_context_action(
 {
 	const struct fm_tab *tab;
 	const struct fm_entry *picture;
+	const struct fm_entry *entry;
 	struct fm_location location;
+	size_t idx;
+	unsigned mark;
+	int cloud_folder;
+	int freeable;
 	int item;
 
 	/* The selection moved to a place of the sidebar (Move To). */
@@ -215,17 +220,23 @@ fm_ui_context_action(
 		return 1;
 	}
 
-	/* Cloud sync context actions: download selected away files, free local files, or open settings. */
+	/* Cloud sync context actions: download selected away files and folders, free local ones, or open settings. */
 	if (action == FM_ACTION_CLOUD_DOWNLOAD) {
 		tab = fm_ui_tab(app);
 		if (tab != NULL) {
-			size_t idx;
-
+			/* Asks for each selected file not here, and each selected folder of the cloud. */
 			for (idx = 0U; idx < tab->listing.count; idx++) {
-				const struct fm_entry *entry;
-
+				/* Passes over what is not selected. */
 				entry = &tab->listing.entries[idx];
-				if (entry->selected != 0 && fm_cloud_mark(app, entry) == FM_CLOUD_AWAY)
+				if (entry->selected == 0)
+					continue;
+
+				/* Looks at whether it is a file not here, or a folder of the cloud. */
+				mark = fm_cloud_mark(app, entry);
+				cloud_folder = fm_cloud_folder(app, entry);
+
+				/* Asks the daemon to download it. */
+				if (mark == FM_CLOUD_AWAY || cloud_folder != 0)
 					(void)fm_cloud_download(app, entry->path);
 			}
 		}
@@ -234,13 +245,19 @@ fm_ui_context_action(
 	if (action == FM_ACTION_CLOUD_FREE) {
 		tab = fm_ui_tab(app);
 		if (tab != NULL) {
-			size_t idx;
-
+			/* Frees each selected file that takes up space, and each selected folder of the cloud. */
 			for (idx = 0U; idx < tab->listing.count; idx++) {
-				const struct fm_entry *entry;
-
+				/* Passes over what is not selected. */
 				entry = &tab->listing.entries[idx];
-				if (entry->selected != 0 && context_entry_freeable(app, entry) != 0)
+				if (entry->selected == 0)
+					continue;
+
+				/* Looks at whether it is a file that takes up space, or a folder of the cloud. */
+				freeable = context_entry_freeable(app, entry);
+				cloud_folder = fm_cloud_folder(app, entry);
+
+				/* Asks the daemon to free it. */
+				if (freeable != 0 || cloud_folder != 0)
 					(void)fm_cloud_free(app, entry->path);
 			}
 		}
@@ -279,9 +296,11 @@ context_items(
 	int folder;
 	int openable;
 	int index;
-	int has_away;
+	int has_download;
 	int has_failed;
 	int all_freeable;
+	int cloud_folder;
+	int freeable;
 	int selected_items;
 	int served_items;
 	int writable_items;
@@ -329,7 +348,7 @@ context_items(
 		context_add(context, 0U, FM_ROW_ITEM, "Set as Wallpaper", FM_ACTION_SET_WALLPAPER, 1);
 
 	/* Cloud sync actions when inspecting items inside a cloud storage folder. */
-	has_away = 0;
+	has_download = 0;
 	has_failed = 0;
 	all_freeable = 1;
 	selected_items = 0;
@@ -353,18 +372,28 @@ context_items(
 			}
 			mark = fm_cloud_mark(app, entry);
 			if (mark == FM_CLOUD_AWAY)
-				has_away = 1;
+				has_download = 1;
 			if (mark == FM_CLOUD_FAILED)
 				has_failed = 1;
-			if (context_entry_freeable(app, entry) == 0)
+
+			/* A folder of the cloud can always be downloaded and freed whole, whatever is in it. */
+			cloud_folder = fm_cloud_folder(app, entry);
+			if (cloud_folder != 0) {
+				has_download = 1;
+				continue;
+			}
+
+			/* Anything else is freed only when it is a file that takes up space. */
+			freeable = context_entry_freeable(app, entry);
+			if (freeable == 0)
 				all_freeable = 0;
 		}
 	}
 	if (selected_items == 0)
 		all_freeable = 0;
-	if (has_away != 0 || all_freeable != 0 || has_failed != 0) {
+	if (has_download != 0 || all_freeable != 0 || has_failed != 0) {
 		context_add(context, 0U, FM_ROW_LINE, "", 0U, 1);
-		if (has_away != 0)
+		if (has_download != 0)
 			context_add(context, 0U, FM_ROW_ITEM, kl_tr("Download Now"), FM_ACTION_CLOUD_DOWNLOAD, 1);
 		if (all_freeable != 0)
 			context_add(context, 0U, FM_ROW_ITEM, kl_tr("Free Up Space on This Computer"), FM_ACTION_CLOUD_FREE, 1);

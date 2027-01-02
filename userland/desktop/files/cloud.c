@@ -62,6 +62,7 @@
 struct cloud_op_req {
 	uint32_t request;
 	unsigned op;
+	int folder;			/* 1: path was a folder of the listing when it was asked */
 	char path[FM_PATH_MAX];
 	struct cloud_op_req *next;
 };
@@ -105,6 +106,14 @@ struct fm_cloud {
 	char download_error[160];
 	int mounts_dirty;
 	struct cloud_op_req *op_reqs;
+	/*
+	 * What the FREE requests still in op_reqs and those already answered
+	 * with them have freed and kept, and whether one of them told an error.
+	 * All zero while no FREE is out.
+	 */
+	int64_t free_count;
+	int64_t free_busy;
+	int free_failed;
 	struct cloud_trash_batch *trash_reqs;
 	/* The last status received, which only fm_cloud_tick writes. */
 	struct ol_status status;
@@ -141,12 +150,17 @@ static void cloud_account_state(const struct ol_status_account *entry, unsigned 
 static int cloud_apply_status(const struct fm_cloud *cloud, struct fm_cloud_place *places, size_t count);
 static void cloud_parse_mounts(struct fm_app *app, struct fm_cloud *cloud, const char *json);
 static void cloud_parse_marks(struct fm_app *app, struct fm_cloud *cloud, const char *json);
-static void cloud_parse_download(struct fm_app *app, struct fm_cloud *cloud, const char *path, const char *json);
-static void cloud_parse_free(struct fm_app *app, const char *json);
+static void cloud_parse_download(struct fm_app *app, struct fm_cloud *cloud, const char *path, int folder, const char *json);
+static const char *cloud_download_words(int folder);
+static void cloud_parse_free(struct fm_app *app, struct fm_cloud *cloud, int folder, const char *json);
+static void cloud_take_free(struct fm_app *app, struct fm_cloud *cloud, int folder, struct mj_value *root);
+static int cloud_free_pending(const struct fm_cloud *cloud);
+static void cloud_free_forget(struct fm_cloud *cloud);
+static int cloud_is_folder(const struct fm_app *app, const char *path);
 static void cloud_parse_trash(struct fm_app *app, struct cloud_trash_batch *batch, const char *json);
 static const char *cloud_mount_service(const struct fm_cloud *cloud, const char *path);
 static void cloud_reload_active(struct fm_app *app);
-static void cloud_add_op_req(struct fm_cloud *cloud, uint32_t request, unsigned op, const char *path);
+static void cloud_add_op_req(struct fm_cloud *cloud, uint32_t request, unsigned op, int folder, const char *path);
 static struct cloud_op_req *cloud_take_op_req(struct fm_cloud *cloud, uint32_t request);
 static void cloud_free_op_reqs(struct fm_cloud *cloud);
 static void cloud_free_trash_batch(struct cloud_trash_batch *batch);
@@ -261,6 +275,58 @@ fm_cloud_inside(
 
 	/* Not inside any cloud mount. */
 	return 0;
+}
+
+/*
+ * Reports whether entry is a folder inside a cloud storage folder and not
+ * that folder's own top, which is the account's: such a folder is downloaded
+ * and freed as a whole.
+ */
+int
+fm_cloud_folder(
+	const struct fm_app *app,
+	const struct fm_entry *entry)
+{
+	const struct fm_cloud *cloud;
+	const char *top;
+	size_t length;
+	size_t index;
+	int inside;
+	int differs;
+
+	/* Nothing to look at without the cloud state and an entry with a path. */
+	if (app == NULL ||
+	    app->cloud == NULL ||
+	    entry == NULL ||
+	    entry->path == NULL)
+		return 0;
+
+	/* Only a folder itself, not a link to one. */
+	if (entry->folder == 0 || entry->link != 0)
+		return 0;
+
+	/* Refuses a folder outside the cloud. */
+	inside = fm_cloud_inside(app, entry->path);
+	if (inside == 0)
+		return 0;
+
+	/* Refuses an account's top folder, whose path the daemon may end with '/'. */
+	cloud = app->cloud;
+	for (index = 0U; index < cloud->mount_count; index++) {
+		/* Measures the top's path without its trailing slashes. */
+		top = cloud->mounts[index].path;
+		length = strlen(top);
+		while (length > 1U && top[length - 1U] == '/')
+			length--;
+
+		/* The entry is this top when nothing follows it. */
+		differs = strncmp(entry->path, top, length);
+		if (differs == 0 && entry->path[length] == '\0')
+			return 0;
+	}
+
+	/* Succeeded: a folder inside an account's. */
+	return 1;
 }
 
 /*
@@ -592,19 +658,25 @@ fm_cloud_download(
 {
 	struct fm_cloud *cloud;
 	struct mj_value *root;
+	const char *words;
 	char *payload;
 	size_t length;
 	uint32_t request;
+	int folder;
 	int error;
 
 	/* Validates arguments and active daemon connection. */
 	if (app == NULL || app->cloud == NULL || path == NULL)
 		return EINVAL;
 	cloud = app->cloud;
+
+	/* A failure is told of a folder or of a file. */
+	folder = cloud_is_folder(app, path);
+	words = cloud_download_words(folder);
 	snprintf(cloud->download_path, sizeof(cloud->download_path), "%s", path);
 	cloud->download_error[0] = '\0';
 	if (cloud->watch == NULL || cloud->running == 0) {
-		snprintf(cloud->download_error, sizeof(cloud->download_error), "%s", kl_tr("Could not download this file."));
+		snprintf(cloud->download_error, sizeof(cloud->download_error), "%s", words);
 		app->dirty = 1;
 		return ENOTCONN;
 	}
@@ -630,12 +702,12 @@ fm_cloud_download(
 	error = ol_watch_send(cloud->watch, 0U, CLOUD_OP_DOWNLOAD, payload, &request);
 	free(payload);
 	if (error != 0) {
-		snprintf(cloud->download_error, sizeof(cloud->download_error), "%s", kl_tr("Could not download this file."));
+		snprintf(cloud->download_error, sizeof(cloud->download_error), "%s", words);
 		app->dirty = 1;
 		return error;
 	}
 	cloud->download_req = request;
-	cloud_add_op_req(cloud, request, CLOUD_OP_DOWNLOAD, path);
+	cloud_add_op_req(cloud, request, CLOUD_OP_DOWNLOAD, folder, path);
 	app->dirty = 1;
 
 	/* Succeeded: download request queued. */
@@ -655,6 +727,8 @@ fm_cloud_free(
 	char *payload;
 	size_t length;
 	uint32_t request;
+	int folder;
+	int pending;
 	int error;
 
 	/* Validates arguments and active daemon connection. */
@@ -687,11 +761,20 @@ fm_cloud_free(
 	error = ol_watch_send(cloud->watch, 0U, CLOUD_OP_FREE, payload, &request);
 	free(payload);
 	if (error != 0) {
+		/* These words stay over the sum of the requests still out. */
+		pending = cloud_free_pending(cloud);
+		if (pending != 0)
+			cloud->free_failed = 1;
 		fm_ui_message(app, kl_tr("You are offline."));
 		return error;
 	}
-	cloud_add_op_req(cloud, request, CLOUD_OP_FREE, path);
+
+	/* The reply is told as a folder's or as a file's. */
+	folder = cloud_is_folder(app, path);
+	cloud_add_op_req(cloud, request, CLOUD_OP_FREE, folder, path);
 	app->dirty = 1;
+
+	/* Succeeded: free request queued. */
 	return 0;
 }
 
@@ -1241,6 +1324,7 @@ cloud_handle_answer(
 	struct cloud_op_req *op_req;
 	struct cloud_trash_batch **prev;
 	struct cloud_trash_batch *batch;
+	int folder;
 
 	/* Matches reply request IDs against outstanding requests. */
 	if (request == cloud->mounts_req) {
@@ -1260,16 +1344,17 @@ cloud_handle_answer(
 		if (request == cloud->download_req)
 			cloud->download_req = 0U;
 		if (op_req->op == CLOUD_OP_DOWNLOAD)
-			cloud_parse_download(app, cloud, op_req->path, json);
+			cloud_parse_download(app, cloud, op_req->path, op_req->folder, json);
 		else if (op_req->op == CLOUD_OP_FREE)
-			cloud_parse_free(app, json);
+			cloud_parse_free(app, cloud, op_req->folder, json);
 		free(op_req);
 		return;
 	}
 
 	if (request == cloud->download_req) {
 		cloud->download_req = 0U;
-		cloud_parse_download(app, cloud, cloud->download_path, json);
+		folder = cloud_is_folder(app, cloud->download_path);
+		cloud_parse_download(app, cloud, cloud->download_path, folder, json);
 		return;
 	}
 
@@ -1505,6 +1590,7 @@ cloud_parse_download(
 	struct fm_app *app,
 	struct fm_cloud *cloud,
 	const char *path,
+	int folder,
 	const char *json)
 {
 	struct mj_value *root;
@@ -1519,7 +1605,7 @@ cloud_parse_download(
 	if (same_path != 0)
 		cloud->download_error[0] = '\0';
 	if (json == NULL) {
-		shown = kl_tr("Could not download this file.");
+		shown = cloud_download_words(folder);
 		if (same_path != 0)
 			snprintf(cloud->download_error, sizeof(cloud->download_error), "%s", shown);
 		fm_ui_message(app, shown);
@@ -1529,7 +1615,7 @@ cloud_parse_download(
 	root = NULL;
 	error = ol_json_parse(json, strlen(json), &root);
 	if (error != 0) {
-		shown = kl_tr("Could not download this file.");
+		shown = cloud_download_words(folder);
 		if (same_path != 0)
 			snprintf(cloud->download_error, sizeof(cloud->download_error), "%s", shown);
 		fm_ui_message(app, shown);
@@ -1546,7 +1632,7 @@ cloud_parse_download(
 		else if (message != NULL && message[0] != '\0')
 			shown = message;
 		else
-			shown = kl_tr("Could not download this file.");
+			shown = cloud_download_words(folder);
 		if (same_path != 0)
 			snprintf(cloud->download_error, sizeof(cloud->download_error), "%s", shown);
 		fm_ui_message(app, shown);
@@ -1557,49 +1643,193 @@ cloud_parse_download(
 	app->dirty = 1;
 }
 
-/* Parses a FREE reply, reloading on success or showing friendly error text. */
+/* Names what could not be downloaded. */
+static const char *
+cloud_download_words(
+	int folder)
+{
+	/* A folder is told as one. */
+	if (folder != 0)
+		return kl_tr("Could not download this folder.");
+
+	/* Succeeded: a file's words. */
+	return kl_tr("Could not download this file.");
+}
+
+/*
+ * Parses a FREE reply.  The numbers of the requests out together are summed;
+ * the last of them says what was kept, or that there was nothing, unless an
+ * error was told, and reads the folder again.
+ */
 static void
 cloud_parse_free(
 	struct fm_app *app,
+	struct fm_cloud *cloud,
+	int folder,
 	const char *json)
 {
 	struct mj_value *root;
+	int pending;
+	int error;
+
+	/* Tells what went wrong, or adds what this request freed and kept. */
+	root = NULL;
+	if (json == NULL) {
+		cloud->free_failed = 1;
+		fm_ui_message(app, kl_tr("You are offline."));
+	} else {
+		error = ol_json_parse(json, strlen(json), &root);
+		if (error != 0) {
+			cloud->free_failed = 1;
+			fm_ui_message(app, kl_tr("Could not free up space."));
+		} else {
+			/* Takes the words or the numbers of the parsed reply. */
+			cloud_take_free(app, cloud, folder, root);
+			mj_free(root);
+		}
+	}
+
+	/* The window is drawn again with whatever was said. */
+	app->dirty = 1;
+
+	/* The others still out answer first. */
+	pending = cloud_free_pending(cloud);
+	if (pending != 0)
+		return;
+
+	/* The sum's words, when no error's words stand. */
+	if (cloud->free_failed == 0) {
+		if (cloud->free_busy > 0)
+			fm_ui_message(app, kl_tr("Some files were kept because they are open or still syncing."));
+		else if (cloud->free_count == 0)
+			fm_ui_message(app, kl_tr("Nothing here takes up space on this computer."));
+	}
+	cloud_free_forget(cloud);
+
+	/* What went is shown, after an error too: some may have gone before it. */
+	cloud_reload_active(app);
+}
+
+/* Takes one parsed FREE reply: an error's words, or its numbers into the sum. */
+static void
+cloud_take_free(
+	struct fm_app *app,
+	struct fm_cloud *cloud,
+	int folder,
+	struct mj_value *root)
+{
 	const char *message;
 	const char *shown;
 	int64_t err;
+	int64_t count;
+	int64_t busy;
 	int error;
 
-	/* Treats unparseable replies as generic failures. */
-	if (json == NULL) {
-		fm_ui_message(app, kl_tr("You are offline."));
-		return;
-	}
-	root = NULL;
-	error = ol_json_parse(json, strlen(json), &root);
-	if (error != 0) {
-		fm_ui_message(app, kl_tr("Could not free up space."));
-		return;
-	}
+	/* A reply without an error brings the numbers freed and kept; one absent is none. */
 	err = 0;
 	error = ol_json_integer(root, "error", &err);
-	if (error == 0 && err != 0) {
-		message = ol_json_text(root, "message");
-		if (err == EBUSY)
-			shown = kl_tr("This file is in use and cannot be freed.");
-		else if (err == ENETUNREACH || err == ENOTCONN || err == EHOSTUNREACH)
-			shown = kl_tr("You are offline.");
-		else if (err == ENOSPC)
-			shown = kl_tr("Not enough free space on this computer.");
-		else if (message != NULL && message[0] != '\0')
-			shown = message;
-		else
-			shown = kl_tr(strerror((int)err));
-		fm_ui_message(app, shown);
-	} else {
-		cloud_reload_active(app);
+	if (error != 0 || err == 0) {
+		count = 0;
+		error = ol_json_integer(root, "count", &count);
+		if (error == 0)
+			cloud->free_count += count;
+		busy = 0;
+		error = ol_json_integer(root, "busy", &busy);
+		if (error == 0)
+			cloud->free_busy += busy;
+		return;
 	}
-	mj_free(root);
-	app->dirty = 1;
+
+	/* A folder answered busy keeps files for the reasons the sum's words give, not one file in use. */
+	message = ol_json_text(root, "message");
+	if (err == EBUSY && folder != 0)
+		shown = kl_tr("Some files were kept because they are open or still syncing.");
+	else if (err == EBUSY)
+		shown = kl_tr("This file is in use and cannot be freed.");
+	else if (err == ENETUNREACH ||
+		 err == ENOTCONN ||
+		 err == EHOSTUNREACH)
+		shown = kl_tr("You are offline.");
+	else if (err == ENOSPC)
+		shown = kl_tr("Not enough free space on this computer.");
+	else if (message != NULL && message[0] != '\0')
+		shown = message;
+	else
+		shown = kl_tr(strerror((int)err));
+
+	/* Shows them, and keeps the sum's words from taking their place. */
+	cloud->free_failed = 1;
+	fm_ui_message(app, shown);
+}
+
+/* Tells whether a FREE request still waits for its reply. */
+static int
+cloud_free_pending(
+	const struct fm_cloud *cloud)
+{
+	const struct cloud_op_req *node;
+
+	/* Looks for one among the requests out. */
+	for (node = cloud->op_reqs; node != NULL; node = node->next) {
+		if (node->op == CLOUD_OP_FREE)
+			return 1;
+	}
+
+	/* None is out. */
+	return 0;
+}
+
+/* Starts the sum of the FREE replies anew. */
+static void
+cloud_free_forget(
+	struct fm_cloud *cloud)
+{
+	/* Nothing freed, kept or failed yet. */
+	cloud->free_count = 0;
+	cloud->free_busy = 0;
+	cloud->free_failed = 0;
+}
+
+/* Tells whether path is a folder among the active tab's entries, without touching the disk. */
+static int
+cloud_is_folder(
+	const struct fm_app *app,
+	const char *path)
+{
+	const struct fm_tab *tab;
+	size_t index;
+	int differs;
+
+	/* Nothing is listed without an active tab. */
+	if (app->tab_count <= 0 ||
+	    app->tab_index < 0 ||
+	    app->tab_index >= app->tab_count)
+		return 0;
+
+	/* Nor in a tab that is not there. */
+	tab = app->tabs[app->tab_index];
+	if (tab == NULL)
+		return 0;
+
+	/* Finds the entry of that path. */
+	for (index = 0U; index < tab->listing.count; index++) {
+		/* An entry without a path is not the one. */
+		if (tab->listing.entries[index].path == NULL)
+			continue;
+
+		/* Compares the entry's path with the one asked. */
+		differs = strcmp(tab->listing.entries[index].path, path);
+		if (differs != 0)
+			continue;
+
+		/* The entry is found: a folder, or not one. */
+		if (tab->listing.entries[index].folder != 0)
+			return 1;
+		return 0;
+	}
+
+	/* Not listed here. */
+	return 0;
 }
 
 /* Parses one TRASH reply batch, reloads the listing, and handles refused paths. */
@@ -1741,6 +1971,7 @@ cloud_add_op_req(
 	struct fm_cloud *cloud,
 	uint32_t request,
 	unsigned op,
+	int folder,
 	const char *path)
 {
 	struct cloud_op_req *node;
@@ -1750,6 +1981,7 @@ cloud_add_op_req(
 		return;
 	node->request = request;
 	node->op = op;
+	node->folder = folder;
 	snprintf(node->path, sizeof(node->path), "%s", path);
 	node->next = cloud->op_reqs;
 	cloud->op_reqs = node;
@@ -1775,7 +2007,7 @@ cloud_take_op_req(
 	return NULL;
 }
 
-/* Frees all pending single-path requests. */
+/* Frees all pending single-path requests, and with them the sum of their FREE replies. */
 static void
 cloud_free_op_reqs(
 	struct fm_cloud *cloud)
@@ -1787,6 +2019,7 @@ cloud_free_op_reqs(
 		free(cloud->op_reqs);
 		cloud->op_reqs = next;
 	}
+	cloud_free_forget(cloud);
 }
 
 /* Frees one trash batch record and its copied paths. */

@@ -44,6 +44,8 @@ msg	This file is not on this computer yet. Opening it will download it from the 
 msg	Download Now	今すぐダウンロード
 # userland/desktop/locale/files.keys:24, userland/desktop/files/cloud.c:570, userland/desktop/files/cloud.c:596
 msg	Could not download this file.	このファイルをダウンロードできませんでした。
+# userland/desktop/files/cloud.c:1653
+msg	Could not download this folder.	このフォルダをダウンロードできませんでした。
 # userland/desktop/locale/files.keys:25
 msg	Cloud documents cannot be moved. Open them from the cloud website.	クラウドの文書は移せません。クラウドの画面で開いてください
 # userland/desktop/files/cloud.c:348, userland/desktop/files/cloud.c:628, userland/desktop/files/cloud.c:653
@@ -54,6 +56,10 @@ msg	Not enough free space on this computer.	このコンピュータの空きが
 msg	Could not free up space.	容量を空けられませんでした
 # userland/desktop/files/cloud.c:1446
 msg	This file is in use and cannot be freed.	使っているファイルなので、空けられません
+# userland/desktop/files/cloud.c:1703
+msg	Some files were kept because they are open or still syncing.	使用中か同期中のファイルは残しました。
+# userland/desktop/files/cloud.c:1705
+msg	Nothing here takes up space on this computer.	このコンピュータの容量を使っているものはありません。
 # userland/desktop/files/cloud.c:1498, userland/desktop/files/cloud.c:1562
 msg	Please delete this item from the cloud website.	この項目は、クラウドの画面で消してください
 # userland/desktop/files/cloud.c:1548

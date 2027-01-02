@@ -95,6 +95,10 @@ struct fake_server {
 	int trash_delay_ms;
 	unsigned free_calls;
 	int free_err;
+	char free_replies[4][128];
+	unsigned free_reply_count;
+	unsigned free_reply_next;
+	int download_silent;
 	char last_download_path[FM_PATH_MAX];
 	char last_free_path[FM_PATH_MAX];
 	int64_t marks_times[16];
@@ -177,6 +181,12 @@ static void test_trash_keeps_what_is_only_here(struct kl_text *text, const char 
 static void test_moved_out_link(struct kl_text *text, const char *work_dir);
 static void test_url_links_and_30_cases(struct kl_text *text, const char *work_dir);
 static void test_context_menu_combinations(struct kl_text *text, const char *work_dir);
+static void select_pair(const char *first, const char *second);
+static void run_cloud_action(unsigned action, const char *first, const char *second);
+static void answer_free(const char *first, const char *second);
+static unsigned download_calls_now(void);
+static unsigned free_calls_now(void);
+static void test_folder_actions(struct kl_text *text, const char *work_dir);
 static void send_status(const char *first, const char *second);
 static void wait_status(const char *first);
 static void check_group_row(const char *name, const char *label, unsigned mark, int quiet);
@@ -747,7 +757,9 @@ server_thread(
 						snprintf(test_server.last_download_path, sizeof(test_server.last_download_path), "%s", path_arg);
 					mj_free(root);
 				}
-				if (test_server.download_fail != 0) {
+				if (test_server.download_silent != 0) {
+					(void)ol_control_server_reply_error(test_server.server, req.client_id, req.request, 5);
+				} else if (test_server.download_fail != 0) {
 					const char *err_json;
 
 					err_json = "{\"error\":5,\"message\":\"Service unavailable\"}";
@@ -834,7 +846,16 @@ server_thread(
 						snprintf(test_server.last_free_path, sizeof(test_server.last_free_path), "%s", path_arg);
 					mj_free(root);
 				}
-				(void)ol_control_server_reply_error(test_server.server, req.client_id, req.request, test_server.free_err);
+				if (test_server.free_reply_next < test_server.free_reply_count) {
+					const char *reply;
+
+					reply = test_server.free_replies[test_server.free_reply_next];
+					test_server.free_reply_next++;
+					(void)ol_control_server_reply(test_server.server, req.client_id, OL_OP_RESULT, req.request,
+								      reply, strlen(reply));
+				} else {
+					(void)ol_control_server_reply_error(test_server.server, req.client_id, req.request, test_server.free_err);
+				}
 			} else {
 				(void)ol_control_server_reply_error(test_server.server, req.client_id, req.request, 0);
 			}
@@ -873,6 +894,9 @@ server_start(
 	test_server.trash_delay_ms = 0;
 	test_server.free_calls = 0U;
 	test_server.free_err = 0;
+	test_server.free_reply_count = 0U;
+	test_server.free_reply_next = 0U;
+	test_server.download_silent = 0;
 	test_server.last_download_path[0] = '\0';
 	test_server.last_free_path[0] = '\0';
 	snprintf(test_server.status_json, sizeof(test_server.status_json), "{\"kind\":\"cloud\",\"accounts\":[]}");
@@ -2419,7 +2443,8 @@ test_context_menu_combinations(
 
 	fm_select_only(test_app.tabs[0], find_entry_index(&test_app, "SubFolder"));
 	fm_ui_context(&test_app, &ctx);
-	check("t9_folder_no_free", ctx_has_label(&ctx, "Free Up Space on This Computer") == 0);
+	check("t9_folder_has_free", ctx_has_label(&ctx, "Free Up Space on This Computer") != 0);
+	check("t9_folder_has_download", ctx_has_label(&ctx, "Download Now") != 0);
 
 	/* 5) Multi-select local a.txt + b.txt -> Free Up Space shown. */
 	fm_select_none(test_app.tabs[0]);
@@ -2455,6 +2480,307 @@ test_context_menu_combinations(
 	test_app.context_place = find_place(&test_app, "Computer");
 	fm_ui_context(&test_app, &ctx);
 	check("t9_other_place_no_details", test_app.context_place >= 0 && ctx_has_label(&ctx, "Sync Details...") == 0);
+
+	server_stop();
+	fm_app_release(&test_app);
+}
+
+/* Selects the entry first, and second with it when one is named. */
+static void
+select_pair(
+	const char *first,
+	const char *second)
+{
+	int index;
+
+	fm_select_none(test_app.tabs[0]);
+	index = find_entry_index(&test_app, first);
+	if (index >= 0)
+		test_app.tabs[0]->listing.entries[index].selected = 1;
+	if (second == NULL)
+		return;
+	index = find_entry_index(&test_app, second);
+	if (index >= 0)
+		test_app.tabs[0]->listing.entries[index].selected = 1;
+}
+
+/* Runs a context action on one or two entries and lets the replies come. */
+static void
+run_cloud_action(
+	unsigned action,
+	const char *first,
+	const char *second)
+{
+	select_pair(first, second);
+	test_app.message[0] = '\0';
+	(void)fm_ui_context_action(&test_app, action);
+	pump_cloud(&test_app, 300U);
+}
+
+/* Sets the replies the next FREE requests get, one each. */
+static void
+answer_free(
+	const char *first,
+	const char *second)
+{
+	(void)pthread_mutex_lock(&test_server.lock);
+	snprintf(test_server.free_replies[0], sizeof(test_server.free_replies[0]), "%s", first);
+	test_server.free_reply_count = 1U;
+	test_server.free_reply_next = 0U;
+	if (second != NULL) {
+		snprintf(test_server.free_replies[1], sizeof(test_server.free_replies[1]), "%s", second);
+		test_server.free_reply_count = 2U;
+	}
+	(void)pthread_mutex_unlock(&test_server.lock);
+}
+
+/* Reads how many DOWNLOAD requests the server has taken. */
+static unsigned
+download_calls_now(void)
+{
+	unsigned calls;
+
+	(void)pthread_mutex_lock(&test_server.lock);
+	calls = test_server.download_calls;
+	(void)pthread_mutex_unlock(&test_server.lock);
+	return calls;
+}
+
+/* Reads how many FREE requests the server has taken. */
+static unsigned
+free_calls_now(void)
+{
+	unsigned calls;
+
+	(void)pthread_mutex_lock(&test_server.lock);
+	calls = test_server.free_calls;
+	(void)pthread_mutex_unlock(&test_server.lock);
+	return calls;
+}
+
+/*
+ * Test 11: Download Now and Free Up Space on folders inside a cloud folder,
+ * never on an account's top folder or outside the cloud; the words of the
+ * answers, one batch of requests at a time.
+ */
+static void
+test_folder_actions(
+	struct kl_text *text,
+	const char *work_dir)
+{
+	static const char *const kept = "Some files were kept because they are open or still syncing.";
+	static const char *const nothing = "Nothing here takes up space on this computer.";
+	static const char *const folder_failed = "Could not download this folder.";
+	char home_dir[FM_PATH_MAX];
+	char cloud_dir[FM_PATH_MAX];
+	char onedrive[FM_PATH_MAX];
+	char local_dir[FM_PATH_MAX];
+	char p_plain[FM_PATH_MAX];
+	char p_sub[FM_PATH_MAX];
+	char p_bad[FM_PATH_MAX];
+	char p_busy[FM_PATH_MAX];
+	char p_local_a[FM_PATH_MAX];
+	char p_away[FM_PATH_MAX];
+	char p_url[FM_PATH_MAX];
+	char p_late[FM_PATH_MAX];
+	char mounts_json[2048];
+	char busy_reply[64];
+	const char *shown;
+	struct fm_context ctx;
+	uint64_t deadline;
+	unsigned downloads;
+	unsigned frees;
+	int bad;
+	int same;
+
+	snprintf(home_dir, sizeof(home_dir), "%s/11", work_dir);
+	snprintf(cloud_dir, sizeof(cloud_dir), "%s/Cloud", home_dir);
+	snprintf(onedrive, sizeof(onedrive), "%s/OneDrive", cloud_dir);
+	snprintf(local_dir, sizeof(local_dir), "%s/Local", home_dir);
+	snprintf(p_plain, sizeof(p_plain), "%s/Sub", local_dir);
+	snprintf(p_sub, sizeof(p_sub), "%s/SubFolder", onedrive);
+	snprintf(p_bad, sizeof(p_bad), "%s/BadFolder", onedrive);
+	snprintf(p_busy, sizeof(p_busy), "%s/BusyFolder", onedrive);
+	snprintf(p_local_a, sizeof(p_local_a), "%s/a.txt", onedrive);
+	snprintf(p_away, sizeof(p_away), "%s/away.jpg", onedrive);
+	snprintf(p_url, sizeof(p_url), "%s/site.url", onedrive);
+	snprintf(p_late, sizeof(p_late), "%s/late.txt", onedrive);
+	check("t11_mkdir", mkdir_p(p_plain) == 0 && mkdir_p(p_sub) == 0 && mkdir_p(p_bad) == 0 && mkdir_p(p_busy) == 0);
+	setenv("HOME", home_dir, 1);
+	check("t11_files",
+	      make_filled_file(p_local_a, "aaaa") == 0 &&
+	      make_sparse_file(p_away, 8192) == 0 &&
+	      make_filled_file(p_url, "[InternetShortcut]\nURL=https://example.com\n") == 0);
+
+	/* The mount is told with a trailing slash; its top is the top all the same. */
+	snprintf(mounts_json, sizeof(mounts_json),
+		 "{\"mounts\":[{\"account\":\"a1\",\"service\":\"OneDrive\",\"path\":\"%s/\"}]}", onedrive);
+	check("t11_srv_start", server_start(home_dir, mounts_json, "{\"moving\":[\"BusyFolder\"],\"failed\":[\"BadFolder\"]}") == 0);
+
+	/* A folder outside the cloud has neither row. */
+	check("t11_app_local", fm_app_init(&test_app, text, local_dir) == 0);
+	wait_cloud_ready(&test_app);
+	test_app.context_where = FM_CONTEXT_ITEMS;
+	select_pair("Sub", NULL);
+	fm_ui_context(&test_app, &ctx);
+	check("t11_outside_folder_none",
+	      ctx_has_label(&ctx, "Download Now") == 0 &&
+	      ctx_has_label(&ctx, "Free Up Space on This Computer") == 0);
+	fm_app_release(&test_app);
+
+	/* The account's top folder has neither row, and neither action sends it. */
+	check("t11_app_top", fm_app_init(&test_app, text, cloud_dir) == 0);
+	wait_cloud_ready(&test_app);
+	test_app.context_where = FM_CONTEXT_ITEMS;
+	select_pair("OneDrive", NULL);
+	fm_ui_context(&test_app, &ctx);
+	check("t11_top_folder_none",
+	      ctx_has_label(&ctx, "Download Now") == 0 &&
+	      ctx_has_label(&ctx, "Free Up Space on This Computer") == 0);
+	downloads = download_calls_now();
+	frees = free_calls_now();
+	run_cloud_action(FM_ACTION_CLOUD_DOWNLOAD, "OneDrive", NULL);
+	run_cloud_action(FM_ACTION_CLOUD_FREE, "OneDrive", NULL);
+	check("t11_top_folder_not_sent", download_calls_now() == downloads && free_calls_now() == frees);
+	fm_app_release(&test_app);
+
+	/* Inside the account's folder, once the marks have come. */
+	check("t11_app_cloud", fm_app_init(&test_app, text, onedrive) == 0);
+	deadline = (uint64_t)test_now_ms() + 3000U;
+	while ((uint64_t)test_now_ms() < deadline) {
+		fm_ui_tick(&test_app, (uint64_t)test_now_ms());
+		bad = find_entry_index(&test_app, "BadFolder");
+		if (bad >= 0 && fm_cloud_mark(&test_app, &test_app.tabs[0]->listing.entries[bad]) == FM_CLOUD_FAILED)
+			break;
+		sleep_ms(10U);
+	}
+	test_app.context_where = FM_CONTEXT_ITEMS;
+
+	/* A folder has both rows and sends its own path. */
+	select_pair("SubFolder", NULL);
+	fm_ui_context(&test_app, &ctx);
+	check("t11_folder_both",
+	      ctx_has_label(&ctx, "Download Now") != 0 &&
+	      ctx_has_label(&ctx, "Free Up Space on This Computer") != 0 &&
+	      ctx_has_label(&ctx, "Sync Details...") == 0);
+	downloads = download_calls_now();
+	run_cloud_action(FM_ACTION_CLOUD_DOWNLOAD, "SubFolder", NULL);
+	(void)pthread_mutex_lock(&test_server.lock);
+	check("t11_folder_download_sent", test_server.download_calls == downloads + 1U &&
+	      strcmp(test_server.last_download_path, p_sub) == 0);
+	(void)pthread_mutex_unlock(&test_server.lock);
+	frees = free_calls_now();
+	run_cloud_action(FM_ACTION_CLOUD_FREE, "SubFolder", NULL);
+	(void)pthread_mutex_lock(&test_server.lock);
+	check("t11_folder_free_sent", test_server.free_calls == frees + 1U &&
+	      strcmp(test_server.last_free_path, p_sub) == 0);
+	(void)pthread_mutex_unlock(&test_server.lock);
+
+	/* A folder marked as failed or syncing has them too. */
+	select_pair("BadFolder", NULL);
+	fm_ui_context(&test_app, &ctx);
+	check("t11_failed_folder_all",
+	      ctx_has_label(&ctx, "Download Now") != 0 &&
+	      ctx_has_label(&ctx, "Free Up Space on This Computer") != 0 &&
+	      ctx_has_label(&ctx, "Sync Details...") != 0);
+	select_pair("BusyFolder", NULL);
+	fm_ui_context(&test_app, &ctx);
+	check("t11_syncing_folder_both",
+	      ctx_has_label(&ctx, "Download Now") != 0 &&
+	      ctx_has_label(&ctx, "Free Up Space on This Computer") != 0);
+
+	/* A folder with a file here: both rows; only the folder is downloaded, both are freed. */
+	select_pair("SubFolder", "a.txt");
+	fm_ui_context(&test_app, &ctx);
+	check("t11_folder_local_both",
+	      ctx_has_label(&ctx, "Download Now") != 0 &&
+	      ctx_has_label(&ctx, "Free Up Space on This Computer") != 0);
+	downloads = download_calls_now();
+	frees = free_calls_now();
+	run_cloud_action(FM_ACTION_CLOUD_DOWNLOAD, "SubFolder", "a.txt");
+	run_cloud_action(FM_ACTION_CLOUD_FREE, "SubFolder", "a.txt");
+	check("t11_folder_local_sent", download_calls_now() == downloads + 1U && free_calls_now() == frees + 2U);
+
+	/* A folder with a file not here: Download only, both sent. */
+	select_pair("SubFolder", "away.jpg");
+	fm_ui_context(&test_app, &ctx);
+	check("t11_folder_away_download_only",
+	      ctx_has_label(&ctx, "Download Now") != 0 &&
+	      ctx_has_label(&ctx, "Free Up Space on This Computer") == 0);
+	downloads = download_calls_now();
+	run_cloud_action(FM_ACTION_CLOUD_DOWNLOAD, "SubFolder", "away.jpg");
+	check("t11_folder_away_sent", download_calls_now() == downloads + 2U);
+
+	/* A folder with an Internet shortcut: Download only, of the folder. */
+	select_pair("SubFolder", "site.url");
+	fm_ui_context(&test_app, &ctx);
+	check("t11_folder_url_download_only",
+	      ctx_has_label(&ctx, "Download Now") != 0 &&
+	      ctx_has_label(&ctx, "Free Up Space on This Computer") == 0);
+	downloads = download_calls_now();
+	run_cloud_action(FM_ACTION_CLOUD_DOWNLOAD, "SubFolder", "site.url");
+	(void)pthread_mutex_lock(&test_server.lock);
+	check("t11_folder_url_sent", test_server.download_calls == downloads + 1U &&
+	      strcmp(test_server.last_download_path, p_sub) == 0);
+	(void)pthread_mutex_unlock(&test_server.lock);
+
+	/* What a freed folder says. */
+	answer_free("{\"error\":0,\"count\":3,\"busy\":1}", NULL);
+	run_cloud_action(FM_ACTION_CLOUD_FREE, "SubFolder", NULL);
+	same = strcmp(test_app.message, kept);
+	check("t11_free_kept", same == 0);
+	answer_free("{\"error\":0,\"count\":0,\"busy\":0}", NULL);
+	run_cloud_action(FM_ACTION_CLOUD_FREE, "SubFolder", NULL);
+	same = strcmp(test_app.message, nothing);
+	check("t11_free_nothing", same == 0);
+	answer_free("{\"error\":0,\"count\":3}", NULL);
+	run_cloud_action(FM_ACTION_CLOUD_FREE, "SubFolder", NULL);
+	check("t11_free_all_silent", test_app.message[0] == '\0');
+
+	/* Two requests are counted together, in either order. */
+	answer_free("{\"error\":0,\"count\":3,\"busy\":0}", "{\"error\":0,\"count\":0,\"busy\":0}");
+	run_cloud_action(FM_ACTION_CLOUD_FREE, "SubFolder", "a.txt");
+	check("t11_free_two_silent", test_app.message[0] == '\0');
+	answer_free("{\"error\":0,\"count\":0,\"busy\":1}", "{\"error\":0,\"count\":3,\"busy\":0}");
+	run_cloud_action(FM_ACTION_CLOUD_FREE, "SubFolder", "a.txt");
+	same = strcmp(test_app.message, kept);
+	check("t11_free_two_kept", same == 0);
+
+	/* An error's words stay over the sum's, and the next batch starts anew. */
+	answer_free("{\"error\":5,\"message\":\"Service unavailable\"}", "{\"error\":0,\"count\":0,\"busy\":0}");
+	run_cloud_action(FM_ACTION_CLOUD_FREE, "SubFolder", "a.txt");
+	same = strcmp(test_app.message, "Service unavailable");
+	check("t11_free_error_stays", same == 0);
+	answer_free("{\"error\":0,\"count\":0,\"busy\":0}", NULL);
+	run_cloud_action(FM_ACTION_CLOUD_FREE, "SubFolder", NULL);
+	same = strcmp(test_app.message, nothing);
+	check("t11_free_after_error", same == 0);
+
+	/* A folder answered busy is not told to be one file in use. */
+	snprintf(busy_reply, sizeof(busy_reply), "{\"error\":%d}", EBUSY);
+	answer_free(busy_reply, NULL);
+	run_cloud_action(FM_ACTION_CLOUD_FREE, "SubFolder", NULL);
+	same = strcmp(test_app.message, kept);
+	check("t11_free_folder_busy", same == 0);
+
+	/* What went before an error shows: the folder is read again. */
+	check("t11_late_file", make_filled_file(p_late, "late") == 0);
+	answer_free("{\"error\":5,\"message\":\"Service unavailable\"}", NULL);
+	run_cloud_action(FM_ACTION_CLOUD_FREE, "SubFolder", NULL);
+	check("t11_free_error_reloads", find_entry_index(&test_app, "late.txt") >= 0);
+
+	/* A folder that cannot be downloaded says so of a folder, a file of a file. */
+	(void)pthread_mutex_lock(&test_server.lock);
+	test_server.download_silent = 1;
+	(void)pthread_mutex_unlock(&test_server.lock);
+	run_cloud_action(FM_ACTION_CLOUD_DOWNLOAD, "SubFolder", NULL);
+	same = strcmp(test_app.message, folder_failed);
+	check("t11_download_folder_words", same == 0);
+	shown = fm_cloud_download_error(&test_app, p_sub);
+	check("t11_download_folder_preview", shown != NULL && strcmp(shown, folder_failed) == 0);
+	run_cloud_action(FM_ACTION_CLOUD_DOWNLOAD, "away.jpg", NULL);
+	same = strcmp(test_app.message, "Could not download this file.");
+	check("t11_download_file_words", same == 0);
 
 	server_stop();
 	fm_app_release(&test_app);
@@ -2675,6 +3001,7 @@ main(
 	test_moved_out_link(&text, argv[3]);
 	test_url_links_and_30_cases(&text, argv[3]);
 	test_context_menu_combinations(&text, argv[3]);
+	test_folder_actions(&text, argv[3]);
 	test_cloud_group(&text, argv[3]);
 
 	kl_text_close(&text);

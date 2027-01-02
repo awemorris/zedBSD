@@ -2233,6 +2233,7 @@ int fm_place_is_favorite_folder(const struct fm_place *place);
 int fm_cloud_begin(struct fm_app *app);
 size_t fm_cloud_places(const struct fm_app *app, struct fm_cloud_place *places, size_t capacity);
 int fm_cloud_inside(const struct fm_app *app, const char *path);
+int fm_cloud_folder(const struct fm_app *app, const struct fm_entry *entry);	/* a folder inside the cloud, not an account's top */
 unsigned fm_cloud_mark(const struct fm_app *app, const struct fm_entry *entry);
 void fm_cloud_tick(struct fm_app *app);
 void fm_cloud_end(struct fm_app *app);
