@@ -166,6 +166,7 @@ static void test_batch_denied(const char *base);
 static void test_batch_open(const char *base);
 static void test_batch_queue(const char *base);
 static void test_batch_flow(const char *base);
+static void test_batch_again(const char *base);
 
 /* The monotonic clock in milliseconds, ahead by what the tests added. */
 static int64_t
@@ -2905,6 +2906,57 @@ test_batch_flow(
 	cl_model_destroy(&model);
 }
 
+/*
+ * Asked again after some have begun, those are queued a second time and counted
+ * twice; their bytes are still read from the service once.
+ */
+static void
+test_batch_again(
+	const char *base)
+{
+	struct cl_model model;
+	struct env env;
+	struct cl_fetch_ask asks[20];
+	static char ids[20][128];
+	uint64_t sizes[20];
+	uint64_t sum;
+	uint64_t first_eight;
+	unsigned reads;
+	unsigned waited;
+	unsigned i;
+
+	cl_model_init(&model, 'q', 0, 0, 0U);
+	sum = put_sized(&model, 'a', 20U, 1000U, ids, sizes);
+	env_open(&env, base, "batch_again", &model);
+	env_round(&env);
+	asks_of(&env, ids, 20U, asks);
+	asking_start();
+	reads = reads_of(&model);
+	first_eight = 0U;
+	for (i = 0U; i < 8U; i++)
+		first_eight += sizes[i];
+
+	/* Eight begin and are held; then the same twenty are asked again. */
+	gate_reads(&model, 1);
+	CHECK(cl_fetch_ask(env.fetch, asks, 20U, asking_begin, "acct") == 0);
+	for (waited = 0U; waited < 3000U && row_count_of(&env) < CL_FETCH_ASKED_JOBS; waited++)
+		(void)usleep(10000U);
+	until_batch(&env, 0U, 20U, sum, __LINE__);
+	CHECK(cl_fetch_ask(env.fetch, asks, 20U, asking_begin, "acct") == 0);
+	expect_batch(&env, 0U, 28U, sum + first_eight, __LINE__);
+	CHECK(row_count_of(&env) == CL_FETCH_ASKED_JOBS);
+
+	/* Every ask ends, and the service was read once a file. */
+	gate_reads(&model, 0);
+	CHECK(until_done(28U));
+	CHECK(asking_failed() == 0U);
+	CHECK(reads_of(&model) - reads == 20U);
+	expect_no_batch(&env, __LINE__);
+
+	env_close(&env);
+	cl_model_destroy(&model);
+}
+
 int
 main(
 	int argc,
@@ -2970,6 +3022,8 @@ main(
 	printf("cloud-read: batch_queue ok\n");
 	test_batch_flow(base);
 	printf("cloud-read: batch_flow ok\n");
+	test_batch_again(base);
+	printf("cloud-read: batch_again ok\n");
 	run_alone(base, "gibibyte");
 	printf("cloud-read: one_gibibyte ok\n");
 	printf("cloud-read: PASS\n");
