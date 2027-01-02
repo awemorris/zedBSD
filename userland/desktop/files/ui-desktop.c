@@ -165,6 +165,9 @@ fm_desktop_draw(
 	app->hit_count = 0;
 	(void)fm_widgets_begin(app);
 
+	/* The parts asked for go with this frame; one left over would ask for frames without end. */
+	app->damage_pending = 0;
+
 	/* The layout is logged when the number of items changed (the tests read it). */
 	logging = 0;
 	if (desk->logged != (int)tab->listing.count + 1)

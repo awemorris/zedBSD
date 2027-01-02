@@ -22,6 +22,7 @@
 #include "work.h"
 
 #include "userland/desktop/paths.h"
+#include "userland/desktop/user-dirs-write.h"
 #include "userland/desktop/user-dirs.h"
 
 #include <keiland/keiland.h>
@@ -1738,6 +1739,7 @@ static int
 main_desktop_prepare(
 	struct main_options *options)
 {
+	struct user_dirs_cloud cloud;
 	const char *token;
 	const char *home;
 	char usual[FM_PATH_MAX];
@@ -1778,6 +1780,15 @@ main_desktop_prepare(
 		if (error != 0 && errno != EEXIST)
 			return errno;
 	}
+
+	/*
+	 * An online account's folder is not read before it is mounted: the
+	 * program starts on the root, and desktop-folder.c waits for the folder
+	 * before anything is drawn.
+	 */
+	error = user_dirs_cloud_read(home, &cloud);
+	if (error == 0 && cloud.on)
+		(void)snprintf(main_desktop_folder, sizeof(main_desktop_folder), "%s", "/");
 
 	/* Succeeded: the desktop shows the user's desktop folder. */
 	options->start = main_desktop_folder;
