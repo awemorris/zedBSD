@@ -296,6 +296,9 @@ set_source_files_properties(${MIKUSCAPE_USERLAND}/desktop/browser/main-posix.c
 # Only about.c takes the commit, so that a new commit does not build everything again.
 set_source_files_properties(${MIKUSCAPE_USERLAND}/desktop/browser/shell/about.c
 	PROPERTIES COMPILE_DEFINITIONS "SHELL_BUILD_COMMIT=\"${MIKUSCAPE_BUILD_COMMIT}\"")
+# A Linux desktop opens the downloads' folder in the file manager of the user's choice.
+set_source_files_properties(${MIKUSCAPE_USERLAND}/desktop/browser/shell/downloads.c
+	PROPERTIES COMPILE_DEFINITIONS "DOWNLOADS_PROGRAM=\"/usr/bin/xdg-open\"")
 target_include_directories(mikuscape PRIVATE ${MIKUSCAPE_USERLAND}/desktop/browser)
 target_compile_definitions(mikuscape PRIVATE
 	SHELL_APPLICATION_ID="${MIKUSCAPE_APP_ID}"

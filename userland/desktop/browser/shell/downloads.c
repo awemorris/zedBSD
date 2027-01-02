@@ -6,9 +6,13 @@
  */
 
 /*
- * The downloads of the window mode: the folder they are saved in (Downloads
- * in the user's home), what the engine's instance says of them, and the
- * folder shown in Files.
+ * The downloads of the window mode: the folder they are saved in, what the
+ * engine's instance says of them, and the folder shown in the desktop's file
+ * manager.
+ *
+ * The folder is the one the user's directories' file (user-dirs.dirs) names
+ * for downloads, else Downloads in the user's home; on Windows it is always
+ * the latter.
  *
  * The engine saves each on a thread of its own, which wakes the window's
  * thread (shell_downloads_wake).  The main loop then reads the list
@@ -38,7 +42,20 @@
 #define DOWNLOADS_PROGRAM	"explorer.exe"
 #else
 #define DOWNLOADS_NAME		"/Downloads"
+/* A build may name another program that opens a folder (a desktop of another system has its own). */
+#ifndef DOWNLOADS_PROGRAM
 #define DOWNLOADS_PROGRAM	KEILAND_BINDIR "/files"
+#endif
+
+/* The user's directories' file in the configuration directory, and the start of its line for downloads. */
+#define DOWNLOADS_DIRS_FILE	"user-dirs.dirs"
+#define DOWNLOADS_DIRS_KEY	"XDG_DOWNLOAD_DIR="
+
+/* How that file writes the user's home at the start of a folder. */
+#define DOWNLOADS_DIRS_HOME	"$HOME"
+
+/* One line of that file: a folder as long as one can be, and its name before it. */
+#define DOWNLOADS_LINE_MAX	(SHELL_DIRECTORY_MAX + 64U)
 #endif
 
 /* What one reading of the engine's list gathers: the newest downloads, and how many of all of them still go. */
@@ -56,9 +73,14 @@ static void downloads_line(const struct shell_download *download);
 static const char *downloads_state_word(enum browser_download_state state);
 static int downloads_home(char *home, size_t size);
 static int downloads_make(const char *folder);
+#if !defined(_WIN32)
+static int downloads_configured(const char *home, char *folder, size_t size);
+static int downloads_configured_line(const char *line, const char *home, char *folder, size_t size);
+#endif
 
 /*
- * Writes the folder downloads are saved in: Downloads in the user's home.
+ * Writes the folder downloads are saved in: the one the user's directories'
+ * file names (not on Windows), else Downloads in the user's home.
  *
  * Returns 0, or ENOENT without a home, or ENAMETOOLONG (the folder is then
  * the empty string).
@@ -79,6 +101,13 @@ shell_downloads_folder(
 	error = downloads_home(home, sizeof(home));
 	if (error != 0)
 		return error;
+
+#if !defined(_WIN32)
+	/* The folder the user's desktop names; one it cannot be read from does not stop downloads. */
+	error = downloads_configured(home, folder, size);
+	if (error == 0)
+		return 0;
+#endif
 
 	/* The folder in it. */
 	written = snprintf(folder, size, "%s%s", home, DOWNLOADS_NAME);
@@ -428,6 +457,154 @@ downloads_make(
 
 	/* Succeeded: the folder is there. */
 	return 0;
+}
+
+/* Writes the folder the user's directories' file names for downloads; 0, or ENOENT when it names none. */
+static int
+downloads_configured(
+	const char *home,
+	char *folder,
+	size_t size)
+{
+	char path[SHELL_DIRECTORY_MAX];
+	char line[DOWNLOADS_LINE_MAX];
+	const char *config;
+	const char *newline;
+	const char *got;
+	FILE *file;
+	int written;
+	int matched;
+	int found;
+	int ended;
+	int byte;
+
+	/* The configuration directory the user set, which counts only as an absolute path; else .config in the home. */
+	config = getenv("XDG_CONFIG_HOME");
+	if (config != NULL && config[0] == '/') {
+		written = snprintf(path, sizeof(path), "%s/%s", config, DOWNLOADS_DIRS_FILE);
+	} else {
+		written = snprintf(path, sizeof(path), "%s/.config/%s", home, DOWNLOADS_DIRS_FILE);
+	}
+	if (written < 0 || (size_t)written >= sizeof(path))
+		return ENOENT;
+
+	/* A system or a user without the file names no folder. */
+	file = fopen(path, "r");
+	if (file == NULL)
+		return ENOENT;
+
+	/* Every line, so that the last one naming a folder is the one taken. */
+	found = 0;
+	for (;;) {
+		got = fgets(line, (int)sizeof(line), file);
+		if (got == NULL)
+			break;
+
+		/* A line longer than the buffer is passed over whole. */
+		newline = strchr(line, '\n');
+		ended = feof(file);
+		if (newline == NULL && !ended) {
+			do {
+				byte = getc(file);
+			} while (byte != EOF && byte != '\n');
+			continue;
+		}
+
+		/* The folder is written only by a line that names one. */
+		matched = downloads_configured_line(line, home, folder, size);
+		if (matched)
+			found = 1;
+	}
+	(void)fclose(file);
+
+	/* No line named a folder. */
+	if (!found)
+		return ENOENT;
+
+	/* Succeeded: the folder the file names. */
+	return 0;
+}
+
+/* Reads one line of the file; 1 with the folder when it is the download folder's, else 0. */
+static int
+downloads_configured_line(
+	const char *line,
+	const char *home,
+	char *folder,
+	size_t size)
+{
+	char value[SHELL_DIRECTORY_MAX];
+	const char *at;
+	size_t key_length;
+	size_t home_length;
+	size_t length;
+	int differs;
+	int written;
+
+	/* The blanks before the name. */
+	at = line;
+	while (*at == ' ' || *at == '\t')
+		at++;
+
+	/* Only the download folder's line, whose value is quoted (a comment starts with another character). */
+	key_length = strlen(DOWNLOADS_DIRS_KEY);
+	differs = strncmp(at, DOWNLOADS_DIRS_KEY, key_length);
+	if (differs != 0)
+		return 0;
+	at += key_length;
+	if (*at != '"')
+		return 0;
+	at++;
+
+	/* A folder is under the home, written $HOME, or an absolute path; no other form counts. */
+	length = 0;
+	home_length = strlen(DOWNLOADS_DIRS_HOME);
+	differs = strncmp(at, DOWNLOADS_DIRS_HOME, home_length);
+	if (differs == 0 && (at[home_length] == '/' || at[home_length] == '"')) {
+		written = snprintf(value, sizeof(value), "%s", home);
+		if (written < 0 || (size_t)written >= sizeof(value))
+			return 0;
+		length = (size_t)written;
+		at += home_length;
+	} else if (*at != '/') {
+		return 0;
+	}
+
+	/* The rest up to the closing quote; a backslash takes the next character as it is. */
+	while (*at != '"') {
+		if (*at == '\\')
+			at++;
+		if (*at == '\0')
+			return 0;
+		if (length + 1U >= sizeof(value))
+			return 0;
+		value[length] = *at;
+		length++;
+		at++;
+	}
+
+	/* The slashes at the end say nothing; a folder of slashes alone is none. */
+	while (length > 1U && value[length - 1U] == '/')
+		length--;
+	value[length] = '\0';
+	if (length == 1U && value[0] == '/')
+		return 0;
+
+	/* The home itself is how the user turns the folder off. */
+	home_length = strlen(home);
+	while (home_length > 1U && home[home_length - 1U] == '/')
+		home_length--;
+	differs = strncmp(value, home, home_length);
+	if (differs == 0 && length == home_length)
+		return 0;
+
+	/* Copied whole or not at all, so that a folder found before stays. */
+	if (length >= size)
+		return 0;
+	memcpy(folder, value, length + 1U);
+
+	/* Succeeded: the folder is written. */
+	return 1;
 }
 
 #endif
