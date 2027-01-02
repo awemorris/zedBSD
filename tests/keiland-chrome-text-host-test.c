@@ -63,7 +63,6 @@
 #define TEST_KEYS		100U
 
 static void check(const char *what, int condition);
-static void check_text(const char *what, const char *text);
 static void test_editing(void);
 static void test_room(void);
 static void test_words(void);
@@ -192,7 +191,6 @@ test_editing(void)
 	keiui_chrome_text_move(&line, KEIUI_CHROME_HOME, 0);
 	(void)keiui_chrome_text_delete(&line);
 	(void)keiui_chrome_text_delete(&line);
-	check_text("Delete erases a character at a time", line.text);
 	check("Delete leaves two characters", strcmp(line.text, "\xe6\x9c\xac\xe8\xaa\x9e") == 0 && line.caret == 0U);
 
 	/* Lines, tabs and DEL are left out, as are a lone continuation byte and a character cut short. */
@@ -771,13 +769,4 @@ check(
 		return;
 	failures++;
 	printf("FAIL: %s\n", what);
-}
-
-/* A text that should end with a NUL within its room (the sanitizers watch the reading). */
-static void
-check_text(
-	const char *what,
-	const char *string)
-{
-	check(what, strlen(string) < KEIUI_CHROME_TEXT_SIZE);
 }
