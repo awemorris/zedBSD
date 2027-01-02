@@ -92,6 +92,7 @@ cp "$ROOT/userland/desktop/locale/ja/cloudsync.tr" "$OUT/data/keiland/locale/ja/
 "$CC" $FLAGS -Dmain=cloudsync_main -c "$CLOUD/main.c" -o "$OUT/main.o"
 # The stream asks who its peer is; its times are the stream test's to shorten.
 "$CC" $FLAGS -pthread -D_GNU_SOURCE -include "$ROOT/tests/accountd-peer-host.h" ${CLOUD_STREAM_FLAGS:-} -c "$CLOUD/stream.c" -o "$OUT/stream.o"
+"$CC" $FLAGS -pthread -D_GNU_SOURCE ${CLOUD_STREAM_FLAGS:-} -c "$CLOUD/stream-serve.c" -o "$OUT/stream-serve.o"
 
 "$CC" $FLAGS -pthread -Wl,--wrap=cl_tree_each \
 	-DOL_DAEMON_TIME_DIV="${TIME_DIV}LL" -DCL_STORE_TEST_HOOKS -DCL_MOUNT_TEST_HOOKS \
@@ -99,7 +100,7 @@ cp "$ROOT/userland/desktop/locale/ja/cloudsync.tr" "$OUT/data/keiland/locale/ja/
 	"$ROOT/tests/cloud-daemon-driver.c" \
 	"$ROOT/tests/cloud-kernel-fake.c" \
 	"$ROOT/tests/cloudsync-services.c" \
-	"$OUT/main.o" "$OUT/stream.o" \
+	"$OUT/main.o" "$OUT/stream.o" "$OUT/stream-serve.o" \
 	"$CLOUD/run.c" "$CLOUD/control.c" "$CLOUD/local.c" "$CLOUD/leave.c" "$CLOUD/account.c" "$CLOUD/engine.c" "$CLOUD/store.c" "$CLOUD/tree.c" "$CLOUD/arena.c" "$CLOUD/order.c" \
 	"$CLOUD/item.c" "$CLOUD/ranges.c" "$CLOUD/hash.c" "$CLOUD/names.c" "$CLOUD/digest.c" \
 	"$CLOUD/fetch.c" "$CLOUD/mount-read.c" "$CLOUD/mount-write.c" "$CLOUD/numbers.c" \

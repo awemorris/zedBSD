@@ -10,12 +10,12 @@
  * this computer, taken from the service and handed over in memory.  Nothing is
  * written to the disk or the table, and no local file is opened for it.
  *
- * One thread listens and reads the requests of every connection; each
- * connection has a thread of its own that asks the service and writes the
- * answers.  The listener never waits for the service: it stops a call by
- * setting the connection's cancel.  A connection holds the account only during
- * one call (cl_run_stream_begin), so that an account can end while a program
- * reads.
+ * One thread listens and reads the requests of every connection (this file);
+ * each connection has a thread of its own that asks the service and writes the
+ * answers (stream-serve.c).  The listener never waits for the service: it
+ * stops a call by setting the connection's cancel.  A connection holds the
+ * account only during one call (cl_run_stream_begin), so that an account can
+ * end while a program reads.
  *
  * Only processes of the daemon's effective user may ask: the socket is 0600 in
  * a 0700 directory, and the peer's user is checked before a byte is read.
@@ -26,16 +26,9 @@
 
 #include "userland/desktop/cloudsync/stream.h"
 
-#include "userland/desktop/cloudsync/account.h"
-#include "userland/desktop/cloudsync/control.h"
-#include "userland/desktop/cloudsync/remote.h"
-#include "userland/desktop/cloudsync/run.h"
-#include "userland/desktop/cloudsync/store.h"
-#include "userland/desktop/cloudsync/stream-wire.h"
-#include "userland/desktop/cloudsync/tree.h"
+#include "userland/desktop/cloudsync/stream-peer.h"
 #include "userland/desktop/libonline/control.h"
 #include "userland/desktop/libonline/session.h"
-#include "userland/desktop/libonline/tls.h"
 #include "userland/desktop/portable.h"
 
 #include <errno.h>
@@ -55,92 +48,15 @@
 #include <unistd.h>
 
 /* The times are the tests' to shorten. */
-#ifndef CL_STREAM_CHECK_MS
-#define CL_STREAM_CHECK_MS	60000		/* how long a look at the item counts */
-#endif
 #ifndef CL_STREAM_REQUEST_MS
 #define CL_STREAM_REQUEST_MS	10000		/* for the OPEN, and between the bytes of a request */
 #endif
 #ifndef CL_STREAM_IDLE_MS
 #define CL_STREAM_IDLE_MS	300000		/* after an answer with nothing asked */
 #endif
-#ifndef CL_STREAM_WRITE_MS
-#define CL_STREAM_WRITE_MS	30000		/* an answer of which not a byte goes out */
-#endif
 
 #define STREAM_PEERS		8		/* connections at once */
 #define STREAM_BURST		64		/* requests taken from one connection before the others have a turn */
-#define STREAM_WRITE_STEP_MS	1000		/* a blocked write looks for the end this often */
-
-/* What a connection's thread has taken up. */
-enum stream_work {
-	STREAM_END,		/* the connection closes */
-	STREAM_DROPPED,		/* a reading to be answered ECANCELED without being done */
-	STREAM_REQUEST
-};
-
-/*
- * One connection.  The listener makes it, and frees it once its thread has
- * ended.
- */
-struct stream_peer {
-	int fd;
-	pthread_t thread;
-	pthread_mutex_t lock;
-	pthread_cond_t wake;
-
-	/* The listener's own. */
-	unsigned char head[sizeof(struct cl_stream_request)];
-	size_t headed;			/* bytes of head here */
-	size_t pathed;			/* bytes of path here */
-	int held;			/* a whole request waits until the thread takes one */
-	int dead;			/* told to close: no more is read */
-
-	/* Guarded by lock. */
-	struct cl_stream_request next;	/* the request waiting; op 0: none */
-	uint32_t dropped;		/* a reading to be answered ECANCELED without being done; 0: none */
-	uint32_t serial;		/* of the reading under way; 0: none */
-	int busy;			/* a request is being done or answered */
-	int asked;			/* the cancel was set by this peer's wish since the request was taken */
-	int opened;			/* an OPEN came: another is refused */
-	int64_t since;			/* when the last bytes or answer were */
-	int closing;
-	int done;			/* the thread has ended: the listener joins it */
-
-	/* Written before the thread is made. */
-	struct ol_cancel *cancel;	/* the same as use.line.cancel, for the listener */
-
-	/* The listener's until the OPEN is handed over, then the peer's thread's. */
-	char path[CL_STREAM_PATH_MAX + 1U];
-
-	/* The peer's thread's own. */
-	struct cl_run_stream use;
-	char account[33];
-	char *object;
-	char *opened_version;		/* the tree's at the OPEN */
-	struct cl_item item;		/* the service's: size and version are this connection's */
-	int have_item;
-	int64_t looked;
-	int stale;			/* ESTALE for every later reading */
-};
-
-/* What an OPEN finds in the tree of the account its path is under. */
-struct stream_look {
-	struct stream_peer *peer;
-	int found;		/* the path is under a mount */
-	int error;
-	int local;		/* read through the file system */
-	uint64_t size;		/* the tree's */
-};
-
-/* The bytes a READ receives from the service. */
-struct stream_sink {
-	unsigned char *bytes;
-	uint64_t offset;	/* of the first byte */
-	uint64_t length;	/* wanted */
-	uint64_t received;
-	int broken;		/* bytes came out of order or too many */
-};
 
 static pthread_mutex_t stream_lock = PTHREAD_MUTEX_INITIALIZER;	/* begin and end; guards stream_started */
 static int stream_started;			/* the listener runs */
@@ -159,7 +75,6 @@ static int stream_nonblocking(int fd);
 static void *stream_run(void *argument);
 static int stream_wait_ms(int64_t now);
 static int64_t stream_deadline_locked(const struct stream_peer *peer);
-static void stream_wake_listener(void);
 static void stream_wake_drain(void);
 static void stream_accept(void);
 static void stream_refuse(int fd);
@@ -172,25 +87,6 @@ static int stream_head_good(const struct stream_peer *peer, const struct cl_stre
 static int stream_path_good(struct stream_peer *peer, size_t length);
 static int stream_hand(struct stream_peer *peer, const struct cl_stream_request *request);
 static void stream_cancel_locked(struct stream_peer *peer);
-static void *stream_serve(void *argument);
-static enum stream_work stream_take(struct stream_peer *peer, struct cl_stream_request *request);
-static int stream_open(struct stream_peer *peer);
-static int stream_home_path(char *path);
-static int stream_look_each(void *context, struct cl_run_view *view);
-static int stream_look_file(struct cl_run_view *view, struct stream_look *look, const struct cl_seen *seen, const char *object);
-static int stream_open_ask(struct stream_peer *peer, struct stream_look *look);
-static uint64_t stream_version_mark(const char *version);
-static int stream_read(struct stream_peer *peer, const struct cl_stream_request *request);
-static int stream_read_tree(struct stream_peer *peer);
-static int stream_read_check(struct stream_peer *peer);
-static int stream_read_bytes(struct stream_peer *peer, uint64_t offset, uint64_t length, unsigned char *bytes);
-static int stream_sink_bytes(void *context, uint64_t offset, const void *bytes, size_t length);
-static int stream_ask_item(struct stream_peer *peer, struct cl_item *item);
-static int stream_outcome(const struct ol_outcome *outcome);
-static int stream_call_error(struct stream_peer *peer, int error);
-static int stream_closing(struct stream_peer *peer);
-static int stream_answer(struct stream_peer *peer, struct cl_stream_answer *answer, const unsigned char *bytes);
-static int stream_write(struct stream_peer *peer, const void *bytes, size_t length);
 
 /*
  * Makes the stream socket and the thread that listens on it, once; any
@@ -236,7 +132,7 @@ cl_stream_end(void)
 
 	/* The listener stops every connection before it ends. */
 	portable_atomic_store(&stream_stopping, 1, PORTABLE_RELEASE);
-	stream_wake_listener();
+	cl_stream_wake_listener();
 	(void)pthread_join(stream_listener, NULL);
 	(void)close(stream_listen_fd);
 	(void)unlink(stream_socket_path);
@@ -247,6 +143,41 @@ cl_stream_end(void)
 	stream_started = 0;
 
 	(void)pthread_mutex_unlock(&stream_lock);
+}
+
+/* Wakes the listener from its poll. */
+void
+cl_stream_wake_listener(void)
+{
+	ssize_t written;
+
+	/* A full pipe already wakes it. */
+	do {
+		written = write(stream_wake_fds[1], "", 1U);
+	} while (written < 0 && errno == EINTR);
+}
+
+/* Writes a program's path with $HOME as the mounts are named, when it begins with the home without links. */
+int
+cl_stream_home_path(
+	char *path)
+{
+	char made[CL_STREAM_PATH_MAX + 1U];
+	size_t length;
+	int differs;
+	int written;
+
+	length = strlen(stream_real_home);
+	differs = strncmp(path, stream_real_home, length);
+	if (differs != 0 || path[length] != '/')
+		return 0;
+	written = snprintf(made, sizeof(made), "%s/%s", stream_home, path + length + 1U);
+	if (written < 0 || (size_t)written >= sizeof(made))
+		return ENOENT;
+	memcpy(path, made, (size_t)written + 1U);
+
+	/* Succeeded: the path as the mounts are named. */
+	return 0;
 }
 
 /* Takes the home's names, makes the socket and starts the listener with every signal blocked. */
@@ -531,18 +462,6 @@ stream_deadline_locked(
 	return peer->since + CL_STREAM_IDLE_MS;
 }
 
-/* Wakes the listener from its poll. */
-static void
-stream_wake_listener(void)
-{
-	ssize_t written;
-
-	/* A full pipe already wakes it. */
-	do {
-		written = write(stream_wake_fds[1], "", 1U);
-	} while (written < 0 && errno == EINTR);
-}
-
 /* Empties the wake pipe. */
 static void
 stream_wake_drain(void)
@@ -652,7 +571,7 @@ stream_peer_new(
 		free(made);
 		return error;
 	}
-	error = pthread_create(&made->thread, NULL, stream_serve, made);
+	error = pthread_create(&made->thread, NULL, cl_stream_serve, made);
 	if (error != 0) {
 		(void)pthread_cond_destroy(&made->wake);
 		(void)pthread_mutex_destroy(&made->lock);
@@ -892,667 +811,4 @@ stream_cancel_locked(
 {
 	peer->asked = 1;
 	ol_cancel_set(peer->cancel);
-}
-
-/* The thread of one connection: does one request after another until the connection closes. */
-static void *
-stream_serve(
-	void *argument)
-{
-	struct stream_peer *peer;
-	struct cl_stream_request request;
-	struct cl_stream_answer answer;
-	enum stream_work work;
-	int goes_on;
-
-	peer = argument;
-	for (;;) {
-		work = stream_take(peer, &request);
-		if (work == STREAM_END)
-			break;
-
-		/* The request, and its answer. */
-		if (work == STREAM_DROPPED) {
-			memset(&answer, 0, sizeof(answer));
-			answer.error = ECANCELED;
-			answer.serial = request.serial;
-			goes_on = stream_answer(peer, &answer, NULL);
-		} else if (request.op == CL_STREAM_OPEN) {
-			goes_on = stream_open(peer);
-		} else {
-			goes_on = stream_read(peer, &request);
-		}
-
-		/* The idle time counts from the answer. */
-		(void)pthread_mutex_lock(&peer->lock);
-		peer->busy = 0;
-		peer->serial = 0U;
-		peer->since = ol_clock_ms();
-		(void)pthread_mutex_unlock(&peer->lock);
-		stream_wake_listener();
-		if (goes_on == 0)
-			break;
-	}
-
-	/* The listener joins and frees. */
-	cl_run_stream_close(&peer->use);
-	(void)pthread_mutex_lock(&peer->lock);
-	peer->done = 1;
-	(void)pthread_mutex_unlock(&peer->lock);
-	stream_wake_listener();
-
-	return NULL;
-}
-
-/* Waits for the next thing to do: a dropped reading is answered before the request waiting. */
-static enum stream_work
-stream_take(
-	struct stream_peer *peer,
-	struct cl_stream_request *request)
-{
-	enum stream_work work;
-
-	(void)pthread_mutex_lock(&peer->lock);
-
-	while (peer->closing == 0 && peer->dropped == 0U && peer->next.op == 0U)
-		(void)pthread_cond_wait(&peer->wake, &peer->lock);
-	memset(request, 0, sizeof(*request));
-	if (peer->closing != 0) {
-		work = STREAM_END;
-	} else if (peer->dropped != 0U) {
-		work = STREAM_DROPPED;
-		request->serial = peer->dropped;
-		peer->dropped = 0U;
-		peer->busy = 1;
-	} else {
-		/* A cancel of before is gone; one from now on is this request's. */
-		work = STREAM_REQUEST;
-		*request = peer->next;
-		peer->next.op = 0U;
-		ol_cancel_reset(peer->cancel);
-		peer->asked = 0;
-		peer->busy = 1;
-		if (request->op == CL_STREAM_READ)
-			peer->serial = request->serial;
-	}
-
-	(void)pthread_mutex_unlock(&peer->lock);
-	stream_wake_listener();
-
-	return work;
-}
-
-/*
- * Answers an OPEN: LOCAL when the file is read through the file system, REMOTE
- * with the service's size and version, or the reason it cannot be read.  1
- * when readings follow.
- */
-static int
-stream_open(
-	struct stream_peer *peer)
-{
-	struct cl_stream_answer answer;
-	struct stream_look look;
-	int closing;
-	int error;
-	int goes_on;
-
-	/* What the path names in a mounted account. */
-	memset(&look, 0, sizeof(look));
-	look.peer = peer;
-	error = stream_home_path(peer->path);
-	if (error == 0) {
-		(void)cl_run_each(stream_look_each, &look);
-		error = look.error;
-		if (look.found == 0)
-			error = ENOENT;
-	}
-
-	/* The service's version, for a file not on this computer. */
-	if (error == 0 && look.local == 0)
-		error = stream_open_ask(peer, &look);
-	closing = stream_closing(peer);
-	if (closing != 0)
-		return 0;
-
-	/* The answer; only REMOTE keeps the connection. */
-	memset(&answer, 0, sizeof(answer));
-	answer.error = error;
-	if (error == 0 && look.local != 0) {
-		answer.how = CL_STREAM_LOCAL;
-	} else if (error == 0) {
-		answer.how = CL_STREAM_REMOTE;
-		answer.size = peer->item.size;
-		answer.modified = peer->item.modified;
-		answer.version = stream_version_mark(peer->item.version);
-	}
-	goes_on = stream_answer(peer, &answer, NULL);
-	if (error != 0 || look.local != 0)
-		return 0;
-
-	return goes_on;
-}
-
-/* Writes a program's path with $HOME as the mounts are named, when it begins with the home without links. */
-static int
-stream_home_path(
-	char *path)
-{
-	char made[CL_STREAM_PATH_MAX + 1U];
-	size_t length;
-	int differs;
-	int written;
-
-	length = strlen(stream_real_home);
-	differs = strncmp(path, stream_real_home, length);
-	if (differs != 0 || path[length] != '/')
-		return 0;
-	written = snprintf(made, sizeof(made), "%s/%s", stream_home, path + length + 1U);
-	if (written < 0 || (size_t)written >= sizeof(made))
-		return ENOENT;
-	memcpy(path, made, (size_t)written + 1U);
-
-	/* Succeeded: the path as the mounts are named. */
-	return 0;
-}
-
-/* Looks the path up in one account, when it is under its mount. */
-static int
-stream_look_each(
-	void *context,
-	struct cl_run_view *view)
-{
-	struct stream_look *look;
-	struct cl_seen seen;
-	char object[CL_ID_MAX + 1U];
-	int error;
-
-	look = context;
-	cl_account_lock(view->account);
-
-	error = cl_control_resolve(view, look->peer->path, &seen, object, sizeof(object));
-	if (error == EINVAL) {
-		cl_account_unlock(view->account);
-
-		return 0;
-	}
-	look->found = 1;
-	if (error == 0)
-		error = stream_look_file(view, look, &seen, object);
-	else if (error == ENAMETOOLONG)
-		error = ENOENT;
-
-	cl_account_unlock(view->account);
-	look->error = error;
-
-	/* Found: no other account is asked. */
-	return 1;
-}
-
-/*
- * Decides for a file of the tree whether it is read through the file system or
- * from the service, and keeps what the service is asked about; the account is
- * locked.
- */
-static int
-stream_look_file(
-	struct cl_run_view *view,
-	struct stream_look *look,
-	const struct cl_seen *seen,
-	const char *object)
-{
-	struct cl_write write;
-	struct stream_peer *peer;
-	int differs;
-	int present;
-	int error;
-
-	if (seen->kind == CL_FOLDER)
-		return EISDIR;
-
-	/*
-	 * Read here: what has no bytes to fetch, what is not at the service yet
-	 * or is being written (the user's bytes must be the ones read), and what
-	 * has no version to check against.
-	 */
-	differs = strncmp(object, "new-", 4U);
-	if (seen->kind != CL_FILE ||
-	    seen->size == 0U ||
-	    seen->waiting != 0U ||
-	    differs == 0 ||
-	    seen->version == NULL ||
-	    seen->version[0] == '\0') {
-		look->local = 1;
-		return 0;
-	}
-	error = cl_store_write_of(view->store, object, &write);
-	if (error == 0) {
-		cl_write_clear(&write);
-		look->local = 1;
-		return 0;
-	}
-	if (error != ENOENT)
-		return error;
-
-	/* The whole of this version is here already, and read without the network. */
-	present = cl_control_present(view, object, seen->version, seen->size);
-	if (present != 0) {
-		look->local = 1;
-		return 0;
-	}
-
-	/* The service is asked once the account's lock is given back. */
-	peer = look->peer;
-	peer->object = strdup(object);
-	if (peer->object == NULL)
-		return ENOMEM;
-	peer->opened_version = strdup(seen->version);
-	if (peer->opened_version == NULL)
-		return ENOMEM;
-	(void)snprintf(peer->account, sizeof(peer->account), "%s", view->id);
-	look->size = seen->size;
-
-	/* Succeeded: to be asked of the service. */
-	return 0;
-}
-
-/*
- * Asks the service for the item of an OPEN; its size and version are the
- * connection's from now on, and a round is woken when the tree has another.
- */
-static int
-stream_open_ask(
-	struct stream_peer *peer,
-	struct stream_look *look)
-{
-	struct cl_item fresh;
-	int same;
-	int error;
-
-	error = cl_run_stream_begin(&peer->use, peer->account);
-	if (error != 0)
-		return error;
-
-	/* What the service has now. */
-	memset(&fresh, 0, sizeof(fresh));
-	error = stream_ask_item(peer, &fresh);
-	if (error == 0 && fresh.kind != CL_FILE) {
-		error = ESTALE;
-	} else if (error == 0 && fresh.unsafe != 0) {
-		error = EACCES;
-	} else if (error == 0 && (fresh.version == NULL || fresh.version[0] == '\0')) {
-		/* Nothing to tell one version from another by. */
-		look->local = 1;
-	} else if (error == 0) {
-		peer->item = fresh;
-		peer->have_item = 1;
-		peer->looked = ol_clock_ms();
-		memset(&fresh, 0, sizeof(fresh));
-		same = cl_item_same(&peer->item, peer->opened_version);
-		if (same == 0 || peer->item.size != look->size)
-			cl_run_stream_changed(&peer->use);
-	}
-	if (error == ESTALE)
-		cl_run_stream_changed(&peer->use);
-	cl_item_clear(&fresh);
-	cl_run_stream_end(&peer->use);
-
-	error = stream_call_error(peer, error);
-	return error;
-}
-
-/* Reports the 64-bit FNV-1a of a version's text, which is compared but never handed out. */
-static uint64_t
-stream_version_mark(
-	const char *version)
-{
-	const unsigned char *at;
-	uint64_t mark;
-
-	mark = 14695981039346656037ULL;
-	for (at = (const unsigned char *)version; *at != '\0'; at++)
-		mark = (mark ^ *at) * 1099511628211ULL;
-
-	return mark;
-}
-
-/* Answers a READ; the account is held only while the bytes are fetched, not while they are written. */
-static int
-stream_read(
-	struct stream_peer *peer,
-	const struct cl_stream_request *request)
-{
-	struct cl_stream_answer answer;
-	unsigned char *bytes;
-	uint64_t size;
-	int closing;
-	int error;
-	int goes_on;
-
-	/* A range inside the file, not longer than one answer may be. */
-	bytes = NULL;
-	size = peer->item.size;
-	error = 0;
-	if (request->serial == 0U ||
-	    request->length == 0U ||
-	    request->length > CL_STREAM_READ_MAX ||
-	    request->offset > size ||
-	    request->length > size - request->offset)
-		error = EINVAL;
-	else if (peer->stale != 0)
-		error = ESTALE;
-
-	/* The bytes, if the file is still the one opened. */
-	if (error == 0) {
-		bytes = malloc(request->length);
-		if (bytes == NULL)
-			error = ENOMEM;
-	}
-	if (error == 0) {
-		error = cl_run_stream_begin(&peer->use, peer->account);
-		if (error == 0) {
-			error = stream_read_tree(peer);
-			if (error == 0)
-				error = stream_read_check(peer);
-			if (error == 0)
-				error = stream_read_bytes(peer, request->offset, request->length, bytes);
-			cl_run_stream_end(&peer->use);
-			error = stream_call_error(peer, error);
-		}
-		if (error == ESTALE)
-			peer->stale = 1;
-	}
-	closing = stream_closing(peer);
-	if (closing != 0) {
-		free(bytes);
-		return 0;
-	}
-
-	/* The answer and, when there is no error, the bytes. */
-	memset(&answer, 0, sizeof(answer));
-	answer.error = error;
-	answer.serial = request->serial;
-	if (error == 0)
-		answer.length = request->length;
-	goes_on = stream_answer(peer, &answer, bytes);
-	free(bytes);
-
-	return goes_on;
-}
-
-/* Refuses a file the tree shows another version of, or none; no network. */
-static int
-stream_read_tree(
-	struct stream_peer *peer)
-{
-	struct cl_account *account;
-	struct cl_seen seen;
-	const char *version;
-	int differs;
-	int same;
-	int error;
-
-	account = peer->use.view.account;
-	cl_account_lock(account);
-
-	error = cl_tree_get(account->tree, peer->object, &seen);
-	if (error == ENOENT) {
-		error = ESTALE;
-	} else if (error == 0 && seen.waiting != 0U) {
-		error = ESTALE;
-	} else if (error == 0) {
-		/* The tree's version of the OPEN, or the service's once a round took it. */
-		version = seen.version != NULL ? seen.version : "";
-		differs = strcmp(version, peer->opened_version);
-		same = cl_item_same(&peer->item, version);
-		if (differs != 0 && same == 0)
-			error = ESTALE;
-	}
-
-	cl_account_unlock(account);
-	if (error != 0)
-		return error;
-
-	/* Succeeded: still the file opened. */
-	return 0;
-}
-
-/* Asks the service again once the last look is old, and refuses another version. */
-static int
-stream_read_check(
-	struct stream_peer *peer)
-{
-	struct cl_item fresh;
-	int64_t now;
-	int same;
-	int error;
-
-	now = ol_clock_ms();
-	if (now - peer->looked < CL_STREAM_CHECK_MS)
-		return 0;
-	memset(&fresh, 0, sizeof(fresh));
-	error = stream_ask_item(peer, &fresh);
-	if (error == 0 && fresh.kind != CL_FILE) {
-		error = ESTALE;
-	} else if (error == 0 && fresh.unsafe != 0) {
-		error = EACCES;
-	} else if (error == 0) {
-		same = cl_item_same(&fresh, peer->item.version);
-		if (same == 0 || fresh.size != peer->item.size)
-			error = ESTALE;
-		else
-			peer->looked = now;
-	}
-	cl_item_clear(&fresh);
-	if (error == ESTALE)
-		cl_run_stream_changed(&peer->use);
-	if (error != 0)
-		return error;
-
-	/* Succeeded: the service still has this version. */
-	return 0;
-}
-
-/* Fetches a range of the connection's version into memory. */
-static int
-stream_read_bytes(
-	struct stream_peer *peer,
-	uint64_t offset,
-	uint64_t length,
-	unsigned char *bytes)
-{
-	struct cl_account *account;
-	struct ol_outcome outcome;
-	struct stream_sink sink;
-	int error;
-
-	account = peer->use.view.account;
-	memset(&sink, 0, sizeof(sink));
-	sink.bytes = bytes;
-	sink.offset = offset;
-	sink.length = length;
-	memset(&outcome, 0, sizeof(outcome));
-	account->remote->read(account->remote_ctx, &peer->use.line, peer->object, &peer->item, offset, length,
-			      stream_sink_bytes, &sink, &outcome);
-	error = stream_outcome(&outcome);
-	ol_outcome_clear(&outcome);
-	if (error != 0)
-		return error;
-
-	/* Fewer or other bytes than asked are not this version. */
-	if (sink.broken != 0 || sink.received != length)
-		return EIO;
-
-	/* Succeeded: the bytes are in memory. */
-	return 0;
-}
-
-/* Takes the bytes of a transfer in order. */
-static int
-stream_sink_bytes(
-	void *context,
-	uint64_t offset,
-	const void *bytes,
-	size_t length)
-{
-	struct stream_sink *sink;
-
-	sink = context;
-	if (offset != sink->offset + sink->received || (uint64_t)length > sink->length - sink->received) {
-		sink->broken = 1;
-		return 1;
-	}
-	memcpy(sink->bytes + sink->received, bytes, length);
-	sink->received += (uint64_t)length;
-
-	/* Taken: go on. */
-	return 0;
-}
-
-/* Asks the service for the connection's object; ESTALE when it has it no more.  Between begin and end. */
-static int
-stream_ask_item(
-	struct stream_peer *peer,
-	struct cl_item *item)
-{
-	struct cl_account *account;
-	struct ol_outcome outcome;
-	int error;
-
-	account = peer->use.view.account;
-	memset(&outcome, 0, sizeof(outcome));
-	account->remote->item(account->remote_ctx, &peer->use.line, peer->object, item, &outcome);
-	error = stream_outcome(&outcome);
-	if (outcome.kind == OL_MISSING)
-		error = ESTALE;
-	ol_outcome_clear(&outcome);
-	if (error != 0)
-		return error;
-
-	/* Succeeded: the item as the service has it. */
-	return 0;
-}
-
-/* Reports the errno value of a call of the service. */
-static int
-stream_outcome(
-	const struct ol_outcome *outcome)
-{
-	switch (outcome->kind) {
-	case OL_DONE:
-		return 0;
-	case OL_OFFLINE:
-		return ENETUNREACH;
-	case OL_SIGN_IN:
-	case OL_DENIED:
-		return EACCES;
-	case OL_WAIT:
-	case OL_SERVER:
-		return EBUSY;
-	case OL_CANCELLED:
-		return ECANCELED;
-	default:
-		break;
-	}
-
-	/* Anything else. */
-	return EIO;
-}
-
-/*
- * Reports what a call of one account is answered with, after its end: a call
- * cancelled that the connection did not ask to cancel was cancelled by the
- * account's end (its session stops before its threads), not by the program.
- */
-static int
-stream_call_error(
-	struct stream_peer *peer,
-	int error)
-{
-	int asked;
-
-	(void)pthread_mutex_lock(&peer->lock);
-	asked = peer->asked;
-	(void)pthread_mutex_unlock(&peer->lock);
-	if (peer->use.ended != 0)
-		return ENETDOWN;
-	if (error == ECANCELED && asked == 0)
-		return ENETDOWN;
-
-	return error;
-}
-
-/* Reports whether the connection is closing, so that nothing is answered. */
-static int
-stream_closing(
-	struct stream_peer *peer)
-{
-	int closing;
-
-	(void)pthread_mutex_lock(&peer->lock);
-	closing = peer->closing;
-	(void)pthread_mutex_unlock(&peer->lock);
-
-	return closing;
-}
-
-/* Writes an answer and the bytes it says follow; 0 when the connection is of no more use. */
-static int
-stream_answer(
-	struct stream_peer *peer,
-	struct cl_stream_answer *answer,
-	const unsigned char *bytes)
-{
-	int error;
-
-	answer->magic = CL_STREAM_MAGIC;
-	error = stream_write(peer, answer, sizeof(*answer));
-	if (error == 0 && answer->length != 0U)
-		error = stream_write(peer, bytes, answer->length);
-	if (error != 0)
-		return 0;
-
-	/* Written: the connection goes on. */
-	return 1;
-}
-
-/* Writes all of some bytes, giving up when the connection closes or takes nothing for too long. */
-static int
-stream_write(
-	struct stream_peer *peer,
-	const void *bytes,
-	size_t length)
-{
-	struct pollfd polled;
-	const unsigned char *at;
-	int64_t progress;
-	size_t sent;
-	ssize_t written;
-	int closing;
-
-	at = bytes;
-	sent = 0U;
-	progress = ol_clock_ms();
-	while (sent < length) {
-		closing = stream_closing(peer);
-		if (closing != 0)
-			return ECANCELED;
-		written = write(peer->fd, at + sent, length - sent);
-		if (written > 0) {
-			sent += (size_t)written;
-			progress = ol_clock_ms();
-			continue;
-		}
-		if (written < 0 && errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK)
-			return errno;
-		if (ol_clock_ms() - progress >= CL_STREAM_WRITE_MS)
-			return ETIMEDOUT;
-		polled.fd = peer->fd;
-		polled.events = POLLOUT;
-		polled.revents = 0;
-		(void)poll(&polled, 1U, STREAM_WRITE_STEP_MS);
-	}
-
-	/* Succeeded: all is written. */
-	return 0;
 }
