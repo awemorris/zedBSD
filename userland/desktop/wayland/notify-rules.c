@@ -65,6 +65,8 @@ kwl_notify_group_key(
 	if (length == 0U) {
 		for (index = 0U; index < sizeof(number); index++)
 			number[index] = (unsigned char)(item->client >> (8U * index));
+
+		/* Those bytes are hashed in the name's place. */
 		bytes = number;
 		length = sizeof(number);
 	}
@@ -117,6 +119,8 @@ kwl_notify_lines(
 		listed = 0;
 		for (index = 0U; index < first && !listed; index++)
 			listed = notify_same_application(log[index], log[first]);
+
+		/* Its lines were made with its newest. */
 		if (listed)
 			continue;
 
@@ -139,9 +143,13 @@ kwl_notify_lines(
 				member = 0U;
 				if (index != first)
 					member = 1U;
+
+				/* One line for it, hiding nothing. */
 				notify_line(&lines[made], log[index], 0U, member);
 				made++;
 			}
+
+			/* The opened group has its lines. */
 			continue;
 		}
 
@@ -185,9 +193,11 @@ kwl_notify_when(
 	int64_t age;
 	int yesterday;
 
-	/* Nothing is written into no room, and a time not known has no words. */
+	/* Nothing is written into no room. */
 	if (size == 0U)
 		return;
+
+	/* A time not known has no words. */
 	text[0] = '\0';
 	if (at == 0)
 		return;
@@ -297,9 +307,11 @@ notify_day_before(
 	if (noon == (time_t)-1)
 		return 0;
 
-	/* Another year or another day of it. */
+	/* Another year. */
 	if (day.tm_year != then->tm_year)
 		return 0;
+
+	/* Another day of that year. */
 	if (day.tm_yday != then->tm_yday)
 		return 0;
 
