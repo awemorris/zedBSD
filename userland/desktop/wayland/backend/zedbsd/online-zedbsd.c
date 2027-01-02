@@ -880,9 +880,16 @@ online_count_work(
 	/* The account's work in the compositor's own terms. */
 	online_copy_work(&account->work, &work);
 
-	/* Files move while the account is idle, syncing or waiting; a list only while it is syncing. */
+	/* Tells whether the account waits for an answer of the service that did not come. */
+	unanswered = 0U;
+	compared = strcmp(account->error, "service");
+	if (waiting != 0U && compared == 0)
+		unanswered = 1U;
+
+	/* Files move while the account is idle, syncing or waiting, but not while it waits for that answer; a list only while it is syncing. */
 	moves = 0U;
 	if ((idle != 0U || syncing != 0U || waiting != 0U) &&
+	    unanswered == 0U &&
 	    (work.up_all > 0 || work.down_all > 0))
 		moves = 1U;
 	lists = 0U;
@@ -894,11 +901,7 @@ online_count_work(
 		out->busy++;
 
 	/* The service gave no answer. */
-	unanswered = 0U;
-	compared = strcmp(account->error, "service");
-	if (compared == 0)
-		unanswered = 1U;
-	if (waiting != 0U && unanswered != 0U)
+	if (unanswered != 0U)
 		out->retrying++;
 
 	/* No round has ever finished, and nothing is wrong. */
