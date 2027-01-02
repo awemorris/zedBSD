@@ -31,6 +31,7 @@
 
 /* The evdev codes pressed (linux/input-event-codes.h). */
 #define TEST_KEY_ESC		1U
+#define TEST_KEY_APOSTROPHE	40U
 #define TEST_KEY_TAB		15U
 #define TEST_KEY_W		17U
 #define TEST_KEY_T		20U
@@ -57,6 +58,9 @@ static void test_end(void);
 static void test_composing(void);
 static void test_done(void);
 static void test_long(void);
+static void test_keymap(void);
+static void test_again(void);
+static int press_text(uint32_t code, const char *text);
 
 /* The failures counted. */
 static int failures;
@@ -85,6 +89,10 @@ static const char *ui_preedit;
 /* The keys given to the widgets, and the composed texts given to them outside a frame. */
 static unsigned given_keys;
 static uint32_t given_last;
+
+/* Whether the window has a keymap, and the last text given to the widgets to commit. */
+static int keymapped;
+static char given_text[KL_WINDOW_TEXT_MAX];
 
 /* The title bar's listener: how often and what it heard, and the state at the end. */
 static unsigned changed_count;
@@ -120,6 +128,8 @@ main(void)
 	test_composing();
 	test_done();
 	test_long();
+	test_keymap();
+	test_again();
 
 	/* The result. */
 	if (failures != 0) {
@@ -357,6 +367,54 @@ test_long(void)
 	check("Esc after a long text cancels", done_how == KL_TEXT_CANCELLED && done_text[0] == '\0');
 }
 
+/* With a keymap a key types the keymap's text, and a dead key nothing; the editing keys stay keys. */
+static void
+test_keymap(void)
+{
+	int taken;
+
+	/* The JIS key that types a colon, which the US layout has as an apostrophe. */
+	setup(TEST_URL);
+	keymapped = 1;
+	keiui_chrome_edit_begin(&chrome, TEST_BOX);
+	taken = press_text(TEST_KEY_APOSTROPHE, ":");
+	check("a key types the keymap's text", taken == 1 && given_keys == 0U && strcmp(given_text, ":") == 0);
+
+	/* A dead key has no text yet. */
+	given_text[0] = '\0';
+	taken = press_text(TEST_KEY_APOSTROPHE, "");
+	check("a dead key is taken and types nothing", taken == 1 && given_keys == 0U && given_text[0] == '\0');
+
+	/* Tab's control character is no text, and Enter stays a key. */
+	taken = press_text(TEST_KEY_TAB, "\t");
+	check("Tab types nothing", taken == 1 && given_keys == 0U && given_text[0] == '\0');
+	taken = press_text(TEST_KEY_ENTER, "\r");
+	check("Enter is given as a key", taken == 1 && given_last == TEST_KEY_ENTER && given_text[0] == '\0');
+	keymapped = 0;
+}
+
+/* The program asks for the box again with another text (another tab): what was typed is left, and the new text is edited. */
+static void
+test_again(void)
+{
+	struct chrome_control *box;
+
+	/* A text typed and not submitted. */
+	setup(TEST_URL);
+	keiui_chrome_edit_begin(&chrome, TEST_BOX);
+	field_typed = "typed";
+	frame();
+
+	/* The box's text is the other tab's. */
+	box = &chrome.controls[0];
+	free(box->text);
+	box->text = strdup("other");
+	keiui_chrome_edit_begin(&chrome, TEST_BOX);
+	check("the typed text is left", done_count == 1U && done_how == KL_TEXT_LEFT && strcmp(done_text, "typed") == 0);
+	check("the box is edited anew", chrome.editing && chrome.field.length == 5U && memcmp(chrome.field.text, "other", 5U) == 0);
+	check("all of it is selected", chrome.field.anchor == 0U && chrome.field.caret == 5U);
+}
+
 /* Counts a failed check. */
 static void
 check(
@@ -387,6 +445,7 @@ setup(
 	field_typed = NULL;
 	given_keys = 0U;
 	given_last = 0U;
+	given_text[0] = '\0';
 
 	/* The bar and its box. */
 	window.chrome = &chrome;
@@ -452,6 +511,23 @@ press(
 	event.code = code;
 	event.pressed = 1;
 	event.modifiers = modifiers;
+	return keiui_chrome_take(&window, &event);
+}
+
+/* A key pressed that carries the keymap's text; 1 when the field took it. */
+static int
+press_text(
+	uint32_t code,
+	const char *text)
+{
+	struct kl_window_event event;
+
+	/* The press with its text. */
+	memset(&event, 0, sizeof(event));
+	event.kind = KL_WINDOW_KEY;
+	event.code = code;
+	event.pressed = 1;
+	(void)snprintf(event.text, sizeof(event.text), "%s", text);
 	return keiui_chrome_take(&window, &event);
 }
 
@@ -667,7 +743,8 @@ int
 kl_ui_text(struct kl_ui *ui, const struct kl_window_event *event)
 {
 	(void)ui;
-	(void)event;
+	if (event->kind == KL_WINDOW_TEXT_COMMIT)
+		(void)snprintf(given_text, sizeof(given_text), "%s", event->text);
 	return 1;
 }
 
@@ -792,6 +869,13 @@ kl_window_keyboard_inset(const struct kl_window *owner, int *right, int *bottom)
 	(void)owner;
 	*right = 0;
 	*bottom = 0;
+}
+
+int
+keiui_window_keymapped(const struct kl_window *owner)
+{
+	(void)owner;
+	return keymapped;
 }
 
 double

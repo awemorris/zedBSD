@@ -48,15 +48,17 @@ static int edit_taken(const struct keiui_chrome *chrome, uint32_t code);
 static void edit_forget(struct keiui_chrome *chrome, int index);
 static int edit_takes(uint32_t code, unsigned modifiers);
 static int edit_field_uses(uint32_t code, unsigned modifiers);
+static int edit_types(const struct keiui_chrome *chrome, const struct kl_window_event *event);
 static void edit_give_key(struct keiui_chrome *chrome, const struct kl_window_event *event);
 static void edit_erase_selection(struct kl_field *field);
 
 /*
  * Starts editing a box: a field with the box's text, all of it selected, so
- * that what is typed takes its place.  A box already edited selects all
- * again; another one being edited is left first.  A text longer than the
- * field holds is not cut into it: the field starts empty, so that no cut
- * text is sent.
+ * that what is typed takes its place.  An editing under way, of the same box
+ * too, is left first, as on zedBSD's compositor: a program that shows
+ * another page's text in the box asks again, and what was typed for the page
+ * before does not stay.  A text longer than the field holds is not cut into
+ * it: the field starts empty, so that no cut text is sent.
  */
 void
 keiui_chrome_edit_begin(
@@ -68,16 +70,8 @@ keiui_chrome_edit_begin(
 	const char *text;
 	size_t length;
 
-	/* The same box again selects its whole text again. */
+	/* A box being edited is left first. */
 	window = chrome->window;
-	if (chrome->editing && chrome->edit_id == id) {
-		chrome->field.anchor = 0U;
-		chrome->field.caret = chrome->field.length;
-		chrome->dirty = 1;
-		return;
-	}
-
-	/* Another box being edited is left first. */
 	if (chrome->editing)
 		keiui_chrome_edit_end(chrome, KL_TEXT_LEFT);
 
@@ -698,18 +692,16 @@ edit_takes(
 }
 
 /*
- * Reports whether the field does something with a key taken: its editing
- * keys, the characters, and the Control commands.  Tab and the other keys
- * taken do nothing, and are not given to the widgets (Tab would move their
- * keyboard off the field).
+ * Reports whether the field does something with the key itself: its editing
+ * keys and the Control commands.  Tab and the other keys taken do nothing,
+ * and are not given to the widgets (Tab would move their keyboard off the
+ * field); a key that types is told by edit_types.
  */
 static int
 edit_field_uses(
 	uint32_t code,
 	unsigned modifiers)
 {
-	uint32_t character;
-
 	/* Alt's and Super's keys are not the field's. */
 	if ((modifiers & (KL_MOD_ALT | KL_MOD_SUPER)) != 0U)
 		return 0;
@@ -718,7 +710,7 @@ edit_field_uses(
 	if ((modifiers & KL_MOD_CTRL) != 0U)
 		return 1;
 
-	/* The editing keys, and Tab which is none. */
+	/* The editing keys. */
 	switch (code) {
 	case KL_KEY_LEFT:
 	case KL_KEY_RIGHT:
@@ -730,19 +722,46 @@ edit_field_uses(
 	case KL_KEY_KPENTER:
 	case KL_KEY_ESC:
 		return 1;
-	case KL_KEY_TAB:
-		return 0;
 	default:
 		break;
 	}
 
-	/* A key that types a character. */
-	character = kl_key_character(code, modifiers);
-	if (character != 0U)
-		return 1;
-
 	/* Nothing to do with it. */
 	return 0;
+}
+
+/*
+ * Reports whether a key types text into the field.  With the compositor's
+ * keymap it is the text the keymap gives, which the input carries; a dead
+ * key gives none.  Without one it is the US layout's character.
+ */
+static int
+edit_types(
+	const struct keiui_chrome *chrome,
+	const struct kl_window_event *event)
+{
+	uint32_t character;
+	unsigned char first;
+	int mapped;
+
+	/* A command's key types nothing. */
+	if ((event->modifiers & (KL_MOD_CTRL | KL_MOD_ALT | KL_MOD_SUPER)) != 0U)
+		return 0;
+
+	/* Without a keymap, the US layout's character. */
+	mapped = keiui_window_keymapped(chrome->window);
+	if (!mapped) {
+		character = kl_key_character(event->code, event->modifiers);
+		return character != 0U;
+	}
+
+	/* The keymap's text, which for Tab and the like is a control character. */
+	first = (unsigned char)event->text[0];
+	if (first < 0x20U || first == 0x7fU)
+		return 0;
+
+	/* It types. */
+	return 1;
 }
 
 /* Gives a taken key to the field; after Enter or Esc it takes no more until it has run them. */
@@ -751,12 +770,29 @@ edit_give_key(
 	struct keiui_chrome *chrome,
 	const struct kl_window_event *event)
 {
+	struct kl_window_event typed;
 	int uses;
+	int types;
+	int mapped;
 
 	/* A key the field does nothing with is only taken. */
 	uses = edit_field_uses(event->code, event->modifiers);
+	types = 0;
 	if (!uses)
+		types = edit_types(chrome, event);
+	if (!uses && !types)
 		return;
+
+	/* The keymap's text goes in as a text, since the field reads a key by the US layout. */
+	mapped = keiui_window_keymapped(chrome->window);
+	if (types && mapped) {
+		typed = *event;
+		typed.kind = KL_WINDOW_TEXT_COMMIT;
+		typed.before = 0U;
+		typed.after = 0U;
+		(void)kl_ui_window_input(chrome->ui, &typed);
+		return;
+	}
 
 	/* For the next frame's field. */
 	(void)kl_ui_window_input(chrome->ui, event);
