@@ -113,6 +113,7 @@ static int input_slider_block(struct se_app *app, struct kl_canvas *canvas, cons
 static int input_pointer_card(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width, const char *title, int speed, int acceleration, int scroll, int natural, int on, const char *line);
 static int input_note(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width, const char *text);
 static int input_saving(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
+static const char *input_device_name(const struct kl_audio_device *device);
 
 /*
  * Draws the Mouse page: a mouse's speed, acceleration and natural scrolling.
@@ -378,7 +379,7 @@ se_sound_draw(
 				seen++;
 				last = (seen == out_count);
 				(void)kl_text_draw_fit(app->text, canvas, x + INPUT_PAD + 2, row_y + 10 + line.ascent,
-				    app->sound.devices[i].name, INPUT_TEXT_TITLE, 1, width - 120, SE_COLOR_TEXT);
+				    input_device_name(&app->sound.devices[i]), INPUT_TEXT_TITLE, 1, width - 120, SE_COLOR_TEXT);
 				se_toggle_draw(app, canvas, x + width - INPUT_PAD - 44, row_y + 8,
 				    app->sound.devices[i].id == app->sound.output_id, running,
 				    SE_SOUND_OUTPUT_BASE + (int)i);
@@ -409,7 +410,7 @@ se_sound_draw(
 				seen++;
 				last = (seen == in_count);
 				(void)kl_text_draw_fit(app->text, canvas, x + INPUT_PAD + 2, row_y + 10 + line.ascent,
-				    app->sound.devices[i].name, INPUT_TEXT_TITLE, 1, width - 120, SE_COLOR_TEXT);
+				    input_device_name(&app->sound.devices[i]), INPUT_TEXT_TITLE, 1, width - 120, SE_COLOR_TEXT);
 				se_toggle_draw(app, canvas, x + width - INPUT_PAD - 44, row_y + 8,
 				    app->sound.devices[i].id == app->sound.input_id, running,
 				    SE_SOUND_INPUT_BASE + (int)i);
@@ -799,4 +800,31 @@ input_saving(
 
 	/* The edge below the line. */
 	return top + 30;
+}
+
+/*
+ * Gives a sound device's name as it is shown: the service's own names of the
+ * built-in ones in the user's language, a device's as it is, its key when it
+ * has none.
+ */
+static const char *
+input_device_name(
+	const struct kl_audio_device *device)
+{
+	int differs;
+
+	/* Without a name, the key. */
+	if (device->name[0] == '\0')
+		return device->key;
+
+	/* The service names the built-in ones by these fixed words. */
+	differs = strcmp(device->name, "Speaker");
+	if (differs == 0)
+		return kl_tr("Speaker");
+	differs = strcmp(device->name, "Microphone");
+	if (differs == 0)
+		return kl_tr("Microphone");
+
+	/* A device's own name. */
+	return device->name;
 }

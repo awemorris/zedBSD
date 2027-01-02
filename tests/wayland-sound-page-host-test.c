@@ -501,6 +501,8 @@ add_endpoint(
 	memset(endpoint, 0, sizeof(*endpoint));
 	endpoint->id = id;
 	endpoint->kind = kind;
+	if (strcmp(name, "Headphones") == 0)
+		endpoint->endpoint_class = KL_BACKEND_AUDIO_CLASS_HEADSET_MEDIA;
 	(void)snprintf(endpoint->name, sizeof(endpoint->name), "%s", name);
 	(void)snprintf(endpoint->key, sizeof(endpoint->key), "%s", key);
 	memcpy(volume_view.endpoints, stub_endpoints, sizeof(volume_view.endpoints));
@@ -777,7 +779,7 @@ test_draw(void)
 	draw(0U);
 	check(text_at("Output Device", 1332, 137, kwl_status_soft), "left: the heading");
 	check(text_at("Built-in Speaker", 1362, 169, NULL) && text_at("Headphones", 1362, 205, NULL) && text_at("HDMI", 1362, 241, NULL), "left: the outputs' names");
-	check(icon_at(GLASS_ICON_VOLUME_2, 1332, 154) && icon_at(GLASS_ICON_VOLUME_2, 1332, 190) && icon_at(GLASS_ICON_VOLUME_2, 1332, 226), "left: the outputs' icons");
+	check(icon_at(GLASS_ICON_VOLUME_2, 1332, 154) && icon_at(GLASS_ICON_HEADPHONES, 1332, 190) && icon_at(GLASS_ICON_VOLUME_2, 1332, 226), "left: the outputs' icons, a headset's its own");
 	check(text_of("Built-in Mic") == NULL, "left: no microphone there");
 	/* The chosen row alone has the accent's ground (2 in from its edges) and the check. */
 	check(fill_at(1324.0f, 184.0f, 262.0f, 32.0f) && !fill_at(1324.0f, 148.0f, 262.0f, 32.0f), "left: the chosen output's ground");

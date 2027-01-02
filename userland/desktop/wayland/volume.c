@@ -229,6 +229,7 @@ static unsigned sound_page_kind(unsigned pane);
 static int32_t sound_page_rows_top(unsigned pane);
 static void sound_page_draw_line(struct kwl_server *server, struct kwl_list *command, const struct kwl_status_area *area, int32_t y, const char *text, const float *colour);
 static const struct kl_backend_audio_endpoint *sound_page_endpoint(unsigned kind, uint32_t id);
+static const char *volume_endpoint_name(const struct kl_backend_audio_endpoint *endpoint);
 
 /* The Sound page of the system indicator's popup (status-panel.c): the outputs at the left, the microphones at the right, the volume in the head. */
 const struct kwl_status_page_ops kwl_status_sound_page = {
@@ -625,7 +626,7 @@ kwl_volume_output_name(
 		return ENOENT;
 
 	/* Copies its name. */
-	(void)snprintf(text, size, "%s", volume_view.endpoints[index].name);
+	(void)snprintf(text, size, "%s", volume_endpoint_name(&volume_view.endpoints[index]));
 
 	/* Succeeded: the chosen output is named. */
 	return 0;
@@ -1769,7 +1770,7 @@ volume_add_endpoint_group(
 			volume_add_row(VOLUME_ROW_HEADER, 0U, header, VOLUME_HEADER_HEIGHT, top);
 			any = 1;
 		}
-		volume_add_row(row_kind, volume_view.endpoints[i].id, volume_view.endpoints[i].name, VOLUME_ITEM_HEIGHT, top);
+		volume_add_row(row_kind, volume_view.endpoints[i].id, volume_endpoint_name(&volume_view.endpoints[i]), VOLUME_ITEM_HEIGHT, top);
 	}
 }
 
@@ -2029,13 +2030,15 @@ sound_page_draw(
 		if (endpoint == NULL)
 			continue;
 
-		/* The row: the side's icon and the endpoint's name. */
+		/* The row: the side's icon, or a headset's for an output that is one, and the endpoint's name. */
 		memset(&row, 0, sizeof(row));
 		row.icon = icon;
+		if (kind == KL_BACKEND_AUDIO_KIND_OUTPUT &&
+		    (endpoint->endpoint_class == KL_BACKEND_AUDIO_CLASS_HEADSET_MEDIA ||
+		     endpoint->endpoint_class == KL_BACKEND_AUDIO_CLASS_HEADSET_VOICE))
+			row.icon = GLASS_ICON_HEADPHONES;
 		row.mark = GLASS_ICON_COUNT;
-		row.name = endpoint->name;
-		if (endpoint->name[0] == '\0')
-			row.name = endpoint->key;
+		row.name = volume_endpoint_name(endpoint);
 
 		/* The one in use carries the check. */
 		if (endpoint->id == chosen)
@@ -2201,4 +2204,31 @@ sound_page_endpoint(
 
 	/* It is not listed. */
 	return NULL;
+}
+
+/*
+ * Gives an endpoint's name as it is shown: the service's own names of the
+ * built-in ones in the user's language, a device's as it is, its key when it
+ * has none.
+ */
+static const char *
+volume_endpoint_name(
+	const struct kl_backend_audio_endpoint *endpoint)
+{
+	int differs;
+
+	/* Without a name, the key. */
+	if (endpoint->name[0] == '\0')
+		return endpoint->key;
+
+	/* The service names the built-in ones by these fixed words. */
+	differs = strcmp(endpoint->name, "Speaker");
+	if (differs == 0)
+		return kl_tr("Speaker");
+	differs = strcmp(endpoint->name, "Microphone");
+	if (differs == 0)
+		return kl_tr("Microphone");
+
+	/* A device's own name. */
+	return endpoint->name;
 }
