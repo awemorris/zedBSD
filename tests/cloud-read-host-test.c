@@ -118,6 +118,7 @@ static void *reader_thread(void *argument);
 static void send_changes(struct env *env);
 static void write_change(struct env *env, const char *id, const char *name, const unsigned char *bytes, uint64_t size);
 static void expect_not_a_payload(struct env *env, struct fake_file *file);
+static void learn_speed(struct env *env, struct cl_model *model);
 static void test_read_ways(const char *base);
 static void trickle_reads(struct cl_model *model, int64_t trickle_ms, int delay_ms);
 static void test_slow_line(const char *base);
@@ -1190,6 +1191,25 @@ expect_not_a_payload(
 	CHECK(files == 1U);
 }
 
+/* Reads a small file first, so that the fetcher knows the line is fast and asks for whole chunks. */
+static void
+learn_speed(
+	struct env *env,
+	struct cl_model *model)
+{
+	struct fake_file *file;
+	unsigned char *bytes;
+	unsigned reads;
+
+	reads = reads_of(model);
+	bytes = pattern(MEBIBYTE, 9U);
+	CHECK(fake_open(env->session, "speed.bin", 0U, &file) == 0);
+	CHECK(read_all(file, bytes) == 0);
+	fake_close(file);
+	CHECK(reads_of(model) == reads + 1U);
+	free(bytes);
+}
+
 /* Reading from the head, here and there, by many at once, and through faults. */
 static void
 test_read_ways(
@@ -1202,6 +1222,7 @@ test_read_ways(
 	pthread_t threads[8];
 	unsigned char *big;
 	unsigned char *other;
+	unsigned char *speed;
 	char id[128];
 	unsigned index;
 	unsigned reads;
@@ -1217,19 +1238,24 @@ test_read_ways(
 	put_big(&model, "slow.bin", other, MEBIBYTE, id);
 	put_big(&model, "who.bin", other, MEBIBYTE, id);
 	put_big(&model, "none.bin", NULL, 0ULL, id);
+	speed = pattern(MEBIBYTE, 9U);
+	put_big(&model, "speed.bin", speed, MEBIBYTE, id);
+	free(speed);
 	env_open(&env, base, "ways", &model);
 	env_round(&env);
+	learn_speed(&env, &model);
 
 	/* From the head: three chunks of at most 8 MiB, then the copy. */
+	reads = model.read_count;
 	CHECK(fake_open(env.session, "big.bin", 0U, &file) == 0);
 	CHECK(fake_present(file) == 0);
 	CHECK(read_all(file, big) == 0);
-	CHECK(model.read_count == 3U);
+	CHECK(model.read_count == reads + 3U);
 	fake_close(file);
 	CHECK(fake_open(env.session, "big.bin", 0U, &file) == 0);
 	CHECK(fake_present(file) == 1);
 	CHECK(read_all(file, big) == 0);
-	CHECK(model.read_count == 3U);
+	CHECK(model.read_count == reads + 3U);
 	fake_close(file);
 	/* 20 MiB and 12345 bytes are 40961 blocks of 512, and 24 more. */
 	expect_stat(&env, "big.bin", S_IFREG | 0600U, BIG_SIZE, 40985U);
@@ -1336,22 +1362,39 @@ test_slow_line(
 	struct reading reading;
 	pthread_t thread;
 	unsigned char *bytes;
+	unsigned char *longer;
 	char id[128];
 	int64_t before;
 	int64_t now;
+	unsigned reads;
 
 	cl_model_init(&model, 'q', 0, 0, 0U);
+	longer = pattern(9ULL * MEBIBYTE, 4U);
+	put_big(&model, "long.bin", longer, 9ULL * MEBIBYTE, id);
 	bytes = pattern(MEBIBYTE, 3U);
 	put_big(&model, "steady.bin", bytes, MEBIBYTE, id);
 	put_big(&model, "dried.bin", bytes, MEBIBYTE, id);
 	env_open(&env, base, "slowly", &model);
 	env_round(&env);
 
+	/* 1 MiB at first; after two minutes for it, 128 KiB; after a fast chunk, up to 8 MiB again. */
+	CHECK(fake_open(env.session, "long.bin", 0U, &file) == 0);
+	trickle_reads(&model, 120000LL, 0);
+	CHECK(read_range(file, 0ULL, 4096ULL, longer) == 0);
+	CHECK(model.read_length == MEBIBYTE);
+	CHECK(read_range(file, 4ULL * MEBIBYTE, 4096ULL, longer) == 0);
+	CHECK(model.read_length == 131072ULL);
+	CHECK(read_range(file, 6ULL * MEBIBYTE, 4096ULL, longer) == 0);
+	CHECK(model.read_length == 3ULL * MEBIBYTE);
+	CHECK(read_all(file, longer) == 0);
+	fake_close(file);
+
 	/* Two minutes, some bytes every half a minute: one transfer brings them. */
+	reads = reads_of(&model);
 	CHECK(fake_open(env.session, "steady.bin", 0U, &file) == 0);
 	trickle_reads(&model, 120000LL, 0);
 	CHECK(read_all(file, bytes) == 0);
-	CHECK(model.read_count == 1U);
+	CHECK(model.read_count == reads + 1U);
 	CHECK(fetch_word(&env, "stalled") == 0);
 	fake_close(file);
 
@@ -1377,6 +1420,7 @@ test_slow_line(
 	CHECK(fetch_word(&env, "stalled") == 0);
 	fake_close(file);
 
+	free(longer);
 	free(bytes);
 	env_close(&env);
 	cl_model_destroy(&model);
@@ -1448,6 +1492,7 @@ test_wrong_bytes(
 	struct env env;
 	struct fake_file *file;
 	unsigned char *big;
+	unsigned char *speed;
 	char id[128];
 	char name[16];
 	char label[32];
@@ -1459,9 +1504,13 @@ test_wrong_bytes(
 		cl_model_init(&model, hashes[hash], 0, 0, 0U);
 		put_big(&model, "w0.bin", big, BIG_SIZE, id);
 		put_big(&model, "w1.bin", big, BIG_SIZE, id);
+		speed = pattern(MEBIBYTE, 9U);
+		put_big(&model, "speed.bin", speed, MEBIBYTE, id);
+		free(speed);
 		(void)snprintf(label, sizeof(label), "wrong-%c", hashes[hash]);
 		env_open(&env, base, label, &model);
 		env_round(&env);
+		learn_speed(&env, &model);
 		for (place = 0U; place < 2U; place++) {
 			(void)snprintf(name, sizeof(name), "w%u.bin", place);
 			CHECK(fake_open(env.session, name, 0U, &file) == 0);
@@ -1682,6 +1731,7 @@ test_read_ahead(
 	struct env env;
 	struct fake_file *file;
 	unsigned char *big;
+	unsigned char *speed;
 	char id[128];
 	unsigned reads;
 	unsigned waited;
@@ -1689,27 +1739,31 @@ test_read_ahead(
 	cl_model_init(&model, 'q', 0, 0, 0U);
 	big = pattern(40ULL * MEBIBYTE, 7U);
 	put_big(&model, "a.bin", big, 40ULL * MEBIBYTE, id);
+	speed = pattern(MEBIBYTE, 9U);
+	put_big(&model, "speed.bin", speed, MEBIBYTE, id);
+	free(speed);
 	env_open(&env, base, "ahead", &model);
 	env_round(&env);
+	learn_speed(&env, &model);
+	reads = reads_of(&model);
 
 	CHECK(fake_open(env.session, "a.bin", 0U, &file) == 0);
 	CHECK(read_range(file, 0ULL, MEBIBYTE, big) == 0);
-	CHECK(reads_of(&model) == 1U);
+	CHECK(reads_of(&model) == reads + 1U);
 
 	/* On from the end of the first chunk: that chunk, and one more ahead. */
 	CHECK(read_range(file, 8ULL * MEBIBYTE, MEBIBYTE, big) == 0);
-	for (waited = 0U; waited < 500U && reads_of(&model) < 3U; waited++)
+	for (waited = 0U; waited < 500U && reads_of(&model) < reads + 3U; waited++)
 		(void)usleep(10000U);
 	(void)usleep(200000U);
-	CHECK(reads_of(&model) == 3U);
+	CHECK(reads_of(&model) == reads + 3U);
 	CHECK(read_range(file, 17ULL * MEBIBYTE, MEBIBYTE, big) == 0);
-	CHECK(reads_of(&model) == 3U);
+	CHECK(reads_of(&model) == reads + 3U);
 
 	/* A jump reads nothing ahead. */
 	CHECK(read_range(file, 33ULL * MEBIBYTE, MEBIBYTE, big) == 0);
 	(void)usleep(200000U);
-	reads = reads_of(&model);
-	CHECK(reads == 4U);
+	CHECK(reads_of(&model) == reads + 4U);
 	CHECK(read_all(file, big) == 0);
 	fake_close(file);
 

@@ -59,6 +59,8 @@
 
 #define FETCH_THREADS		3
 #define FETCH_CHUNK_UNITS	128U			/* 8 MiB */
+#define FETCH_FIRST_UNITS	16U			/* 1 MiB: the most before the speed of the line is known */
+#define FETCH_CHUNK_MS		20000LL			/* how long a chunk a program waits for may take; the kernel gives a read up after 60 s without one */
 #define FETCH_CHECK_MS		60000LL			/* how long a look at the item counts */
 #define FETCH_STALL_MS		59000LL			/* a transfer without a byte for longer is cancelled; below OL_HTTP_IDLE_MS, whose end holds up every call of the account */
 #define FETCH_RECORD_BYTES	(64ULL * 1024ULL * 1024ULL)	/* how often the present parts are recorded */
@@ -127,6 +129,7 @@ struct cl_fetch {
 	pthread_t watchdog;
 	pthread_cond_t work;		/* broadcast when a want comes or goes; counts on the monotonic clock */
 	uint64_t next_want;
+	uint64_t chunk_units;		/* the most units a program waits for at once, by how fast the last ones came */
 	int closing;
 	int started;			/* how many threads run */
 	int watching;
@@ -208,6 +211,7 @@ static void fetch_chunk_end(struct fetch_chunk *chunk);
 static int fetch_from_source(const struct fetch_chunk *chunk, unsigned char *bytes);
 static int fetch_look(struct fetch_worker *worker, struct cl_open *open_content, const struct fetch_chunk *chunk);
 static int fetch_read(struct fetch_worker *worker, struct cl_open *open_content, const struct fetch_chunk *chunk, unsigned char *bytes);
+static void fetch_learn(struct fetch_worker *worker, const struct fetch_chunk *chunk, int64_t begun);
 static int fetch_sink_bytes(void *context, uint64_t offset, const void *bytes, size_t length);
 static int fetch_verify(struct fetch_worker *worker, struct cl_open *open_content, const struct fetch_chunk *chunk, const unsigned char *bytes, char sha256[65]);
 static int fetch_hash_file(struct cl_digest *digest, int descriptor, uint64_t from, uint64_t to);
@@ -248,6 +252,7 @@ cl_fetch_open(
 		return ENOMEM;
 	made->mount = options->mount;
 	made->next_want = 1U;
+	made->chunk_units = FETCH_FIRST_UNITS;
 
 	/* The threads wait on the monotonic clock. */
 	error = pthread_condattr_init(&clock);
@@ -1719,6 +1724,7 @@ fetch_chunk_begin(
 	uint64_t last;
 	uint64_t end;
 	uint64_t present;
+	uint64_t limit;
 	int error;
 
 	mount = worker->fetch->mount;
@@ -1760,8 +1766,13 @@ fetch_chunk_begin(
 		(void)pthread_mutex_unlock(&mount->lock);
 		return 0;
 	}
-	if (first + FETCH_CHUNK_UNITS < last)
-		last = first + FETCH_CHUNK_UNITS;
+
+	/* Small on a slow line, so that a waiting program sees parts come; nobody waits for a file no program has open. */
+	limit = FETCH_CHUNK_UNITS;
+	if (open_content->source < 0 && open_content->content != 0U)
+		limit = worker->fetch->chunk_units;
+	if (first + limit < last)
+		last = first + limit;
 	present = cl_ranges_units(&open_content->ranges);
 
 	chunk->first = first;
@@ -2024,6 +2035,7 @@ fetch_read(
 	struct cl_line line;
 	struct ol_outcome outcome;
 	struct fetch_sink sink;
+	int64_t begun;
 	int stalled;
 	int error;
 
@@ -2039,6 +2051,7 @@ fetch_read(
 	if (error != 0)
 		return error;
 	memset(&outcome, 0, sizeof(outcome));
+	begun = cl_account_mono_now(mount->account);
 	mount->account->remote->read(mount->account->remote_ctx, &line, chunk->object, &open_content->fetching->item,
 	    chunk->offset, chunk->length, fetch_sink_bytes, &sink, &outcome);
 	stalled = fetch_line_end(worker);
@@ -2054,9 +2067,44 @@ fetch_read(
 	}
 	if (error != 0)
 		return error;
+	fetch_learn(worker, chunk, begun);
 
 	/* Succeeded: the chunk is in memory. */
 	return 0;
+}
+
+/* Sizes the next chunks by how long this one took from the service. */
+static void
+fetch_learn(
+	struct fetch_worker *worker,
+	const struct fetch_chunk *chunk,
+	int64_t begun)
+{
+	struct cl_fetch *fetch;
+	uint64_t units;
+	uint64_t fitting;
+	int64_t took;
+
+	fetch = worker->fetch;
+	units = chunk->last - chunk->first;
+	took = cl_account_mono_now(fetch->mount->account) - begun;
+	if (took < 1)
+		took = 1;
+
+	/* What comes in the time a program may be kept waiting. */
+	fitting = units * (uint64_t)FETCH_CHUNK_MS / (uint64_t)took;
+	if (fitting < 1U)
+		fitting = 1U;
+	if (fitting > FETCH_CHUNK_UNITS)
+		fitting = FETCH_CHUNK_UNITS;
+
+	/* A chunk below the limit that came in time says nothing of the line's speed. */
+	(void)pthread_mutex_lock(&fetch->mount->lock);
+
+	if (units >= fetch->chunk_units || took > FETCH_CHUNK_MS)
+		fetch->chunk_units = fitting;
+
+	(void)pthread_mutex_unlock(&fetch->mount->lock);
 }
 
 /* Takes the bytes of a transfer as they arrive. */
