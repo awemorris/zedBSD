@@ -724,8 +724,16 @@ place_open(
 	if (place == TEST_PLACE_CLOUD)
 		return kwl_cloud_is_open();
 	if (place == TEST_PLACE_SOUND)
-		return kwl_volume_is_open();
+		return kwl_status_panel_showing(KWL_STATUS_SOUND);
 	return kwl_power_menu_is_open();
+}
+
+/* Tells whether a place opens a page of the panel rather than a menu of its own. */
+static int
+place_is_page(
+	enum test_place place)
+{
+	return place == TEST_PLACE_WIFI || place == TEST_PLACE_SOUND;
 }
 
 /* A tap on a place of the status panel opens its menu, and a touch after it moves on without closing it. */
@@ -751,7 +759,7 @@ test_row_stays(
 
 		/* The tap opens the menu, and the finger comes back and moves on. */
 		tap();
-		check(place_open(place) && (place == TEST_PLACE_WIFI || !kwl_status_panel_is_open()), where, "the tap opens the menu");
+		check(place_open(place) && (place_is_page(place) || !kwl_status_panel_is_open()), where, "the tap opens the menu");
 		test_now += gap;
 		finger(TEST_TO_ROW, 20);
 		check(place_open(place), where, "it stays open while the finger moves");
@@ -894,7 +902,7 @@ main(void)
 	test_row_stays(TEST_PLACE_WIFI, "Wi-Fi page");
 	test_row_stays(TEST_PLACE_BLUETOOTH, "bluetooth menu");
 	test_row_stays(TEST_PLACE_CLOUD, "cloud popup");
-	test_row_stays(TEST_PLACE_SOUND, "volume popup");
+	test_row_stays(TEST_PLACE_SOUND, "sound page");
 	test_row_stays(TEST_PLACE_BATTERY, "power menu");
 
 	/* The result. */

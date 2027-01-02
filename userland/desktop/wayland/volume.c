@@ -32,6 +32,11 @@
  * stop), and only when it differs from what the file holds.  A volume
  * changed after a power cut or a crash is lost, which the user accepted.
  *
+ * The Sound page of the system indicator's popup (kwl_status_sound_page) is
+ * here too, with this state: the outputs at the left and the microphones at
+ * the right, each chosen by a press, and the volume's slider and mute button
+ * in the page's head.
+ *
  * All of it goes through libkeiland-backend (kl_backend_audio_*, ws131-p004):
  * The compositor never speaks audiod's protocol, and nothing here waits for it.
  * The kept volume is the compositor's settings store's (settings.c, WS135):
@@ -44,6 +49,7 @@
 #include "titlebar.h"
 #include "notify-view.h"
 #include "settings-store.h"
+#include "status-page.h"
 #include "userland/desktop/paths.h"
 #include <keiland/keiland.h>
 
@@ -76,6 +82,14 @@
 #define VOLUME_ROWS_MAX		32U
 #define VOLUME_RADIUS		12.0f
 #define VOLUME_SETTINGS_COMMAND	KEILAND_BINDIR "/settings sound"
+
+/* The Sound page's places: choosing an output at the left, or a microphone at the right. */
+#define SOUND_PAGE_OUTPUT	1U
+#define SOUND_PAGE_MICROPHONE	2U
+
+/* A line of the Sound page: its words from the pane's left, as a heading's stand, and their baseline below the line's middle. */
+#define SOUND_PAGE_INSET	10
+#define SOUND_PAGE_BASELINE	5
 
 /* The slider's track and knob. */
 #define VOLUME_TRACK_HEIGHT	6
@@ -164,6 +178,7 @@ struct volume_view {
 	char kept_format[32];
 	struct volume_row rows[VOLUME_ROWS_MAX];
 	unsigned row_count;
+	unsigned route_failed;		/* the last choice of an endpoint could not be asked; the Sound page says so */
 };
 
 /*
@@ -201,6 +216,39 @@ static int32_t volume_mute_top(void);
 static void volume_build_rows(void);
 static const struct volume_row *volume_row_at(int32_t y);
 static void volume_draw_switch(struct kwl_server *server, struct kwl_list *command, int32_t right, int32_t middle, unsigned on, float fade);
+static void volume_choose(struct kwl_server *server, unsigned kind, uint32_t id);
+static const char *sound_page_title(void);
+static void sound_page_layout(struct kwl_server *server, unsigned pane, int32_t width, struct kwl_status_list *list);
+static void sound_page_draw(struct kwl_server *server, struct kwl_list *command, unsigned pane, const struct kwl_status_area *area, const struct kwl_status_list *list);
+static void sound_page_act(struct kwl_server *server, const struct kwl_status_item *item, int32_t x);
+static void sound_page_opened(struct kwl_server *server);
+static void sound_page_head(struct kwl_server *server, struct kwl_status_head *head);
+static void sound_page_head_act(struct kwl_server *server);
+static void sound_page_head_slide(struct kwl_server *server, unsigned value, unsigned final);
+static unsigned sound_page_kind(unsigned pane);
+static int32_t sound_page_rows_top(unsigned pane);
+static void sound_page_draw_line(struct kwl_server *server, struct kwl_list *command, const struct kwl_status_area *area, int32_t y, const char *text, const float *colour);
+static const struct kl_backend_audio_endpoint *sound_page_endpoint(unsigned kind, uint32_t id);
+
+/* The Sound page of the system indicator's popup (status-panel.c): the outputs at the left, the microphones at the right, the volume in the head. */
+const struct kwl_status_page_ops kwl_status_sound_page = {
+	"sound",
+	"sound",
+	KWL_STATUS_HALF,
+	1U,
+	sound_page_title,
+	sound_page_layout,
+	sound_page_draw,
+	sound_page_act,
+	NULL,
+	NULL,
+	NULL,
+	sound_page_opened,
+	NULL,
+	sound_page_head,
+	sound_page_head_act,
+	sound_page_head_slide
+};
 
 /*
  * Reads what audiod has reported since the last tick (a volume a drag held
@@ -229,6 +277,10 @@ kwl_volume_tick(
 	if (changed != 0U) {
 		kl_backend_audio_get_state(volume_view.audio, &volume_view.state);
 		server->dirty = 1;
+
+		/* A new list or route, or the service come or gone, ends a failed choice's words. */
+		if ((changed & (KL_BACKEND_AUDIO_CHANGED_REACHABLE | KL_BACKEND_AUDIO_CHANGED_ENDPOINTS | KL_BACKEND_AUDIO_CHANGED_ROUTE)) != 0U)
+			volume_view.route_failed = 0U;
 
 		/* audiod reached or lost: the volume is given once per connection. */
 		if ((changed & KL_BACKEND_AUDIO_CHANGED_REACHABLE) != 0U) {
@@ -919,13 +971,11 @@ kwl_volume_button(
 
 	/* Output/input endpoint selection. */
 	if (row != NULL && row->kind == VOLUME_ROW_OUTPUT) {
-		(void)kl_backend_audio_set_route(volume_view.audio, row->id, volume_view.state.input_id);
-		server->dirty = 1;
+		volume_choose(server, KL_BACKEND_AUDIO_KIND_OUTPUT, row->id);
 		return 1;
 	}
 	if (row != NULL && row->kind == VOLUME_ROW_INPUT) {
-		(void)kl_backend_audio_set_route(volume_view.audio, volume_view.state.output_id, row->id);
-		server->dirty = 1;
+		volume_choose(server, KL_BACKEND_AUDIO_KIND_INPUT, row->id);
 		return 1;
 	}
 
@@ -1813,4 +1863,342 @@ volume_send_fired(
 
 	/* Sent. */
 	volume_send(server);
+}
+
+/*
+ * Asks the service to use an endpoint for its direction, the other one kept.
+ * The chosen mark follows the service's answer; a request that cannot go is
+ * logged and said on the Sound page.
+ */
+static void
+volume_choose(
+	struct kwl_server *server,
+	unsigned kind,
+	uint32_t id)
+{
+	uint32_t output_id;
+	uint32_t input_id;
+	int error;
+
+	/* The chosen direction takes the endpoint; the other keeps its own. */
+	output_id = volume_view.state.output_id;
+	input_id = volume_view.state.input_id;
+	if (kind == KL_BACKEND_AUDIO_KIND_OUTPUT) {
+		output_id = id;
+	} else {
+		input_id = id;
+	}
+
+	/* The request; one that cannot go changes nothing. */
+	volume_view.route_failed = 0U;
+	error = kl_backend_audio_set_route(volume_view.audio, output_id, input_id);
+	if (error != 0) {
+		volume_view.route_failed = 1U;
+		printf("KWL VOLUME route errno=%d\n", error);
+	}
+
+	/* Drawn with the words, or without the last ones. */
+	server->dirty = 1;
+}
+
+/* Gives the Sound page's title. */
+static const char *
+sound_page_title(void)
+{
+	/* The same word as the volume's popup. */
+	return kl_tr("Sound");
+}
+
+/* Lists the places of a pane of the Sound page: a row for each endpoint of its kind, in the service's order. */
+static void
+sound_page_layout(
+	struct kwl_server *server,
+	unsigned pane,
+	int32_t width,
+	struct kwl_status_list *list)
+{
+	const struct kl_backend_audio_endpoint *endpoint;
+	const char *name;
+	unsigned action;
+	unsigned kind;
+	size_t index;
+	int32_t y;
+	int sound;
+	int error;
+
+	UNUSED_PARAMETER(server);
+
+	/* The left pane's places choose an output, the right one's a microphone. */
+	kind = sound_page_kind(pane);
+	action = SOUND_PAGE_OUTPUT;
+	name = "output";
+	if (kind == KL_BACKEND_AUDIO_KIND_INPUT) {
+		action = SOUND_PAGE_MICROPHONE;
+		name = "microphone";
+	}
+
+	/* A row for each, under the pane's lines. */
+	y = sound_page_rows_top(pane);
+	for (index = 0U; index < volume_view.endpoint_count; index++) {
+		endpoint = &volume_view.endpoints[index];
+
+		/* The other side's endpoints are not listed here. */
+		if (endpoint->kind != kind)
+			continue;
+
+		/* Its place; a full list takes no more. */
+		error = kwl_status_list_add(list, action, endpoint->id, name, 0, y, width, KWL_STATUS_ROW);
+		if (error != 0)
+			break;
+		y += KWL_STATUS_ROW;
+	}
+
+	/* A pane with no row says so on a line, unless the left one already says why there is no sound. */
+	sound = volume_sound();
+	if (list->count == 0U && (pane != 0U || sound))
+		y += KWL_STATUS_ROW;
+
+	/* Succeeded: as tall as its lines and rows. */
+	list->height = y;
+}
+
+/* Draws a pane of the Sound page: its heading, the lines about the sound, and its rows. */
+static void
+sound_page_draw(
+	struct kwl_server *server,
+	struct kwl_list *command,
+	unsigned pane,
+	const struct kwl_status_area *area,
+	const struct kwl_status_list *list)
+{
+	const struct kl_backend_audio_endpoint *endpoint;
+	const struct kwl_status_item *item;
+	struct kwl_status_row row;
+	const char *heading;
+	const char *none;
+	uint32_t chosen;
+	unsigned icon;
+	unsigned kind;
+	unsigned index;
+	int32_t y;
+	int sound;
+
+	/* What the side is called, what it says with nothing to list, what it marks and its icon. */
+	kind = sound_page_kind(pane);
+	if (kind == KL_BACKEND_AUDIO_KIND_OUTPUT) {
+		heading = kl_tr("Output Device");
+		none = kl_tr("No output");
+		chosen = volume_view.state.output_id;
+		icon = GLASS_ICON_VOLUME_2;
+	} else {
+		heading = kl_tr("Microphone");
+		none = kl_tr("No microphone");
+		chosen = volume_view.state.input_id;
+		icon = GLASS_ICON_MICROPHONE;
+	}
+
+	/* The heading. */
+	kwl_status_draw_heading(server, command, area, 0, heading);
+
+	/* The left pane says why there is no sound. */
+	sound = volume_sound();
+	y = KWL_STATUS_HEADING;
+	if (pane == 0U && !sound) {
+		if (!volume_view.state.reachable) {
+			sound_page_draw_line(server, command, area, y, kl_tr("Sound service is not running"), kwl_status_soft);
+		} else {
+			sound_page_draw_line(server, command, area, y, kl_tr("No sound output"), kwl_status_soft);
+		}
+		y += KWL_STATUS_ROW;
+	}
+
+	/* Under that, that a choice failed. */
+	if (pane == 0U && volume_view.route_failed)
+		sound_page_draw_line(server, command, area, y, kl_tr("The request failed."), kwl_status_warning);
+
+	/* Nothing to list, unless the left pane said why already. */
+	if (list->count == 0U && (pane != 0U || sound))
+		sound_page_draw_line(server, command, area, sound_page_rows_top(pane), none, kwl_status_soft);
+
+	/* Each row: the endpoint's name, or its key when it has none, and the check on the one in use. */
+	for (index = 0U; index < list->count; index++) {
+		item = &list->items[index];
+
+		/* A place whose endpoint went since the layout draws nothing. */
+		endpoint = sound_page_endpoint(kind, item->index);
+		if (endpoint == NULL)
+			continue;
+
+		/* The row: the side's icon and the endpoint's name. */
+		memset(&row, 0, sizeof(row));
+		row.icon = icon;
+		row.mark = GLASS_ICON_COUNT;
+		row.name = endpoint->name;
+		if (endpoint->name[0] == '\0')
+			row.name = endpoint->key;
+
+		/* The one in use carries the check. */
+		if (endpoint->id == chosen)
+			row.chosen = 1U;
+		kwl_status_draw_row(server, command, area, &item->rect, &row);
+	}
+}
+
+/* Takes a press let go on a row: the endpoint is used, when it is still listed. */
+static void
+sound_page_act(
+	struct kwl_server *server,
+	const struct kwl_status_item *item,
+	int32_t x)
+{
+	const struct kl_backend_audio_endpoint *endpoint;
+	unsigned kind;
+
+	UNUSED_PARAMETER(x);
+
+	/* Nothing to ask without the link. */
+	if (volume_view.audio == NULL)
+		return;
+
+	/* The side the row stands on. */
+	kind = KL_BACKEND_AUDIO_KIND_OUTPUT;
+	if (item->action == SOUND_PAGE_MICROPHONE)
+		kind = KL_BACKEND_AUDIO_KIND_INPUT;
+
+	/* The list may have changed since the press: the endpoint must still be there. */
+	endpoint = sound_page_endpoint(kind, item->index);
+	if (endpoint == NULL)
+		return;
+
+	/* Chosen, also without sound: an endpoint given up for another must be able to come back. */
+	volume_choose(server, kind, item->index);
+}
+
+/* The page comes: an earlier showing's failed choice is not said again. */
+static void
+sound_page_opened(
+	struct kwl_server *server)
+{
+	UNUSED_PARAMETER(server);
+
+	/* Forgotten. */
+	volume_view.route_failed = 0U;
+}
+
+/* Gives the head's slider: the volume and mute shown, usable while there is sound. */
+static void
+sound_page_head(
+	struct kwl_server *server,
+	struct kwl_status_head *head)
+{
+	int sound;
+
+	UNUSED_PARAMETER(server);
+
+	/* The volume as the rest of the desktop shows it. */
+	head->kind = KWL_STATUS_HEAD_SLIDER;
+	head->value = volume_view.value;
+	head->muted = volume_view.muted;
+
+	/* Faint and without effect when there is no sound. */
+	sound = volume_sound();
+	head->usable = 0U;
+	if (sound)
+		head->usable = 1U;
+}
+
+/* Mutes or unmutes from the head's button. */
+static void
+sound_page_head_act(
+	struct kwl_server *server)
+{
+	/* A new thing asked ends the words about the last choice. */
+	volume_view.route_failed = 0U;
+	kwl_volume_panel_mute(server);
+}
+
+/* Sets the volume from the head's slider, a step of a drag or its end. */
+static void
+sound_page_head_slide(
+	struct kwl_server *server,
+	unsigned value,
+	unsigned final)
+{
+	/* A new thing asked ends the words about the last choice. */
+	volume_view.route_failed = 0U;
+	kwl_volume_panel_slide(server, value, final);
+}
+
+/* Gives the kind of endpoint a pane lists: outputs at the left, inputs at the right. */
+static unsigned
+sound_page_kind(
+	unsigned pane)
+{
+	/* The left one. */
+	if (pane == 0U)
+		return KL_BACKEND_AUDIO_KIND_OUTPUT;
+
+	/* Succeeded: the right one. */
+	return KL_BACKEND_AUDIO_KIND_INPUT;
+}
+
+/* Gives where a pane's rows start: under the heading and, on the left, under the lines about the sound. */
+static int32_t
+sound_page_rows_top(
+	unsigned pane)
+{
+	int32_t y;
+	int sound;
+
+	/* Under the heading. */
+	y = KWL_STATUS_HEADING;
+	if (pane != 0U)
+		return y;
+
+	/* The line that says why there is no sound. */
+	sound = volume_sound();
+	if (!sound)
+		y += KWL_STATUS_ROW;
+
+	/* The line that says a choice failed. */
+	if (volume_view.route_failed)
+		y += KWL_STATUS_ROW;
+
+	/* Succeeded: the first row's place. */
+	return y;
+}
+
+/* Draws one line of words at a height of a pane's contents, cut at the pane. */
+static void
+sound_page_draw_line(
+	struct kwl_server *server,
+	struct kwl_list *command,
+	const struct kwl_status_area *area,
+	int32_t y,
+	const char *text,
+	const float *colour)
+{
+	int32_t baseline;
+
+	/* The words in the middle of the line. */
+	baseline = area->y + y + KWL_STATUS_ROW / 2 + SOUND_PAGE_BASELINE;
+	glass_draw_text(server, command, SIZE_BAR, area->x + SOUND_PAGE_INSET, baseline, text, area->width - 2 * SOUND_PAGE_INSET, colour);
+}
+
+/* Finds the endpoint of a kind with a number as the service lists it now, or NULL; an output and an input may share a number. */
+static const struct kl_backend_audio_endpoint *
+sound_page_endpoint(
+	unsigned kind,
+	uint32_t id)
+{
+	size_t index;
+
+	/* Looks through the list for that kind and number. */
+	for (index = 0U; index < volume_view.endpoint_count; index++) {
+		if (volume_view.endpoints[index].kind == kind && volume_view.endpoints[index].id == id)
+			return &volume_view.endpoints[index];
+	}
+
+	/* It is not listed. */
+	return NULL;
 }
