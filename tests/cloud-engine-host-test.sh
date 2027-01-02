@@ -70,7 +70,7 @@ PLAIN_FLAGS="$COMMON_FLAGS -O2"
 	"$KEILAND/online-account/online-account.c" "$OUT/connection-asan.o" \
 	"$KEILAND/online-account/answer.c" "$KEILAND/online-account/secret.c" \
 	"$ROOT/userland/desktop/accountd/protocol.c" "$OUT/platform-posix-asan.o" \
-	-o "$OUT/cloud-engine-asan" -lssl -lcrypto -Wl,--wrap=ol_db_next
+	-o "$OUT/cloud-engine-asan" -lssl -lcrypto -Wl,--wrap=ol_db_next -Wl,--wrap=cl_item_read
 
 # 2. TSan binary for multi-threaded sender/watch/round concurrency.
 "$CC" $TSAN_FLAGS -D_GNU_SOURCE -c "$KEILAND/platform/platform-posix.c" -o "$OUT/platform-posix-tsan.o"
@@ -106,7 +106,7 @@ PLAIN_FLAGS="$COMMON_FLAGS -O2"
 	"$KEILAND/online-account/online-account.c" "$OUT/connection-tsan.o" \
 	"$KEILAND/online-account/answer.c" "$KEILAND/online-account/secret.c" \
 	"$ROOT/userland/desktop/accountd/protocol.c" "$OUT/platform-posix-tsan.o" \
-	-o "$OUT/cloud-engine-tsan" -lssl -lcrypto -Wl,--wrap=ol_db_next
+	-o "$OUT/cloud-engine-tsan" -lssl -lcrypto -Wl,--wrap=ol_db_next -Wl,--wrap=cl_item_read
 
 # 3. Unsanitized binary for the many seeds of the two-machine runs (group 13).
 "$CC" $PLAIN_FLAGS -D_GNU_SOURCE -c "$KEILAND/platform/platform-posix.c" -o "$OUT/platform-posix-plain.o"
@@ -142,7 +142,7 @@ PLAIN_FLAGS="$COMMON_FLAGS -O2"
 	"$KEILAND/online-account/online-account.c" "$OUT/connection-plain.o" \
 	"$KEILAND/online-account/answer.c" "$KEILAND/online-account/secret.c" \
 	"$ROOT/userland/desktop/accountd/protocol.c" "$OUT/platform-posix-plain.o" \
-	-o "$OUT/cloud-engine-plain" -lssl -lcrypto -Wl,--wrap=ol_db_next
+	-o "$OUT/cloud-engine-plain" -lssl -lcrypto -Wl,--wrap=ol_db_next -Wl,--wrap=cl_item_read
 
 RUN=$(mktemp -d "$OUT/run.XXXXXX")
 failed=0

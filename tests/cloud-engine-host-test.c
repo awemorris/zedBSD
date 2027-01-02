@@ -4965,6 +4965,89 @@ test_group17_one_walk_at_start(const char *base)
 	cl_model_destroy(&model);
 }
 
+/* Which reading of a service item from now on fails for want of memory; 0 for none. */
+static unsigned g_read_fails;
+
+int __real_cl_item_read(const void *bytes, size_t length, struct cl_item *item);
+int __wrap_cl_item_read(const void *bytes, size_t length, struct cl_item *item);
+
+/* Reads a service item, or fails when its turn has come. */
+int
+__wrap_cl_item_read(
+	const void *bytes,
+	size_t length,
+	struct cl_item *item)
+{
+	int error;
+
+	if (g_read_fails != 0U) {
+		g_read_fails--;
+		if (g_read_fails == 0U)
+			return ENOMEM;
+	}
+	error = __real_cl_item_read(bytes, length, item);
+	return error;
+}
+
+/*
+ * Test 18: an item that could not be read for want of memory is not taken to
+ * be gone: once there is memory the tree has all that the database has.
+ */
+static void
+test_group18_item_not_read(const char *base)
+{
+	struct cl_model model;
+	struct test_env env;
+	struct ol_batch *batch;
+	char first[OL_DB_KEY_MAX + 1U];
+	char key[OL_DB_KEY_MAX + 1U];
+	char *name;
+	void *value;
+	size_t length;
+	unsigned turn;
+
+	/* An account with six files. */
+	cl_model_init(&model, 'm', 1, 0, CL_NAMES_ONEDRIVE);
+	model.now_wall = fake_wall_now;
+	list_put_files(&model, 0U, 6U);
+	env_open(&env, base, "g18", &model, 1, 0);
+	env_sync_round(&env);
+	cl_account_lock(env.acct);
+	CHECK(count_names(&env, ".txt") == 6U);
+	cl_account_unlock(env.acct);
+
+	/* The first item that is a file. */
+	first[0] = '\0';
+	for (;;) {
+		CHECK(ol_db_next(env.db, "i/drive/", first[0] != '\0' ? first : NULL, key, sizeof(key)) == 0);
+		(void)snprintf(first, sizeof(first), "%s", key);
+		CHECK(ol_db_get(env.db, key, &value, &length) == 0);
+		name = memmem(value, length, ".txt", 4U);
+		free(value);
+		if (name != NULL)
+			break;
+	}
+
+	/* The item is written again, and each reading in turn fails: that of the change and those of the making anew. */
+	for (turn = 1U; turn <= 9U; turn++) {
+		CHECK(ol_db_get(env.db, first, &value, &length) == 0);
+		CHECK(ol_batch_new(&batch) == 0);
+		CHECK(ol_batch_put(batch, first, value, length) == 0);
+		CHECK(ol_db_commit(env.db, batch) == 0);
+		ol_batch_free(batch);
+		free(value);
+		g_read_fails = turn;
+		cl_account_lock(env.acct);
+		cl_account_unlock(env.acct);
+		g_read_fails = 0U;
+		cl_account_lock(env.acct);
+		CHECK(count_names(&env, ".txt") == 6U);
+		cl_account_unlock(env.acct);
+	}
+	env_close(&env);
+	cl_model_destroy(&model);
+}
+
 /*
  * Test 16: the counts of a whole list, page by page, kept over a stop and a
  * fetch of everything again; a check for changes does not count.
@@ -5074,6 +5157,7 @@ main(int argc, char **argv)
 
 	if (strcmp(mode, "walk") == 0) {
 		test_group17_one_walk_at_start(base);
+		test_group18_item_not_read(base);
 	} else if (strcmp(mode, "again") == 0) {
 		test_group14_replaced_again(base);
 	} else if (strcmp(mode, "binned") == 0) {
@@ -5101,6 +5185,7 @@ main(int argc, char **argv)
 		test_binned_target_stays_away(base);
 		test_group16_list_counts(base);
 		test_group17_one_walk_at_start(base);
+		test_group18_item_not_read(base);
 		printf("cloud-engine (all): PASS\n");
 	} else if (strcmp(mode, "tsan") == 0) {
 		test_tsan(base);
