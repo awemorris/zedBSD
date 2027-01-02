@@ -9,10 +9,10 @@
  * Host test for bar popup mutual exclusion, pill toggle, bar-press
  * dismissal, per-output retreat dismissal, and Esc release suppression.
  *
- * cc -std=gnu11 -D_GNU_SOURCE -Wall -Wextra -Werror -I. -Iapps/keiland/include \
- *    -Iuserland/desktop/wayland tests/bar-popups-host-test.c \
- *    userland/desktop/wayland/status-panel.c -lm -o <out> && <out>
+ * Built and run by tests/bar-popups-host-test.sh.
  */
+
+#include "userland/desktop/wayland/status-panel.c"
 
 #include "glass.h"
 #include "ime.h"
@@ -471,11 +471,11 @@ kwl_list_add_icon(struct kwl_list *list, int32_t x, int32_t y, unsigned icon, in
 void
 glass_shape_init(struct glass_shape *shape, float x, float y, float width, float height)
 {
-	(void)shape;
-	(void)x;
-	(void)y;
-	(void)width;
-	(void)height;
+	memset(shape, 0, sizeof(*shape));
+	shape->quad[0] = x;
+	shape->quad[1] = y;
+	shape->quad[2] = width;
+	shape->quad[3] = height;
 }
 
 void
@@ -686,6 +686,6 @@ main(void)
 	assert(kwl_bar_popups_take_esc_release(1U, 0U) == 1);
 	assert(kwl_bar_popups_take_esc_release(1U, 0U) == 0);
 
-	printf("bar-popups-host-test: PASS\n");
+	printf("PASS\n");
 	return 0;
 }
