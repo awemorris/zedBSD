@@ -43,6 +43,7 @@ FLAGS="-std=c11 -D_DEFAULT_SOURCE -O2 -g -Wall -Wextra -Werror -I$ROOT -I$ROOT/a
 	"$CLOUD/engine.c" \
 	"$CLOUD/store.c" \
 	"$CLOUD/tree.c" \
+	"$CLOUD/arena.c" \
 	"$CLOUD/order.c" \
 	"$CLOUD/item.c" \
 	"$CLOUD/ranges.c" \

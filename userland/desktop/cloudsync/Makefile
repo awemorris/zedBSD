@@ -18,6 +18,7 @@ CLOUDSYNC_SOURCES := \
 	userland/desktop/cloudsync/leave.c \
 	userland/desktop/cloudsync/services.c \
 	userland/desktop/cloudsync/account.c \
+	userland/desktop/cloudsync/arena.c \
 	userland/desktop/cloudsync/engine.c \
 	userland/desktop/cloudsync/store.c \
 	userland/desktop/cloudsync/tree.c \
