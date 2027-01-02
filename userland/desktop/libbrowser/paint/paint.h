@@ -505,6 +505,9 @@ struct paint_list {
 	/* How far the boxes that stay with the viewport move for another scroll, by the items' pin (in the arena; pins[0] is none; a drawing's resolved list has none: the scene's list is the one to read). */
 	const struct layout_pin *pins;
 	uint32_t pin_count;
+	/* The pin of the content of the scroller the drawing may move (a LAYOUT_PIN_ROLL of pins; 0: none), and why it may not (LAYOUT_ROLL_*; 0: it may). */
+	uint32_t roll;
+	unsigned roll_flags;
 	/* The runs its items fall in, in order (in the arena, made with its scene or, for a drawing's resolved list, with the drawing; NULL: none, every item is walked). */
 	const struct paint_span *spans;
 	size_t span_count;
@@ -846,13 +849,17 @@ struct paint_picture {
  * The scroll a list is drawn at: every item moved up by scroll_y and, with
  * pins, an item that has one moved back by how far its pin moves its box at
  * pin_scroll beyond what the list was painted with.  pins NULL: every item
- * at scroll_y.
+ * at scroll_y.  With roll_set, the items of the scroller the list's roll
+ * names move also as that scroller scrolls to roll_y.
  */
 struct paint_scroll {
 	layout_unit scroll_y;
 	layout_unit pin_scroll;
 	const struct layout_pin *pins;
 	uint32_t pin_count;
+	/* Where the scroller the list's roll names is drawn scrolled to (roll_set 0: where it was painted). */
+	layout_unit roll_y;
+	int roll_set;
 };
 
 /* The most boxes a box's drawing over a list is opened in (paint_around_begin): its clipping boxes, its own, and the boxes that transform it. */
