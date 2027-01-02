@@ -19,6 +19,7 @@
  */
 
 #include "userland/desktop/wayland/status-draw.c"
+#include "userland/desktop/wayland/status-rules.c"
 #include "userland/desktop/wayland/icons.c"
 
 #include <stdio.h>
