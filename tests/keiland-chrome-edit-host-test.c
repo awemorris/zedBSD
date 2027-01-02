@@ -622,6 +622,20 @@ keiui_ui_mark_window_input(struct kl_ui *ui)
 	(void)ui;
 }
 
+/* These widgets are tied to no window, so a key comes to them as kl_ui_key. */
+struct kl_window *
+keiui_ui_window(const struct kl_ui *ui)
+{
+	(void)ui;
+	return NULL;
+}
+
+int
+keiui_ui_key_mapped(struct kl_ui *ui, const struct kl_window_event *event)
+{
+	return kl_ui_key(ui, event->code, event->pressed, event->modifiers);
+}
+
 void
 keiui_ui_select_end(struct kl_ui *ui)
 {

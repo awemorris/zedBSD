@@ -184,6 +184,7 @@ void keiui_edit_start(struct kl_window *window) { (void)window; }
 void keiui_edit_update(struct kl_window *window) { (void)window; }
 void keiui_edit_key(struct kl_window *window, struct kl_window_event *event) { (void)window; (void)event; }
 void keiui_edit_close(struct kl_window *window) { (void)window; }
+size_t keiui_text_cut(const char *text, size_t *cursor, char *part, size_t size, size_t *part_length) { *cursor = 0; (void)snprintf(part, size, "%s", text); *part_length = strlen(part); return 0; }
 void keiui_shm_close(struct kl_window *window) { (void)window; }
 int keiui_shm_present(struct kl_window *window, const uint32_t *pixels, size_t stride) { (void)window; (void)pixels; (void)stride; return 0; }
 VkResult keiui_present_open(struct keiui_present *present, struct kl_window *window) { (void)present; (void)window; return VK_ERROR_INITIALIZATION_FAILED; }
