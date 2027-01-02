@@ -26,9 +26,11 @@
 #include <sanitizer/asan_interface.h>
 #define ARENA_HIDE(start, size)		ASAN_POISON_MEMORY_REGION((start), (size))
 #define ARENA_SHOW(start, size)		ASAN_UNPOISON_MEMORY_REGION((start), (size))
+#define ARENA_CHECK_GIVEN(byte)		arena_check_given(byte)
 #else
 #define ARENA_HIDE(start, size)		((void)(start), (void)(size))
 #define ARENA_SHOW(start, size)		((void)(start), (void)(size))
+#define ARENA_CHECK_GIVEN(byte)		((void)(byte))
 #endif
 
 #ifdef CL_ARENA_TEST_HOOKS
@@ -83,6 +85,9 @@ static unsigned char *arena_record(const struct cl_arena *arena, uint32_t number
 static unsigned char *arena_bytes(const struct cl_arena *arena, uint32_t number);
 static uint32_t arena_class(uint32_t units, uint32_t *rounded);
 static void arena_drop_pieces(unsigned char **pieces, size_t count);
+#ifdef CL_ARENA_POISON
+static void arena_check_given(const void *byte);
+#endif
 
 /*
  * Makes an empty place for records of the given size, with its first piece of
@@ -178,8 +183,12 @@ cl_arena_give(
 	if (number == ARENA_NONE)
 		return;
 
-	/* Clears the record and puts it at the head of the list of free ones. */
+	/* Stops a test build that gives a record back twice; one of 16 bytes has nothing hidden to tell by. */
 	bytes = arena_record(arena, number);
+	if (arena->record > 16U)
+		ARENA_CHECK_GIVEN(bytes + 16);
+
+	/* Clears the record and puts it at the head of the list of free ones. */
 	memset(bytes, 0, arena->record);
 	memcpy(bytes, &arena->free_record, sizeof(arena->free_record));
 	arena->free_record = number;
@@ -229,6 +238,7 @@ cl_arena_text(
 {
 	unsigned char *bytes;
 	size_t length;
+	size_t shown;
 	uint32_t units;
 	uint32_t rounded;
 	uint32_t list;
@@ -274,8 +284,14 @@ cl_arena_text(
 		bytes = arena_bytes(arena, taken);
 	}
 
-	/* Writes the text with its end. */
-	ARENA_SHOW(bytes, length + 1U);
+	/*
+	 * Writes the text with its end.  At least one whole unit is shown, so that
+	 * the byte a drop looks at is hidden only while the place is given back.
+	 */
+	shown = length + 1U;
+	if (shown < ARENA_UNIT)
+		shown = ARENA_UNIT;
+	ARENA_SHOW(bytes, shown);
 	memcpy(bytes, text, length + 1U);
 
 	/* Succeeded: the text stays where it is until it is dropped. */
@@ -320,8 +336,11 @@ cl_arena_drop(
 	if (number < ARENA_FIRST_TEXT)
 		return;
 
-	/* Finds from its length the size it was kept in. */
+	/* Stops a test build that drops a text twice, before its link is read as a text. */
 	bytes = arena_bytes(arena, number);
+	ARENA_CHECK_GIVEN(bytes + 4);
+
+	/* Finds from its length the size it was kept in. */
 	length = strlen((const char *)bytes);
 	units = (uint32_t)((length + 1U + ARENA_UNIT - 1U) / ARENA_UNIT);
 	list = arena_class(units, &rounded);
@@ -465,3 +484,18 @@ arena_drop_pieces(
 		(void)munmap(pieces[i], CL_ARENA_PIECE);
 	}
 }
+
+#ifdef CL_ARENA_POISON
+/* Stops the program when a byte that only a given-back place hides is hidden. */
+static void
+arena_check_given(
+	const void *byte)
+{
+	int hidden;
+
+	/* Asks the sanitizer whether the place has already been given back. */
+	hidden = __asan_address_is_poisoned(byte);
+	if (hidden != 0)
+		abort();
+}
+#endif
