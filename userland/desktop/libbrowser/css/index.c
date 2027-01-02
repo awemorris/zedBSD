@@ -70,6 +70,7 @@ static int index_test_compare(const void *left, const void *right);
 static size_t index_test_names(const struct css_name_test *tests, size_t start, size_t end);
 static int index_positions_selector(struct wb_vector *list, struct wb_vector *tests, const struct css_selector *selector, unsigned outer, const struct css_compound *outer_compound, struct vm_string *subject);
 static unsigned index_user_names(const struct css_selector *selector, int in_has, unsigned *has_states, unsigned *nth_states);
+static uint64_t index_nth_reads(const struct css_selector *selector, int inside);
 static void index_user_build(struct css_sheet *sheet);
 static struct vm_string *index_compound_key(const struct css_compound *compound);
 static struct vm_string *index_subject_key(const struct css_selector *selector);
@@ -1957,6 +1958,60 @@ index_user_names(
 	return states;
 }
 
+/* The bit that stands for an attribute's name (an atom) among what the S of an :nth-child(of S) reads: one of those above CASCADE_NTH_*. */
+uint64_t
+css_index_nth_name(
+	const struct vm_string *name)
+{
+	uint64_t hash;
+
+	/* The atom's address, mixed. */
+	hash = ((uint64_t)(uintptr_t)name >> 4) * 0x9e3779b97f4a7c15ULL;
+	return (uint64_t)1 << (3U + (unsigned)((hash >> 32) % 61U));
+}
+
+/* What the S of each :nth-child(of S) in a selector reads (css_sheet.nth_reads); inside tells that the selector is in one. */
+static uint64_t
+index_nth_reads(
+	const struct css_selector *selector,
+	int inside)
+{
+	const struct css_simple *simple;
+	uint64_t reads;
+	size_t index;
+	size_t at;
+	size_t argument;
+	int counted;
+
+	/* Each simple selector of each compound. */
+	reads = 0U;
+	for (index = 0; index < selector->count; index++) {
+		for (at = 0; at < selector->compounds[index].count; at++) {
+			simple = &selector->compounds[index].simples[at];
+			counted = inside;
+			if (simple->kind == CSS_SIMPLE_PSEUDO_CLASS &&
+			    (simple->pseudo == CSS_PSEUDO_NTH_CHILD || simple->pseudo == CSS_PSEUDO_NTH_LAST_CHILD))
+				counted = 1;
+
+			/* What it reads itself: a type does not change, and :is() and :not() read what their arguments do. */
+			if (inside && simple->kind == CSS_SIMPLE_ATTRIBUTE)
+				reads |= css_index_nth_name(simple->name);
+			else if (inside && simple->kind == CSS_SIMPLE_CLASS)
+				reads |= CASCADE_NTH_CLASS;
+			else if (inside && simple->kind == CSS_SIMPLE_ID)
+				reads |= CASCADE_NTH_ID;
+			else if (inside && simple->kind != CSS_SIMPLE_TYPE && simple->kind != CSS_SIMPLE_UNIVERSAL &&
+			    (simple->kind != CSS_SIMPLE_PSEUDO_CLASS || (simple->pseudo != CSS_PSEUDO_IS && simple->pseudo != CSS_PSEUDO_NOT)))
+				reads |= CASCADE_NTH_OTHER;
+
+			/* What its arguments read. */
+			for (argument = 0; argument < simple->argument_count; argument++)
+				reads |= index_nth_reads(&simple->arguments[argument], counted);
+		}
+	}
+	return reads;
+}
+
 /* Finds the states of the user's doings the sheet's rules, and the roots and limits of the @scope around them, name. */
 static void
 index_user_build(
@@ -1971,19 +2026,26 @@ index_user_build(
 	sheet->user_states = 0U;
 	sheet->has_user_states = 0U;
 	sheet->nth_user_states = 0U;
+	sheet->nth_reads = 0U;
 
 	/* The selectors of every rule, and those of each @scope it is in. */
 	for (index = 0; index < sheet->rule_count; index++) {
 		rule = &sheet->rules[index];
-		for (at = 0; at < rule->selector_count; at++)
+		for (at = 0; at < rule->selector_count; at++) {
 			sheet->user_states |= index_user_names(&rule->selectors[at], 0, &sheet->has_user_states, &sheet->nth_user_states);
+			sheet->nth_reads |= index_nth_reads(&rule->selectors[at], 0);
+		}
 
 		/* The roots and limits of the scopes, the innermost first. */
 		for (scope = rule->scope; scope != NULL; scope = scope->parent) {
-			for (at = 0; at < scope->root_count; at++)
+			for (at = 0; at < scope->root_count; at++) {
 				sheet->user_states |= index_user_names(&scope->roots[at], 0, &sheet->has_user_states, &sheet->nth_user_states);
-			for (at = 0; at < scope->limit_count; at++)
+				sheet->nth_reads |= index_nth_reads(&scope->roots[at], 0);
+			}
+			for (at = 0; at < scope->limit_count; at++) {
 				sheet->user_states |= index_user_names(&scope->limits[at], 0, &sheet->has_user_states, &sheet->nth_user_states);
+				sheet->nth_reads |= index_nth_reads(&scope->limits[at], 0);
+			}
 		}
 	}
 }

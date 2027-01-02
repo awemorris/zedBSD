@@ -1580,6 +1580,10 @@ struct css_property_rule {
 #define CASCADE_FEATURE_HAS		0x1U
 #define CASCADE_FEATURE_SIBLING		0x2U
 #define CASCADE_FEATURE_NTH_OF		0x4U
+/* What the S of an :nth-child(of S) reads of an element besides its type and the attributes it names (css_sheet.nth_reads): a class, an id, and what no name tells (the states, the children). */
+#define CASCADE_NTH_CLASS		0x1U
+#define CASCADE_NTH_ID			0x2U
+#define CASCADE_NTH_OTHER		0x4U
 #define CASCADE_FEATURE_STRUCTURE	0x8U
 #define CASCADE_FEATURE_UA_STRUCTURE	0x10U
 /* A :has() whose change cannot be traced to its anchors: one inside another :has(), a :host(), ::slotted() or :nth-child(of S), an @scope root or limit, or a pseudo-class that looks at the document. */
@@ -1807,6 +1811,8 @@ struct css_sheet {
 	unsigned user_states;
 	unsigned has_user_states;
 	unsigned nth_user_states;
+	/* What else the S of an :nth-child(of S) reads: CASCADE_NTH_* and css_index_nth_name of each attribute it names, found with the features. */
+	uint64_t nth_reads;
 };
 
 /*
@@ -1921,6 +1927,9 @@ const struct css_index_bucket *css_index_find(const struct css_index_table *tabl
 uint32_t css_index_name_hash(const struct vm_string *name);
 uint32_t css_index_value_hash(const struct vm_string *name, const struct vm_string *value);
 unsigned css_index_user_state(int pseudo);
+
+/* The bit that stands for an attribute's name (an atom) in css_sheet.nth_reads: others may share it. */
+uint64_t css_index_nth_name(const struct vm_string *name);
 
 /* Writes a math function as style values are written (anchor.c); handled 0 when it is as it was. */
 int css_math_canonical(const struct wb_units *source, struct wb_units *out, int *handled);
