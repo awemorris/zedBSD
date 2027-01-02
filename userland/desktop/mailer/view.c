@@ -458,9 +458,6 @@ ml_view_action(
 	int saved;
 	int left;
 
-	/* The view changes, even when a frame of it is being drawn. */
-	view->acted = 1;
-
 	/* What an account of the resident does not allow is only told. */
 	allowed = view_action_allowed(view, action);
 	if (!allowed) {

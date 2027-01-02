@@ -123,6 +123,9 @@ struct ml_window {
 	struct ml_view view;
 	int dirty;
 
+	/* Whether input came that may press a widget, so that the frame after the one that takes it is drawn too. */
+	int pressed;
+
 	/*
 	 * The status line: what the mail's work last said, the accounts (a bit
 	 * each) whose saved password could not be read and those with none as
@@ -980,6 +983,12 @@ ml_input(
 	if ((pane_flags & PN_TOOK) != 0U)
 		return;
 
+	/* A release or a key may press a widget, which acts while the next frame is drawn. */
+	if (event->kind == KL_WINDOW_KEY ||
+	    event->kind == KL_WINDOW_TOUCH_UP ||
+	    (event->kind == KL_WINDOW_BUTTON && !event->pressed))
+		mailer->pressed = 1;
+
 	/*
 	 * Any input may change the view, but a motion of the pointer only when
 	 * it lights another widget or drags (BUG-226: a frame for every motion
@@ -1174,6 +1183,7 @@ ml_draw(
 	int taken;
 	int need;
 	int pace;
+	int pressed;
 
 	/* Nothing changed and nothing moves: no frame. */
 	if (!mailer->dirty && !mailer->moving && !mailer->lit_changed)
@@ -1215,7 +1225,8 @@ ml_draw(
 
 	/* The view, all of it. */
 	mailer->dirty = 0;
-	mailer->view.acted = 0;
+	pressed = mailer->pressed;
+	mailer->pressed = 0;
 	if (part_count == 0U) {
 		kl_ui_begin(mailer->ui, now_us);
 		ml_view_draw(&mailer->view, mailer->ui, &mailer->style, (int)mailer->logical_width, (int)mailer->logical_height, now_us);
@@ -1237,8 +1248,8 @@ ml_draw(
 	/* The question over it. */
 	ml_draw_question(mailer, now_us);
 
-	/* A widget pressed acted while the view was drawn, which may still show what was before: it is drawn once more. */
-	if (mailer->view.acted)
+	/* A widget pressed acts while the view is drawn, which may still show what was before: it is drawn once more. */
+	if (pressed)
 		mailer->dirty = 1;
 
 	/*

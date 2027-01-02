@@ -100,6 +100,11 @@ ml_offers_close(
 #define TEST_CANCEL_X		1030.0
 #define TEST_CANCEL_Y		32.0
 
+/* The rows of the page of a new account in that window: the middle of the first, and from one to the next. */
+#define TEST_ROW_X		700.0
+#define TEST_ROW_Y		165.0
+#define TEST_ROW_STEP		70.0
+
 /* Evdev key codes for typing into the compose Subject field. */
 #define TEST_KEY_H		35U
 #define TEST_KEY_I		23U
@@ -222,6 +227,7 @@ static void test_question_interrupts_drag(void);
 static void test_tab_order_and_keys(void);
 static void test_compose_focus_preserved(void);
 static void test_compose_cancel_drawn(void);
+static void test_services_choice_drawn(void);
 static void test_persistence_and_report(void);
 static void test_account_save_keeps_lines(const char *home);
 static void test_form_servers(void);
@@ -1256,6 +1262,7 @@ main(
 	test_tab_order_and_keys();
 	test_compose_focus_preserved();
 	test_compose_cancel_drawn();
+	test_services_choice_drawn();
 	test_persistence_and_report();
 	test_pointer_shape();
 	test_account_save_keeps_lines(argv[3]);
@@ -2772,6 +2779,45 @@ test_compose_cancel_drawn(void)
 	check("compose Cancel wants another frame", mailer.dirty && ml_wait(&mailer, test_now_us) == 0);
 	harness_draw(&mailer);
 	check("compose Cancel settles after it", !mailer.dirty);
+
+	harness_release(&mailer);
+}
+
+/* Verifies a row chosen on the page of a new account is followed by a frame with the form, with no other input. */
+static void
+test_services_choice_drawn(void)
+{
+	struct ml_window mailer;
+	struct kl_window_event ev;
+	unsigned rows;
+	double y;
+	int status;
+
+	/* Opens the page of a new account. */
+	status = harness_init(&mailer, 1180U, 740U, 1);
+	check("services init", status == 0);
+	if (status != 0)
+		return;
+	ml_view_action(&mailer.view, ML_ACTION_ADD_ACCOUNT, test_now_us);
+	mailer.dirty = 1;
+	harness_draw(&mailer);
+	harness_draw(&mailer);
+	check("services open and settled", mailer.view.choosing && !mailer.dirty);
+
+	/* Clicks the last row, Other (IMAP). */
+	y = TEST_ROW_Y - TEST_ROW_STEP;
+	for (rows = mailer.view.offered_rows; rows != 0U; rows &= rows - 1U)
+		y += TEST_ROW_STEP;
+	ev = ev_button(KL_BUTTON_LEFT, 1, TEST_ROW_X, y);
+	ml_input(&mailer, &ev);
+	harness_draw(&mailer);
+	ev = ev_button(KL_BUTTON_LEFT, 0, TEST_ROW_X, y);
+	ml_input(&mailer, &ev);
+	harness_draw(&mailer);
+	check("services row opens the form", mailer.view.adding && !mailer.view.choosing);
+	check("services row wants another frame", mailer.dirty && ml_wait(&mailer, test_now_us) == 0);
+	harness_draw(&mailer);
+	check("services row settles after it", !mailer.dirty);
 
 	harness_release(&mailer);
 }
