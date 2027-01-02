@@ -41,6 +41,7 @@
 #define TEST_NUMBER_STEPS	10000U
 #define TEST_NUMBER_GONE	64U
 #define TEST_NUMBER_START	7ULL
+#define TEST_ANSWERS		8U
 
 /*
  * Simulated object state used by the slow rebuild-from-scratch reference model.
@@ -138,6 +139,23 @@ struct number_model {
 	unsigned long done[NUMBERS_KINDS];
 };
 
+/*
+ * One answer of the tree about one id, copied so that it can be compared later.
+ */
+struct answer {
+	int error;
+	uint64_t node;
+	char parent[64];
+	char name[256];
+	char version[64];
+	char url[128];
+	unsigned kind;
+	unsigned waiting;
+	uint64_t size;
+	int64_t modified;
+	int read_only;
+};
+
 /* The folders of the service-list test; the first is the top. */
 static const char *const list_folders[TEST_LIST_FOLDERS] = { "root", "d1", "d2", "d3", "d4", "big-real" };
 
@@ -155,6 +173,15 @@ static unsigned long test_grow_calls;
 
 int cl_tree_test_grow(void);
 int cl_tree_test_chains(const struct cl_tree *tree);
+
+/* The request for a thing's record of changes to refuse, counted from 1; 0: none. */
+static unsigned long test_refuse_local;
+
+/* How many times the tree has asked for such a record. */
+static unsigned long test_local_calls;
+
+int cl_tree_test_local(void);
+size_t cl_tree_test_locals(const struct cl_tree *tree);
 #endif
 
 #ifdef CL_ARENA_TEST_HOOKS
@@ -222,6 +249,15 @@ static void refuse_check(struct cl_tree *tree, unsigned count, unsigned long *re
 static void test_tree_refusal(void);
 static void test_tree_reuse(void);
 #endif
+#ifdef CL_TREE_TEST_HOOKS
+static void record_put(struct cl_tree *tree, const char *object, const char *parent, const char *name, const struct cl_change *change, const struct cl_write *write, const char *section);
+static void record_answers(struct cl_tree *tree, const char *const *ids, unsigned count, struct answer *answers);
+static void record_same(struct cl_tree *tree, const char *const *ids, unsigned count, const struct answer *before, const char *section);
+static void record_expect(struct cl_tree *tree, const char *object, int error, size_t locals, const char *section);
+static void test_tree_replacement_chain(void);
+static void test_tree_record_refusal(void);
+static void test_tree_record_marks(void);
+#endif
 static void test_tree_named_scenarios(void);
 static void test_tree_fuzz(uint64_t *rng);
 static void test_order_join_table(void);
@@ -266,6 +302,11 @@ main(
 #ifdef CL_ARENA_TEST_HOOKS
 	test_tree_refusal();
 	test_tree_reuse();
+#endif
+#ifdef CL_TREE_TEST_HOOKS
+	test_tree_replacement_chain();
+	test_tree_record_refusal();
+	test_tree_record_marks();
 #endif
 	test_tree_named_scenarios();
 	test_tree_fuzz(&rng);
@@ -2601,6 +2642,467 @@ test_tree_reuse(void)
 		if (round == 2U && calls != first_calls)
 			fail_msg("reuse", "places given back were not used again");
 	}
+	cl_tree_free(tree);
+}
+#endif
+
+#ifdef CL_TREE_TEST_HOOKS
+/*
+ * Refuses the tree the one record of changes the test chose, and counts the
+ * requests.
+ */
+int
+cl_tree_test_local(void)
+{
+	/* Counts the request whether it is refused or not. */
+	test_local_calls++;
+
+	/* Reports whether this request is the one to refuse. */
+	if (test_refuse_local != 0UL && test_local_calls == test_refuse_local)
+		return 1;
+	return 0;
+}
+
+/* Puts a file the service holds, or none when parent is NULL, with a change and a write. */
+static void
+record_put(
+	struct cl_tree *tree,
+	const char *object,
+	const char *parent,
+	const char *name,
+	const struct cl_change *change,
+	const struct cl_write *write,
+	const char *section)
+{
+	struct cl_item item;
+	size_t count;
+	int error;
+
+	memset(&item, 0, sizeof(item));
+	item.parent = (char *)parent;
+	item.name = (char *)name;
+	item.version = "v1";
+	item.kind = CL_FILE;
+	count = 0U;
+	if (change != NULL)
+		count = 1U;
+	error = cl_tree_put(tree, object, parent != NULL ? &item : NULL, change, count, write);
+	if (error != 0)
+		fail_msg(section, "put failed");
+}
+
+/* Copies what the tree answers about each id. */
+static void
+record_answers(
+	struct cl_tree *tree,
+	const char *const *ids,
+	unsigned count,
+	struct answer *answers)
+{
+	struct cl_seen seen;
+	struct cl_seen found;
+	unsigned at;
+	int differs;
+	int error;
+
+	for (at = 0U; at < count; at++) {
+		memset(&answers[at], 0, sizeof(answers[at]));
+		answers[at].error = cl_tree_get(tree, ids[at], &seen);
+		if (answers[at].error != 0)
+			continue;
+		answers[at].node = seen.node;
+		snprintf(answers[at].parent, sizeof(answers[at].parent), "%s", seen.parent != NULL ? seen.parent : "");
+		snprintf(answers[at].name, sizeof(answers[at].name), "%s", seen.name);
+		snprintf(answers[at].version, sizeof(answers[at].version), "%s", seen.version != NULL ? seen.version : "(none)");
+		snprintf(answers[at].url, sizeof(answers[at].url), "%s", seen.url != NULL ? seen.url : "(none)");
+		answers[at].kind = seen.kind;
+		answers[at].waiting = seen.waiting;
+		answers[at].size = seen.size;
+		answers[at].modified = seen.modified;
+		answers[at].read_only = seen.read_only;
+
+		/* The name finds the same object; the top has no folder to look in. */
+		if (seen.parent == NULL)
+			continue;
+		error = cl_tree_find(tree, answers[at].parent, answers[at].name, &found);
+		if (error != 0) {
+			fail_msg("records", "a shown name finds nothing");
+			continue;
+		}
+		differs = strcmp(found.object, seen.object);
+		if (differs != 0)
+			fail_msg("records", "a shown name finds another object");
+	}
+}
+
+/* Checks that the tree answers about each id as it did. */
+static void
+record_same(
+	struct cl_tree *tree,
+	const char *const *ids,
+	unsigned count,
+	const struct answer *before,
+	const char *section)
+{
+	struct answer now[TEST_ANSWERS];
+	int differs;
+
+	record_answers(tree, ids, count, now);
+	differs = memcmp(now, before, count * sizeof(now[0]));
+	if (differs != 0)
+		fail_msg(section, "an answer changed");
+}
+
+/* Checks one get and how many objects have a record of changes. */
+static void
+record_expect(
+	struct cl_tree *tree,
+	const char *object,
+	int error,
+	size_t locals,
+	const char *section)
+{
+	struct cl_seen seen;
+	size_t held;
+	int got;
+
+	got = cl_tree_get(tree, object, &seen);
+	if (got != error)
+		fail_msg(section, "get answers wrongly");
+	held = cl_tree_test_locals(tree);
+	if (held != locals)
+		fail_msg(section, "the count of records is wrong");
+}
+
+/*
+ * B takes A's place by a move and C takes B's by a write; once both are
+ * settled, in any order, no object keeps a record.
+ */
+static void
+test_tree_replacement_chain(void)
+{
+	struct cl_tree *tree;
+	struct cl_edit move;
+	struct cl_change change;
+	struct cl_write write;
+	unsigned order;
+	int error;
+
+	memset(&move, 0, sizeof(move));
+	move.op = CL_MOVE;
+	move.name = "a";
+	move.replaces = "A";
+	memset(&change, 0, sizeof(change));
+	change.seq = 1ULL;
+	change.object = "B";
+	change.edit = &move;
+	memset(&write, 0, sizeof(write));
+	write.base = "";
+	write.parent = "root";
+	write.name = "a";
+	write.replaces = "B";
+	write.modified = 5;
+
+	for (order = 0U; order < 3U; order++) {
+		error = cl_tree_new("root", 1ULL, &tree);
+		if (error != 0) {
+			fail_msg("chain", "tree_new failed");
+			return;
+		}
+		record_put(tree, "A", "root", "a", NULL, NULL, "chain");
+		record_put(tree, "B", "root", "b", NULL, NULL, "chain");
+		record_put(tree, "C", "root", "c", NULL, NULL, "chain");
+		record_expect(tree, "A", 0, 0U, "chain");
+		record_put(tree, "B", "root", "b", &change, NULL, "chain");
+		record_expect(tree, "A", ENOENT, 2U, "chain");
+		record_put(tree, "C", "root", "c", NULL, &write, "chain");
+		record_expect(tree, "B", ENOENT, 3U, "chain");
+		record_expect(tree, "C", 0, 3U, "chain");
+
+		if (order == 0U) {
+			/* The move is settled first: A shows again, B is still taken. */
+			record_put(tree, "B", "root", "b", NULL, NULL, "chain");
+			record_expect(tree, "A", 0, 2U, "chain");
+			record_expect(tree, "B", ENOENT, 2U, "chain");
+			record_put(tree, "C", "root", "c", NULL, NULL, "chain");
+			record_expect(tree, "B", 0, 0U, "chain");
+		} else if (order == 1U) {
+			/* The write is settled first: B shows again, A is still taken. */
+			record_put(tree, "C", "root", "c", NULL, NULL, "chain");
+			record_expect(tree, "B", 0, 2U, "chain");
+			record_expect(tree, "A", ENOENT, 2U, "chain");
+			record_put(tree, "B", "root", "b", NULL, NULL, "chain");
+			record_expect(tree, "A", 0, 0U, "chain");
+		} else {
+			/* The service drops A while it is taken. */
+			record_put(tree, "A", NULL, NULL, NULL, NULL, "chain");
+			record_expect(tree, "A", ENOENT, 3U, "chain");
+			record_put(tree, "B", "root", "b", NULL, NULL, "chain");
+			record_expect(tree, "B", ENOENT, 2U, "chain");
+			record_put(tree, "C", "root", "c", NULL, NULL, "chain");
+			record_expect(tree, "B", 0, 0U, "chain");
+			record_expect(tree, "A", ENOENT, 0U, "chain");
+		}
+		record_expect(tree, "C", 0, 0U, "chain");
+		chains_check(tree, "chain");
+		cl_tree_free(tree);
+	}
+}
+
+/* Refuses each record in turn to a put and to a became; the answers stay as they were. */
+static void
+test_tree_record_refusal(void)
+{
+	static const char *const ids[TEST_ANSWERS] = { "A", "B", "D", "R", "new-n", "new-f", "E", "root" };
+	struct answer before[TEST_ANSWERS];
+	struct cl_tree *tree;
+	struct cl_edit move;
+	struct cl_edit make;
+	struct cl_change change;
+	struct cl_write write;
+	const char *object;
+	const struct cl_change *changes;
+	const struct cl_write *writes;
+	struct cl_item item;
+	unsigned long refused;
+	size_t count_before;
+	size_t count_now;
+	size_t held_before;
+	size_t held_now;
+	unsigned kind;
+	int error;
+
+	error = cl_tree_new("root", 1ULL, &tree);
+	if (error != 0) {
+		fail_msg("record_refusal", "tree_new failed");
+		return;
+	}
+	record_put(tree, "A", "root", "a", NULL, NULL, "record_refusal");
+	record_put(tree, "B", "root", "b", NULL, NULL, "record_refusal");
+	record_put(tree, "D", "root", "d", NULL, NULL, "record_refusal");
+
+	memset(&move, 0, sizeof(move));
+	move.op = CL_MOVE;
+	move.name = "moved";
+	move.replaces = "A";
+	memset(&make, 0, sizeof(make));
+	make.op = CL_MAKE;
+	make.parent = "root";
+	make.name = "made";
+	make.version = "v2";
+	make.replaces = "A";
+	memset(&write, 0, sizeof(write));
+	write.base = "v1";
+	write.parent = "root";
+	write.name = "a";
+	write.replaces = "A";
+	write.modified = 5;
+	memset(&item, 0, sizeof(item));
+	item.parent = "root";
+	item.name = "b2";
+	item.version = "v9";
+	item.kind = CL_FILE;
+
+	/* A move that replaces, a write that replaces, and a new thing that replaces. */
+	for (kind = 0U; kind < 3U; kind++) {
+		object = "B";
+		changes = &change;
+		writes = NULL;
+		memset(&change, 0, sizeof(change));
+		change.seq = 1ULL;
+		change.object = "B";
+		change.edit = &move;
+		if (kind == 1U) {
+			changes = NULL;
+			writes = &write;
+		}
+		if (kind == 2U) {
+			object = "new-n";
+			change.object = "new-n";
+			change.edit = &make;
+		}
+		record_answers(tree, ids, TEST_ANSWERS, before);
+		count_before = cl_tree_count(tree);
+		held_before = cl_tree_test_locals(tree);
+		for (refused = 1UL; refused < 8UL; refused++) {
+			test_local_calls = 0UL;
+			test_refuse_local = refused;
+			error = cl_tree_put(tree, object, kind == 2U ? NULL : &item, changes, changes != NULL ? 1U : 0U, writes);
+			test_refuse_local = 0UL;
+			if (error == 0)
+				break;
+			if (error != ENOMEM)
+				fail_msg("record_refusal", "a refused put is not ENOMEM");
+			record_same(tree, ids, TEST_ANSWERS, before, "record_refusal put");
+			count_now = cl_tree_count(tree);
+			held_now = cl_tree_test_locals(tree);
+			if (count_now != count_before || held_now != held_before)
+				fail_msg("record_refusal", "a refused put left something behind");
+			chains_check(tree, "record_refusal");
+		}
+
+		/* Both sides of the replacement were refused once, and then it went in. */
+		if (refused != 3UL)
+			fail_msg("record_refusal", "a put did not ask for two records");
+		record_expect(tree, "A", ENOENT, 2U, "record_refusal");
+
+		/* Settled again, as the start of the next kind. */
+		if (kind == 2U)
+			record_put(tree, object, NULL, NULL, NULL, NULL, "record_refusal");
+		else
+			record_put(tree, object, "root", "b", NULL, NULL, "record_refusal");
+		record_expect(tree, "A", 0, 0U, "record_refusal");
+	}
+
+	/* A new folder that D replaces gets its id; the record of "R" is refused. */
+	record_put(tree, "R", "root", "r", NULL, NULL, "record_refusal");
+	make.folder = 1;
+	make.name = "f";
+	make.replaces = NULL;
+	change.seq = 2ULL;
+	change.object = "new-f";
+	change.edit = &make;
+	record_put(tree, "new-f", NULL, NULL, &change, NULL, "record_refusal");
+	move.replaces = "new-f";
+	change.seq = 3ULL;
+	change.object = "D";
+	change.edit = &move;
+	record_put(tree, "D", "root", "d", &change, NULL, "record_refusal");
+	record_answers(tree, ids, TEST_ANSWERS, before);
+	held_before = cl_tree_test_locals(tree);
+	test_local_calls = 0UL;
+	test_refuse_local = 1UL;
+	error = cl_tree_became(tree, "new-f", "R");
+	test_refuse_local = 0UL;
+	if (error != ENOMEM)
+		fail_msg("record_refusal", "a refused became is not ENOMEM");
+	record_same(tree, ids, TEST_ANSWERS, before, "record_refusal became");
+	held_now = cl_tree_test_locals(tree);
+	if (held_now != held_before)
+		fail_msg("record_refusal", "a refused became left a record");
+
+	/* Without the refusal the same call goes in, and D takes R's place. */
+	error = cl_tree_became(tree, "new-f", "R");
+	if (error != 0)
+		fail_msg("record_refusal", "became failed");
+	record_expect(tree, "R", ENOENT, 2U, "record_refusal");
+	record_expect(tree, "D", 0, 2U, "record_refusal");
+	chains_check(tree, "record_refusal");
+	cl_tree_free(tree);
+}
+
+/*
+ * A record refused while the set-aside moves are looked at again leaves them
+ * all marked: an object still listed is not reclaimed under the list.
+ */
+static void
+test_tree_record_marks(void)
+{
+	static const char *const ids[TEST_ANSWERS] = { "M1", "C1", "S2", "C2", "T", "X", "root", "none" };
+	struct answer before[TEST_ANSWERS];
+	struct cl_tree *tree;
+	struct cl_item item;
+	struct cl_edit move1;
+	struct cl_edit move2;
+	struct cl_change change1;
+	struct cl_change change2;
+	int error;
+
+	error = cl_tree_new("root", 1ULL, &tree);
+	if (error != 0) {
+		fail_msg("record_marks", "tree_new failed");
+		return;
+	}
+
+	/* Two folders, each moved into its own child; S2's move also replaces T. */
+	memset(&item, 0, sizeof(item));
+	item.kind = CL_FOLDER;
+	item.parent = "root";
+	item.name = "m1";
+	(void)cl_tree_put(tree, "M1", &item, NULL, 0U, NULL);
+	item.name = "s2";
+	(void)cl_tree_put(tree, "S2", &item, NULL, 0U, NULL);
+	item.parent = "M1";
+	item.name = "c1";
+	(void)cl_tree_put(tree, "C1", &item, NULL, 0U, NULL);
+	item.parent = "S2";
+	item.name = "c2";
+	(void)cl_tree_put(tree, "C2", &item, NULL, 0U, NULL);
+	record_put(tree, "T", "root", "t", NULL, NULL, "record_marks");
+
+	memset(&move1, 0, sizeof(move1));
+	move1.op = CL_MOVE;
+	move1.parent = "C1";
+	memset(&change1, 0, sizeof(change1));
+	change1.seq = 1ULL;
+	change1.object = "M1";
+	change1.edit = &move1;
+	item.parent = "root";
+	item.name = "m1";
+	(void)cl_tree_put(tree, "M1", &item, &change1, 1U, NULL);
+	memset(&move2, 0, sizeof(move2));
+	move2.op = CL_MOVE;
+	move2.parent = "C2";
+	move2.replaces = "T";
+	memset(&change2, 0, sizeof(change2));
+	change2.seq = 2ULL;
+	change2.object = "S2";
+	change2.edit = &move2;
+	item.name = "s2";
+	(void)cl_tree_put(tree, "S2", &item, &change2, 1U, NULL);
+	record_expect(tree, "T", 0, 2U, "record_marks");
+
+	/* A put of another object looks at both again and is refused T's record. */
+	record_answers(tree, ids, 5U, before);
+	test_local_calls = 0UL;
+	test_refuse_local = 1UL;
+	memset(&item, 0, sizeof(item));
+	item.parent = "root";
+	item.name = "x";
+	item.kind = CL_FILE;
+	error = cl_tree_put(tree, "X", &item, NULL, 0U, NULL);
+	test_refuse_local = 0UL;
+	if (error != ENOMEM)
+		fail_msg("record_marks", "a put that looks again is not refused");
+	record_same(tree, ids, 5U, before, "record_marks put");
+	chains_check(tree, "record_marks");
+
+	/*
+	 * A reload without M1 and C1.  T is put last, so that it ends without a
+	 * record and the end of the reload has to ask for one.
+	 */
+	cl_tree_again(tree);
+	item.kind = CL_FOLDER;
+	item.name = "s2";
+	(void)cl_tree_put(tree, "S2", &item, &change2, 1U, NULL);
+	item.parent = "S2";
+	item.name = "c2";
+	(void)cl_tree_put(tree, "C2", &item, NULL, 0U, NULL);
+	record_put(tree, "X", "root", "x", NULL, NULL, "record_marks");
+	record_put(tree, "T", "root", "t", NULL, NULL, "record_marks");
+	test_local_calls = 0UL;
+	test_refuse_local = 1UL;
+	error = cl_tree_again_end(tree);
+	test_refuse_local = 0UL;
+	if (error != ENOMEM)
+		fail_msg("record_marks", "the end of the reload is not refused");
+	record_answers(tree, ids, 5U, before);
+	chains_check(tree, "record_marks");
+
+	/* The next puts walk the list again; every object on it must still be there. */
+	item.kind = CL_FOLDER;
+	item.parent = "root";
+	item.name = "s2";
+	error = cl_tree_put(tree, "S2", &item, NULL, 0U, NULL);
+	if (error != 0)
+		fail_msg("record_marks", "the put after the refusal failed");
+	error = cl_tree_put(tree, "M1", NULL, NULL, 0U, NULL);
+	if (error != 0)
+		fail_msg("record_marks", "the last drop failed");
+	record_expect(tree, "M1", ENOENT, 0U, "record_marks");
+	record_expect(tree, "S2", 0, 0U, "record_marks");
+	record_expect(tree, "T", 0, 0U, "record_marks");
+	chains_check(tree, "record_marks");
 	cl_tree_free(tree);
 }
 #endif
