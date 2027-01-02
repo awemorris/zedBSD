@@ -66,6 +66,8 @@ mutate M4 order.c 's/if \(stuck == 0 && later->early == 0\)/if (0 \&\& stuck == 
 mutate M5 order.c 's/memcpy\(earlier->sent, sent_stage\.sent, sizeof\(earlier->sent\)\);/if (next_op != CL_REMOVE) memcpy(earlier->sent, sent_stage.sent, sizeof(earlier->sent)); else sent_stage.sent_count = 0U;/'
 # M6: leave the next of a name chain pointing back at the object taken out.
 mutate M6 tree.c 's/other->name_prev = child->name_prev;/(void)other;/'
+# M7: keep the hash of the old identifier on an object that is given a new one.
+mutate M7 tree.c 's/\n\t\tobj_from->object_hash = \(uint32_t\)tree_hash_str\(final_to\);//'
 
 echo "mutations: $n, not killed: $survived"
 test "$survived" -eq 0
