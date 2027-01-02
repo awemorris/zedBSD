@@ -58,7 +58,7 @@ msg	Network service not running	ネットワークサービスが動いていま
 # userland/desktop/locale/wayland.keys:34
 msg	IPv4 address	IPv4 アドレス
 # userland/desktop/locale/wayland.keys:35
-msg	Subnet mask	サブネットマスク
+msg	Subnet mask	サブネット
 # userland/desktop/locale/wayland.keys:36
 msg	DNS	DNS
 # userland/desktop/locale/wayland.keys:37
