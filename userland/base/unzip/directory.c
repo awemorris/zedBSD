@@ -21,12 +21,8 @@
 
 #include <zlib/zlib.h>
 
-#include <errno.h>
-#include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
-#include <unistd.h>
 
 /* The extra fields that are read. */
 #define ZIP_EXTRA_ZIP64		0x0001U
@@ -43,13 +39,6 @@ struct entry_span {
 	off_t end;
 };
 
-/* The descriptor behind an archive that was opened from a path. */
-struct open_file {
-	int fd;
-};
-
-static int read_descriptor(void *context, void *buffer, size_t size, off_t position);
-static int unzip_read_at(int fd, void *buffer, size_t size, off_t position);
 static int parse_directory(struct unzip_archive *archive, uint64_t shift);
 static int parse_record(struct unzip_archive *archive, const unsigned char *record, struct unzip_entry *entry, uint64_t shift);
 static int parse_extras(const unsigned char *record, struct unzip_entry *entry, uint64_t *unpacked, uint64_t *packed, uint64_t *local, unsigned int *disk);
@@ -59,142 +48,81 @@ static int compare_spans(const void *left, const void *right);
 static time_t dos_time(unsigned int date, unsigned int clock);
 
 /*
- * Opens an archive and reads its central directory.
+ * Reads the central directory of an archive and makes an entry from each of
+ * its records.
  *
- * Returns an exit status; on success the archive must be closed with
- * unzip_close.  A message has been written when it is not success.
+ * source, context and length are set by the caller and the rest is zero.
+ * Returns UNZIP_LOAD_OK, or why not.  unzip_unload releases what was made,
+ * also after a failure.
  */
 int
-unzip_open(
-	struct unzip_archive *archive,
-	const char *path)
+unzip_load(
+	struct unzip_archive *archive)
 {
 	struct unzip_directory place;
-	struct open_file *file;
-	struct stat status;
-	int descriptor;
 	int found;
+	int result;
 	int error;
 
-	/* Starts with nothing held, so that unzip_close is safe on every way out. */
-	memset(archive, 0, sizeof(*archive));
-	memset(&place, 0, sizeof(place));
-
-	/* Opens the file without waiting for a FIFO's writer. */
-	descriptor = open(path, O_RDONLY | O_NONBLOCK);
-	if (descriptor < 0) {
-		unzip_report(path, strerror(errno));
-		return UNZIP_NO_ARCHIVE;
-	}
-
-	/* Keeps the descriptor where unzip_close finds it. */
-	file = malloc(sizeof(*file));
-	if (file == NULL) {
-		unzip_report(path, "out of memory");
-		(void)close(descriptor);
-		return UNZIP_FAILED;
-	}
-	file->fd = descriptor;
-	archive->source = read_descriptor;
-	archive->context = file;
-
-	/* Only a regular file has a fixed length and can be read at any place. */
-	error = fstat(file->fd, &status);
-	if (error != 0) {
-		unzip_report(path, strerror(errno));
-		return UNZIP_NO_ARCHIVE;
-	}
-
-	/* Refuses a directory, a device or a pipe. */
-	if (!S_ISREG(status.st_mode)) {
-		unzip_report(path, "not a regular file");
-		return UNZIP_NO_ARCHIVE;
-	}
-	archive->length = status.st_size;
-
 	/* Finds the end record and from it the central directory. */
+	memset(&place, 0, sizeof(place));
 	found = unzip_find_directory(archive, &place);
-	if (found == UNZIP_END_SPLIT) {
-		unzip_report(path, "a split archive is not supported");
-		return UNZIP_BROKEN;
-	}
-	if (found != UNZIP_END_FOUND) {
-		unzip_report(path, "not a ZIP archive, or damaged");
-		return UNZIP_BROKEN;
-	}
+	if (found == UNZIP_END_SPLIT)
+		return UNZIP_LOAD_SPLIT;
+	if (found != UNZIP_END_FOUND)
+		return UNZIP_LOAD_NONE;
 
 	/* Refuses a directory that cannot be held in memory on this machine. */
-	if (place.size > (uint64_t)(SIZE_MAX / (sizeof(struct unzip_entry) + 1U))) {
-		unzip_report(path, "the central directory is too large");
-		return UNZIP_FAILED;
-	}
+	if (place.size > (uint64_t)(SIZE_MAX / (sizeof(struct unzip_entry) + 1U)))
+		return UNZIP_LOAD_LARGE;
 
 	/* Takes a copy of the central directory, one byte more so that it is never empty. */
 	archive->directory_start = (off_t)place.start;
 	archive->central_size = (size_t)place.size;
 	archive->central = malloc(archive->central_size + 1U);
-	if (archive->central == NULL) {
-		unzip_report(path, "out of memory");
-		return UNZIP_FAILED;
-	}
+	if (archive->central == NULL)
+		return UNZIP_LOAD_MEMORY;
 
 	/* Reads it whole. */
 	error = unzip_read(archive, archive->central, archive->central_size, archive->directory_start);
-	if (error != 0) {
-		unzip_report(path, "cannot read the central directory");
-		return UNZIP_BROKEN;
-	}
+	if (error != 0)
+		return UNZIP_LOAD_READ;
 
 	/* Makes the entries from the records. */
-	error = parse_directory(archive, place.shift);
-	if (error == UNZIP_BROKEN) {
-		unzip_report(path, "the central directory is damaged");
-		return UNZIP_BROKEN;
-	}
-	if (error != UNZIP_SUCCESS) {
-		unzip_report(path, "out of memory");
-		return error;
-	}
+	result = parse_directory(archive, place.shift);
+	if (result != UNZIP_LOAD_OK)
+		return result;
 
 	/* Entries that share data are what a decompression bomb is made of. */
-	error = check_overlaps(archive);
-	if (error == UNZIP_BROKEN) {
-		unzip_report(path, "entries overlap; the archive is refused");
-		return UNZIP_BROKEN;
-	}
-	if (error != UNZIP_SUCCESS) {
-		unzip_report(path, "out of memory");
-		return error;
-	}
+	result = check_overlaps(archive);
+	if (result != UNZIP_LOAD_OK)
+		return result;
 
 	/* Succeeded: the entries are ready, their names still unconverted. */
-	return UNZIP_SUCCESS;
+	return UNZIP_LOAD_OK;
 }
 
 /*
- * Releases everything an archive holds.
+ * Releases what unzip_load and unzip_names made; the source stays.
  */
 void
-unzip_close(
+unzip_unload(
 	struct unzip_archive *archive)
 {
-	struct open_file *file;
 	size_t i;
 
 	/* The converted names belong to the entries. */
 	for (i = 0; i < archive->count; i++)
 		free(archive->entries[i].name);
 
-	/* The entries, the directory copy and the descriptor. */
+	/* The entries and the directory copy, so that a second call finds nothing. */
 	free(archive->entries);
 	free(archive->central);
-	file = archive->context;
-	if (file != NULL) {
-		(void)close(file->fd);
-		free(file);
-	}
-
-	memset(archive, 0, sizeof(*archive));
+	archive->entries = NULL;
+	archive->count = 0;
+	archive->central = NULL;
+	archive->central_size = 0;
+	archive->directory_start = 0;
 }
 
 /*
@@ -253,59 +181,7 @@ unzip_get64(
 	return (uint64_t)unzip_get32(bytes) | ((uint64_t)unzip_get32(bytes + 4) << 32);
 }
 
-/* The source of an archive opened from a path: reads its descriptor. */
-static int
-read_descriptor(
-	void *context,
-	void *buffer,
-	size_t size,
-	off_t position)
-{
-	const struct open_file *file;
-	int failed;
-
-	/* Reads at the place from the file behind the context. */
-	file = context;
-	failed = unzip_read_at(file->fd, buffer, size, position);
-	if (failed != 0)
-		return -1;
-
-	/* Succeeded: the buffer is full. */
-	return 0;
-}
-
-/* Reads exactly size bytes of a file at position; returns 0, or -1 when it ends early or cannot be read. */
-static int
-unzip_read_at(
-	int fd,
-	void *buffer,
-	size_t size,
-	off_t position)
-{
-	unsigned char *into;
-	size_t done;
-	ssize_t got;
-
-	/* Reads until all of it arrived. */
-	into = buffer;
-	done = 0;
-	while (done < size) {
-		got = pread(fd, into + done, size - done, position + (off_t)done);
-		if (got < 0 && errno == EINTR)
-			continue;
-
-		/* A file that ends early does not have what was promised. */
-		if (got <= 0)
-			return -1;
-
-		done += (size_t)got;
-	}
-
-	/* Succeeded: the buffer is full. */
-	return 0;
-}
-
-/* Makes an entry from each central record; returns an exit status. */
+/* Makes an entry from each central record; returns UNZIP_LOAD_*. */
 static int
 parse_directory(
 	struct unzip_archive *archive,
@@ -322,7 +198,7 @@ parse_directory(
 	room = archive->central_size / ZIP_CENTRAL_SIZE + 1U;
 	archive->entries = calloc(room, sizeof(*archive->entries));
 	if (archive->entries == NULL)
-		return UNZIP_FAILED;
+		return UNZIP_LOAD_MEMORY;
 
 	/* Walks the records to the end of the directory; the recorded count is not used. */
 	position = 0;
@@ -336,26 +212,26 @@ parse_directory(
 
 		/* A record begins with its signature and its fixed part. */
 		if (left < ZIP_CENTRAL_SIZE)
-			return UNZIP_BROKEN;
+			return UNZIP_LOAD_DAMAGED;
 		if (unzip_get32(record) != ZIP_CENTRAL)
-			return UNZIP_BROKEN;
+			return UNZIP_LOAD_DAMAGED;
 
 		/* The name, the extra fields and the comment follow it, within the directory. */
 		length = (size_t)ZIP_CENTRAL_SIZE + unzip_get16(record + 28) + unzip_get16(record + 30) + unzip_get16(record + 32);
 		if (length > left)
-			return UNZIP_BROKEN;
+			return UNZIP_LOAD_DAMAGED;
 
 		/* Reads the record into the next entry. */
 		error = parse_record(archive, record, &archive->entries[archive->count], shift);
 		if (error != UNZIP_SUCCESS)
-			return error;
+			return UNZIP_LOAD_DAMAGED;
 
 		archive->count++;
 		position += length;
 	}
 
 	/* Succeeded: every record has an entry. */
-	return UNZIP_SUCCESS;
+	return UNZIP_LOAD_OK;
 }
 
 /* Reads one central record; returns an exit status. */
@@ -553,7 +429,7 @@ parse_local(
 	entry->broken = 0;
 }
 
-/* Refuses entries whose header and data overlap another's; returns an exit status. */
+/* Refuses entries whose header and data overlap another's; returns UNZIP_LOAD_*. */
 static int
 check_overlaps(
 	const struct unzip_archive *archive)
@@ -566,7 +442,7 @@ check_overlaps(
 	/* Gathers the spans of the entries that lie in the file. */
 	spans = calloc(archive->count + 1U, sizeof(*spans));
 	if (spans == NULL)
-		return UNZIP_FAILED;
+		return UNZIP_LOAD_MEMORY;
 	count = 0;
 	for (i = 0; i < archive->count; i++) {
 		if (archive->entries[i].broken != 0)
@@ -589,10 +465,10 @@ check_overlaps(
 
 	/* Reports a bomb's shape. */
 	if (overlap != 0)
-		return UNZIP_BROKEN;
+		return UNZIP_LOAD_OVERLAP;
 
 	/* Succeeded: no two entries share a byte. */
-	return UNZIP_SUCCESS;
+	return UNZIP_LOAD_OK;
 }
 
 /* Orders two spans by where they begin. */

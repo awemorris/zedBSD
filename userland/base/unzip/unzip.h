@@ -8,12 +8,17 @@
 /*
  * The parts of unzip and what they share.
  *
- * directory.c finds the end record and reads the central directory (Zip64
+ * end.c finds the end record, directory.c reads the central directory (Zip64
  * and the extra fields included), names.c turns the recorded names into
  * UTF-8 and refuses the ones that would leave the destination, extract.c
- * reads the bytes of one entry, place.c puts them into the destination, and
- * main.c reads the command line.  The format is the one of PKWARE's
- * APPNOTE; only the stored and deflated methods are read.
+ * reads the bytes of one entry, place.c puts them into the destination,
+ * open.c opens an archive named by a path and main.c reads the command line.
+ * The format is the one of PKWARE's APPNOTE; only the stored and deflated
+ * methods are read.
+ *
+ * end.c, directory.c and names.c touch no descriptor and write no message:
+ * they take the archive's bytes from its source and report what went wrong
+ * by value, so that other programs can be built from them.
  */
 
 #ifndef USERLAND_UNZIP_H
@@ -42,6 +47,16 @@
 #define UNZIP_CHARSET_UTF8	1
 #define UNZIP_CHARSET_CP932	2
 #define UNZIP_CHARSET_CP437	3
+
+/* What unzip_load reports. */
+#define UNZIP_LOAD_OK		0
+#define UNZIP_LOAD_NONE		1	/* not a ZIP archive, or damaged */
+#define UNZIP_LOAD_SPLIT	2
+#define UNZIP_LOAD_LARGE	3	/* more than central_max or count_max, or than this machine can hold */
+#define UNZIP_LOAD_MEMORY	4
+#define UNZIP_LOAD_READ		5	/* the central directory cannot be read */
+#define UNZIP_LOAD_DAMAGED	6
+#define UNZIP_LOAD_OVERLAP	7
 
 /* What unzip_entry_read reports. */
 #define UNZIP_READ_OK		0
@@ -142,6 +157,8 @@ typedef int (*unzip_sink)(void *context, const unsigned char *bytes, size_t coun
 
 int unzip_open(struct unzip_archive *archive, const char *path);
 void unzip_close(struct unzip_archive *archive);
+int unzip_load(struct unzip_archive *archive);
+void unzip_unload(struct unzip_archive *archive);
 int unzip_read(const struct unzip_archive *archive, void *buffer, size_t size, off_t position);
 
 int unzip_charset_parse(const char *word, int *charset);
