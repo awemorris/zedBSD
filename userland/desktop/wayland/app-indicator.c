@@ -184,15 +184,21 @@ kwl_app_indicator_object_gone(
 				count = indicator_shown_count();
 				printf("KWL INDICATOR gone client=%llu id=%u app=%s count=%u\n", (unsigned long long)object->client->number, object->id, record->shown.app_id, count);
 			}
+
+			/* Its record ends with it. */
 			free(record);
 			continue;
 		}
 
-		/* A menu that goes is forgotten wherever it is named. */
+		/* A menu that goes is no longer shown. */
 		if (record->shown.menu == object)
 			record->shown.menu = NULL;
+
+		/* Nor set for the next commit. */
 		if (record->pending.menu == object)
 			record->pending.menu = NULL;
+
+		/* Nor kept by a commit that waits. */
 		if (record->held.menu == object)
 			record->held.menu = NULL;
 
@@ -403,14 +409,16 @@ indicator_create(
 		return EPROTO;
 	}
 
-	/* Names it and puts it at the end of the list (link is there). */
+	/* Names it and puts it at the end of the list, where the walk above stopped. */
 	record->shown.object = created;
 	memcpy(record->shown.app_id, app_id, length + 1U);
 	*link = record;
 
-	/* One with room stays; one without is told so and shows nothing. */
+	/* Succeeded: one with room among all is done. */
 	if (accepted < KWL_APP_INDICATORS)
 		return 0;
+
+	/* One without room is told so, and shows nothing. */
 	record->refused = 1U;
 	count = indicator_shown_count();
 	printf("KWL INDICATOR refused client=%llu id=%u app=%s count=%u\n", (unsigned long long)client->number, id, record->shown.app_id, count);
@@ -649,12 +657,16 @@ indicator_apply(
 	/* Whether anything the bar shows or uses changes. */
 	changed = reshaped;
 	differs = strcmp(record->shown.title, record->held.title);
-	if (differs != 0)
+	if (differs != 0) {
+		/* The title. */
 		changed = 1U;
-	if (record->shown.menu != record->held.menu)
+	} else if (record->shown.menu != record->held.menu) {
+		/* The menu a press opens. */
 		changed = 1U;
-	if (record->shown.attention != record->held.attention)
+	} else if (record->shown.attention != record->held.attention) {
+		/* The mark. */
 		changed = 1U;
+	}
 
 	/* Takes the values. */
 	memcpy(record->shown.title, record->held.title, sizeof(record->shown.title));
@@ -667,6 +679,8 @@ indicator_apply(
 		indicator_shape_serial++;
 		if (indicator_shape_serial == 0U)
 			indicator_shape_serial++;
+
+		/* The picture is known by it. */
 		record->shown.serial = indicator_shape_serial;
 	}
 
@@ -739,14 +753,21 @@ indicator_app_id_usable(
 	/* Each character, by itself so that no locale takes part. */
 	for (index = 0; index < length; index++) {
 		byte = app_id[index];
-		if (byte >= 'a' && byte <= 'z')
+		if (byte >= 'a' && byte <= 'z') {
+			/* A small letter. */
 			continue;
-		if (byte >= 'A' && byte <= 'Z')
+		} else if (byte >= 'A' && byte <= 'Z') {
+			/* A capital letter. */
 			continue;
-		if (byte >= '0' && byte <= '9')
+		} else if (byte >= '0' && byte <= '9') {
+			/* A digit. */
 			continue;
-		if (byte == '.' || byte == '_' || byte == '-')
+		} else if (byte == '.' || byte == '_' || byte == '-') {
+			/* The punctuation an application's ID may have. */
 			continue;
+		}
+
+		/* Anything else is refused. */
 		return 0;
 	}
 
