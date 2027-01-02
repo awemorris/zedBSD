@@ -6,71 +6,50 @@
  */
 
 /*
- * The network in the glass look's system bar (ws035-p013): an icon beside
- * the battery that shows how the machine is connected, and a menu under it
- * to act on the network.
+ * The network in the glass look's system bar: an icon beside the battery
+ * that shows how the machine is connected, and the Wi-Fi page of the system
+ * indicator's popup (status-panel.c).
  *
- * The icon is four rising bars for Wi-Fi (all of them dark when connected,
- * pale while searching or joining, pale and struck through when the Wi-Fi
- * is off) and a small tree of three boxes for a wired connection.  With no
- * connection at all it is pale bars.
+ * The icon is the Wi-Fi's fan (lit as far as the signal is strong when
+ * connected, pale while searching or joining, pale and struck through when
+ * the Wi-Fi is off) and a small tree of three boxes for a wired connection.
+ * With no connection at all it is a pale fan.
  *
- * A click on the icon opens the menu: the Wi-Fi switch with the Wi-Fi's
- * state under it, the networks the radio sees (the one it is on first,
- * checked, with a Disconnect button on its row; a padlock on those that
- * ask for a key, the signal as bars), and the wired connection.  The list
- * is cut to what fits under the bar, the rest named in a note (BUG-148:
- * the bottom row "Disconnect from X" fell off the screen when many
- * networks were seen).  A click on a
- * network joins it with its saved profile; a network that asks for a key
- * and has none saved opens a key field in the menu instead, and Enter saves
- * the key in the user's store, tells the daemon and joins (ws005-p019,
- * BUG-138), the same three steps Settings takes, done by the system
- * extension's thread (system.c).  A click on the switch
- * turns the Wi-Fi on or off.  A click elsewhere, or Esc, closes the menu.
- * While the menu is open the radios are kept scanning (ws089-p021): the
- * menu is one of the holders the compositor counts with the system
- * extension's network objects that asked for scans, and while any holder
- * is there libkeiland-backend asks the daemon for fresh scans.  A client's
- * asking holds a minute unless it asks again (system.c); the menu's is the
- * compositor's own and holds exactly while the menu is open (it cannot
- * outlive the compositor, which is what the minute guards against).
+ * The Wi-Fi page has the network in use with its details and the wired line
+ * at the left, the other networks at the right, and the key field under the
+ * one a key is asked for.  A press on a network joins it with its saved
+ * profile; a network that asks for a key and has none saved opens the key
+ * field, and Enter saves the key in the user's store, tells the daemon and
+ * joins, done by the system extension's thread (system.c).  The head's
+ * switch turns the Wi-Fi on or off.  While the page shows, the radios are
+ * kept scanning: the page is one of the holders the compositor counts with
+ * the system extension's network objects that asked for scans, and while
+ * any holder is there libkeiland-backend asks the daemon for fresh scans.
+ * The field takes the keys (also the on-screen keyboard's, before any
+ * window), and the typed key is wiped whenever the field or the page goes,
+ * by whatever way.
  *
- * From the click on a network until its join is answered, the line under
- * the switch says "Connecting to X..." and the network's row says
- * "Connecting..." (BUG-154: switching networks took about ten seconds,
- * the menu's scan and then the join, with nothing shown).
+ * From the press on a network until its join is answered, the page says
+ * "Connecting to X..." (switching networks takes about ten seconds).
  *
- * libkeiland-backend carries one request at a time.  A switch or a network clicked
- * while another request (a Settings window's, say) is still out waits
- * in one slot and is sent when that one is answered, rather than being
- * refused with "busy".
+ * libkeiland-backend carries one request at a time.  A switch or a network
+ * pressed while another request (a Settings window's, say) is still out
+ * waits in one slot and is sent when that one is answered, rather than
+ * being refused with "busy".
  *
  * All of it comes through libkeiland-backend (kl_backend_network_*): the compositor never
  * speaks networkd's protocol.  Nothing here waits for the daemon; each tick
  * reads what has arrived.
  *
- * The watch is shared with Keiland's system extension (system.c, WS131
- * p010): each tick tells it the new state and scan, and hands it the
- * answer of a request it sent; the slot is still sent after that answer.
+ * The watch is shared with Keiland's system extension (system.c): each tick
+ * tells it the new state and scan, and hands it the answer of a request it
+ * sent; the slot is still sent after that answer.
  *
- * An Alt+click on the icon (ws099-p032, as Option+click on macOS) opens
- * the details instead of the menu: the network, the interface, its IPv4
- * address and mask, the DNS servers, its hardware address and MTU, the
- * Wi-Fi's signal and the bytes received and sent with their rates
- * (network-info.c).  The interfaces and the DNS servers are read on the
- * system extension's thread (the details reading, system.c), at the
- * opening and again each NETWORK_INFO_REFRESH_MS while the details show.
- * A click anywhere, or Esc, closes them.
- *
- * The system indicator's popup has a Wi-Fi page (status-panel.c), which
- * lives here with the network's state: at the left the network in use
- * with its details and the wired line, at the right the other networks,
- * and the key field under the one a key is asked for.  While the page
- * shows it holds the scans and reads the details as the menu and the
- * details do, and the field takes the keys (also the on-screen
- * keyboard's, before any window).  The typed key is wiped whenever the
- * field or the page goes, by whatever way.
+ * The details under the network in use (the interface, its IPv4 address and
+ * mask, the DNS servers, its hardware address and MTU, the Wi-Fi's signal
+ * and the bytes received and sent with their rates, network-info.c) are read
+ * on the system extension's thread (the details reading, system.c), when the
+ * page comes and again each NETWORK_INFO_REFRESH_MS while it shows.
  */
 
 #include "glass.h"
@@ -123,30 +102,10 @@
 /* The most bytes of the mask drawn for a character of the key. */
 #define NETWORK_MASK_MAX	3U
 
-/*
- * The Disconnect button on the row of the network it is on (BUG-148), an
- * icon (ws089-p021: the user's "Disconnectボタンは、アイコンにしたい"):
- * its width, its inset from the row's top and bottom, and the icon's size.
- */
-#define NETWORK_DISCONNECT_WIDTH	26
-#define NETWORK_DISCONNECT_ICON		12
-#define NETWORK_DISCONNECT_INSET	4
-
-/* The menu's width, its padding, its rows' height, and its corner radius. */
-#define NETWORK_MENU_WIDTH	300
-#define NETWORK_MENU_PADDING	8
-#define NETWORK_ROW_HEIGHT	30
-#define NETWORK_NOTE_HEIGHT	22
-#define NETWORK_SEPARATOR	9
-#define NETWORK_MENU_RADIUS	12.0f
-
-/* The details' row height, their title's, and how often they are read again while they show. */
-#define NETWORK_INFO_ROW		24
-#define NETWORK_INFO_TITLE		34
-#define NETWORK_INFO_LABEL	108
+/* How often the details are read again while the page shows. */
 #define NETWORK_INFO_REFRESH_MS		1000U
 
-/* The most rows the menu has: the switch, the state, the networks, the key field's four, the wired line, disconnect, a message. */
+/* The most rows a pane of the page has: the networks, and the other lines beside them. */
 #define NETWORK_ROWS_MAX	(KL_BACKEND_NETWORK_SCAN_MAX + 16)
 
 /* The lines a failure takes at most. */
@@ -177,12 +136,10 @@
 
 /* The kinds of row. */
 enum network_row_kind {
-	NETWORK_ROW_SWITCH,
 	NETWORK_ROW_NOTE,
 	NETWORK_ROW_SEPARATOR,
 	NETWORK_ROW_AP,
 	NETWORK_ROW_WIRED,
-	NETWORK_ROW_CURRENT,
 	NETWORK_ROW_KEY,
 	NETWORK_ROW_ICON,
 	NETWORK_ROW_SSID,
@@ -193,8 +150,8 @@ enum network_row_kind {
 };
 
 /*
- * One row of the open menu or of a pane of the Wi-Fi page: what it is, its
- * text, its place (from the menu's or the pane's top), and for a network
+ * One row of a pane of the Wi-Fi page: what it is, its text, its place
+ * (from the pane's top), and for a network
  * the scan's entry it shows (for a detail, its row of info_rows).
  */
 struct network_row {
@@ -206,13 +163,12 @@ struct network_row {
 };
 
 /*
- * The network's side of the system bar: the watch libkeiland-backend keeps (NULL
- * until the first tick of the desktop, and while it cannot be made), the
- * state and scan last read from it, whether the menu is open, where and
- * on which output's bar it opened, its rows, where the icon was last drawn
- * on each output's bar (the system bar's and each head's, ws113-p015) and
- * its size, the network last asked to be joined, and the text of the last
- * failed request.
+ * The network's side of the system bar: the watch libkeiland-backend keeps
+ * (NULL until the first tick of the desktop, and while it cannot be made),
+ * the state and scan last read from it, the page's rows, where the icon was
+ * last drawn on each output's bar (the system bar's and each head's) and
+ * its size (logged once), the network last asked to be joined, and the text
+ * of the last failed request.
  *
  * The key field: key_open while it is shown, for key_ssid, with the
  * characters typed so far in key (key_length of them, never more than
@@ -221,54 +177,51 @@ struct network_row {
  * and joins; the join's answer comes here as the bar's own).
  *
  * The saved networks (saved, saved_count) as the system extension's thread
- * last read them, asked for each time the menu opens (WS131 p011: nothing
- * here reads the user's store on the event loop); before the first
- * reading a network that asks for a key is joined, and a join without a
- * saved key opens the key field.
+ * last read them, asked for each time the page comes (nothing here reads
+ * the user's store on the event loop); before the first reading a network
+ * that asks for a key is joined, and a join without a saved key opens the
+ * key field.
  *
  * The waiting slot: pending_request (KL_BACKEND_NETWORK_REQUEST_NONE when
  * empty) and pending_ssid, sent when the outstanding request is answered.
  *
  * connecting is the network the user chose to join, from the choice (a
  * join sent, waiting in the slot, or behind its key being saved) until the
- * join is answered or given up; empty otherwise.  The menu shows it as
- * being connected to (BUG-154).
+ * join is answered or given up; empty otherwise.  The page shows it as
+ * being connected to.
  *
  * opened_ms is when the watch was made and heard is 1 once the daemon's
  * state has said it is reachable: until then, for NETWORK_START_GRACE_MS,
  * a daemon still starting (or busy joining the network it knows) is said
- * to be starting, not unavailable (BUG-176); grace_over is 1 once that
- * time has passed and the menu was drawn again, which grace_timer (armed
- * when the watch is made) does.
+ * to be starting, not unavailable; grace_over is 1 once that time has
+ * passed and the frame was drawn again, which grace_timer (armed when the
+ * watch is made) does.
  *
  * switch_until is when the switch shows the state again after the answer
  * to its request (0 before the answer), switch_timer armed for it.
  *
- * scan_holders counts who asks for scans (ws089-p021): the open menu and
- * each network object of the system extension that asked (system.c); while
- * it is not 0 the watch is asked to keep the radios scanning, and its
- * going from 0 to 1 and back is what the watch is told.  scan_fresh is 1
- * once a scan arrived since the menu opened, so that an empty list says
- * "Looking for networks..." until the first one comes.
+ * scan_holders counts who asks for scans: the page and each network object
+ * of the system extension that asked (system.c); while it is not 0 the watch
+ * is asked to keep the radios scanning, and its going from 0 to 1 and back
+ * is what the watch is told.  scan_fresh is 1 once a scan arrived since the
+ * page came, so that an empty list says "Looking for networks..." until the
+ * first one comes.
  *
- * The details (ws099-p032): info_open while they show, when they were
- * last asked to be read (info_asked_ms, kwl_milliseconds' clock; info_timer
- * asks again NETWORK_INFO_REFRESH_MS later while they show), their
- * height, their rows as last worked out (info_rows, info_count), and the
- * sample of the last reading for the rates (info_sample).  They take the
- * menu's place (menu_x, menu_y).
+ * The details: when they were last asked to be read (info_asked_ms,
+ * kwl_milliseconds' clock; info_timer asks again NETWORK_INFO_REFRESH_MS
+ * later while the page shows), their rows as last worked out (info_rows,
+ * info_count), and the sample of the last reading for the rates
+ * (info_sample).
  *
- * The Wi-Fi page of the system indicator's popup: page_open while it
- * shows, which holds the scans and reads the details as above.  The menu
- * and the page never show together, and the page's rows are laid out in
- * rows, as the menu's.  field_key_taken is the key the page's field took
- * last, whose release is taken too.  When the field opens or refuses a key
- * on the page, reveal_pending asks the next drawing to find the field
- * (reveal_y, reveal_height of the right pane), and reveal_timer scrolls to
- * it after that drawing.
+ * page_open is 1 while the Wi-Fi page of the system indicator's popup shows,
+ * which holds the scans and reads the details as above.  field_key_taken is
+ * the key the page's field took last, whose release is taken too.  When the
+ * field opens or refuses a key, reveal_pending asks the next drawing to find
+ * the field (reveal_y, reveal_height of the right pane), and reveal_timer
+ * scrolls to it after that drawing.
  *
- * It lives as long as the compositor; the menu's rows are laid out again each
- * time the menu is drawn, so they always show the state last read.
+ * It lives as long as the compositor; the page's rows are laid out again each
+ * time the page is drawn, so they always show the state last read.
  */
 struct network_view {
 	struct kl_backend_network *watch;
@@ -280,14 +233,8 @@ struct network_view {
 	struct kl_backend_network_state state;
 	struct kl_backend_network_ap scan[KL_BACKEND_NETWORK_SCAN_MAX];
 	size_t scan_count;
-	unsigned open;
-	int32_t menu_x;
-	int32_t menu_y;
-	int32_t menu_height;
 	struct network_row rows[NETWORK_ROWS_MAX];
 	unsigned row_count;
-	uint64_t logged_layout;
-	unsigned output;
 	struct kwl_plane_places icons;
 	int32_t icon_width;
 	int32_t icon_height;
@@ -309,10 +256,8 @@ struct network_view {
 	char connecting[KL_BACKEND_NETWORK_SSID_MAX];
 	unsigned scan_holders;
 	unsigned scan_fresh;
-	unsigned info_open;
 	uint64_t info_asked_ms;
 	struct kwl_timer info_timer;
-	int32_t info_height;
 	struct kwl_network_info_row info_rows[KWL_NETWORK_INFO_ROWS];
 	unsigned info_count;
 	struct kwl_network_info_sample info_sample;
@@ -347,21 +292,9 @@ static const char network_shifted[NETWORK_KEYS] = {
 	'Z', 'X', 'C', 'V', 'B', 'N', 'M', '<', '>', '?', 0, 0, 0, ' '
 };
 
-static void network_open_menu(struct kwl_server *server);
-static void network_place_menu(struct kwl_server *server);
-static void network_close_menu(struct kwl_server *server, const char *via);
-static void network_layout(struct kwl_server *server);
-static unsigned network_layout_rows(struct kwl_server *server, unsigned limit);
-static int network_is_current(const struct network_row *row);
-static int network_in_disconnect(const struct network_row *row, int32_t x, int32_t y);
 static void network_add_row(enum network_row_kind kind, const char *text, int32_t height, unsigned ap);
-static void network_add_key_rows(struct kwl_server *server);
-static void network_add_failure(struct kwl_server *server);
 static void network_state_text(const struct kl_backend_network_state *state, char *text, size_t size);
-static void network_act(struct kwl_server *server, const struct network_row *row);
 static void network_request(struct kwl_server *server, unsigned request, const char *ssid);
-static const struct network_row *network_row_at(int32_t x, int32_t y, int32_t *top);
-static int network_in_icon(unsigned slot, int32_t x, int32_t y);
 static void network_log_state(void);
 static unsigned network_switch_on(void);
 static void network_switch_settle(struct kwl_server *server, int expired);
@@ -369,17 +302,8 @@ static void network_timer_set(struct kwl_server *server, struct kwl_timer *timer
 static void network_grace_fired(void *context, struct kwl_timer *timer);
 static void network_switch_fired(void *context, struct kwl_timer *timer);
 static void network_info_fired(void *context, struct kwl_timer *timer);
-static void network_log_layout(void);
-static void network_draw_bars(struct kwl_server *server, struct kwl_list *command, int32_t x, int32_t bottom, unsigned lit, const float *ink, float faint);
 static void network_draw_fan(struct kwl_server *server, struct kwl_list *command, int32_t x, int32_t middle, unsigned lit, const float *ink, float faint);
 static void network_draw_wired(struct kwl_server *server, struct kwl_list *command, int32_t x, int32_t middle, const float *ink);
-static void network_draw_row(struct kwl_server *server, struct kwl_list *command, const struct network_row *row, int32_t top, unsigned over);
-static void network_draw_row_in(struct kwl_server *server, struct kwl_list *command, const struct network_row *row, int32_t top, unsigned over);
-static unsigned network_ink_as_is(struct kwl_server *server, unsigned over);
-static void network_draw_check(struct kwl_server *server, struct kwl_list *command, int32_t left, int32_t middle, int32_t baseline, const float *ink);
-static void network_draw_disconnect(struct kwl_server *server, struct kwl_list *command, const struct network_row *row, int32_t top, int on_button);
-static void network_draw_switch(struct kwl_server *server, struct kwl_list *command, int32_t right, int32_t middle, unsigned on);
-static void network_draw_lock(struct kwl_server *server, struct kwl_list *command, int32_t x, int32_t middle, const float *ink);
 static void network_draw_key_field(struct kwl_server *server, struct kwl_list *command, int32_t x, int32_t y, int32_t width, int32_t height, const char *mask);
 static unsigned network_strength(int rssi);
 static const char *network_request_name(unsigned request);
@@ -396,12 +320,9 @@ static void network_key_wipe(void);
 static void network_finished(struct kwl_server *server, unsigned request, int error);
 static void network_send_waiting(struct kwl_server *server);
 static void network_connecting(const char *ssid);
-static void network_info_open(struct kwl_server *server);
-static void network_info_close(struct kwl_server *server, const char *via);
-static void network_info_place(struct kwl_server *server);
-static void network_info_draw(struct kwl_server *server, struct kwl_list *command);
 static void network_add_wrapped(struct kwl_server *server, const char *text, int32_t width, unsigned most, int32_t height, enum network_row_kind kind);
 static unsigned network_lit(const struct kl_backend_network_state *state);
+static unsigned network_icon_look(void);
 static int network_page_joined(void);
 static void network_page_place(void);
 static int32_t network_page_height(void);
@@ -455,6 +376,9 @@ kwl_network_tick(
 {
 	unsigned changed;
 	unsigned request;
+	unsigned other;
+	unsigned look_before;
+	unsigned look;
 	int owned;
 	int error;
 
@@ -485,7 +409,10 @@ kwl_network_tick(
 		return;
 	}
 
-	/* A new state redraws the icon (and the menu). */
+	/* What the bar's icon shows before the news. */
+	look_before = network_icon_look();
+
+	/* A new state redraws the icon and the page. */
 	if ((changed & KL_BACKEND_NETWORK_CHANGED_STATE) != 0) {
 		kl_backend_network_get_state(network_view.watch, &network_view.state);
 		if (network_view.state.reachable)
@@ -496,7 +423,7 @@ kwl_network_tick(
 	/* The switch follows the new state. */
 	network_switch_settle(server, 0);
 
-	/* A new scan redraws the menu's networks. */
+	/* A new scan redraws the page's networks. */
 	if ((changed & KL_BACKEND_NETWORK_CHANGED_SCAN) != 0) {
 		network_view.scan_count = kl_backend_network_get_scan(network_view.watch, network_view.scan, KL_BACKEND_NETWORK_SCAN_MAX);
 		if (network_view.scan_count > KL_BACKEND_NETWORK_SCAN_MAX)
@@ -527,8 +454,15 @@ kwl_network_tick(
 		kwl_system_network_free(server);
 	}
 
-	/* Something shown has changed. */
-	server->dirty = 1;
+	/* A changed icon or a finished request draws the frame again; a new state or list alone only the popup's pages that name them. */
+	look = network_icon_look();
+	other = changed & ~(KL_BACKEND_NETWORK_CHANGED_STATE | KL_BACKEND_NETWORK_CHANGED_SCAN);
+	if (other != 0U || look != look_before) {
+		server->dirty = 1;
+	} else {
+		kwl_status_panel_damage_page(server, KWL_STATUS_CONTROLS);
+		kwl_status_panel_damage_page(server, KWL_STATUS_WIFI);
+	}
 }
 
 /*
@@ -544,12 +478,11 @@ kwl_network_draw_icon(
 	int32_t top,
 	const float *ink)
 {
-	float blue[4];
 	const struct kl_backend_network_state *state;
 	unsigned lit;
 	int32_t middle;
 
-	/* Where a click on this output's bar opens the menu (a little larger than the drawing). */
+	/* Where the icon is on this output's bar (a little larger than the drawing). */
 	kwl_plane_place(&network_view.icons, server->view_output, x - 5, top);
 	network_view.icon_width = 30;
 	network_view.icon_height = KWL_GLASS_BAR - 6;
@@ -558,12 +491,7 @@ kwl_network_draw_icon(
 		printf("KWL NETWORK icon x=%d y=%d width=%d height=%d\n", x - 5, top + 3, network_view.icon_width, network_view.icon_height);
 	}
 
-	/* While the menu is open, the icon on the bar it opened from has a pale back of the accent the user chose (the bar keeps its colours). */
 	middle = top + KWL_GLASS_BAR_MIDDLE;
-	if (network_view.open && network_view.output == server->view_output) {
-		kwl_accent_colour(server, server->dark, KWL_ACCENT_FILL, 0.28f, blue);
-		glass_draw_solid(server, command, (float)(x - 5), (float)(middle - 14), (float)network_view.icon_width, 28.0f, 7.0f, blue);
-	}
 
 	/* A wired connection is the tree. */
 	state = &network_view.state;
@@ -583,6 +511,36 @@ kwl_network_draw_icon(
 	network_draw_fan(server, command, x, middle, 0, ink, 0.30f);
 	if (state->reachable && state->wifi == KL_BACKEND_WIFI_OFF)
 		glass_draw_solid(server, command, (float)(x - 1), (float)(middle - 1), 22.0f, 2.0f, 1.0f, ink);
+}
+
+/*
+ * Gives what the bar's icon draws, as a number that changes when the drawing
+ * does: the wired tree, the fan with its lit parts, or the pale fan with or
+ * without its strike.
+ */
+static unsigned
+network_icon_look(void)
+{
+	const struct kl_backend_network_state *state;
+	unsigned lit;
+
+	/* The tree. */
+	state = &network_view.state;
+	if (state->connected && state->kind == KL_BACKEND_NETWORK_WIRED)
+		return 1U;
+
+	/* A connected Wi-Fi's fan, by its lit parts. */
+	if (state->connected && state->kind == KL_BACKEND_NETWORK_WIFI) {
+		lit = network_lit(state);
+		return 16U + lit;
+	}
+
+	/* A pale fan, struck through while Wi-Fi is off. */
+	if (state->reachable && state->wifi == KL_BACKEND_WIFI_OFF)
+		return 2U;
+
+	/* Succeeded: the pale fan. */
+	return 3U;
 }
 
 /* Tells how many parts of the fan a joined Wi-Fi's signal lights (all without a scan of its network). */
@@ -607,154 +565,9 @@ network_lit(
 }
 
 /*
- * Draws the open menu under the icon: its shadow, its glass and its rows,
- * the row under the pointer lit.
- */
-void
-kwl_network_draw_menu(
-	struct kwl_server *server,
-	struct kwl_list *command)
-{
-	struct glass_shape shape;
-	const struct network_row *over;
-	unsigned index;
-	int32_t top;
-
-	/* Only on the output whose bar opened the menu or the details. */
-	if (network_view.output != server->view_output)
-		return;
-
-	/* The details, when they show instead. */
-	if (network_view.info_open) {
-		network_info_draw(server, command);
-		return;
-	}
-
-	/* Only an open menu. */
-	if (!network_view.open)
-		return;
-
-	/* The rows for the state last read. */
-	network_layout(server);
-
-	/* The shadow. */
-	glass_shape_init(&shape, (float)network_view.menu_x, (float)network_view.menu_y + 6.0f, (float)NETWORK_MENU_WIDTH, (float)network_view.menu_height);
-	shape.quad[0] -= 40.0f;
-	shape.quad[1] -= 40.0f;
-	shape.quad[2] += 80.0f;
-	shape.quad[3] += 80.0f;
-	shape.mode = MODE_SHADOW;
-	shape.radius = NETWORK_MENU_RADIUS;
-	shape.soft = 18.0f;
-	shape.color[0] = 0.10f;
-	shape.color[1] = 0.18f;
-	shape.color[2] = 0.35f;
-	shape.color[3] = 0.24f;
-	glass_shape_draw(server, command, &shape);
-
-	/* The glass, as white as the System Menu's popups. */
-	glass_shape_init(&shape, (float)network_view.menu_x, (float)network_view.menu_y, (float)NETWORK_MENU_WIDTH, (float)network_view.menu_height);
-	shape.mode = MODE_GLASS;
-	shape.radius = NETWORK_MENU_RADIUS;
-	shape.color[0] = 1.0f;
-	shape.color[1] = 1.0f;
-	shape.color[2] = 1.0f;
-	shape.color[3] = 0.86f;
-	shape.edge = 0.85f;
-	glass_shape_draw(server, command, &shape);
-
-	/* Each row, the one under the pointer lit when it can be chosen. */
-	over = network_row_at(server->pointer_x, server->pointer_y, &top);
-	for (index = 0; index < network_view.row_count; index++) {
-		top = network_view.menu_y + network_view.rows[index].y;
-		network_draw_row(server, command, &network_view.rows[index], top, over == &network_view.rows[index]);
-	}
-}
-
-/*
- * Handles a pointer button for the network: a press on the icon opens or
- * closes the menu; while it is open, a press on a row acts on it and a
- * press elsewhere closes the menu.  Returns 1 when the button was the
- * network's.
- */
-int
-kwl_network_button(
-	struct kwl_server *server,
-	uint32_t button,
-	uint32_t state)
-{
-	const struct network_row *row;
-	int32_t top;
-	int inside;
-	int alt;
-
-	/* While the details show, every press closes them and goes no further; releases are theirs too. */
-	if (network_view.info_open) {
-		if (state != 0)
-			network_info_close(server, "click");
-		return 1;
-	}
-
-	/* With the menu closed, only a left press on the icon. */
-	if (!network_view.open) {
-		/* A release, or another button, goes on. */
-		if (state == 0 || button != KWL_BUTTON_LEFT)
-			return 0;
-
-		/* A press off the icon on the bar the pointer is on goes on; on it, what opens opens under it. */
-		inside = network_in_icon(server->pointer_output, server->pointer_x, server->pointer_y);
-		if (!inside)
-			return 0;
-		network_view.output = server->pointer_output;
-
-		/* With Alt held, the details open (ws099-p032); otherwise the menu. */
-		alt = kwl_input_alt_held(server);
-		if (alt) {
-			network_info_open(server);
-			return 1;
-		}
-
-		/* The menu. */
-		network_open_menu(server);
-		return 1;
-	}
-
-	/* While it is open, releases are the menu's. */
-	if (state == 0)
-		return 1;
-
-	/* A press on the icon, on any output's bar, closes it. */
-	inside = network_in_icon(server->pointer_output, server->pointer_x, server->pointer_y);
-	if (inside) {
-		network_close_menu(server, "icon");
-		return 1;
-	}
-
-	/* A press outside the menu closes it and goes no further. */
-	inside = 0;
-	if (server->pointer_x >= network_view.menu_x &&
-	    server->pointer_x < network_view.menu_x + NETWORK_MENU_WIDTH &&
-	    server->pointer_y >= network_view.menu_y &&
-	    server->pointer_y < network_view.menu_y + network_view.menu_height)
-		inside = 1;
-	if (!inside) {
-		network_close_menu(server, "outside");
-		return 1;
-	}
-
-	/* A left press on a row acts on it. */
-	row = network_row_at(server->pointer_x, server->pointer_y, &top);
-	if (row != NULL && button == KWL_BUTTON_LEFT)
-		network_act(server, row);
-
-	/* Succeeded: the press was the menu's. */
-	return 1;
-}
-
-/*
- * Gives the status panel the network's row (status-panel.c, WS192): whether
- * there is a Wi-Fi radio to switch, the switch's position, and the line the
- * menu shows under its switch.
+ * Gives the status panel the network's row (status-panel.c): whether
+ * there is a Wi-Fi radio to switch, the switch's position, and the line of
+ * the network's state.
  */
 void
 kwl_network_panel_state(
@@ -768,7 +581,7 @@ kwl_network_panel_state(
 	if (network_view.state.reachable && network_view.state.wifi != KL_BACKEND_WIFI_ABSENT)
 		*usable = 1U;
 
-	/* The switch as the menu draws it; there is nothing on without a radio. */
+	/* The switch; there is nothing on without a radio. */
 	*on = 0U;
 	if (*usable)
 		*on = network_switch_on();
@@ -806,38 +619,41 @@ kwl_network_tile_words(
 	kwl_network_panel_state(&usable, &on, text, size);
 }
 
-/* Turns the Wi-Fi on or off from the status panel, as the menu's switch does. */
+/* Turns the Wi-Fi on or off from the status panel. */
 void
 kwl_network_panel_switch(
 	struct kwl_server *server)
 {
-	struct network_row row;
+	unsigned wanted;
+	unsigned on;
 
 	/* Nothing to switch without a radio. */
 	if (!network_view.state.reachable || network_view.state.wifi == KL_BACKEND_WIFI_ABSENT)
 		return;
 
-	/* The menu's switch row's action. */
-	memset(&row, 0, sizeof(row));
-	row.kind = NETWORK_ROW_SWITCH;
-	network_act(server, &row);
-}
+	/*
+	 * Off turns on, anything else turns off; the switch shows the new
+	 * position at once and keeps it until the state agrees (turning the
+	 * radio on takes a second).
+	 */
+	on = network_switch_on();
+	wanted = KL_BACKEND_NETWORK_REQUEST_WIFI_OFF;
+	network_view.switch_wanted = 1U;
+	if (on == 0U) {
+		wanted = KL_BACKEND_NETWORK_REQUEST_WIFI_ON;
+		network_view.switch_wanted = 2U;
+	}
 
-/* Opens the network's menu on an output's bar from the status panel, as a press on the icon does. */
-void
-kwl_network_panel_open(
-	struct kwl_server *server,
-	unsigned slot)
-{
-	/* The menu under the icon of that output's bar. */
-	network_view.output = slot;
-	network_open_menu(server);
+	/* Held until the answer, then a few seconds more. */
+	network_view.switch_until = 0U;
+	network_timer_set(server, &network_view.switch_timer, UINT64_MAX);
+	network_request(server, wanted, NULL);
 }
 
 /*
- * Handles a key while the menu is open (Esc closes it, and the others are
- * the menu's too) or the Wi-Fi page's key field is.  Returns 1 when the
- * key was the network's.
+ * Takes a key for the Wi-Fi page's key field, ahead of every window and the
+ * input method (the on-screen keyboard's keys come only here).  Returns 1
+ * when the key was the field's.
  */
 int
 kwl_network_key(
@@ -847,75 +663,28 @@ kwl_network_key(
 {
 	int taken;
 
-	/* The Wi-Fi page's key field, ahead of every window: the on-screen keyboard's keys come only here. */
-	if (network_view.page_open) {
-		taken = network_page_key(server, key, state);
-		if (taken)
-			return 1;
-	}
-
-	/* While the details show, Esc closes them, and every key is theirs. */
-	if (network_view.info_open) {
-		if (key == NETWORK_KEY_ESC && state != 0) {
-			network_info_close(server, "key");
-			kwl_bar_popups_esc_suppress();
-		}
-		return 1;
-	}
-
-	/* A closed menu takes no key. */
-	if (!network_view.open)
+	/* Only while the page shows. */
+	if (!network_view.page_open)
 		return 0;
 
-	/* With the key field open, the keys type into it; Esc closes the field. */
-	if (network_view.key_open) {
-		if (state != 0)
-			network_key_type(server, key);
-		return 1;
-	}
-
-	/* Esc, pressed, closes it and suppresses its matching release. */
-	if (key == NETWORK_KEY_ESC && state != 0) {
-		network_close_menu(server, "key");
-		kwl_bar_popups_esc_suppress();
-	}
-
-	/* Succeeded: the key was the menu's. */
-	return 1;
+	/* Succeeded: whether the field took it. */
+	taken = network_page_key(server, key, state);
+	return taken;
 }
 
 /*
- * Tells whether the menu's or the Wi-Fi page's key field is open: a
- * network's passphrase is typed into it, and stays out of the log
- * (input-secret.c).
+ * Tells whether the Wi-Fi page's key field is open: a network's passphrase
+ * is typed into it, and stays out of the log (input-secret.c).
  */
 int
 kwl_network_secret(void)
 {
-	/* With neither showing there is no field. */
-	if (!network_view.open && !network_view.page_open)
+	/* Without the page there is no field. */
+	if (!network_view.page_open)
 		return 0;
 
 	/* Succeeded: whether the field shows. */
 	return (int)network_view.key_open;
-}
-
-/*
- * Follows the pointer while the menu is open (the row under it is lit).
- * Returns 1 when the motion was the menu's.
- */
-int
-kwl_network_motion(
-	struct kwl_server *server)
-{
-	(void)server;
-
-	/* A closed menu does not follow the pointer. */
-	if (!network_view.open)
-		return 0;
-
-	/* Succeeded: the motion was the menu's; hover probes drive any redraw. */
-	return 1;
 }
 
 /*
@@ -989,7 +758,7 @@ kwl_network_key_failed(
 	const char *ssid,
 	int error)
 {
-	/* The failure in the menu (a store that could not be written says so), and no network shown as being joined. */
+	/* The failure on the page (a store that could not be written says so), and no network shown as being joined. */
 	if (error == KWL_NETWORK_STORE_FAILED) {
 		(void)kl_tr_format(network_view.failure, sizeof(network_view.failure), kl_tr("Could not save the key of {1}"), ssid, (const char *)NULL);
 	} else {
@@ -998,7 +767,7 @@ kwl_network_key_failed(
 	network_connecting(NULL);
 	network_notify_failure(server, ssid);
 	server->dirty = 1;
-	printf("KWL NETWORK key failed ssid=%s error=%d\n", ssid, error);
+	printf("KWL NETWORK key failed error=%d\n", error);
 }
 
 /*
@@ -1021,72 +790,8 @@ kwl_network_saved(
 }
 
 /*
- * Gives the place on the desktop the network's menu or details and their
- * shadow cover.  Returns 0 when neither is open.
- */
-int
-kwl_network_box(
-	struct kwl_server *server,
-	struct kwl_overlay_box *box)
-{
-	memset(box, 0, sizeof(*box));
-
-	/* The details when they show, else the menu laid out for the state last read. */
-	if (network_view.info_open) {
-		kwl_overlay_box_add_shadowed(box, network_view.menu_x, network_view.menu_y, NETWORK_MENU_WIDTH, (uint32_t)network_view.info_height, 6, 40);
-		return 1;
-	}
-	if (!network_view.open)
-		return 0;
-	network_layout(server);
-	kwl_overlay_box_add_shadowed(box, network_view.menu_x, network_view.menu_y, NETWORK_MENU_WIDTH, (uint32_t)network_view.menu_height, 6, 40);
-
-	/* Succeeded: the menu's place. */
-	return 1;
-}
-
-/*
- * Tells whether the menu is open (the look is not still while it is).
- */
-int
-kwl_network_is_open(
-	void)
-{
-	/* Open or not, the menu or the details. */
-	if (network_view.info_open)
-		return 1;
-	return (int)network_view.open;
-}
-
-/*
- * Dismisses the network menu or details popup when open.
- */
-void
-kwl_network_dismiss(
-	struct kwl_server *server,
-	const char *via)
-{
-	if (network_view.info_open)
-		network_info_close(server, via);
-	if (network_view.open)
-		network_close_menu(server, via);
-}
-
-/*
- * Returns the output slot the network popup is open on, or KWL_PLANE_SLOTS.
- */
-unsigned
-kwl_network_open_output(
-	void)
-{
-	if (!network_view.open && !network_view.info_open)
-		return KWL_PLANE_SLOTS;
-	return network_view.output;
-}
-
-/*
  * Counts one more holder of the scans (on 1) or one fewer (on 0): the
- * system bar's open menu, or a network object that asked (system.c).  The
+ * Wi-Fi page, or a network object that asked (system.c).  The
  * watch is asked to keep the radios scanning while any holder is there.
  */
 void
@@ -1116,7 +821,7 @@ kwl_network_scan_hold(
 /*
  * Takes a reading of the interfaces and the DNS servers the system
  * extension's thread made (system.c), and works out the details' rows from
- * it while they or the Wi-Fi page show.
+ * it while the Wi-Fi page shows.
  */
 void
 kwl_network_details(
@@ -1127,10 +832,9 @@ kwl_network_details(
 	size_t dns_count)
 {
 	struct kwl_network_info_input input;
-	unsigned index;
 
-	/* Only while the details or the Wi-Fi page show. */
-	if (!network_view.info_open && !network_view.page_open)
+	/* Only while the Wi-Fi page shows. */
+	if (!network_view.page_open)
 		return;
 
 	/* The reading's counts are of what there is; only what was copied is read. */
@@ -1151,272 +855,9 @@ kwl_network_details(
 	input.now_ms = kwl_milliseconds();
 	network_view.info_count = kwl_network_info_build(&input, &network_view.info_sample, network_view.info_rows, KWL_NETWORK_INFO_ROWS);
 
-	/* On the Wi-Fi page: drawn again, and only their number logged. */
-	if (!network_view.info_open) {
-		kwl_status_panel_damage_page(server, KWL_STATUS_WIFI);
-		printf("KWL NETWORK info rows=%u\n", network_view.info_count);
-		return;
-	}
-
-	/* Shown, and logged for the tests. */
-	network_info_place(server);
-	server->dirty = 1;
+	/* The page is drawn again, and only their number logged. */
+	kwl_status_panel_damage_page(server, KWL_STATUS_WIFI);
 	printf("KWL NETWORK info rows=%u\n", network_view.info_count);
-	for (index = 0; index < network_view.info_count; index++)
-		printf("KWL NETWORK info row label=%s value=%s\n", network_view.info_rows[index].label, network_view.info_rows[index].value);
-}
-
-/* Opens the menu, which holds the radios scanning while it is open. */
-static void
-network_open_menu(
-	struct kwl_server *server)
-{
-	/* Only one bar popup at a time. */
-	kwl_bar_popups_dismiss(server, KWL_BAR_POPUP_NETWORK, "other");
-
-	/* The menu; a failure stays until the user's next request (BUG-187). */
-	network_view.open = 1;
-	network_view.logged_layout = 0;
-	server->dirty = 1;
-	printf("KWL NETWORK open\n");
-
-	/* The saved networks, read again by the system extension's thread. */
-	kwl_system_bar_saved(server);
-
-	/* The menu holds the radios scanning until it closes (the daemon scans only a radio that is on). */
-	network_view.scan_fresh = 0U;
-	kwl_network_scan_hold(1U);
-}
-
-/* Closes the menu. */
-static void
-network_close_menu(
-	struct kwl_server *server,
-	const char *via)
-{
-	/* A key half typed goes with the menu. */
-	network_key_close();
-
-	/* The menu goes, and with it its holding of the scans; the icon's back goes too. */
-	if (network_view.open)
-		kwl_network_scan_hold(0U);
-	network_view.open = 0;
-	server->dirty = 1;
-	printf("KWL NETWORK close via=%s\n", via);
-}
-
-/*
- * Lays out the rows from the state and scan last read: the switch and the
- * state, the networks (the one it is on first), the wired connection and
- * a failure.  A list too long for the screen keeps the networks that fit.
- */
-static void
-network_layout(
-	struct kwl_server *server)
-{
-	struct kwl_plane_rect output;
-	unsigned limit;
-	unsigned listed;
-	int32_t room;
-
-	/* Every network first. */
-	limit = KL_BACKEND_NETWORK_SCAN_MAX;
-	listed = network_layout_rows(server, limit);
-
-	/* The menu's place: under the icon it opened from, on its output. */
-	network_place_menu(server);
-	(void)kwl_output_rect(server, network_view.output, &output);
-
-	/*
-	 * A menu taller than the screen under it lists fewer networks: as many
-	 * rows fewer as it overflows, and one more for the note that names the
-	 * rest.
-	 */
-	room = output.y + (int32_t)output.height - network_view.menu_y - 8;
-	if (network_view.menu_height > room && listed > 0U) {
-		limit = listed;
-		while (limit > 0U && network_view.menu_height > room) {
-			limit--;
-			(void)network_layout_rows(server, limit);
-		}
-	}
-
-	/* A new layout is logged for the tests that click the rows. */
-	network_log_layout();
-}
-
-/*
- * Places the menu (or the details, which take its place) under the icon
- * of the output's bar it opened from, its right edge a little in from that
- * output's.
- */
-static void
-network_place_menu(
-	struct kwl_server *server)
-{
-	struct kwl_plane_rect output;
-	int32_t icon_x;
-	int32_t top;
-	int placed;
-
-	/* The output, and the icon's place on its bar (the output's top left for one never drawn there). */
-	(void)kwl_output_rect(server, network_view.output, &output);
-	placed = kwl_plane_placed(&network_view.icons, network_view.output, &icon_x, &top);
-	if (!placed) {
-		icon_x = output.x;
-		top = output.y;
-	}
-
-	/* Under the icon, inside the output. */
-	network_view.menu_x = icon_x + network_view.icon_width - NETWORK_MENU_WIDTH + 60;
-	if (network_view.menu_x + NETWORK_MENU_WIDTH > output.x + (int32_t)output.width - 8)
-		network_view.menu_x = output.x + (int32_t)output.width - 8 - NETWORK_MENU_WIDTH;
-	if (network_view.menu_x < output.x + 8)
-		network_view.menu_x = output.x + 8;
-	network_view.menu_y = top + KWL_GLASS_BAR + 6;
-}
-
-/*
- * Makes the rows with at most limit networks besides the one it is on and
- * the one whose key is typed (the strongest first, as the scan has them).
- * Returns how many networks besides those two the scan had to list.
- */
-static unsigned
-network_layout_rows(
-	struct kwl_server *server,
-	unsigned limit)
-{
-	const struct kl_backend_network_state *state;
-	char text[160];
-	char number[16];
-	unsigned index;
-	unsigned key_shown;
-	unsigned others;
-	unsigned shown;
-	int current;
-	int32_t y;
-	int differs;
-
-	(void)server;
-
-	/* No rows yet, and no key field placed. */
-	state = &network_view.state;
-	network_view.row_count = 0;
-	key_shown = 0;
-	others = 0;
-	shown = 0;
-
-	/* The Wi-Fi's switch, with its state under it (the network being joined while the user waits for it). */
-	if (state->wifi != KL_BACKEND_WIFI_ABSENT && state->reachable) {
-		network_add_row(NETWORK_ROW_SWITCH, kl_tr("Wi-Fi"), NETWORK_ROW_HEIGHT, 0);
-		network_state_text(state, text, sizeof(text));
-		if (network_view.connecting[0] != '\0')
-			(void)kl_tr_format(text, sizeof(text), kl_tr("Connecting to {1}..."), network_view.connecting, (const char *)NULL);
-		network_add_row(NETWORK_ROW_NOTE, text, NETWORK_NOTE_HEIGHT, 0);
-	} else {
-		network_state_text(state, text, sizeof(text));
-		network_add_row(NETWORK_ROW_NOTE, text, NETWORK_NOTE_HEIGHT, 0);
-	}
-
-	/* The networks, while the Wi-Fi is on. */
-	if (state->reachable && state->wifi != KL_BACKEND_WIFI_ABSENT && state->wifi != KL_BACKEND_WIFI_OFF) {
-		network_add_row(NETWORK_ROW_SEPARATOR, "", NETWORK_SEPARATOR, 0);
-
-		/* No scan since the menu opened yet, or one that found nothing, says so. */
-		if (!network_view.scan_fresh && network_view.scan_count == 0) {
-			network_add_row(NETWORK_ROW_NOTE, kl_tr("Looking for networks..."), NETWORK_NOTE_HEIGHT, 0);
-		} else if (network_view.scan_count == 0 && state->wifi != KL_BACKEND_WIFI_CONNECTED) {
-			network_add_row(NETWORK_ROW_NOTE, kl_tr("No networks found"), NETWORK_NOTE_HEIGHT, 0);
-		}
-
-		/* The network it is on comes first (its own row when the scan has not found it). */
-		if (state->wifi == KL_BACKEND_WIFI_CONNECTED && state->ssid[0] != '\0') {
-			current = 0;
-			for (index = 0; index < network_view.scan_count; index++) {
-				differs = strcmp(network_view.scan[index].ssid, state->ssid);
-				if (differs != 0)
-					continue;
-				network_add_row(NETWORK_ROW_AP, network_view.scan[index].ssid, NETWORK_ROW_HEIGHT, index);
-				current = 1;
-				break;
-			}
-			if (!current)
-				network_add_row(NETWORK_ROW_CURRENT, state->ssid, NETWORK_ROW_HEIGHT, 0);
-		}
-
-		/*
-		 * Every other network the scan found, as many as the limit lets;
-		 * the key field of the one chosen stands right under its row
-		 * (BUG-160), and that one is always listed.
-		 */
-		for (index = 0; index < network_view.scan_count; index++) {
-			/* The network it is on is already first. */
-			if (state->wifi == KL_BACKEND_WIFI_CONNECTED) {
-				differs = strcmp(network_view.scan[index].ssid, state->ssid);
-				if (differs == 0)
-					continue;
-			}
-
-			/* The network the key is asked for is always listed; the others while the limit lets. */
-			differs = 1;
-			if (network_view.key_open)
-				differs = strcmp(network_view.scan[index].ssid, network_view.key_ssid);
-			if (differs != 0) {
-				others++;
-				if (shown >= limit)
-					continue;
-				shown++;
-			}
-			network_add_row(NETWORK_ROW_AP, network_view.scan[index].ssid, NETWORK_ROW_HEIGHT, index);
-
-			/* The key field under the network it is asked for. */
-			if (differs != 0)
-				continue;
-			network_add_key_rows(server);
-			key_shown = 1;
-		}
-
-		/* The networks the screen had no room for are named, and found in Settings. */
-		if (shown < others) {
-			(void)snprintf(number, sizeof(number), "%u", others - shown);
-			(void)kl_tr_format(text, sizeof(text), kl_tr("{1} more in Settings > Wi-Fi"), number, (const char *)NULL);
-			network_add_row(NETWORK_ROW_NOTE, text, NETWORK_NOTE_HEIGHT, 0);
-		}
-	}
-
-	/* A network the list does not show (no longer scanned, or the Wi-Fi off) keeps its field under the list. */
-	if (network_view.key_open && !key_shown) {
-		network_add_row(NETWORK_ROW_SEPARATOR, "", NETWORK_SEPARATOR, 0);
-		network_add_key_rows(server);
-	}
-
-	/* The wired connection's line, after a separator. */
-	network_add_row(NETWORK_ROW_SEPARATOR, "", NETWORK_SEPARATOR, 0);
-	if (state->wired[0] != '\0') {
-		(void)kl_tr_format(text, sizeof(text), kl_tr("Wired ({1}): connected"), state->wired, (const char *)NULL);
-	} else {
-		(void)snprintf(text, sizeof(text), "%s", kl_tr("Wired: not connected"));
-	}
-
-	/* The line. */
-	network_add_row(NETWORK_ROW_WIRED, text, NETWORK_ROW_HEIGHT, 0);
-
-	/* The last failure (under the key field instead while it is open). */
-	if (!network_view.key_open)
-		network_add_failure(server);
-
-	/* The rows' places from the top, and the menu's height. */
-	y = NETWORK_MENU_PADDING;
-	for (index = 0; index < network_view.row_count; index++) {
-		network_view.rows[index].y = y;
-		y += network_view.rows[index].height;
-	}
-
-	/* The menu ends with its padding under the last row. */
-	network_view.menu_height = y + NETWORK_MENU_PADDING;
-
-	/* Succeeded: how many networks wanted a row of their own. */
-	return others;
 }
 
 /* Adds one row (while there is room). */
@@ -1429,7 +870,7 @@ network_add_row(
 {
 	struct network_row *row;
 
-	/* A full menu takes no more rows. */
+	/* A full pane takes no more rows. */
 	if (network_view.row_count >= NETWORK_ROWS_MAX)
 		return;
 
@@ -1441,38 +882,6 @@ network_add_row(
 	row->height = height;
 	row->ap = ap;
 	network_view.row_count++;
-}
-
-/* Adds the key field's rows: the field and how to finish (the network is the row above it, or named when it is not). */
-static void
-network_add_key_rows(
-	struct kwl_server *server)
-{
-	char text[160];
-
-	/* What the field is for. */
-	(void)kl_tr_format(text, sizeof(text), kl_tr("Key for {1}"), network_view.key_ssid, (const char *)NULL);
-	network_add_row(NETWORK_ROW_NOTE, text, NETWORK_NOTE_HEIGHT, 0);
-
-	/* The field, and the keys that finish it. */
-	network_add_row(NETWORK_ROW_KEY, "", NETWORK_ROW_HEIGHT, 0);
-	network_add_row(NETWORK_ROW_NOTE, kl_tr("Enter: join   Esc: cancel"), NETWORK_NOTE_HEIGHT, 0);
-
-	/* A key refused before it was sent (too short, not saved) is said under the field it is typed in. */
-	network_add_failure(server);
-}
-
-/* Adds a failure as notes: as many lines as it takes, the last cut where it is drawn. */
-static void
-network_add_failure(
-	struct kwl_server *server)
-{
-	/* Nothing failed. */
-	if (network_view.failure[0] == '\0')
-		return;
-
-	/* A note for each line. */
-	network_add_wrapped(server, network_view.failure, NETWORK_MENU_WIDTH - 28, NETWORK_FAILURE_LINES, NETWORK_NOTE_HEIGHT, NETWORK_ROW_NOTE);
 }
 
 /* Adds a text wrapped into rows of a kind, at most some lines, the last cut where it is drawn. */
@@ -1510,7 +919,7 @@ network_state_text(
 	char *text,
 	size_t size)
 {
-	/* The daemon not heard from yet just after the start: it is starting (BUG-176). */
+	/* The daemon not heard from yet just after the start: it is starting. */
 	if (!state->reachable && !network_view.heard && !network_view.grace_over) {
 		(void)snprintf(text, size, "%s", kl_tr("Starting the service..."));
 		return;
@@ -1545,60 +954,7 @@ network_state_text(
 	}
 }
 
-/* Acts on a row: the switch turns the Wi-Fi on or off, a network is joined, disconnect leaves. */
-static void
-network_act(
-	struct kwl_server *server,
-	const struct network_row *row)
-{
-	unsigned wanted;
-	unsigned on;
-	int current;
-	int inside;
-
-	/* What the row does. */
-	switch (row->kind) {
-	case NETWORK_ROW_SWITCH:
-		/*
-		 * Off turns on, anything else turns off; the switch shows the new
-		 * position at once and keeps it until the state agrees (BUG-183:
-		 * turning the radio on takes a second).
-		 */
-		on = network_switch_on();
-		wanted = KL_BACKEND_NETWORK_REQUEST_WIFI_OFF;
-		network_view.switch_wanted = 1U;
-		if (on == 0U) {
-			wanted = KL_BACKEND_NETWORK_REQUEST_WIFI_ON;
-			network_view.switch_wanted = 2U;
-		}
-
-		/* Held until the answer, then a few seconds more. */
-		network_view.switch_until = 0U;
-		network_timer_set(server, &network_view.switch_timer, UINT64_MAX);
-		network_request(server, wanted, NULL);
-		break;
-	case NETWORK_ROW_AP:
-	case NETWORK_ROW_CURRENT:
-		/* The network it is on: its Disconnect button leaves it, the rest of its row does nothing. */
-		current = network_is_current(row);
-		if (current) {
-			inside = network_in_disconnect(row, server->pointer_x, server->pointer_y);
-			if (inside)
-				network_request(server, KL_BACKEND_NETWORK_REQUEST_DISCONNECT, NULL);
-			break;
-		}
-
-		/* Any other network is joined. */
-		if (row->kind == NETWORK_ROW_AP)
-			network_choose_ap(server, row->ap);
-		break;
-	default:
-		/* The notes, the separators and the wired line only show. */
-		break;
-	}
-}
-
-/* Sends a request through libkeiland-backend, and says in the menu when it cannot be sent. */
+/* Sends a request through libkeiland-backend, and says on the page when it cannot be sent. */
 static void
 network_request(
 	struct kwl_server *server,
@@ -1631,7 +987,7 @@ network_request(
 
 	/* The request; the answer comes through the ticks. */
 	error = kl_backend_network_request(network_view.watch, request, ssid);
-	printf("KWL NETWORK request %s ssid=%s error=%d\n", network_request_name(request), network_view.joining, error);
+	printf("KWL NETWORK request %s error=%d\n", network_request_name(request), error);
 	server->dirty = 1;
 
 	/* A request behind another one waits for its answer (a scan is not kept). */
@@ -1641,71 +997,12 @@ network_request(
 		return;
 	}
 
-	/* A request that could not even be sent is said in the menu, and a join that was not sent is not waited for. */
+	/* A request that could not even be sent is said on the page, and a join that was not sent is not waited for. */
 	if (error != 0 && request != KL_BACKEND_NETWORK_REQUEST_SCAN) {
 		(void)kl_tr_format(network_view.failure, sizeof(network_view.failure), kl_tr("Could not {1} ({2})"), network_request_phrase(request), strerror(error), (const char *)NULL);
 		if (request == KL_BACKEND_NETWORK_REQUEST_JOIN || request == KL_BACKEND_NETWORK_REQUEST_PROFILES)
 			network_connecting(NULL);
 	}
-}
-
-/* Finds the row that can be chosen under a point of the open menu, with its top. */
-static const struct network_row *
-network_row_at(
-	int32_t x,
-	int32_t y,
-	int32_t *top)
-{
-	const struct network_row *row;
-	unsigned index;
-
-	/* Outside the menu's width, nothing. */
-	if (!network_view.open)
-		return NULL;
-	if (x < network_view.menu_x || x >= network_view.menu_x + NETWORK_MENU_WIDTH)
-		return NULL;
-
-	/* The row the point is in, when it acts. */
-	for (index = 0; index < network_view.row_count; index++) {
-		row = &network_view.rows[index];
-		*top = network_view.menu_y + row->y;
-		if (y < *top || y >= *top + row->height)
-			continue;
-
-		/* Notes, separators and the wired line do nothing. */
-		if (row->kind == NETWORK_ROW_SWITCH || row->kind == NETWORK_ROW_AP || row->kind == NETWORK_ROW_CURRENT)
-			return row;
-		return NULL;
-	}
-
-	/* The padding. */
-	return NULL;
-}
-
-/* Tells whether a point is on the icon as last drawn on an output's bar. */
-static int
-network_in_icon(
-	unsigned slot,
-	int32_t x,
-	int32_t y)
-{
-	int32_t icon_x;
-	int32_t top;
-	int placed;
-
-	/* An icon never drawn on that output's bar has no place there. */
-	placed = kwl_plane_placed(&network_view.icons, slot, &icon_x, &top);
-	if (!placed)
-		return 0;
-
-	/* Its rectangle, a little in from the bar's top and bottom. */
-	if (x < icon_x || x >= icon_x + network_view.icon_width)
-		return 0;
-	if (y < top + 3 || y >= top + 3 + network_view.icon_height)
-		return 0;
-
-	/* On it. */
-	return 1;
 }
 
 /* Logs the state for the tests. */
@@ -1724,57 +1021,9 @@ network_log_state(
 	if (state->kind == KL_BACKEND_NETWORK_WIFI)
 		kind = "wifi";
 
-	/* One line. */
-	printf("KWL NETWORK state reachable=%u connected=%u kind=%s interface=%s wifi=%s ssid=%s\n",
-	    state->reachable, state->connected, kind, state->interface, network_wifi_name(state->wifi), state->ssid);
-}
-
-/* Logs the rows' places when they change, for the tests that click them. */
-static void
-network_log_layout(
-	void)
-{
-	const struct network_row *row;
-	uint64_t checksum;
-	unsigned index;
-	size_t at;
-	int current;
-
-	/* A checksum of the rows' kinds, places and texts, and of the Wi-Fi's state (the Disconnect button comes with it). */
-	checksum = 1469598103934665603ULL;
-	for (index = 0; index < network_view.row_count; index++) {
-		row = &network_view.rows[index];
-		checksum = (checksum ^ (uint64_t)row->kind) * 1099511628211ULL;
-		checksum = (checksum ^ (uint64_t)(uint32_t)row->y) * 1099511628211ULL;
-		for (at = 0; row->text[at] != '\0'; at++)
-			checksum = (checksum ^ (unsigned char)row->text[at]) * 1099511628211ULL;
-	}
-
-	/* And the menu's place and the Wi-Fi's state. */
-	checksum = (checksum ^ (uint64_t)(uint32_t)network_view.menu_x) * 1099511628211ULL;
-	checksum = (checksum ^ (uint64_t)network_view.state.wifi) * 1099511628211ULL;
-
-	/* Only a layout not logged yet. */
-	if (checksum == network_view.logged_layout)
-		return;
-	network_view.logged_layout = checksum;
-
-	/* Each row that acts, with its rectangle. */
-	printf("KWL NETWORK menu x=%d y=%d width=%d height=%d rows=%u\n", network_view.menu_x, network_view.menu_y, NETWORK_MENU_WIDTH, network_view.menu_height, network_view.row_count);
-	for (index = 0; index < network_view.row_count; index++) {
-		row = &network_view.rows[index];
-		printf("KWL NETWORK row index=%u kind=%d x=%d y=%d width=%d height=%d text=%s\n", index, (int)row->kind,
-		    network_view.menu_x, network_view.menu_y + row->y, NETWORK_MENU_WIDTH, row->height, row->text);
-
-		/* The Disconnect button of the network it is on, for the tests that click it. */
-		current = network_is_current(row);
-		if (current) {
-			printf("KWL NETWORK disconnect x=%d y=%d width=%d height=%d ssid=%s\n",
-			    network_view.menu_x + NETWORK_MENU_WIDTH - 10 - NETWORK_DISCONNECT_WIDTH,
-			    network_view.menu_y + row->y + NETWORK_DISCONNECT_INSET, NETWORK_DISCONNECT_WIDTH,
-			    row->height - 2 * NETWORK_DISCONNECT_INSET, row->text);
-		}
-	}
+	/* One line, without the name of the network the user joins. */
+	printf("KWL NETWORK state reachable=%u connected=%u kind=%s interface=%s wifi=%s named=%d\n",
+	    state->reachable, state->connected, kind, state->interface, network_wifi_name(state->wifi), state->ssid[0] != '\0');
 }
 
 /*
@@ -1810,31 +1059,6 @@ network_draw_fan(
 	glass_draw_icon(server, command, GLASS_ICON_WIFI_1 + lit - 1U, x, middle - 10, 20U, ink);
 }
 
-/* Draws four rising bars from x, the first lit ones in the ink and the rest faint. */
-static void
-network_draw_bars(
-	struct kwl_server *server,
-	struct kwl_list *command,
-	int32_t x,
-	int32_t bottom,
-	unsigned lit,
-	const float *ink,
-	float faint)
-{
-	float color[4];
-	unsigned step;
-	int32_t height;
-
-	/* Each bar, taller to the right. */
-	for (step = 0; step < 4; step++) {
-		memcpy(color, ink, sizeof(color));
-		if (step >= lit)
-			color[3] = ink[3] * faint;
-		height = 4 + (int32_t)step * 3;
-		glass_draw_solid(server, command, (float)(x + (int32_t)step * 5), (float)(bottom - height), 3.0f, (float)height, 1.0f, color);
-	}
-}
-
 /* Draws the wired connection's icon: a box above two, joined by lines. */
 static void
 network_draw_wired(
@@ -1845,175 +1069,6 @@ network_draw_wired(
 	const float *ink)
 {
 	glass_draw_icon(server, command, GLASS_ICON_WIRED, x, middle - 10, 20U, ink);
-}
-
-/*
- * Draws one row at top: its band when lit, and what the row shows.  A lit
- * row's band and the parts in its ink are drawn in the accent's colours as
- * they are (ws179-p001); since ws177-p004 each of those parts leaves the
- * dark appearance's mapping on its own, and the other parts of the row
- * (the switch when off, the key's field) keep it.
- */
-static void
-network_draw_row(
-	struct kwl_server *server,
-	struct kwl_list *command,
-	const struct network_row *row,
-	int32_t top,
-	unsigned over)
-{
-	/* The row, whose band and ink parts are drawn as they are, each on its own (ws177-p004). */
-	network_draw_row_in(server, command, row, top, over);
-}
-
-/* Draws one row's band and content for network_draw_row: the band and the parts in its ink as they are while it is lit, the rest mapped. */
-static void
-network_draw_row_in(
-	struct kwl_server *server,
-	struct kwl_list *command,
-	const struct network_row *row,
-	int32_t top,
-	unsigned over)
-{
-	static const float dark[4] = { 0.12f, 0.16f, 0.24f, 1.0f };
-	static const float soft[4] = { 0.40f, 0.46f, 0.56f, 1.0f };
-	static const float line[4] = { 0.12f, 0.16f, 0.24f, 0.16f };
-	float blue[4];
-	const struct kl_backend_network_ap *ap;
-	const char *connecting;
-	float ink[4];
-	int32_t left;
-	int32_t right;
-	int32_t middle;
-	int32_t baseline;
-	int32_t width;
-	int differs;
-	int joining;
-	int current;
-	int on_button;
-	unsigned inked;
-	unsigned banded;
-
-	/* The row's edges, its middle and the text's baseline. */
-	left = network_view.menu_x;
-	right = network_view.menu_x + NETWORK_MENU_WIDTH - 14;
-	middle = top + row->height / 2;
-	baseline = middle + 5;
-
-	/* A separator is a thin line. */
-	if (row->kind == NETWORK_ROW_SEPARATOR) {
-		glass_draw_solid(server, command, (float)(left + 12), (float)(top + row->height / 2), (float)(NETWORK_MENU_WIDTH - 24), 1.0f, 0.0f, line);
-		return;
-	}
-
-	/* A note is soft text. */
-	if (row->kind == NETWORK_ROW_NOTE) {
-		glass_draw_text(server, command, SIZE_BAR, left + 14, baseline, row->text, NETWORK_MENU_WIDTH - 28, soft);
-		return;
-	}
-
-	/* The lit row is a band of the accent with its ink, as they are (not the network it is on: only its button acts). */
-	memcpy(ink, dark, sizeof(ink));
-	current = network_is_current(row);
-	if (current && network_view.connecting[0] == '\0') {
-		over = 0;
-		kwl_hover_probe(server,
-		    network_view.menu_x + NETWORK_MENU_WIDTH - 10 - NETWORK_DISCONNECT_WIDTH,
-		    top + NETWORK_DISCONNECT_INSET,
-		    NETWORK_DISCONNECT_WIDTH,
-		    row->height - 2 * NETWORK_DISCONNECT_INSET);
-	} else if (row->kind == NETWORK_ROW_SWITCH || row->kind == NETWORK_ROW_AP || row->kind == NETWORK_ROW_CURRENT) {
-		kwl_hover_probe(server, network_view.menu_x, top, NETWORK_MENU_WIDTH, row->height);
-	}
-	if (over) {
-		kwl_accent_colour(server, server->dark, KWL_ACCENT_FILL, 1.0f, blue);
-		kwl_accent_colour(server, server->dark, KWL_ACCENT_INK, 1.0f, ink);
-		banded = kwl_accent_as_is(server);
-		glass_draw_solid(server, command, (float)(left + 5), (float)(top + 1), (float)(NETWORK_MENU_WIDTH - 10), (float)(row->height - 2), 6.0f, blue);
-		kwl_accent_done(server, banded);
-	}
-
-	/* The switch's row: its label (in the lit row's ink as it is), then the switch at the right in the popup's colours. */
-	if (row->kind == NETWORK_ROW_SWITCH) {
-		inked = network_ink_as_is(server, over);
-		glass_draw_text(server, command, SIZE_TITLE, left + 14, baseline + 1, row->text, 160, ink);
-		kwl_accent_done(server, inked);
-		network_draw_switch(server, command, right, middle, network_switch_on());
-		return;
-	}
-
-	/*
-	 * The network it is on (BUG-148): the check, its SSID and a Disconnect
-	 * button at the right of its row, lit while the pointer is on it.
-	 */
-	if (current && network_view.connecting[0] == '\0') {
-		network_draw_check(server, command, left, middle, baseline, ink);
-		glass_draw_text(server, command, SIZE_BAR, left + 32, baseline, row->text, NETWORK_MENU_WIDTH - 32 - NETWORK_DISCONNECT_WIDTH - 20, ink);
-		on_button = network_in_disconnect(row, server->pointer_x, server->pointer_y);
-		network_draw_disconnect(server, command, row, top, on_button);
-		return;
-	}
-
-	/*
-	 * A network: its SSID, a padlock and its signal; while one is being
-	 * joined, it says so in place of the padlock and the signal.
-	 */
-	if (row->kind == NETWORK_ROW_AP) {
-		ap = &network_view.scan[row->ap];
-		joining = 0;
-		if (network_view.connecting[0] != '\0') {
-			/* The network the user chose and waits for. */
-			differs = strcmp(ap->ssid, network_view.connecting);
-			if (differs == 0)
-				joining = 1;
-		} else if (network_view.state.wifi == KL_BACKEND_WIFI_CONNECTING) {
-			/* The network the daemon is joining on its own (a saved one found again). */
-			differs = strcmp(ap->ssid, network_view.state.ssid);
-			if (differs == 0)
-				joining = 1;
-		}
-
-		/*
-		 * The row of the network being joined: its SSID and "Connecting..."
-		 * at the right, soft on the glass and white on the lit row's blue
-		 * (soft there could hardly be read).
-		 */
-		if (joining) {
-			connecting = kl_tr("Connecting...");
-			width = glass_text_width(server, SIZE_BAR, connecting);
-			inked = network_ink_as_is(server, over);
-			glass_draw_text(server, command, SIZE_BAR, left + 32, baseline, row->text, NETWORK_MENU_WIDTH - 32 - 24 - width, ink);
-			kwl_accent_done(server, inked);
-			if (over) {
-				inked = network_ink_as_is(server, over);
-				glass_draw_text(server, command, SIZE_BAR, right - width, baseline, connecting, width + 2, ink);
-				kwl_accent_done(server, inked);
-			} else {
-				glass_draw_text(server, command, SIZE_BAR, right - width, baseline, connecting, width + 2, soft);
-			}
-			return;
-		}
-
-		/* The SSID, the padlock of a network that asks for a key, and the signal, all in the row's ink. */
-		inked = network_ink_as_is(server, over);
-		glass_draw_text(server, command, SIZE_BAR, left + 32, baseline, row->text, NETWORK_MENU_WIDTH - 32 - 64, ink);
-		if (ap->secured)
-			network_draw_lock(server, command, right - 42, middle, ink);
-		network_draw_bars(server, command, right - 18, middle + 7, network_strength(ap->rssi), ink, 0.25f);
-		kwl_accent_done(server, inked);
-		return;
-	}
-
-	/* The key field: a pale box with a star for each character typed and the cursor. */
-	if (row->kind == NETWORK_ROW_KEY) {
-		network_draw_key_field(server, command, left + 11, top + 2, NETWORK_MENU_WIDTH - 22, row->height - 4, "*");
-		return;
-	}
-
-	/* The wired line and disconnect are plain text, in the row's ink. */
-	inked = network_ink_as_is(server, over);
-	glass_draw_text(server, command, SIZE_BAR, left + 14, baseline, row->text, NETWORK_MENU_WIDTH - 28, ink);
-	kwl_accent_done(server, inked);
 }
 
 /*
@@ -2058,86 +1113,6 @@ network_draw_key_field(
 	masked[length] = '|';
 	masked[length + 1U] = '\0';
 	glass_draw_text(server, command, SIZE_BAR, x + 9, y + height / 2 + 5, masked, width - 18, dark);
-}
-
-/*
- * Starts drawing a part of a row in the row's ink: as it is while the row
- * is lit (the accent's ink on its band, ws179-p001), else in the
- * appearance's mapping as every other part.  Returns what kwl_accent_done
- * restores.
- */
-static unsigned
-network_ink_as_is(
-	struct kwl_server *server,
-	unsigned over)
-{
-	unsigned kept;
-
-	/* An unlit row keeps the mapping. */
-	if (!over)
-		return server->keep_colours;
-
-	/* Succeeded: the lit row's ink as it is. */
-	kept = kwl_accent_as_is(server);
-	return kept;
-}
-
-/* Draws the Wi-Fi's switch ending at right: a pill, blue when on, with its knob. */
-static void
-network_draw_switch(
-	struct kwl_server *server,
-	struct kwl_list *command,
-	int32_t right,
-	int32_t middle,
-	unsigned on)
-{
-	static const float grey[4] = { 0.62f, 0.66f, 0.72f, 1.0f };
-	static const float white[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
-	float blue[4];
-	unsigned kept;
-	int32_t x;
-
-	/* Off: a grey pill with its knob at the left, in the popup's colours. */
-	x = right - 36;
-	if (!on) {
-		glass_draw_solid(server, command, (float)x, (float)(middle - 10), 36.0f, 20.0f, 10.0f, grey);
-		glass_draw_solid(server, command, (float)(x + 2), (float)(middle - 8), 16.0f, 16.0f, 8.0f, white);
-		return;
-	}
-
-	/* On: a pill of the accent the user chose with a white knob at the right, as they are (ws179-p001). */
-	kwl_accent_colour(server, server->dark, KWL_ACCENT_FILL, 1.0f, blue);
-	kept = kwl_accent_as_is(server);
-	glass_draw_solid(server, command, (float)x, (float)(middle - 10), 36.0f, 20.0f, 10.0f, blue);
-	glass_draw_solid(server, command, (float)(x + 18), (float)(middle - 8), 16.0f, 16.0f, 8.0f, white);
-	kwl_accent_done(server, kept);
-}
-
-/* Draws a small padlock: a body and its shackle. */
-static void
-network_draw_lock(
-	struct kwl_server *server,
-	struct kwl_list *command,
-	int32_t x,
-	int32_t middle,
-	const float *ink)
-{
-	struct glass_shape shape;
-
-	/* The shackle, a ring over the body. */
-	glass_shape_init(&shape, (float)(x + 2), (float)(middle - 7), 6.0f, 8.0f);
-	shape.quad[0] -= 1.0f;
-	shape.quad[1] -= 1.0f;
-	shape.quad[2] += 2.0f;
-	shape.quad[3] += 2.0f;
-	shape.mode = MODE_RING;
-	shape.radius = 3.0f;
-	shape.soft = 1.2f;
-	memcpy(shape.color, ink, sizeof(shape.color));
-	glass_shape_draw(server, command, &shape);
-
-	/* The body. */
-	glass_draw_solid(server, command, (float)x, (float)(middle - 2), 10.0f, 8.0f, 1.5f, ink);
 }
 
 /* Tells how many of four bars a signal lights. */
@@ -2291,7 +1266,7 @@ network_wifi_name(
 }
 
 /*
- * Acts on a network chosen in the menu: one that asks for a key and has
+ * Acts on a network chosen on the page: one that asks for a key and has
  * none saved opens the key field; any other is joined with its saved
  * profile.
  */
@@ -2350,7 +1325,7 @@ network_key_open(
 	if (network_view.page_open)
 		network_view.reveal_pending = 1U;
 	server->dirty = 1;
-	printf("KWL NETWORK key open ssid=%s\n", network_view.key_ssid);
+	printf("KWL NETWORK key open\n");
 }
 
 /* Closes the key field, wiping what was typed. */
@@ -2372,7 +1347,7 @@ network_key_type(
 	char character;
 	int shift;
 
-	/* Esc closes the field and leaves the menu open. */
+	/* Esc closes the field and leaves the popup open. */
 	if (key == NETWORK_KEY_ESC) {
 		network_key_close();
 		server->dirty = 1;
@@ -2454,9 +1429,9 @@ network_key_submit(
 	}
 
 	/* The log line the tests read (never the key). */
-	printf("KWL NETWORK key handed ssid=%s\n", network_view.key_ssid);
+	printf("KWL NETWORK key handed\n");
 
-	/* The field closes; the menu says it is connecting from now, and the join's answer comes as the bar's. */
+	/* The field closes; the page says it is connecting from now, and the join's answer comes as the bar's. */
 	network_view.key_open = 0;
 	(void)snprintf(network_view.joining, sizeof(network_view.joining), "%s", network_view.key_ssid);
 	network_view.joining_typed = 1U;
@@ -2466,8 +1441,7 @@ network_key_submit(
 
 /*
  * Tells a join that failed by a notification of the compositor's own
- * (WS156, plan/ws156/phase001/phase.md section 6): "Could not join NAME",
- * with the menu's failure line as its body.
+ * "Could not join NAME", with the page's failure line as its body.
  */
 static void
 network_notify_failure(
@@ -2497,7 +1471,7 @@ network_key_wipe(
 }
 
 /*
- * Follows a request that finished: says its failure in the menu, sends the
+ * Follows a request that finished: says its failure on the page, sends the
  * join that waited for a saved key to reach the daemon, opens the key field
  * for a network the daemon has no key for, and sends the request that
  * waited in the slot.
@@ -2570,7 +1544,7 @@ network_finished(
 		(void)kl_tr_format(network_view.failure, sizeof(network_view.failure), kl_tr("Could not {1} ({2})"), network_request_phrase(request), strerror(error), (const char *)NULL);
 	}
 
-	/* A join that failed is told by a notification too, the menu's words its body (WS156); one that asks for a key has not failed. */
+	/* A join that failed is told by a notification too, the page's words its body; one that asks for a key has not failed. */
 	if (request == KL_BACKEND_NETWORK_REQUEST_JOIN &&
 	    error != 0 &&
 	    !asked_key &&
@@ -2603,7 +1577,7 @@ network_send_waiting(
 }
 
 /*
- * Sets the network the menu shows as being connected to (NULL: none), and
+ * Sets the network the page shows as being connected to (NULL: none), and
  * logs each change for the tests.
  */
 static void
@@ -2629,255 +1603,12 @@ network_connecting(
 		(void)snprintf(network_view.connecting, sizeof(network_view.connecting), "%s", ssid);
 
 	/* The log line the tests read. */
-	printf("KWL NETWORK connecting ssid=%s\n", network_view.connecting);
-}
-
-/* Tells whether a row is the network the Wi-Fi is on (a network row of its SSID, or its own row). */
-static int
-network_is_current(
-	const struct network_row *row)
-{
-	const struct kl_backend_network_ap *ap;
-	int differs;
-
-	/* Only while connected. */
-	if (network_view.state.wifi != KL_BACKEND_WIFI_CONNECTED)
-		return 0;
-
-	/* The row made for it when the scan did not find it. */
-	if (row->kind == NETWORK_ROW_CURRENT)
-		return 1;
-
-	/* A network row of the same SSID. */
-	if (row->kind != NETWORK_ROW_AP)
-		return 0;
-	ap = &network_view.scan[row->ap];
-	differs = strcmp(ap->ssid, network_view.state.ssid);
-	if (differs != 0)
-		return 0;
-
-	/* Succeeded: the row is the network it is on. */
-	return 1;
-}
-
-/* Tells whether a point of the screen is on the Disconnect button of a row (its right end). */
-static int
-network_in_disconnect(
-	const struct network_row *row,
-	int32_t x,
-	int32_t y)
-{
-	int32_t right;
-	int32_t top;
-
-	/* The button's rectangle. */
-	right = network_view.menu_x + NETWORK_MENU_WIDTH - 10;
-	top = network_view.menu_y + row->y + NETWORK_DISCONNECT_INSET;
-
-	/* Outside it. */
-	if (x < right - NETWORK_DISCONNECT_WIDTH || x >= right)
-		return 0;
-	if (y < top || y >= top + row->height - 2 * NETWORK_DISCONNECT_INSET)
-		return 0;
-
-	/* Succeeded: on the button. */
-	return 1;
-}
-
-/* Draws the check of the network it is on, or a small square without the glyph. */
-static void
-network_draw_check(
-	struct kwl_server *server,
-	struct kwl_list *command,
-	int32_t left,
-	int32_t middle,
-	int32_t baseline,
-	const float *ink)
-{
-	int present;
-
-	/* The font's check mark, when it has one. */
-	present = glass_glyph_advance(server, SIZE_BAR, GLASS_CHECK_GLYPH);
-	if (present > 0) {
-		glass_draw_glyph(server, command, SIZE_BAR, GLASS_CHECK_GLYPH, left + 12, baseline, ink);
-	} else {
-		glass_draw_solid(server, command, (float)(left + 13), (float)(middle - 4), 8.0f, 8.0f, 2.0f, ink);
-	}
-}
-
-/* Draws the Disconnect button at the right of the row of the network it is on: subtle pill, accent-filled under the pointer. */
-static void
-network_draw_disconnect(
-	struct kwl_server *server,
-	struct kwl_list *command,
-	const struct network_row *row,
-	int32_t top,
-	int on_button)
-{
-	static const float dark[4] = { 0.12f, 0.16f, 0.24f, 0.72f };
-	static const float rest_face[4] = { 0.12f, 0.16f, 0.24f, 0.08f };
-	float blue[4];
-	float on_blue[4];
-	const float *ink;
-	unsigned kept;
-	int32_t x;
-	int32_t y;
-	int32_t height;
-	float radius;
-
-	/* The button's rectangle. */
-	x = network_view.menu_x + NETWORK_MENU_WIDTH - 10 - NETWORK_DISCONNECT_WIDTH;
-	y = top + NETWORK_DISCONNECT_INSET;
-	height = row->height - 2 * NETWORK_DISCONNECT_INSET;
-	radius = (float)height / 2.0f;
-
-	/* Its face: the accent the user chose under the pointer (as it is), else a subtle translucent pill. */
-	ink = dark;
-	kept = server->keep_colours;
-	if (on_button) {
-		kwl_accent_colour(server, server->dark, KWL_ACCENT_FILL, 1.0f, blue);
-		kwl_accent_colour(server, server->dark, KWL_ACCENT_INK, 1.0f, on_blue);
-		kept = kwl_accent_as_is(server);
-		glass_draw_solid(server, command, (float)x, (float)y, (float)NETWORK_DISCONNECT_WIDTH, (float)height, radius, blue);
-		ink = on_blue;
-	} else {
-		glass_draw_solid(server, command, (float)x, (float)y, (float)NETWORK_DISCONNECT_WIDTH, (float)height, radius, rest_face);
-	}
-
-	/* Its icon, the cross of leaving, in the middle (the tests name the button Disconnect). */
-	glass_draw_icon(server, command, GLASS_ICON_CLOSE, x + (NETWORK_DISCONNECT_WIDTH - NETWORK_DISCONNECT_ICON) / 2, y + (height - NETWORK_DISCONNECT_ICON) / 2, NETWORK_DISCONNECT_ICON, ink);
-	kwl_accent_done(server, kept);
-}
-
-/*
- * Opens the details: the title until the first reading comes, which is
- * asked for at once.
- */
-static void
-network_info_open(
-	struct kwl_server *server)
-{
-	/* Only one bar popup at a time. */
-	kwl_bar_popups_dismiss(server, KWL_BAR_POPUP_NETWORK, "other");
-
-	/* No reading yet: the title alone, and no rate from an earlier showing. */
-	network_view.info_open = 1U;
-	memset(&network_view.info_sample, 0, sizeof(network_view.info_sample));
-	network_view.info_count = 1U;
-	(void)snprintf(network_view.info_rows[0].label, sizeof(network_view.info_rows[0].label), "%s", "");
-	(void)snprintf(network_view.info_rows[0].value, sizeof(network_view.info_rows[0].value), "%s", "Network");
-	network_info_place(server);
-	server->dirty = 1;
-	printf("KWL NETWORK info open\n");
-
-	/* The first reading, and the next each NETWORK_INFO_REFRESH_MS while they show. */
-	network_view.info_asked_ms = kwl_milliseconds();
-	kwl_system_bar_saved(server);
-	network_timer_set(server, &network_view.info_timer, network_view.info_asked_ms + NETWORK_INFO_REFRESH_MS);
-}
-
-/* Closes the details. */
-static void
-network_info_close(
-	struct kwl_server *server,
-	const char *via)
-{
-	/* Gone, and no more readings. */
-	network_view.info_open = 0U;
-	network_timer_set(server, &network_view.info_timer, UINT64_MAX);
-	server->dirty = 1;
-	printf("KWL NETWORK info close via=%s\n", via);
-}
-
-/* Places the details where the menu goes, as tall as their rows. */
-static void
-network_info_place(
-	struct kwl_server *server)
-{
-	/* Under the icon, where the menu goes. */
-	network_place_menu(server);
-
-	/* The title, then the rows. */
-	network_view.info_height = NETWORK_MENU_PADDING + NETWORK_INFO_TITLE + NETWORK_MENU_PADDING;
-	if (network_view.info_count > 1U)
-		network_view.info_height += (int32_t)(network_view.info_count - 1U) * NETWORK_INFO_ROW;
-}
-
-/*
- * Draws the details: the shadow and the glass of the menu, the title, and
- * each row with its label on the left and its value on the right.
- */
-static void
-network_info_draw(
-	struct kwl_server *server,
-	struct kwl_list *command)
-{
-	static const float dark[4] = { 0.12f, 0.16f, 0.24f, 1.0f };
-	static const float soft[4] = { 0.40f, 0.46f, 0.56f, 1.0f };
-	static const float line[4] = { 0.12f, 0.16f, 0.24f, 0.16f };
-	const struct kwl_network_info_row *row;
-	const char *value;
-	struct glass_shape shape;
-	unsigned index;
-	int32_t left;
-	int32_t right;
-	int32_t width;
-	int32_t baseline;
-	int32_t value_x;
-
-	/* The shadow, as the menu's. */
-	glass_shape_init(&shape, (float)network_view.menu_x, (float)network_view.menu_y + 6.0f, (float)NETWORK_MENU_WIDTH, (float)network_view.info_height);
-	shape.quad[0] -= 40.0f;
-	shape.quad[1] -= 40.0f;
-	shape.quad[2] += 80.0f;
-	shape.quad[3] += 80.0f;
-	shape.mode = MODE_SHADOW;
-	shape.radius = NETWORK_MENU_RADIUS;
-	shape.soft = 18.0f;
-	shape.color[0] = 0.10f;
-	shape.color[1] = 0.18f;
-	shape.color[2] = 0.35f;
-	shape.color[3] = 0.24f;
-	glass_shape_draw(server, command, &shape);
-
-	/* The glass, as the menu's. */
-	glass_shape_init(&shape, (float)network_view.menu_x, (float)network_view.menu_y, (float)NETWORK_MENU_WIDTH, (float)network_view.info_height);
-	shape.mode = MODE_GLASS;
-	shape.radius = NETWORK_MENU_RADIUS;
-	shape.color[0] = 1.0f;
-	shape.color[1] = 1.0f;
-	shape.color[2] = 1.0f;
-	shape.color[3] = 0.86f;
-	shape.edge = 0.85f;
-	glass_shape_draw(server, command, &shape);
-
-	/* The title, and a line under it. */
-	left = network_view.menu_x + 14;
-	right = network_view.menu_x + NETWORK_MENU_WIDTH - 14;
-	baseline = network_view.menu_y + NETWORK_MENU_PADDING + NETWORK_INFO_TITLE / 2 + 6;
-	if (network_view.info_count > 0U)
-		glass_draw_text(server, command, SIZE_TITLE, left, baseline, kl_tr(network_view.info_rows[0].value), NETWORK_MENU_WIDTH - 28, dark);
-	glass_draw_solid(server, command, (float)(left - 2), (float)(network_view.menu_y + NETWORK_MENU_PADDING + NETWORK_INFO_TITLE - 1),
-			 (float)(NETWORK_MENU_WIDTH - 24), 1.0f, 0.0f, line);
-
-	/* Each row: the label soft at the left, the value dark at the right; a long value leaves the label its column. */
-	baseline = network_view.menu_y + NETWORK_MENU_PADDING + NETWORK_INFO_TITLE + NETWORK_INFO_ROW / 2 + 5;
-	for (index = 1; index < network_view.info_count; index++) {
-		row = &network_view.info_rows[index];
-		value = kl_tr(row->value);
-		width = glass_text_width(server, SIZE_BAR, value);
-		value_x = right - width;
-		if (value_x < left + NETWORK_INFO_LABEL)
-			value_x = left + NETWORK_INFO_LABEL;
-		glass_draw_text(server, command, SIZE_BAR, left, baseline, kl_tr(row->label), value_x - left - 4, soft);
-		glass_draw_text(server, command, SIZE_BAR, value_x, baseline, value, right - value_x, dark);
-		baseline += NETWORK_INFO_ROW;
-	}
+	printf("KWL NETWORK connecting named=%d\n", network_view.connecting[0] != '\0');
 }
 
 /*
  * The start's grace ran out: a daemon still silent is said to be
- * unavailable from now (the menu is drawn again).
+ * unavailable from now (the frame is drawn again).
  */
 static void
 network_grace_fired(
@@ -2916,8 +1647,8 @@ network_switch_fired(
 }
 
 /*
- * The details are read again, each NETWORK_INFO_REFRESH_MS while they or
- * the Wi-Fi page show.
+ * The details are read again, each NETWORK_INFO_REFRESH_MS while the Wi-Fi
+ * page shows.
  */
 static void
 network_info_fired(
@@ -2931,7 +1662,7 @@ network_info_fired(
 
 	/* Closed meanwhile: no reading. */
 	server = context;
-	if (!network_view.info_open && !network_view.page_open)
+	if (!network_view.page_open)
 		return;
 
 	/* The reading, and the next. */
@@ -3651,13 +2382,13 @@ network_page_head(
 	if (!usable)
 		return;
 
-	/* The switch as the menu draws it. */
+	/* The switch as it was asked. */
 	head->kind = KWL_STATUS_HEAD_SWITCH;
 	head->usable = 1U;
 	head->on = on;
 }
 
-/* Turns Wi-Fi on or off from the head's switch, as the menu's does. */
+/* Turns Wi-Fi on or off from the head's switch. */
 static void
 network_page_head_act(
 	struct kwl_server *server)

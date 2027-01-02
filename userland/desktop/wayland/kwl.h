@@ -3461,18 +3461,11 @@ int kwl_bluetooth_ask_button(struct kwl_server *server, uint32_t button, uint32_
 int kwl_bluetooth_ask_key(struct kwl_server *server, uint32_t key, uint32_t state);
 int kwl_bluetooth_ask_motion(struct kwl_server *server);
 
-/* Bluetooth in the system bar: the icon and its menu (bluetooth-bar.c, ws143-p006). */
+/* Bluetooth in the system bar: the icon, and what its page does (bluetooth-bar.c). */
 int kwl_bluetooth_bar_width(void);
-int kwl_bluetooth_button(struct kwl_server *server, uint32_t button, uint32_t state);
-int kwl_bluetooth_key(struct kwl_server *server, uint32_t key, uint32_t state);
-int kwl_bluetooth_motion(struct kwl_server *server);
-int kwl_bluetooth_is_open(void);
-int kwl_bluetooth_box(struct kwl_server *server, struct kwl_overlay_box *box);
-void kwl_bluetooth_dismiss(struct kwl_server *server, const char *via);
-unsigned kwl_bluetooth_open_output(void);
+unsigned kwl_bluetooth_bar_look(void);
 void kwl_bluetooth_panel_state(unsigned *usable, unsigned *on, char *text, size_t size);
 void kwl_bluetooth_panel_switch(struct kwl_server *server);
-void kwl_bluetooth_panel_open(struct kwl_server *server, unsigned slot);
 void kwl_bluetooth_bar_tick(struct kwl_server *server);
 
 /* The outputs of the plane, the windows and the pointer on them (heads.c, ws113-p007). */
@@ -3671,14 +3664,10 @@ int kwl_half_hint(struct kwl_server *server, struct kwl_arrange_rect *frame);
 void kwl_glass_committed(struct kwl_server *server, struct kwl_object *surface);
 int kwl_glass_key(struct kwl_server *server, uint32_t key, uint32_t state);
 
-/* The network's icon in the system bar and its menu (network.c, ws035-p013; the drawing is in glass.h). */
+/* The network's icon in the system bar and the Wi-Fi page's state (network.c; the drawing is in glass.h). */
 void kwl_network_tick(struct kwl_server *server);
-int kwl_network_button(struct kwl_server *server, uint32_t button, uint32_t state);
 int kwl_network_key(struct kwl_server *server, uint32_t key, uint32_t state);
-int kwl_network_motion(struct kwl_server *server);
-int kwl_network_is_open(void);
 int kwl_network_secret(void);
-int kwl_network_box(struct kwl_server *server, struct kwl_overlay_box *box);
 struct kl_backend_network *kwl_network_watch(void);
 void kwl_network_close(void);
 void kwl_network_state(struct kl_backend_network_state *state);
@@ -3728,37 +3717,22 @@ int kwl_volume_feedback(void);
 void kwl_volume_audio_state(struct kl_backend_audio_state *state);
 size_t kwl_volume_audio_endpoints(struct kl_backend_audio_endpoint *endpoints, size_t capacity);
 size_t kwl_volume_audio_formats(struct kl_backend_audio_format *formats, size_t capacity);
-int kwl_volume_button(struct kwl_server *server, uint32_t button, uint32_t state);
-int kwl_volume_key(struct kwl_server *server, uint32_t key, uint32_t state);
 int kwl_volume_media_key(struct kwl_server *server, uint32_t key, uint32_t state);
-int kwl_volume_motion(struct kwl_server *server);
 int kwl_volume_axis(struct kwl_server *server, int32_t vertical, int32_t horizontal);
-int kwl_volume_is_open(void);
-int kwl_volume_box(struct kwl_server *server, struct kwl_overlay_box *box);
-void kwl_volume_dismiss(struct kwl_server *server, const char *via);
-unsigned kwl_volume_open_output(void);
 void kwl_volume_panel_state(unsigned *value, unsigned *muted, int *sound);
 void kwl_volume_panel_slide(struct kwl_server *server, unsigned value, unsigned final);
 void kwl_volume_panel_mute(struct kwl_server *server);
-void kwl_volume_panel_open(struct kwl_server *server, unsigned slot);
 int kwl_volume_output_name(char *text, size_t size);	/* ENOENT without a chosen output */
 void kwl_network_panel_state(unsigned *usable, unsigned *on, char *text, size_t size);
 void kwl_network_panel_switch(struct kwl_server *server);
-void kwl_network_panel_open(struct kwl_server *server, unsigned slot);
 void kwl_network_tile_words(char *text, size_t size);	/* the network's state without the words round its name */
-void kwl_network_dismiss(struct kwl_server *server, const char *via);
-unsigned kwl_network_open_output(void);
 
 /* The status pill's control panel (status-panel.c, WS192; its drawing is in glass.h). */
 enum kwl_bar_popup {
 	KWL_BAR_POPUP_NONE = 0,
 	KWL_BAR_POPUP_STATUS,
-	KWL_BAR_POPUP_VOLUME,
-	KWL_BAR_POPUP_NETWORK,
-	KWL_BAR_POPUP_BLUETOOTH,
 	KWL_BAR_POPUP_ARRANGE,
 	KWL_BAR_POPUP_NOTIFY_LOG,
-	KWL_BAR_POPUP_POWER,
 	KWL_BAR_POPUP_CLOUD,
 	KWL_BAR_POPUP_RECORD
 };
@@ -3875,15 +3849,6 @@ void kwl_power_menu_init(struct kwl_server *server);
 void kwl_power_menu_tick(struct kwl_server *server);
 void kwl_power_menu_source_changed(struct kwl_server *server, unsigned source);
 const char *kwl_power_menu_strategy_label(void);
-void kwl_power_menu_open(struct kwl_server *server, unsigned slot);
-void kwl_power_menu_dismiss(struct kwl_server *server, const char *via);
-void kwl_power_menu_close(void);
-int kwl_power_menu_is_open(void);
-int kwl_power_menu_box(struct kwl_server *server, struct kwl_overlay_box *box);
-unsigned kwl_power_menu_open_output(void);
-int kwl_power_menu_button(struct kwl_server *server, uint32_t button, uint32_t state);
-int kwl_power_menu_key(struct kwl_server *server, uint32_t key, uint32_t state);
-int kwl_power_menu_motion(struct kwl_server *server);
 void kwl_arrange_menu_dismiss(struct kwl_server *server, const char *via);
 unsigned kwl_arrange_menu_open_output(void);
 void kwl_notify_log_dismiss(struct kwl_server *server, const char *via);

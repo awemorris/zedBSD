@@ -6,20 +6,19 @@
  */
 
 /*
- * The battery row's 2nd-level power-strategy menu (opened from status-panel.c),
- * and automatic AC / battery default strategy switching with per-source user
- * preference persistence in ~/.config/keiland/power.conf.
+ * The Power Mode page of the system indicator's popup, and automatic AC /
+ * battery default strategy switching with per-source user preference
+ * persistence in ~/.config/keiland/power.conf.
  *
  * The strategy itself is the backend's (kl_backend_power_strategy_get and
  * kl_backend_power_strategy_set of keiland-backend.h): on zedBSD the
  * kernel's thermal strategy, kept for the next start.  This file reads no
  * kernel header and calls no device.  Where the backend has no strategy
- * (Linux, FreeBSD: ENOTSUP) the menu offers no choice, and shows only its
- * title.
+ * (Linux, FreeBSD: ENOTSUP) the page offers no choice, and says so.
  *
- * The same is the Power Mode page of the system indicator's popup
- * (kwl_status_power_page, status-panel.c): the battery at the left and the
- * modes at the right, a press choosing one without closing the popup.
+ * The page (kwl_status_power_page, status-panel.c) has the battery at the
+ * left and the modes at the right, a press choosing one without closing the
+ * popup.
  */
 
 #include "kwl.h"
@@ -34,16 +33,6 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
-
-#define POWER_MENU_WIDTH	236
-#define POWER_MENU_PADDING	8
-#define POWER_MENU_GAP		2
-#define POWER_MENU_RADIUS	16.0f
-#define POWER_MENU_MARGIN	8
-#define POWER_ROW_TITLE_HEIGHT	30
-#define POWER_ROW_ITEM_HEIGHT	36
-#define POWER_ROW_LIT_RADIUS	10.0f
-#define POWER_KEY_ESC		1U
 
 #define POWER_CONF_FOLDER	".config/keiland"
 #define POWER_CONF_FILE		"power.conf"
@@ -67,29 +56,7 @@
 #define POWER_PAGE_LINES	3
 #define POWER_PAGE_CHOOSE	1U
 
-enum power_row_kind {
-	POWER_ROW_TITLE = 0,
-	POWER_ROW_SEPARATOR,
-	POWER_ROW_STRATEGY
-};
-
-struct power_row {
-	enum power_row_kind kind;
-	uint32_t strategy;
-	const char *label;
-	int32_t y;
-	int32_t height;
-};
-
 static struct {
-	unsigned open;
-	unsigned output;
-	int32_t menu_x;
-	int32_t menu_y;
-	int32_t menu_height;
-	struct power_row rows[6];
-	unsigned row_count;
-	int32_t hover_y;
 	unsigned ac_strategy;
 	unsigned battery_strategy;
 	unsigned current_strategy;
@@ -97,7 +64,7 @@ static struct {
 	uint32_t last_set_gen;
 	uint64_t init_ms;
 	int boot_settled;
-	/* The backend has no power strategy (ENOTSUP): the menu offers no choice of one. */
+	/* The backend has no power strategy (ENOTSUP): the page offers no choice of one. */
 	int unsupported;
 	int loaded;
 	int io_busy;
@@ -138,7 +105,6 @@ struct power_io_job {
 static void power_io_run(struct kwl_lane_job *lane);
 static void power_io_done(void *context, struct kwl_lane_job *lane);
 static void power_io_drop(struct kwl_lane_job *lane);
-static void power_layout(struct kwl_server *server);
 static const char *power_mode_label(uint32_t strategy);
 static void power_choose(struct kwl_server *server, uint32_t strategy);
 static const char *power_page_title(void);
@@ -323,27 +289,6 @@ power_get_kernel_strategy_sync(
 }
 
 /*
- * Gives the place on the desktop Power's menu and its shadow cover.
- * Returns 0 when it is closed.
- */
-int
-kwl_power_menu_box(
-	struct kwl_server *server,
-	struct kwl_overlay_box *box)
-{
-	memset(box, 0, sizeof(*box));
-	if (!power_view.open)
-		return 0;
-
-	/* Laid out as it draws. */
-	power_layout(server);
-	kwl_overlay_box_add_shadowed(box, power_view.menu_x, power_view.menu_y, POWER_MENU_WIDTH, (uint32_t)power_view.menu_height, 6, 40);
-
-	/* Succeeded: the menu's place. */
-	return 1;
-}
-
-/*
  * Chooses a strategy, which the backend also keeps for the next start.
  * Returns 0, or -1 when it could not be chosen (as in power_get_kernel_strategy_sync).
  */
@@ -471,7 +416,7 @@ power_io_done(
 
 	power_view.io_busy = 0;
 
-	/* A backend with no strategy hides the menu's choices; one that answers again shows them. */
+	/* A backend with no strategy hides the page's choices; one that answers again shows them. */
 	if (job->unsupported != power_view.unsupported) {
 		power_view.unsupported = job->unsupported;
 		server->dirty = 1;
@@ -514,80 +459,6 @@ power_io_drop(
 	struct kwl_lane_job *lane)
 {
 	free(lane);
-}
-
-static void
-power_add_row(
-	enum power_row_kind kind,
-	uint32_t strategy,
-	const char *label,
-	int32_t *top,
-	int32_t height)
-{
-	struct power_row *row;
-
-	if (power_view.row_count >= (unsigned)(sizeof(power_view.rows) / sizeof(power_view.rows[0])))
-		return;
-	row = &power_view.rows[power_view.row_count++];
-	row->kind = kind;
-	row->strategy = strategy;
-	row->label = label;
-	row->y = *top;
-	row->height = height;
-	*top += height + POWER_MENU_GAP;
-}
-
-static void
-power_layout(
-	struct kwl_server *server)
-{
-	struct kwl_plane_rect output;
-	int32_t top;
-	int32_t right;
-
-	(void)kwl_output_rect(server, power_view.output, &output);
-	right = output.x + (int32_t)output.width - POWER_MENU_MARGIN;
-	power_view.menu_x = right - POWER_MENU_WIDTH;
-	if (power_view.menu_x < output.x + POWER_MENU_MARGIN)
-		power_view.menu_x = output.x + POWER_MENU_MARGIN;
-	power_view.menu_y = output.y + KWL_GLASS_BAR + 8;
-
-	power_view.row_count = 0U;
-	top = POWER_MENU_PADDING;
-	power_add_row(POWER_ROW_TITLE, 0U, kl_tr("Power Mode"), &top, POWER_ROW_TITLE_HEIGHT);
-
-	/* A system with no power strategy offers no choice: the title alone. */
-	if (power_view.unsupported) {
-		power_view.menu_height = top + POWER_MENU_PADDING - POWER_MENU_GAP;
-		return;
-	}
-	power_add_row(POWER_ROW_SEPARATOR, 0U, "", &top, 7);
-	power_add_row(POWER_ROW_STRATEGY, KL_BACKEND_POWER_STRATEGY_POWERSAVE, kl_tr("Power Saving"), &top, POWER_ROW_ITEM_HEIGHT);
-	power_add_row(POWER_ROW_STRATEGY, KL_BACKEND_POWER_STRATEGY_BALANCED, kl_tr("Balanced"), &top, POWER_ROW_ITEM_HEIGHT);
-	power_add_row(POWER_ROW_STRATEGY, KL_BACKEND_POWER_STRATEGY_PERFORMANCE, kl_tr("Performance"), &top, POWER_ROW_ITEM_HEIGHT);
-	power_view.menu_height = top + POWER_MENU_PADDING - POWER_MENU_GAP;
-}
-
-static const struct power_row *
-power_row_at(
-	int32_t x,
-	int32_t y)
-{
-	unsigned index;
-
-	if (!power_view.open)
-		return NULL;
-	if (x < power_view.menu_x || x >= power_view.menu_x + POWER_MENU_WIDTH)
-		return NULL;
-	for (index = 0U; index < power_view.row_count; index++) {
-		const struct power_row *row = &power_view.rows[index];
-		int32_t top = power_view.menu_y + row->y;
-		if (row->kind != POWER_ROW_STRATEGY)
-			continue;
-		if (y >= top && y < top + row->height)
-			return row;
-	}
-	return NULL;
 }
 
 void
@@ -659,191 +530,6 @@ kwl_power_menu_strategy_label(
 	power_conf_load();
 	label = power_mode_label(power_view.current_strategy);
 	return label;
-}
-
-void
-kwl_power_menu_open(
-	struct kwl_server *server,
-	unsigned slot)
-{
-	power_conf_load();
-	power_io_dispatch(server, POWER_JOB_GET, 0U, 0);
-	kwl_bar_popups_dismiss(server, KWL_BAR_POPUP_POWER, "other");
-	power_view.output = slot;
-	power_view.open = 1U;
-	power_view.hover_y = -1;
-	server->dirty = 1;
-}
-
-void
-kwl_power_menu_dismiss(
-	struct kwl_server *server,
-	const char *via)
-{
-	(void)via;
-	if (!power_view.open)
-		return;
-	power_view.open = 0U;
-	server->dirty = 1;
-}
-
-void
-kwl_power_menu_close(
-	void)
-{
-	power_view.open = 0U;
-}
-
-int
-kwl_power_menu_is_open(
-	void)
-{
-	return power_view.open ? 1 : 0;
-}
-
-unsigned
-kwl_power_menu_open_output(
-	void)
-{
-	if (!power_view.open)
-		return KWL_PLANE_SLOTS;
-	return power_view.output;
-}
-
-void
-kwl_power_menu_draw(
-	struct kwl_server *server,
-	struct kwl_list *command)
-{
-	static const float dark[4] = { 0.12f, 0.16f, 0.24f, 1.0f };
-	static const float soft[4] = { 0.40f, 0.46f, 0.56f, 1.0f };
-	static const float line[4] = { 0.12f, 0.16f, 0.24f, 0.16f };
-	struct glass_shape shape;
-	const struct power_row *over;
-	unsigned index;
-
-	if (!power_view.open || power_view.output != server->view_output)
-		return;
-	power_layout(server);
-
-	glass_shape_init(&shape, (float)power_view.menu_x, (float)power_view.menu_y + 6.0f, (float)POWER_MENU_WIDTH, (float)power_view.menu_height);
-	shape.quad[0] -= 40.0f;
-	shape.quad[1] -= 40.0f;
-	shape.quad[2] += 80.0f;
-	shape.quad[3] += 80.0f;
-	shape.mode = MODE_SHADOW;
-	shape.radius = POWER_MENU_RADIUS;
-	shape.soft = 18.0f;
-	shape.color[0] = 0.10f;
-	shape.color[1] = 0.18f;
-	shape.color[2] = 0.35f;
-	shape.color[3] = 0.24f;
-	glass_shape_draw(server, command, &shape);
-
-	glass_shape_init(&shape, (float)power_view.menu_x, (float)power_view.menu_y, (float)POWER_MENU_WIDTH, (float)power_view.menu_height);
-	shape.mode = MODE_GLASS;
-	shape.radius = POWER_MENU_RADIUS;
-	shape.color[0] = 1.0f;
-	shape.color[1] = 1.0f;
-	shape.color[2] = 1.0f;
-	shape.color[3] = 0.86f;
-	shape.edge = 0.85f;
-	glass_shape_draw(server, command, &shape);
-
-	over = power_row_at(server->pointer_x, server->pointer_y);
-	for (index = 0U; index < power_view.row_count; index++) {
-		const struct power_row *row = &power_view.rows[index];
-		int32_t top = power_view.menu_y + row->y;
-		int32_t baseline = top + row->height / 2 + 5;
-
-		if (row->kind == POWER_ROW_SEPARATOR) {
-			glass_draw_solid(server, command, (float)(power_view.menu_x + 12), (float)(top + row->height / 2), (float)(POWER_MENU_WIDTH - 24), 1.0f, 0.0f, line);
-			continue;
-		}
-		if (row->kind == POWER_ROW_TITLE) {
-			glass_draw_text(server, command, SIZE_BAR, power_view.menu_x + 14, baseline, row->label, POWER_MENU_WIDTH - 28, soft);
-			continue;
-		}
-		kwl_hover_probe(server, power_view.menu_x, top, POWER_MENU_WIDTH, row->height);
-		if (over == row) {
-			float fill[4];
-			kwl_accent_colour(server, 0U, KWL_ACCENT_FILL, 0.20f, fill);
-			glass_draw_solid(server, command, (float)(power_view.menu_x + 6), (float)top, (float)(POWER_MENU_WIDTH - 12), (float)row->height, POWER_ROW_LIT_RADIUS, fill);
-		}
-		if (row->strategy == power_view.current_strategy) {
-			float accent[4];
-			int32_t middle = top + row->height / 2;
-			unsigned kept;
-			kwl_accent_colour(server, 0U, KWL_ACCENT_FILL, 1.0f, accent);
-			kept = kwl_accent_as_is(server);
-			if (glass_glyph_advance(server, SIZE_BAR, GLASS_CHECK_GLYPH) > 0)
-				glass_draw_glyph(server, command, SIZE_BAR, GLASS_CHECK_GLYPH, power_view.menu_x + 14, baseline, accent);
-			else
-				glass_draw_solid(server, command, (float)(power_view.menu_x + 15), (float)(middle - 4), 8.0f, 8.0f, 2.0f, accent);
-			kwl_accent_done(server, kept);
-		}
-		glass_draw_text(server, command, SIZE_TITLE, power_view.menu_x + 34, baseline, row->label, POWER_MENU_WIDTH - 48, dark);
-	}
-}
-
-int
-kwl_power_menu_button(
-	struct kwl_server *server,
-	uint32_t button,
-	uint32_t state)
-{
-	const struct power_row *row;
-
-	if (!power_view.open)
-		return 0;
-	if (state == 0U)
-		return 1;
-	if (server->pointer_x < power_view.menu_x ||
-	    server->pointer_x >= power_view.menu_x + POWER_MENU_WIDTH ||
-	    server->pointer_y < power_view.menu_y ||
-	    server->pointer_y >= power_view.menu_y + power_view.menu_height) {
-		kwl_power_menu_dismiss(server, "outside");
-		return 1;
-	}
-	row = power_row_at(server->pointer_x, server->pointer_y);
-	if (row != NULL && button == KWL_BUTTON_LEFT) {
-		power_choose(server, row->strategy);
-		kwl_power_menu_dismiss(server, "select");
-	}
-	return 1;
-}
-
-int
-kwl_power_menu_key(
-	struct kwl_server *server,
-	uint32_t key,
-	uint32_t state)
-{
-	if (!power_view.open)
-		return 0;
-	if (key == POWER_KEY_ESC && state != 0U) {
-		kwl_power_menu_dismiss(server, "key");
-		kwl_bar_popups_esc_suppress();
-	}
-	return 1;
-}
-
-int
-kwl_power_menu_motion(
-	struct kwl_server *server)
-{
-	const struct power_row *over;
-	int32_t y;
-
-	if (!power_view.open)
-		return 0;
-	over = power_row_at(server->pointer_x, server->pointer_y);
-	y = (over != NULL) ? over->y : -1;
-	if (y != power_view.hover_y) {
-		power_view.hover_y = y;
-		server->dirty = 1;
-	}
-	return 1;
 }
 
 /* Gives a mode's name on the screen. */

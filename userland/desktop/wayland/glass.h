@@ -221,20 +221,16 @@ void kwl_glass_draw_preview(struct kwl_server *server, struct kwl_list *command,
 /* The login screen in place of the desktop (greeter.c). */
 void kwl_greeter_draw(struct kwl_server *server, struct kwl_list *command);
 
-/* The network's icon in the system bar and its menu (network.c). */
+/* The network's icon in the system bar (network.c). */
 void kwl_network_draw_icon(struct kwl_server *server, struct kwl_list *command, int32_t x, int32_t top, const float *ink);
-void kwl_network_draw_menu(struct kwl_server *server, struct kwl_list *command);
 void kwl_arrange_draw(struct kwl_server *server, struct kwl_list *command);
 int kwl_arrange_showing(struct kwl_server *server);
 int kwl_arrange_box(struct kwl_server *server, struct kwl_overlay_box *box);
 void kwl_volume_draw_icon(struct kwl_server *server, struct kwl_list *command, int32_t x, int32_t top, const float *ink);
-void kwl_volume_draw_popup(struct kwl_server *server, struct kwl_list *command);
 void kwl_status_panel_draw(struct kwl_server *server, struct kwl_list *command);
 
-/* Bluetooth's icon in the system bar and its menu, and the pairing's window over everything (bluetooth-bar.c, bluetooth-ask.c, ws143-p006). */
+/* Bluetooth's icon in the system bar, and the pairing's window over everything (bluetooth-bar.c, bluetooth-ask.c). */
 void kwl_bluetooth_draw_icon(struct kwl_server *server, struct kwl_list *command, int32_t x, int32_t top, const float *ink);
-void kwl_bluetooth_draw_menu(struct kwl_server *server, struct kwl_list *command);
-void kwl_power_menu_draw(struct kwl_server *server, struct kwl_list *command);
 void kwl_bluetooth_ask_draw(struct kwl_server *server, struct kwl_list *command);
 
 /* The second level of Cloud Storage under its icon (cloud-bar.c). */

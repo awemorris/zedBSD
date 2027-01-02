@@ -125,6 +125,7 @@ static void status_release(struct kwl_server *server);
 static void status_drag(struct kwl_server *server);
 static void status_slide(struct kwl_server *server, unsigned final);
 static void status_end_slide(struct kwl_server *server);
+static void status_relayout(struct kwl_server *server);
 
 /*
  * Records where a bar's status pill is, as the bar draws it: its left, its
@@ -181,8 +182,7 @@ kwl_status_panel_draw(
  * Handles a pointer button: with the popup closed a left press on a status
  * pill opens it; while it is open a press on the pill closes it, a press
  * outside closes it and goes no further, and a left press on a place takes
- * effect when let go there.  A press with Alt held is left to the pill's own
- * icons.  Returns 1 when the button was the popup's.
+ * effect when let go there.  Returns 1 when the button was the popup's.
  */
 int
 kwl_status_panel_button(
@@ -190,9 +190,9 @@ kwl_status_panel_button(
 	uint32_t button,
 	uint32_t state)
 {
+	unsigned held;
 	int inside;
 	int other;
-	int alt;
 
 	/* With the popup closed, only a left press on a pill. */
 	if (!kwl_status_panel_view.open) {
@@ -206,17 +206,7 @@ kwl_status_panel_button(
 			return 0;
 
 		/* Whether a popup opened from the pill is currently up. */
-		other = kwl_network_is_open() || kwl_bluetooth_is_open() || kwl_volume_is_open() || kwl_power_menu_is_open() || kwl_cloud_is_open();
-
-		/* Alt+click on the pill dismisses any open popup; otherwise it goes to network details. */
-		alt = kwl_input_alt_held(server);
-		if (alt) {
-			if (other) {
-				kwl_bar_popups_dismiss(server, KWL_BAR_POPUP_NONE, "island");
-				return 1;
-			}
-			return 0;
-		}
+		other = kwl_cloud_is_open();
 
 		/* A popup opened from the pill is up: clicking anywhere on the pill closes it without opening another. */
 		if (other) {
@@ -231,8 +221,13 @@ kwl_status_panel_button(
 
 	/* Every release is the popup's; a left one ends the press held. */
 	if (state == 0U) {
+		held = kwl_status_panel_view.press.active;
 		if (button == KWL_BUTTON_LEFT)
 			status_release(server);
+
+		/* What changed under the press is laid out and drawn now that it ended. */
+		if (button == KWL_BUTTON_LEFT && held && kwl_status_panel_view.open)
+			status_relayout(server);
 		return 1;
 	}
 
@@ -516,7 +511,9 @@ kwl_status_panel_damage(
 }
 
 /*
- * Asks for the popup to be drawn again when it shows a page.
+ * Asks for the popup to be drawn again when it shows a page whose lists
+ * changed: the box as it was, and the box the lists give now.  Under a held
+ * press the places stay as they are until it ends.
  */
 void
 kwl_status_panel_damage_page(
@@ -527,8 +524,17 @@ kwl_status_panel_damage_page(
 
 	/* Only for the page shown. */
 	showing = kwl_status_panel_showing(page);
-	if (showing)
+	if (!showing)
+		return;
+
+	/* A held press: the popup as it is. */
+	if (kwl_status_panel_view.press.active) {
 		kwl_status_panel_damage(server);
+		return;
+	}
+
+	/* Laid out again, both boxes drawn. */
+	status_relayout(server);
 }
 
 /*
@@ -607,18 +613,10 @@ kwl_bar_popups_dismiss(
 {
 	if (keep != KWL_BAR_POPUP_STATUS)
 		kwl_status_panel_dismiss(server, via);
-	if (keep != KWL_BAR_POPUP_VOLUME)
-		kwl_volume_dismiss(server, via);
-	if (keep != KWL_BAR_POPUP_NETWORK)
-		kwl_network_dismiss(server, via);
-	if (keep != KWL_BAR_POPUP_BLUETOOTH)
-		kwl_bluetooth_dismiss(server, via);
 	if (keep != KWL_BAR_POPUP_ARRANGE)
 		kwl_arrange_menu_dismiss(server, via);
 	if (keep != KWL_BAR_POPUP_NOTIFY_LOG)
 		kwl_notify_log_dismiss(server, via);
-	if (keep != KWL_BAR_POPUP_POWER)
-		kwl_power_menu_dismiss(server, via);
 	if (keep != KWL_BAR_POPUP_CLOUD)
 		kwl_cloud_dismiss(server, via);
 
@@ -642,14 +640,6 @@ kwl_bar_popups_open(
 	open = 0U;
 	if (kwl_status_panel_is_open())
 		open |= 1U << KWL_BAR_POPUP_STATUS;
-	if (kwl_volume_is_open())
-		open |= 1U << KWL_BAR_POPUP_VOLUME;
-	if (kwl_network_is_open())
-		open |= 1U << KWL_BAR_POPUP_NETWORK;
-	if (kwl_bluetooth_is_open())
-		open |= 1U << KWL_BAR_POPUP_BLUETOOTH;
-	if (kwl_power_menu_is_open())
-		open |= 1U << KWL_BAR_POPUP_POWER;
 	if (kwl_cloud_is_open())
 		open |= 1U << KWL_BAR_POPUP_CLOUD;
 	if (kwl_record_panel_is_open())
@@ -681,16 +671,8 @@ kwl_bar_popups_dismiss_output(
 		return;
 	if (kwl_status_panel_open_output() == slot)
 		kwl_status_panel_dismiss(server, via);
-	if (kwl_volume_open_output() == slot)
-		kwl_volume_dismiss(server, via);
-	if (kwl_network_open_output() == slot)
-		kwl_network_dismiss(server, via);
-	if (kwl_bluetooth_open_output() == slot)
-		kwl_bluetooth_dismiss(server, via);
 	if (kwl_arrange_menu_open_output() == slot)
 		kwl_arrange_menu_dismiss(server, via);
-	if (kwl_power_menu_open_output() == slot)
-		kwl_power_menu_dismiss(server, via);
 	if (kwl_cloud_open_output() == slot)
 		kwl_cloud_dismiss(server, via);
 
@@ -916,27 +898,15 @@ status_start_page(
 	kwl_status_layout(server);
 }
 
-/* Opens the popup a page not yet in this one has of its own, on an output. */
+/* Opens the popup Cloud Storage or the notifications have of their own, on an output. */
 static void
 status_old_open(
 	struct kwl_server *server,
 	enum kwl_status_page page,
 	unsigned slot)
 {
-	/* Each page's popup; the display's has none. */
+	/* Each of the two pages' popup. */
 	switch (page) {
-	case KWL_STATUS_WIFI:
-		kwl_network_panel_open(server, slot);
-		break;
-	case KWL_STATUS_BLUETOOTH:
-		kwl_bluetooth_panel_open(server, slot);
-		break;
-	case KWL_STATUS_SOUND:
-		kwl_volume_panel_open(server, slot);
-		break;
-	case KWL_STATUS_POWER:
-		kwl_power_menu_open(server, slot);
-		break;
 	case KWL_STATUS_CLOUD:
 		kwl_online_bar_panel_open(server, slot);
 		break;
@@ -1231,6 +1201,16 @@ kwl_status_item_place(
 	rect->height = item->rect.height;
 }
 
+/* Draws the popup again as its lists now lay it out: what it covered, then what it covers. */
+static void
+status_relayout(
+	struct kwl_server *server)
+{
+	kwl_status_panel_damage(server);
+	kwl_status_layout(server);
+	kwl_status_panel_damage(server);
+}
+
 /* Gives a value that changes when the popup or any of its places moves, never 0. */
 static unsigned
 status_places_key(
@@ -1496,7 +1476,7 @@ status_press(
 	/* A press whose release never came ends first. */
 	status_end_slide(server);
 	kwl_status_panel_view.press.active = 0U;
-	kwl_status_layout(server);
+	status_relayout(server);
 
 	/* The pointer is used: the keyboard's focus goes. */
 	if (kwl_status_panel_view.focused) {

@@ -39,9 +39,9 @@ msg	PDF Viewer	PDF ビューア
 msg	Installer	インストーラ
 # userland/desktop/locale/wayland.keys:23
 msg	System Monitor	システムモニタ
-# userland/desktop/locale/wayland.keys:26, userland/desktop/wayland/network.c:3213, userland/desktop/wayland/status-top.c:562
+# userland/desktop/locale/wayland.keys:26, userland/desktop/wayland/network.c:1944, userland/desktop/wayland/status-top.c:562
 msg	Network	ネットワーク
-# userland/desktop/locale/wayland.keys:27, userland/desktop/wayland/network.c:1311, userland/desktop/wayland/network.c:3216
+# userland/desktop/locale/wayland.keys:27, userland/desktop/wayland/network.c:1947, userland/desktop/wayland/status-top.c:557
 msg	Wi-Fi	Wi-Fi
 # userland/desktop/locale/wayland.keys:28
 msg	Ethernet	イーサネット
@@ -49,9 +49,9 @@ msg	Ethernet	イーサネット
 msg	Interface	インターフェイス
 # userland/desktop/locale/wayland.keys:30
 msg	Status	状態
-# userland/desktop/locale/wayland.keys:31, userland/desktop/wayland/bluetooth-bar.c:1098, userland/desktop/wayland/network.c:3036
+# userland/desktop/locale/wayland.keys:31, userland/desktop/wayland/network.c:1767
 msg	Connected	接続済み
-# userland/desktop/locale/wayland.keys:32, userland/desktop/wayland/network.c:1543
+# userland/desktop/locale/wayland.keys:32, userland/desktop/wayland/network.c:952
 msg	Not connected	未接続
 # userland/desktop/locale/wayland.keys:33
 msg	Network service not running	ネットワークサービスが動いていません
@@ -325,41 +325,31 @@ msg	Type this number on the device, then press Enter.	機器でこの数字を�
 msg	Closes in {1} s	あと {1} 秒で閉じます
 # userland/desktop/wayland/bluetooth-ask.c:636
 msg	Pair	ペアリング
-# userland/desktop/wayland/bluetooth-bar.c:419
+# userland/desktop/wayland/bluetooth-bar.c:262
 msg	On	オン
-# userland/desktop/wayland/bluetooth-bar.c:576, userland/desktop/wayland/bluetooth-bar.c:881, userland/desktop/wayland/cloud-bar.c:2129
+# userland/desktop/wayland/bluetooth-bar.c:318, userland/desktop/wayland/bluetooth-bar.c:397, userland/desktop/wayland/cloud-bar.c:2129
 msg	The request failed.	できませんでした。
-# userland/desktop/wayland/bluetooth-bar.c:709
-msg	No paired devices	ペアリングした機器はありません
-# userland/desktop/wayland/bluetooth-bar.c:712
-msg	{1} more in Settings	ほか {1} 台は設定で
-# userland/desktop/wayland/bluetooth-bar.c:718
-msg	Bluetooth Settings...	Bluetooth の設定...
-# userland/desktop/wayland/bluetooth-bar.c:879
+# userland/desktop/wayland/bluetooth-bar.c:395
 msg	Bluetooth is busy. Try again.	Bluetooth が使用中です。もう一度試してください。
-# userland/desktop/wayland/bluetooth-bar.c:985
+# userland/desktop/wayland/bluetooth-bar.c:427
 msg	Bluetooth is off	Bluetooth はオフです
-# userland/desktop/wayland/bluetooth-bar.c:987
+# userland/desktop/wayland/bluetooth-bar.c:429
 msg	Starting...	起動中...
-# userland/desktop/wayland/bluetooth-bar.c:989
+# userland/desktop/wayland/bluetooth-bar.c:431
 msg	Adapter firmware is missing	ファームウェアがありません
-# userland/desktop/wayland/bluetooth-bar.c:991
+# userland/desktop/wayland/bluetooth-bar.c:433
 msg	Adapter not supported	対応していないアダプタです
-# userland/desktop/wayland/bluetooth-bar.c:993
+# userland/desktop/wayland/bluetooth-bar.c:435
 msg	Bluetooth is not available	Bluetooth は使えません
-# userland/desktop/wayland/bluetooth-bar.c:1100, userland/desktop/wayland/network.c:3038
-msg	Disconnect	切断
-# userland/desktop/wayland/bluetooth-bar.c:1102
-msg	Connect	接続
-# userland/desktop/wayland/bluetooth-bar.c:1231
+# userland/desktop/wayland/bluetooth-bar.c:501
 msg	Other Devices	ほかのデバイス
-# userland/desktop/wayland/bluetooth-bar.c:1235
+# userland/desktop/wayland/bluetooth-bar.c:505
 msg	Connected Devices	接続済みのデバイス
-# userland/desktop/wayland/bluetooth-bar.c:1250
+# userland/desktop/wayland/bluetooth-bar.c:520
 msg	Nothing connected	何も接続していません
-# userland/desktop/wayland/bluetooth-bar.c:1252
+# userland/desktop/wayland/bluetooth-bar.c:522
 msg	No other devices	ほかのデバイスはありません
-# userland/desktop/wayland/bluetooth-bar.c:1341, userland/desktop/wayland/status-top.c:579
+# userland/desktop/wayland/bluetooth-bar.c:611, userland/desktop/wayland/status-top.c:579
 msg	Bluetooth	Bluetooth
 # userland/desktop/wayland/cloud-bar.c:1014, userland/desktop/wayland/cloud-bar.c:2133, userland/desktop/wayland/online-bar.c:600
 msg	Sync is not running	同期が動いていません
@@ -619,7 +609,7 @@ msg	OK	OK
 msg	The security key request was cancelled.	セキュリティキーの要求は取り消されました。
 # userland/desktop/wayland/key-ask.c:1283
 msg	The security key request timed out.	セキュリティキーの要求は時間切れになりました。
-# userland/desktop/wayland/keyboard.c:2542
+# userland/desktop/wayland/keyboard.c:2530
 msg	Keyboard	キーボード
 # userland/desktop/wayland/language.c:149
 ctx	month day	{1} {2}	{1}{2}日
@@ -703,81 +693,79 @@ ctx	month	December	12月
 ctx	month	Dec	12月
 # userland/desktop/wayland/media.c:99
 msg	USB drive connected	USB ドライブが接続されました
-# userland/desktop/wayland/network.c:778, userland/desktop/wayland/network.c:1396, userland/desktop/wayland/network.c:3064
+# userland/desktop/wayland/network.c:591, userland/desktop/wayland/network.c:1795
 msg	Wired ({1}): connected	有線（{1}）: 接続済み
-# userland/desktop/wayland/network.c:780, userland/desktop/wayland/network.c:1398, userland/desktop/wayland/network.c:3066
+# userland/desktop/wayland/network.c:593, userland/desktop/wayland/network.c:1797
 msg	Wired: not connected	有線: 未接続
-# userland/desktop/wayland/network.c:994
+# userland/desktop/wayland/network.c:763
 msg	Could not save the key of {1}	{1} のパスワードを保存できませんでした
-# userland/desktop/wayland/network.c:996
+# userland/desktop/wayland/network.c:765
 msg	Could not join {1} ({2})	{1} に接続できませんでした（{2}）
-# userland/desktop/wayland/network.c:1314, userland/desktop/wayland/network.c:1537, userland/desktop/wayland/network.c:3042
-msg	Connecting to {1}...	{1} に接続しています...
-# userland/desktop/wayland/network.c:1327, userland/desktop/wayland/network.c:3110
-msg	Looking for networks...	ネットワークを探しています...
-# userland/desktop/wayland/network.c:1329, userland/desktop/wayland/network.c:3135
-msg	No networks found	ネットワークが見つかりません
-# userland/desktop/wayland/network.c:1382
-msg	{1} more in Settings > Wi-Fi	ほかに {1} 件（設定 > Wi-Fi）
-# userland/desktop/wayland/network.c:1454, userland/desktop/wayland/network.c:3156
-msg	Key for {1}	{1} のパスワード
-# userland/desktop/wayland/network.c:1459, userland/desktop/wayland/network.c:3159
-msg	Enter: join   Esc: cancel	Enter: 接続   Esc: キャンセル
-# userland/desktop/wayland/network.c:1515
+# userland/desktop/wayland/network.c:924
 msg	Starting the service...	サービスを開始中...
-# userland/desktop/wayland/network.c:1521
+# userland/desktop/wayland/network.c:930
 msg	Service not available	サービスを使えません
-# userland/desktop/wayland/network.c:1528
+# userland/desktop/wayland/network.c:937
 msg	No Wi-Fi hardware	Wi-Fi の機器がありません
-# userland/desktop/wayland/network.c:1531
+# userland/desktop/wayland/network.c:940
 msg	Wi-Fi is off	Wi-Fi はオフです
-# userland/desktop/wayland/network.c:1534
+# userland/desktop/wayland/network.c:943
 msg	Looking for a network...	ネットワークを検索中...
-# userland/desktop/wayland/network.c:1540
+# userland/desktop/wayland/network.c:946, userland/desktop/wayland/network.c:1773
+msg	Connecting to {1}...	{1} に接続しています...
+# userland/desktop/wayland/network.c:949
 msg	Connected to {1}	{1} に接続済み
-# userland/desktop/wayland/network.c:1646, userland/desktop/wayland/network.c:2570
+# userland/desktop/wayland/network.c:1002, userland/desktop/wayland/network.c:1544
 msg	Could not {1} ({2})	{1}できませんでした（{2}）
-# userland/desktop/wayland/network.c:1982
-msg	Connecting...	接続しています...
-# userland/desktop/wayland/network.c:2247
+# userland/desktop/wayland/network.c:1222
 ctx	network request	scan	ネットワークを探すことが
-# userland/desktop/wayland/network.c:2249
+# userland/desktop/wayland/network.c:1224
 ctx	network request	join	接続
-# userland/desktop/wayland/network.c:2251
+# userland/desktop/wayland/network.c:1226
 ctx	network request	disconnect	切断
-# userland/desktop/wayland/network.c:2253
+# userland/desktop/wayland/network.c:1228
 ctx	network request	turn Wi-Fi on	Wi-Fi をオンに
-# userland/desktop/wayland/network.c:2255
+# userland/desktop/wayland/network.c:1230
 ctx	network request	turn Wi-Fi off	Wi-Fi をオフに
-# userland/desktop/wayland/network.c:2257
+# userland/desktop/wayland/network.c:1232
 ctx	network request	save the key	パスワードを保存
-# userland/desktop/wayland/network.c:2259
+# userland/desktop/wayland/network.c:1234
 ctx	network request	configure wired	有線の設定が
-# userland/desktop/wayland/network.c:2265
+# userland/desktop/wayland/network.c:1240
 ctx	network request	do that	操作
-# userland/desktop/wayland/network.c:2439
+# userland/desktop/wayland/network.c:1414
 msg	The key must be 8 to 63 characters	パスワードは 8〜63 文字です
-# userland/desktop/wayland/network.c:2450
+# userland/desktop/wayland/network.c:1425
 msg	Could not save the key ({1})	パスワードを保存できませんでした（{1}）
-# userland/desktop/wayland/network.c:2480
+# userland/desktop/wayland/network.c:1454
 msg	Could not join {1}	{1} に接続できませんでした
-# userland/desktop/wayland/network.c:2544
+# userland/desktop/wayland/network.c:1518
 msg	Could not join {1}: no saved key	{1} に接続できませんでした: 保存したパスワードがありません
-# userland/desktop/wayland/network.c:2549
+# userland/desktop/wayland/network.c:1523
 msg	Wi-Fi is off; turn it on to join	Wi-Fi がオフです。接続するにはオンにしてください
-# userland/desktop/wayland/network.c:2552
+# userland/desktop/wayland/network.c:1526
 msg	This account may not control Wi-Fi	このアカウントは Wi-Fi を操作できません
-# userland/desktop/wayland/network.c:2561
+# userland/desktop/wayland/network.c:1535
 msg	{1} did not accept the key	{1} がパスワードを受け付けませんでした
-# userland/desktop/wayland/network.c:2563
+# userland/desktop/wayland/network.c:1537
 msg	{1} did not accept the key. The saved key was removed.	{1} がパスワードを受け付けませんでした。保存していたパスワードを削除しました
-# userland/desktop/wayland/network.c:2567
+# userland/desktop/wayland/network.c:1541
 msg	The Wi-Fi device failed while joining {1}; the key was not checked and not saved	{1} への接続中に Wi-Fi 機器が失敗しました。パスワードは確認も保存もされていません
-# userland/desktop/wayland/network.c:3099
+# userland/desktop/wayland/network.c:1769
+msg	Disconnect	切断
+# userland/desktop/wayland/network.c:1830
 msg	Other Networks	ほかのネットワーク
-# userland/desktop/wayland/network.c:3101
+# userland/desktop/wayland/network.c:1832
 msg	Networks	ネットワーク
-# userland/desktop/wayland/network.c:3456
+# userland/desktop/wayland/network.c:1841
+msg	Looking for networks...	ネットワークを探しています...
+# userland/desktop/wayland/network.c:1866
+msg	No networks found	ネットワークが見つかりません
+# userland/desktop/wayland/network.c:1887
+msg	Key for {1}	{1} のパスワード
+# userland/desktop/wayland/network.c:1890
+msg	Enter: join   Esc: cancel	Enter: 接続   Esc: キャンセル
+# userland/desktop/wayland/network.c:2187
 msg	Saved	保存済み
 # userland/desktop/wayland/notify-log.c:217, userland/desktop/wayland/status-top.c:1089
 msg	No notifications	通知はありません
@@ -791,7 +779,7 @@ msg	{1} min ago	{1} 分前
 msg	Yesterday	昨日
 # userland/desktop/wayland/notify-shell.c:213
 msg	System	システム
-# userland/desktop/wayland/notify-system.c:198, userland/desktop/wayland/record-panel.c:1264, userland/desktop/wayland/shell.c:5101
+# userland/desktop/wayland/notify-system.c:198, userland/desktop/wayland/record-panel.c:1264, userland/desktop/wayland/shell.c:5036
 msg	Window	ウインドウ
 # userland/desktop/wayland/notify-system.c:201
 msg	{1} is not responding	{1} が応答していません
@@ -823,21 +811,21 @@ msg	Could not restart	再起動できませんでした
 msg	Hold the power button to turn off. Recent changes may be lost.	切るには電源ボタンを長押し。最近の変更が失われることがあります。
 # userland/desktop/wayland/power-dialog.c:630
 msg	Power Off	電源を切る
-# userland/desktop/wayland/power-menu.c:557, userland/desktop/wayland/power-menu.c:887, userland/desktop/wayland/power-menu.c:1023
-msg	Power Mode	電源モード
-# userland/desktop/wayland/power-menu.c:565, userland/desktop/wayland/power-menu.c:857
+# userland/desktop/wayland/power-menu.c:543
 msg	Power Saving	省電力
-# userland/desktop/wayland/power-menu.c:566, userland/desktop/wayland/power-menu.c:862
-msg	Balanced	バランス
-# userland/desktop/wayland/power-menu.c:567, userland/desktop/wayland/power-menu.c:859
+# userland/desktop/wayland/power-menu.c:545
 msg	Performance	パフォーマンス
-# userland/desktop/wayland/power-menu.c:969, userland/desktop/wayland/power-menu.c:989
+# userland/desktop/wayland/power-menu.c:548
+msg	Balanced	バランス
+# userland/desktop/wayland/power-menu.c:573, userland/desktop/wayland/power-menu.c:709, userland/desktop/wayland/status-top.c:664
+msg	Power Mode	電源モード
+# userland/desktop/wayland/power-menu.c:655, userland/desktop/wayland/power-menu.c:675
 msg	Plugged in	電源に接続中
-# userland/desktop/wayland/power-menu.c:985
+# userland/desktop/wayland/power-menu.c:671
 msg	On battery	バッテリーで動作中
-# userland/desktop/wayland/power-menu.c:987
+# userland/desktop/wayland/power-menu.c:673
 msg	Charging	充電中
-# userland/desktop/wayland/power-menu.c:1012, userland/desktop/wayland/power-menu.c:1050
+# userland/desktop/wayland/power-menu.c:698, userland/desktop/wayland/power-menu.c:736
 msg	This mode cannot be changed.	この機械では変えられません。
 # userland/desktop/wayland/record-panel.c:1006, userland/desktop/wayland/record.c:1371, userland/desktop/wayland/record.c:1443
 msg	This display cannot be captured.	このディスプレイは撮影できません。
@@ -855,7 +843,7 @@ msg	Full resolution ({1} × {2})	元の解像度（{1} × {2}）
 msg	Screen Recording	画面の録画
 # userland/desktop/wayland/record-panel.c:1277
 msg	System sound	システムの音
-# userland/desktop/wayland/record-panel.c:1279, userland/desktop/wayland/volume.c:1995, userland/desktop/wayland/volume.c:2230
+# userland/desktop/wayland/record-panel.c:1279, userland/desktop/wayland/volume.c:1342, userland/desktop/wayland/volume.c:1577
 msg	Microphone	マイク
 # userland/desktop/wayland/record-panel.c:1413
 ctx	record	Screen	画面
@@ -927,13 +915,13 @@ msg	The Pictures folder cannot be written to.	ピクチャフォルダに書き�
 msg	Could not write the file ({1}).	ファイルに書き込めませんでした（{1}）。
 # userland/desktop/wayland/screenshot.c:1015, userland/desktop/wayland/screenshot.c:1163, userland/desktop/wayland/screenshot.c:1206
 msg	The screen could not be read.	画面を読み取れませんでした。
-# userland/desktop/wayland/shell.c:5105
+# userland/desktop/wayland/shell.c:5040
 msg	Administrator: {1}	管理者: {1}
-# userland/desktop/wayland/shell.c:5111
+# userland/desktop/wayland/shell.c:5046
 msg	{1} (not responding)	{1}（応答なし）
-# userland/desktop/wayland/shell.c:9980
+# userland/desktop/wayland/shell.c:9903
 msg	No other windows	ほかのウインドウはありません
-# userland/desktop/wayland/shell.c:9987
+# userland/desktop/wayland/shell.c:9910
 msg	Swipe left or right to choose · Swipe down to open	左右にスワイプして選ぶ · 下にスワイプして開く
 # userland/desktop/wayland/sleep.c:738
 msg	This computer cannot sleep.	このコンピュータはスリープできません。
@@ -995,7 +983,7 @@ msg	Notifications	通知
 msg	More	その他
 # userland/desktop/wayland/status-top.c:596, userland/desktop/wayland/status-top.c:1128
 msg	Cloud	クラウド
-# userland/desktop/wayland/status-top.c:637, userland/desktop/wayland/volume.c:1790
+# userland/desktop/wayland/status-top.c:637
 msg	Input	入力
 # userland/desktop/wayland/status-top.c:638
 msg	Press to change	押すと切り替わります
@@ -1007,7 +995,7 @@ msg	Saving the recording…	録画を保存しています…
 msg	Press to stop	押すと終わります
 # userland/desktop/wayland/status-top.c:964
 msg	No sound	サウンドなし
-# userland/desktop/wayland/status-top.c:966, userland/desktop/wayland/volume.c:817
+# userland/desktop/wayland/status-top.c:966
 msg	Muted	消音
 # userland/desktop/wayland/status-top.c:985
 msg	Volume	音量
@@ -1017,23 +1005,17 @@ plural	{1} notification	{1} notifications	通知 {1} 件
 msg	The PIN was set	PIN を設定しました
 # userland/desktop/wayland/system.c:1526
 msg	If this was not you, look at Sign-in in Settings.	心当たりが無ければ、設定の「サインイン」で確かめてください。
-# userland/desktop/wayland/volume.c:812, userland/desktop/wayland/volume.c:1646, userland/desktop/wayland/volume.c:1910
-msg	Sound	サウンド
-# userland/desktop/wayland/volume.c:839
-msg	Mute	消音
-# userland/desktop/wayland/volume.c:846, userland/desktop/wayland/volume.c:1645, userland/desktop/wayland/volume.c:2009
-msg	Sound service is not running	サウンドサービスが動いていません
-# userland/desktop/wayland/volume.c:848, userland/desktop/wayland/volume.c:1643, userland/desktop/wayland/volume.c:2011
+# userland/desktop/wayland/volume.c:1165, userland/desktop/wayland/volume.c:1358
 msg	No sound output	音声の出力がありません
-# userland/desktop/wayland/volume.c:888
-msg	Sound Settings...	サウンド設定...
-# userland/desktop/wayland/volume.c:1789
-msg	Output	出力
-# userland/desktop/wayland/volume.c:1990
+# userland/desktop/wayland/volume.c:1167, userland/desktop/wayland/volume.c:1356
+msg	Sound service is not running	サウンドサービスが動いていません
+# userland/desktop/wayland/volume.c:1168, userland/desktop/wayland/volume.c:1257
+msg	Sound	サウンド
+# userland/desktop/wayland/volume.c:1337
 msg	Output Device	出力先
-# userland/desktop/wayland/volume.c:1991
+# userland/desktop/wayland/volume.c:1338
 msg	No output	出力先はありません
-# userland/desktop/wayland/volume.c:1996
+# userland/desktop/wayland/volume.c:1343
 msg	No microphone	マイクはありません
-# userland/desktop/wayland/volume.c:2227
+# userland/desktop/wayland/volume.c:1574
 msg	Speaker	スピーカー

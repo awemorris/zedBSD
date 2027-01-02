@@ -1102,7 +1102,7 @@ seat_axis(
 	if (taken)
 		return;
 
-	/* The volume's icon (and its open popup) takes the wheel (volume.c). */
+	/* The volume's icon takes the wheel (volume.c). */
 	taken = kwl_volume_axis(server, vertical, horizontal);
 	if (taken)
 		return;
@@ -1510,13 +1510,7 @@ kwl_seat_key(
 		taken = kwl_network_key(server, key, state);
 		if (taken)
 			return;
-		taken = kwl_bluetooth_key(server, key, state);
-		if (taken)
-			return;
 		taken = kwl_cloud_key(server, key, state);
-		if (taken)
-			return;
-		taken = kwl_power_menu_key(server, key, state);
 		if (taken)
 			return;
 		taken = kwl_arrange_key(server, key, state);

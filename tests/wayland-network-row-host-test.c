@@ -9,7 +9,7 @@
  * The host check of the network's row in the status panel (network.c's
  * kwl_network_panel_state): a machine without a radio shows its cable's
  * connection and a switch that is off, and the Wi-Fi's states fit beside
- * the switch.  In the menu a long failure goes on to further notes.
+ * the switch.  On the Wi-Fi page a long failure goes on to further lines.
  */
 
 #include "userland/desktop/wayland/network.c"
@@ -20,6 +20,9 @@
 
 /* The characters of a state's line that fit beside the switch, about. */
 #define TEST_COLUMNS	27U
+
+/* The width of the page's left pane the failure is wrapped to: 34 characters of eight pixels. */
+#define TEST_PANE	272
 
 /* The checks failed. */
 static unsigned test_failures;
@@ -88,6 +91,8 @@ main(
 	unsigned index;
 	unsigned usable;
 	unsigned on;
+	unsigned lines;
+	unsigned last = 0U;
 
 	/* A cable and no radio. */
 	network_view.state.reachable = 1;
@@ -120,20 +125,29 @@ main(
 	kwl_network_panel_state(&usable, &on, text, sizeof(text));
 	check(usable == 0U && on == 0U && strlen(text) <= TEST_COLUMNS, "the service is not there", text);
 
-	/* A failure longer than the menu is wide is said on several notes, none of them cut. */
+	/* A failure longer than the page's left pane is wide is said on several lines, none of them cut. */
 	(void)snprintf(network_view.failure, sizeof(network_view.failure), "Could not join a network with a long name: no saved key");
-	network_view.row_count = 0U;
-	network_add_failure(NULL);
-	check(network_view.row_count == 2U, "a long failure takes two notes", network_view.rows[0].text);
-	for (index = 0; index < network_view.row_count; index++)
-		check(strlen(network_view.rows[index].text) * 8U <= NETWORK_MENU_WIDTH - 28, "a note fits", network_view.rows[index].text);
-	check(strcmp(network_view.rows[1].text, "long name: no saved key") == 0, "its end is there", network_view.rows[1].text);
+	(void)network_page_left(NULL, TEST_PANE);
+	lines = 0U;
+	for (index = 0; index < network_view.row_count; index++) {
+		if (network_view.rows[index].kind != NETWORK_ROW_ALERT)
+			continue;
+		check(strlen(network_view.rows[index].text) * 8U <= TEST_PANE, "a line fits", network_view.rows[index].text);
+		last = index;
+		lines++;
+	}
+	check(lines == 2U, "a long failure takes two lines", network_view.failure);
+	check(strcmp(network_view.rows[last].text, "long name: no saved key") == 0, "its end is there", network_view.rows[last].text);
 
 	/* No failure takes none. */
 	network_view.failure[0] = '\0';
-	network_view.row_count = 0U;
-	network_add_failure(NULL);
-	check(network_view.row_count == 0U, "no failure, no note", "");
+	(void)network_page_left(NULL, TEST_PANE);
+	lines = 0U;
+	for (index = 0; index < network_view.row_count; index++) {
+		if (network_view.rows[index].kind == NETWORK_ROW_ALERT)
+			lines++;
+	}
+	check(lines == 0U, "no failure, no line", "");
 
 	/* The outcome. */
 	if (test_failures != 0U)

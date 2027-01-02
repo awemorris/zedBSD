@@ -61,22 +61,31 @@ if grep '^KWL ' "$OUT/run.log" | grep -q 'SECRET'; then
 	failures=$((failures + 1))
 fi
 
-# The popup is listed wherever the Bluetooth popup is.
+# The popup is listed wherever the system indicator's popup is.
 for file in "$WAYLAND"/*.c; do
 	case $file in
-	*/bluetooth-*.c | */cloud-bar.c) continue ;;
+	*/status-*.c | */cloud-bar.c) continue ;;
 	esac
-	for part in is_open dismiss open_output box draw_menu button key motion bar_tick; do
-		bluetooth=$(grep -c "kwl_bluetooth_$part(" "$file" || true)
-		cloud=$(grep -c "kwl_cloud_$part(" "$file" || true)
+	for part in is_open dismiss open_output box draw button key motion; do
+		# The panel's own uses: the pill's press, a window move's guard, its keys ahead of the menus.
+		case "$part ${file##*/}" in
+		"button plain-bar.c" | "is_open seat.c" | "key shell.c") continue ;;
+		esac
+		panel=$(grep -c "kwl_status_panel_$part(" "$file" || true)
 		case $part in
+		draw)
+			cloud=$(grep -c "kwl_cloud_draw_menu(" "$file" || true)
+			;;
 		box)
-			bluetooth=$(grep -c "kwl_bluetooth_box\b" "$file" || true)
+			panel=$(grep -c "kwl_status_panel_box\b" "$file" || true)
 			cloud=$(grep -c "kwl_cloud_box\b" "$file" || true)
 			;;
+		*)
+			cloud=$(grep -c "kwl_cloud_$part(" "$file" || true)
+			;;
 		esac
-		if [ "$cloud" -lt "$bluetooth" ]; then
-			echo "$file: kwl_cloud_$part appears $cloud times, kwl_bluetooth_$part $bluetooth times"
+		if [ "$cloud" -lt "$panel" ]; then
+			echo "$file: the cloud popup's $part appears $cloud times, the panel's $panel times"
 			failures=$((failures + 1))
 		fi
 	done

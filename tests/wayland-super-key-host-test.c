@@ -155,9 +155,7 @@ int kwl_bar_popups_take_esc_release(uint32_t key, uint32_t state) { (void)key; (
 int kwl_ime_home_key(struct kwl_server *server, uint32_t time, uint32_t key, uint32_t state) { (void)server; (void)time; (void)key; (void)state; return 0; }
 int kwl_home_key(struct kwl_server *server, uint32_t key, uint32_t state) { (void)server; (void)key; (void)state; return 0; }
 int kwl_network_key(struct kwl_server *server, uint32_t key, uint32_t state) { (void)server; (void)key; (void)state; return 0; }
-int kwl_bluetooth_key(struct kwl_server *server, uint32_t key, uint32_t state) { (void)server; (void)key; (void)state; return 0; }
 int kwl_cloud_key(struct kwl_server *server, uint32_t key, uint32_t state) { (void)server; (void)key; (void)state; return 0; }
-int kwl_power_menu_key(struct kwl_server *server, uint32_t key, uint32_t state) { (void)server; (void)key; (void)state; return 0; }
 int kwl_arrange_key(struct kwl_server *server, uint32_t key, uint32_t state) { (void)server; (void)key; (void)state; return 0; }
 int kwl_menu_grab_key(struct kwl_server *server, uint32_t key, uint32_t state) { (void)server; (void)key; (void)state; return 0; }
 int kwl_ime_field_key(struct kwl_server *server, uint32_t time, uint32_t key, uint32_t state) { (void)server; (void)time; (void)key; (void)state; return 0; }

@@ -259,7 +259,6 @@ kl_tr_format(char *out, size_t size, const char *pattern, ...)
 }
 
 int kwl_input_alt_held(const struct kwl_server *server) { (void)server; return stub_alt_held; }
-int kwl_network_is_open(void) { return 0; }
 
 /* The Wi-Fi page is the network's and the Sound page the volume's; neither is opened here. */
 const struct kwl_status_page_ops kwl_status_wifi_page;
@@ -276,9 +275,6 @@ void kwl_status_display_light_draw(struct kwl_server *s, struct kwl_list *comman
 void kwl_status_display_light_act(struct kwl_server *s, const struct kwl_status_item *item) { (void)s; (void)item; }
 void kwl_status_display_light_slide(struct kwl_server *s, const struct kwl_status_item *item, int32_t x, unsigned final) { (void)s; (void)item; (void)x; (void)final; }
 void kwl_status_display_light_wheel(struct kwl_server *s, const struct kwl_status_item *item, int32_t steps) { (void)s; (void)item; (void)steps; }
-int kwl_bluetooth_is_open(void) { return 0; }
-int kwl_volume_is_open(void) { return 0; }
-int kwl_power_menu_is_open(void) { return 0; }
 int kwl_cloud_is_open(void) { return 0; }
 unsigned kwl_cloud_open_output(void) { return KWL_PLANE_SLOTS; }
 void kwl_cloud_dismiss(struct kwl_server *server, const char *via) { (void)server; (void)via; }
@@ -288,28 +284,18 @@ int kwl_arrange_is_open(void) { return 0; }
 int kwl_notify_log_is_open(void) { return 0; }
 void kwl_notify_log_show(struct kwl_server *server) { (void)server; }
 size_t kwl_notify_log_length(void) { return 0U; }
-void kwl_network_dismiss(struct kwl_server *server, const char *via) { (void)server; (void)via; }
-void kwl_bluetooth_dismiss(struct kwl_server *server, const char *via) { (void)server; (void)via; }
-void kwl_volume_dismiss(struct kwl_server *server, const char *via) { (void)server; (void)via; }
-void kwl_power_menu_dismiss(struct kwl_server *server, const char *via) { (void)server; (void)via; }
 void kwl_arrange_dismiss(struct kwl_server *server, const char *via) { (void)server; (void)via; }
 void kwl_arrange_menu_dismiss(struct kwl_server *server, const char *via) { (void)server; (void)via; }
 unsigned kwl_arrange_menu_open_output(void) { return KWL_PLANE_SLOTS; }
 int kwl_notify_log_showing(void) { return 0; }
 int kwl_settings_number(struct kwl_server *server, const char *name, int *number) { (void)server; (void)name; if (number != NULL) *number = 0; return -1; }
 void kwl_notify_log_dismiss(struct kwl_server *server, const char *via) { (void)server; (void)via; }
-unsigned kwl_network_open_output(void) { return KWL_PLANE_SLOTS; }
-unsigned kwl_bluetooth_open_output(void) { return KWL_PLANE_SLOTS; }
-unsigned kwl_volume_open_output(void) { return KWL_PLANE_SLOTS; }
-unsigned kwl_power_menu_open_output(void) { return KWL_PLANE_SLOTS; }
 unsigned kwl_arrange_open_output(void) { return KWL_PLANE_SLOTS; }
 unsigned kwl_notify_log_open_output(void) { return KWL_PLANE_SLOTS; }
 void kwl_network_panel_state(unsigned *usable, unsigned *on, char *text, size_t size) { *usable = 1U; *on = 1U; (void)snprintf(text, size, "Connected"); }
 void kwl_network_panel_switch(struct kwl_server *server) { (void)server; }
-void kwl_network_panel_open(struct kwl_server *server, unsigned slot) { (void)server; (void)slot; }
 void kwl_bluetooth_panel_state(unsigned *usable, unsigned *on, char *text, size_t size) { *usable = 1U; *on = 1U; (void)snprintf(text, size, "On"); }
 void kwl_bluetooth_panel_switch(struct kwl_server *server) { (void)server; }
-void kwl_bluetooth_panel_open(struct kwl_server *server, unsigned slot) { (void)server; (void)slot; }
 int kwl_bluetooth_bar_width(void) { return 20; }
 unsigned kwl_recording_bar_state(void) { return stub_recording; }
 int kwl_record_panel_is_open(void) { return 0; }
@@ -323,8 +309,6 @@ void kwl_ime_panel_next(struct kwl_server *server) { (void)server; }
 void kwl_volume_panel_state(unsigned *value, unsigned *muted, int *sound) { *value = 50U; *muted = 0U; *sound = 1; }
 void kwl_volume_panel_mute(struct kwl_server *server) { (void)server; }
 void kwl_volume_panel_slide(struct kwl_server *server, unsigned value, unsigned done) { (void)server; (void)value; (void)done; }
-void kwl_volume_panel_open(struct kwl_server *server, unsigned slot) { (void)server; (void)slot; }
-void kwl_power_menu_open(struct kwl_server *server, unsigned slot) { (void)server; (void)slot; }
 int kwl_output_rect(struct kwl_server *server, unsigned slot, struct kwl_plane_rect *rect) { (void)server; (void)slot; rect->x = 0; rect->y = 0; rect->width = 1920U; rect->height = 1080U; return 1; }
 void kwl_overlay_box_add_shadowed(struct kwl_overlay_box *box, int32_t x, int32_t y, uint32_t width, uint32_t height, int32_t drop, int32_t margin) { (void)box; (void)x; (void)y; (void)width; (void)height; (void)drop; (void)margin; }
 void kwl_glass_raise(struct kwl_server *server, struct kwl_object *surface) { (void)server; (void)surface; }

@@ -346,12 +346,6 @@ kwl_io_device_submit(
 /* The other popups and what the top pages read. */
 void kwl_network_panel_state(unsigned *usable, unsigned *on, char *text, size_t size) { *usable = 0U; *on = 0U; (void)snprintf(text, size, "%s", ""); }
 void kwl_network_tile_words(char *text, size_t size) { (void)snprintf(text, size, "%s", ""); }
-int kwl_network_is_open(void) { return 0; }
-void kwl_network_dismiss(struct kwl_server *s, const char *via) { (void)s; (void)via; }
-unsigned kwl_network_open_output(void) { return KWL_PLANE_SLOTS; }
-int kwl_bluetooth_is_open(void) { return 0; }
-void kwl_bluetooth_dismiss(struct kwl_server *s, const char *via) { (void)s; (void)via; }
-unsigned kwl_bluetooth_open_output(void) { return KWL_PLANE_SLOTS; }
 int kwl_bluetooth_bar_width(void) { return 0; }
 void kwl_bluetooth_panel_state(unsigned *usable, unsigned *on, char *text, size_t size) { *usable = 0U; *on = 0U; (void)snprintf(text, size, "Off"); }
 int kwl_cloud_is_open(void) { return 0; }
@@ -359,9 +353,6 @@ unsigned kwl_cloud_open_output(void) { return KWL_PLANE_SLOTS; }
 void kwl_cloud_dismiss(struct kwl_server *s, const char *via) { (void)s; (void)via; }
 int kwl_online_bar_width(struct kwl_server *s) { (void)s; return 0; }
 void kwl_online_bar_panel_brief(char *text, size_t size) { (void)snprintf(text, size, "%s", ""); }
-int kwl_volume_is_open(void) { return 0; }
-void kwl_volume_dismiss(struct kwl_server *s, const char *via) { (void)s; (void)via; }
-unsigned kwl_volume_open_output(void) { return KWL_PLANE_SLOTS; }
 void kwl_volume_panel_state(unsigned *value, unsigned *muted, int *sound) { *value = 50U; *muted = 0U; *sound = 1; }
 int kwl_volume_output_name(char *text, size_t size) { (void)snprintf(text, size, "Speaker"); return 0; }
 int32_t kwl_ime_indicator_width(struct kwl_server *s) { (void)s; return 0; }

@@ -2081,7 +2081,6 @@ service_cleanup(
 
 	/* The daemons' connections the bar follows, each with its thread (network.c, media.c, accounts.c, volume.c). */
 	kwl_network_close();
-	kwl_power_menu_close();
 	kwl_media_close();
 	kwl_accounts_close();
 	kwl_online_daemons_close(server);

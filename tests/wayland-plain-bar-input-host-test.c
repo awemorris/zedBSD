@@ -424,31 +424,7 @@ kwl_status_panel_is_open(void)
 }
 
 int
-kwl_volume_is_open(void)
-{
-	return 0;
-}
-
-int
-kwl_network_is_open(void)
-{
-	return 0;
-}
-
-int
-kwl_bluetooth_is_open(void)
-{
-	return 0;
-}
-
-int
 kwl_cloud_is_open(void)
-{
-	return 0;
-}
-
-int
-kwl_power_menu_is_open(void)
 {
 	return 0;
 }
@@ -479,36 +455,6 @@ kwl_status_panel_button(struct kwl_server *server, uint32_t button, uint32_t sta
 }
 
 int
-kwl_volume_button(struct kwl_server *server, uint32_t button, uint32_t state)
-{
-	(void)server;
-	(void)button;
-	(void)state;
-	note("volume");
-	return takes("volume");
-}
-
-int
-kwl_network_button(struct kwl_server *server, uint32_t button, uint32_t state)
-{
-	(void)server;
-	(void)button;
-	(void)state;
-	note("network");
-	return takes("network");
-}
-
-int
-kwl_bluetooth_button(struct kwl_server *server, uint32_t button, uint32_t state)
-{
-	(void)server;
-	(void)button;
-	(void)state;
-	note("bluetooth");
-	return takes("bluetooth");
-}
-
-int
 kwl_cloud_button(struct kwl_server *server, uint32_t button, uint32_t state)
 {
 	(void)server;
@@ -516,16 +462,6 @@ kwl_cloud_button(struct kwl_server *server, uint32_t button, uint32_t state)
 	(void)state;
 	note("cloud");
 	return takes("cloud");
-}
-
-int
-kwl_power_menu_button(struct kwl_server *server, uint32_t button, uint32_t state)
-{
-	(void)server;
-	(void)button;
-	(void)state;
-	note("power");
-	return takes("power");
 }
 
 int
@@ -545,35 +481,11 @@ kwl_status_panel_motion(struct kwl_server *server)
 }
 
 int
-kwl_network_motion(struct kwl_server *server)
-{
-	(void)server;
-	note("network");
-	return takes("network");
-}
-
-int
-kwl_bluetooth_motion(struct kwl_server *server)
-{
-	(void)server;
-	note("bluetooth");
-	return takes("bluetooth");
-}
-
-int
 kwl_cloud_motion(struct kwl_server *server)
 {
 	(void)server;
 	note("cloud");
 	return takes("cloud");
-}
-
-int
-kwl_volume_motion(struct kwl_server *server)
-{
-	(void)server;
-	note("volume");
-	return takes("volume");
 }
 
 int
@@ -614,16 +526,6 @@ kwl_status_panel_key(struct kwl_server *server, uint32_t key, uint32_t state)
 }
 
 int
-kwl_volume_key(struct kwl_server *server, uint32_t key, uint32_t state)
-{
-	(void)server;
-	(void)key;
-	(void)state;
-	note("volume");
-	return takes("volume");
-}
-
-int
 kwl_network_key(struct kwl_server *server, uint32_t key, uint32_t state)
 {
 	(void)server;
@@ -634,16 +536,6 @@ kwl_network_key(struct kwl_server *server, uint32_t key, uint32_t state)
 }
 
 int
-kwl_bluetooth_key(struct kwl_server *server, uint32_t key, uint32_t state)
-{
-	(void)server;
-	(void)key;
-	(void)state;
-	note("bluetooth");
-	return takes("bluetooth");
-}
-
-int
 kwl_cloud_key(struct kwl_server *server, uint32_t key, uint32_t state)
 {
 	(void)server;
@@ -651,16 +543,6 @@ kwl_cloud_key(struct kwl_server *server, uint32_t key, uint32_t state)
 	(void)state;
 	note("cloud");
 	return takes("cloud");
-}
-
-int
-kwl_power_menu_key(struct kwl_server *server, uint32_t key, uint32_t state)
-{
-	(void)server;
-	(void)key;
-	(void)state;
-	note("power");
-	return takes("power");
 }
 
 int
@@ -1460,9 +1342,8 @@ case_tick(
 
 /*
  * While a popup is open it takes every button in the glass look's order:
- * the pairing's question, the panel, volume, network, Bluetooth, the power
- * menu; a press on the launcher or an icon closes the popups first and is
- * then the bar's.
+ * the pairing's question, the panel, Cloud Storage; a press on the launcher
+ * or an icon closes the popups first and is then the bar's.
  */
 static void
 case_route_popups(
@@ -1475,45 +1356,45 @@ case_route_popups(
 	status_open = 1U;
 	taken = shell_press(server, 700, 20);
 	check_int(taken, 1, "popups: a press on the strip is taken");
-	check(strcmp(call_log, "ask status volume network bluetooth cloud power ") == 0, "popups: the order of the glass look");
+	check(strcmp(call_log, "ask status cloud ") == 0, "popups: the order of the glass look");
 	check_int(server->plain_bar.pressed, 0, "popups: the bar took no press");
 	check_int(popup_dismisses, 0, "popups: nothing was closed");
 
 	/* The first that takes it ends the walk. */
-	taker = "volume";
+	taker = "cloud";
 	taken = shell_press(server, 700, 20);
-	check_int(taken, 1, "popups: volume takes it");
-	check(strcmp(call_log, "ask status volume ") == 0, "popups: the walk ends at the one that took it");
+	check_int(taken, 1, "popups: Cloud Storage takes it");
+	check(strcmp(call_log, "ask status cloud ") == 0, "popups: the walk ends at the one that took it");
 
 	/* The pairing's question counts as a popup. */
 	reset_route(server);
 	ask_open = 1U;
 	taken = shell_press(server, 700, 20);
 	check_int(taken, 1, "popups: the question's press is taken");
-	check(strcmp(call_log, "ask status volume network bluetooth cloud power ") == 0, "popups: the question opens the walk");
+	check(strcmp(call_log, "ask status cloud ") == 0, "popups: the question opens the walk");
 
 	/* A press below the bar is the popups' too, and a release. */
 	reset_route(server);
 	status_open = 1U;
 	taken = shell_press(server, 500, 300);
 	check_int(taken, 1, "popups: a press below the bar is taken");
-	check(strcmp(call_log, "ask status volume network bluetooth cloud power ") == 0, "popups: below the bar the walk is the same");
+	check(strcmp(call_log, "ask status cloud ") == 0, "popups: below the bar the walk is the same");
 	call_log[0] = '\0';
 	taken = kwl_plain_shell_button(server, KWL_BUTTON_LEFT, 0U);
 	check_int(taken, 1, "popups: a release is taken");
-	check(strcmp(call_log, "ask status-release volume network bluetooth cloud power ") == 0, "popups: a release walks too");
+	check(strcmp(call_log, "ask status-release cloud ") == 0, "popups: a release walks too");
 
 	/* A press on the status pill is the popups' (they close or move on). */
 	server->power.percent = 50;
 	taken = shell_press(server, 1100, 20);
 	check_int(taken, 1, "popups: the status pill is taken");
-	check(strcmp(call_log, "ask status volume network bluetooth cloud power ") == 0, "popups: the status pill is the popups'");
+	check(strcmp(call_log, "ask status cloud ") == 0, "popups: the status pill is the popups'");
 	check_int(server->plain_bar.pressed, 0, "popups: the pill's press is not the bar's");
 
 	/* The gap between it and the clock's is the same. */
 	taken = shell_press(server, 1135, 20);
 	check_int(taken, 1, "popups: the gap is taken");
-	check(strcmp(call_log, "ask status volume network bluetooth cloud power ") == 0, "popups: the gap is the popups'");
+	check(strcmp(call_log, "ask status cloud ") == 0, "popups: the gap is the popups'");
 	check_int(popup_dismisses, 0, "popups: the gap closes nothing first");
 	check_int(server->plain_bar.pressed, 0, "popups: the gap's press is not the bar's");
 	server->power.percent = -1;
@@ -1640,7 +1521,7 @@ case_route_home(
 
 /*
  * A motion goes to the open popups in the glass look's order (the pairing's
- * question, the panel, network, Bluetooth, volume), then to Home while a
+ * question, the panel, Cloud Storage), then to Home while a
  * press of its is held; while Home shows the clients hear none.
  */
 static void
@@ -1651,13 +1532,13 @@ case_motion(
 
 	/* Nothing open, Home away: the client's. */
 	check_int(kwl_plain_shell_motion(server), 0, "motion: nothing open, Home away is the client's");
-	check(strcmp(call_log, "ask status network bluetooth cloud volume ") == 0, "motion: the popups are asked in the glass look's order");
+	check(strcmp(call_log, "ask status cloud ") == 0, "motion: the popups are asked in the glass look's order");
 
 	/* A popup that takes it ends the walk. */
 	call_log[0] = '\0';
-	taker = "network";
+	taker = "cloud";
 	check_int(kwl_plain_shell_motion(server), 1, "motion: a popup takes it");
-	check(strcmp(call_log, "ask status network ") == 0, "motion: the walk ends there");
+	check(strcmp(call_log, "ask status cloud ") == 0, "motion: the walk ends there");
 	taker = NULL;
 
 	/* Home shows and no press is held: taken, Home is not asked (no redraw for a hover). */
@@ -1665,14 +1546,14 @@ case_motion(
 	home_open_amount = 1.0f;
 	server->home_to = 1.0f;
 	check_int(kwl_plain_shell_motion(server), 1, "motion: Home shows, the client hears none");
-	check(strcmp(call_log, "ask status network bluetooth cloud volume ") == 0, "motion: Home is not asked for a hover");
+	check(strcmp(call_log, "ask status cloud ") == 0, "motion: Home is not asked for a hover");
 
 	/* A press of Home's is held: Home is asked and follows it. */
 	call_log[0] = '\0';
 	server->home_press = 1U;
 	taker = "home";
 	check_int(kwl_plain_shell_motion(server), 1, "motion: a held press is followed");
-	check(strcmp(call_log, "ask status network bluetooth cloud volume home ") == 0, "motion: Home is asked after the popups");
+	check(strcmp(call_log, "ask status cloud home ") == 0, "motion: Home is asked after the popups");
 	taker = NULL;
 
 	/* Held, Home not taking it, still shown: still not the client's. */
@@ -1684,13 +1565,13 @@ case_motion(
 	reset_route(server);
 	server->home_page_press = 1U;
 	check_int(kwl_plain_shell_motion(server), 0, "motion: a held page press with Home gone is the client's");
-	check(strcmp(call_log, "ask status network bluetooth cloud volume home ") == 0, "motion: Home is asked for the held page press");
+	check(strcmp(call_log, "ask status cloud home ") == 0, "motion: Home is asked for the held page press");
 	reset_route(server);
 }
 
 /*
  * A key goes to the popups in the glass look's order (the Escape release,
- * the question, the panel, volume, network, Bluetooth, the power menu), and
+ * the question, the panel, network, Cloud Storage), and
  * while Home shows to the input method serving its search and then Home,
  * which takes every key.
  */
@@ -1702,7 +1583,7 @@ case_key(
 
 	/* Nothing open, Home away: the client's. */
 	check_int(kwl_plain_shell_key(server, 0U, 30U, 1U), 0, "key: nothing open, Home away is the client's");
-	check(strcmp(call_log, "esc ask status volume network bluetooth cloud power ") == 0, "key: the order of the glass look");
+	check(strcmp(call_log, "esc ask status network cloud ") == 0, "key: the order of the glass look");
 
 	/* The Escape release a closed popup left. */
 	call_log[0] = '\0';
@@ -1712,9 +1593,9 @@ case_key(
 
 	/* The last popup in the order. */
 	call_log[0] = '\0';
-	taker = "power";
-	check_int(kwl_plain_shell_key(server, 0U, 30U, 1U), 1, "key: the power menu takes it");
-	check(strcmp(call_log, "esc ask status volume network bluetooth cloud power ") == 0, "key: the walk reached the power menu");
+	taker = "cloud";
+	check_int(kwl_plain_shell_key(server, 0U, 30U, 1U), 1, "key: Cloud Storage takes it");
+	check(strcmp(call_log, "esc ask status network cloud ") == 0, "key: the walk reached Cloud Storage");
 
 	/* Home shows: the input method first, then Home, and every key is taken. */
 	home_open_amount = 1.0f;
@@ -1722,13 +1603,13 @@ case_key(
 	taker = NULL;
 	call_log[0] = '\0';
 	check_int(kwl_plain_shell_key(server, 0U, 30U, 1U), 1, "key: Home takes every key");
-	check(strcmp(call_log, "esc ask status volume network bluetooth cloud power ime homekey ") == 0, "key: the input method then Home");
+	check(strcmp(call_log, "esc ask status network cloud ime homekey ") == 0, "key: the input method then Home");
 
 	/* The input method serving the search takes it before Home. */
 	call_log[0] = '\0';
 	taker = "ime";
 	check_int(kwl_plain_shell_key(server, 0U, 30U, 1U), 1, "key: the input method takes it");
-	check(strcmp(call_log, "esc ask status volume network bluetooth cloud power ime ") == 0, "key: Home is not asked after it");
+	check(strcmp(call_log, "esc ask status network cloud ime ") == 0, "key: Home is not asked after it");
 
 	/* A popup takes a key before Home does. */
 	call_log[0] = '\0';

@@ -317,24 +317,8 @@ bar_button(
 	int taken;
 
 	/* The one open, as the shell asks them. */
-	if (kwl_volume_is_open()) {
-		taken = kwl_volume_button(server, button, state);
-		return taken;
-	}
-	if (kwl_network_is_open()) {
-		taken = kwl_network_button(server, button, state);
-		return taken;
-	}
-	if (kwl_bluetooth_is_open()) {
-		taken = kwl_bluetooth_button(server, button, state);
-		return taken;
-	}
 	if (kwl_cloud_is_open()) {
 		taken = kwl_cloud_button(server, button, state);
-		return taken;
-	}
-	if (kwl_power_menu_is_open()) {
-		taken = kwl_power_menu_button(server, button, state);
 		return taken;
 	}
 

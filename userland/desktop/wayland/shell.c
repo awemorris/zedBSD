@@ -33,8 +33,9 @@
  *
  * The system bar has three zones: on the left the launcher (the mark,
  * ws035-p117) and the docked window; towards the right four virtual
- * desktops; at the right edge the network, the battery and the clock.  The
- * network's icon opens its menu (network.c, ws035-p013); the battery shows
+ * desktops; at the right edge the network, the battery and the clock.  A
+ * press on the status pill opens the system indicator's popup
+ * (status-panel.c); the battery shows
  * the charge the backend reads (ws132-p003), with a "+" while it charges;
  * a machine without a battery has none, and the icons left of it move
  * right into its place (ws132-p003, the 2026-10-05 user decision).
@@ -951,11 +952,8 @@ kwl_glass_draw(
 	/* The suggestions under a titlebar's field with the keyboard (titlebar-shell.c, ws127-p010). */
 	kwl_titlebar_draw_suggestions(server, command);
 
-	/* The network's menu, when open (network.c), Bluetooth's (bluetooth-bar.c), and Power's (power-menu.c). */
-	kwl_network_draw_menu(server, command);
-	kwl_bluetooth_draw_menu(server, command);
+	/* Cloud Storage's menu, when open (cloud-bar.c). */
 	kwl_cloud_draw_menu(server, command);
-	kwl_power_menu_draw(server, command);
 
 	/*
 	 * The arrangement menu, when it shows (arrange-shell.c), on the scene
@@ -971,8 +969,7 @@ kwl_glass_draw(
 	kwl_arrange_draw(server, command);
 	kwl_backdrop_reset(server);
 
-	/* The volume's popup, when open (volume.c), and the status pill's control panel (status-panel.c). */
-	kwl_volume_draw_popup(server, command);
+	/* The status pill's control panel (status-panel.c). */
 	kwl_status_panel_draw(server, command);
 
 	/* The screen recording's panel or count (record-panel.c). */
@@ -1067,17 +1064,13 @@ kwl_glass_draw_head(
 	/*
 	 * What the head's bar opened, each drawn on the output it opened on:
 	 * an application's previews (apps-bar.c), the shell's menus
-	 * (menu-shell.c), the network's menu, the arrangement menu (on the
-	 * blurred wallpaper, as a head's other glass) and the volume's popup.
+	 * (menu-shell.c), Cloud Storage's menu, the arrangement menu (on the
+	 * blurred wallpaper, as a head's other glass) and the status panel.
 	 */
 	kwl_apps_bar_draw_popup(server, command);
 	kwl_menu_draw_popups(server, command);
-	kwl_network_draw_menu(server, command);
-	kwl_bluetooth_draw_menu(server, command);
 	kwl_cloud_draw_menu(server, command);
-	kwl_power_menu_draw(server, command);
 	kwl_arrange_draw(server, command);
-	kwl_volume_draw_popup(server, command);
 	kwl_status_panel_draw(server, command);
 	server->layer_on = layer;
 }
@@ -1271,41 +1264,10 @@ kwl_glass_button(
 			return 1;
 	}
 
-	/* The volume takes a press on its icon on any output's bar, and every button while its popup is open (volume.c). */
-	open = kwl_volume_is_open();
-	if (cover == NULL || remote || open) {
-		pressed = kwl_volume_button(server, button, state);
-		if (pressed)
-			return 1;
-	}
-
-	/* The network takes a press on its icon on any output's bar, and every button while its menu is open (network.c). */
-	open = kwl_network_is_open();
-	if (cover == NULL || remote || open) {
-		pressed = kwl_network_button(server, button, state);
-		if (pressed)
-			return 1;
-	}
-
-	/* Bluetooth takes a press on its icon on any output's bar, and every button while its menu is open (bluetooth-bar.c, ws143-p006). */
-	open = kwl_bluetooth_is_open();
-	if (cover == NULL || remote || open) {
-		pressed = kwl_bluetooth_button(server, button, state);
-		if (pressed)
-			return 1;
-	}
-
 	/* The open popup of Cloud Storage takes every button, on any output's bar (cloud-bar.c). */
 	open = kwl_cloud_is_open();
 	if (open) {
 		pressed = kwl_cloud_button(server, button, state);
-		if (pressed)
-			return 1;
-	}
-
-	open = kwl_power_menu_is_open();
-	if (cover == NULL || remote || open) {
-		pressed = kwl_power_menu_button(server, button, state);
 		if (pressed)
 			return 1;
 	}
@@ -2289,19 +2251,7 @@ kwl_glass_title_at(
 		return NULL;
 
 	/* An open menu closes on a press anywhere. */
-	open = kwl_network_is_open();
-	if (open)
-		return NULL;
-	open = kwl_bluetooth_is_open();
-	if (open)
-		return NULL;
 	open = kwl_cloud_is_open();
-	if (open)
-		return NULL;
-	open = kwl_power_menu_is_open();
-	if (open)
-		return NULL;
-	open = kwl_volume_is_open();
 	if (open)
 		return NULL;
 	open = kwl_status_panel_is_open();
@@ -2593,19 +2543,7 @@ glass_still(
 	open = kwl_menu_is_open();
 	if (open)
 		return 0;
-	open = (unsigned)kwl_network_is_open();
-	if (open && !hover)
-		return 0;
-	open = (unsigned)kwl_bluetooth_is_open();
-	if (open && !hover)
-		return 0;
 	open = (unsigned)kwl_cloud_is_open();
-	if (open && !hover)
-		return 0;
-	open = (unsigned)kwl_power_menu_is_open();
-	if (open && !hover)
-		return 0;
-	open = (unsigned)kwl_volume_is_open();
 	if (open && !hover)
 		return 0;
 	open = (unsigned)kwl_status_panel_is_open();
@@ -3724,10 +3662,7 @@ kwl_glass_key(
 	if (taken)
 		return 1;
 
-	/* The volume's open popup takes every key (volume.c), and so does the status pill's open panel (status-panel.c). */
-	taken = kwl_volume_key(server, key, state);
-	if (taken)
-		return 1;
+	/* The status pill's open panel takes every key (status-panel.c). */
 	taken = kwl_status_panel_key(server, key, state);
 	if (taken)
 		return 1;
@@ -3920,7 +3855,7 @@ kwl_glass_tick(
 	/* What the network watch brought (network.c). */
 	kwl_network_tick(server);
 
-	/* Bluetooth's menu: the answer to its request, and its end with the lock (bluetooth-bar.c, ws143-p006). */
+	/* Bluetooth's page: the answer to its request, and the controller that went (bluetooth-bar.c). */
 	kwl_online_bar_tick(server);
 	kwl_bluetooth_bar_tick(server);
 	kwl_cloud_bar_tick(server);
@@ -5836,11 +5771,11 @@ kwl_shell_status_icons(
 	if ((flags & KWL_STATUS_ICON_BATTERY) != 0U && server->power.percent >= 0)
 		glass_draw_battery(server, command, battery_x, top + KWL_GLASS_BAR_MIDDLE, server->power.percent, bar_battery_plugged(server), ink);
 
-	/* The network: Wi-Fi's fan or the wired tree, which opens its menu (network.c). */
+	/* The network: Wi-Fi's fan or the wired tree (network.c). */
 	if ((flags & KWL_STATUS_ICON_NETWORK) != 0U)
 		kwl_network_draw_icon(server, command, signal_x, top, ink);
 
-	/* Bluetooth's rune while there is a controller, which opens its menu (bluetooth-bar.c, ws143-p006). */
+	/* Bluetooth's rune while there is a controller (bluetooth-bar.c). */
 	if ((flags & KWL_STATUS_ICON_BLUETOOTH) != 0U)
 		kwl_bluetooth_draw_icon(server, command, bluetooth_x, top, ink);
 
@@ -5848,7 +5783,7 @@ kwl_shell_status_icons(
 	if ((flags & KWL_STATUS_ICON_ONLINE) != 0U)
 		kwl_online_bar_draw_icon(server, command, online_x, top, ink);
 
-	/* The volume's speaker, which opens its popup (volume.c, ws100-p004). */
+	/* The volume's speaker, over which the wheel moves the volume (volume.c). */
 	if ((flags & KWL_STATUS_ICON_VOLUME) != 0U)
 		kwl_volume_draw_icon(server, command, volume_x, top, ink);
 
@@ -5898,10 +5833,10 @@ draw_home_status(
 
 /*
  * Tells whether a button over App Home goes past Home to a popup of the bar
- * that is open: every button while the volume's popup, the status panel,
- * the network's menu, Bluetooth's or the power menu is open, as outside
- * Home.  The bar's status and clock are only shown over Home; a press on
- * them is Home's.  A press Home started keeps its buttons.
+ * that is open: every button while the status panel or Cloud Storage's
+ * popup is open, as outside Home.  The bar's
+ * status and clock are only shown over Home; a press on them is Home's.  A
+ * press Home started keeps its buttons.
  * Returns 1 when it goes past, 0 when it is Home's (or Home is not shown).
  */
 static int
@@ -5920,23 +5855,11 @@ home_bar_passes(
 	if (server->home_press || server->home_page_press || server->home_rise_press)
 		return 0;
 
-	/* The volume's popup, the status pill's panel, the network's menu and Bluetooth's, while open, have every button. */
-	open = kwl_volume_is_open();
-	if (open)
-		return 1;
+	/* The status pill's panel and the other menus, while open, have every button. */
 	open = kwl_status_panel_is_open();
 	if (open)
 		return 1;
-	open = kwl_network_is_open();
-	if (open)
-		return 1;
-	open = kwl_bluetooth_is_open();
-	if (open)
-		return 1;
 	open = kwl_cloud_is_open();
-	if (open)
-		return 1;
-	open = kwl_power_menu_is_open();
 	if (open)
 		return 1;
 
@@ -11674,17 +11597,8 @@ glass_motion_take(
 	if (taken)
 		return 1;
 
-	/* The network's open menu lights the row under the pointer (network.c), and so does Bluetooth's (bluetooth-bar.c). */
-	taken = kwl_network_motion(server);
-	if (taken)
-		return 1;
-	taken = kwl_bluetooth_motion(server);
-	if (taken)
-		return 1;
+	/* Cloud Storage's open popup follows the pointer (cloud-bar.c). */
 	taken = kwl_cloud_motion(server);
-	if (taken)
-		return 1;
-	taken = kwl_power_menu_motion(server);
 	if (taken)
 		return 1;
 
@@ -11693,10 +11607,7 @@ glass_motion_take(
 	if (taken)
 		return 1;
 
-	/* The volume's open popup follows a drag of its slider (volume.c), and so does the status pill's open panel (status-panel.c). */
-	taken = kwl_volume_motion(server);
-	if (taken)
-		return 1;
+	/* The status pill's open panel follows a drag of its sliders (status-panel.c). */
 	taken = kwl_status_panel_motion(server);
 	if (taken)
 		return 1;

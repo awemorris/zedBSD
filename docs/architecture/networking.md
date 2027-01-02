@@ -1864,8 +1864,8 @@ network configuration without manual user intervention.
   When a network refuses the saved key of a network that was joined without a
   new key (`EACCES` during the association), the saved key is removed from
   the store it came from, however often it worked before, and the person is
-  asked for the key again. For a join from Settings or the system bar the
-  compositor removes it (through the rollback of a network that was not saved,
+  asked for the key again. For a join from Settings or the system indicator's
+  Wi-Fi page the compositor removes it (through the rollback of a network that was not saved,
   then tells `networkd` the saved networks changed, as `PROFILES_CHANGED`),
   and the client opens its key field and says that the saved key was removed.
   For an automatic attempt `networkd` removes it from the store of the

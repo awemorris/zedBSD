@@ -149,20 +149,16 @@ TEST_TAKES_NOTHING(kwl_arrange_bar_press)
 TEST_TAKES_NOTHING(kwl_arrange_button)
 TEST_TAKES_NOTHING(kwl_bar_popups_bar_press)
 TEST_TAKES_NOTHING(kwl_bluetooth_ask_button)
-TEST_TAKES_NOTHING(kwl_bluetooth_button)
 TEST_TAKES_NOTHING(kwl_cloud_button)
 TEST_TAKES_NOTHING(kwl_corner_button)
 TEST_TAKES_NOTHING(kwl_media_button)
 TEST_TAKES_NOTHING(kwl_ime_indicator_button)
 TEST_TAKES_NOTHING(kwl_menu_button)
-TEST_TAKES_NOTHING(kwl_network_button)
 TEST_TAKES_NOTHING(kwl_notify_popup_button)
 TEST_TAKES_NOTHING(kwl_power_dialog_button)
-TEST_TAKES_NOTHING(kwl_power_menu_button)
 TEST_TAKES_NOTHING(kwl_status_panel_button)
 TEST_TAKES_NOTHING(kwl_switch_button)
 TEST_TAKES_NOTHING(kwl_titlebar_button)
-TEST_TAKES_NOTHING(kwl_volume_button)
 
 /* A part that follows no motion. */
 #define TEST_FOLLOWS_NOTHING(name) \
@@ -172,7 +168,6 @@ TEST_FOLLOWS_NOTHING(kwl_apps_bar_motion)
 TEST_FOLLOWS_NOTHING(kwl_arrange_motion)
 TEST_FOLLOWS_NOTHING(kwl_arrange_move_end)
 TEST_FOLLOWS_NOTHING(kwl_bluetooth_ask_motion)
-TEST_FOLLOWS_NOTHING(kwl_bluetooth_motion)
 TEST_FOLLOWS_NOTHING(kwl_cloud_motion)
 TEST_FOLLOWS_NOTHING(kwl_corner_motion)
 TEST_FOLLOWS_NOTHING(kwl_cursor_plane_takes)
@@ -180,32 +175,25 @@ TEST_FOLLOWS_NOTHING(kwl_desktop_press)
 TEST_FOLLOWS_NOTHING(kwl_hover_damage)
 TEST_FOLLOWS_NOTHING(kwl_input_secret)
 TEST_FOLLOWS_NOTHING(kwl_menu_motion)
-TEST_FOLLOWS_NOTHING(kwl_network_motion)
 TEST_FOLLOWS_NOTHING(kwl_power_dialog_motion)
 TEST_FOLLOWS_NOTHING(kwl_power_dialog_showing)
-TEST_FOLLOWS_NOTHING(kwl_power_menu_motion)
 TEST_FOLLOWS_NOTHING(kwl_status_panel_motion)
 TEST_FOLLOWS_NOTHING(kwl_switch_on)
 TEST_FOLLOWS_NOTHING(kwl_titlebar_motion)
-TEST_FOLLOWS_NOTHING(kwl_volume_motion)
 
 /* Nor is anything of the bar's open or shown. */
 int kwl_bluetooth_ask_showing(void) { return 0; }
 int kwl_bluetooth_bar_width(void) { return 0; }
-int kwl_bluetooth_is_open(void) { return 0; }
 int kwl_cloud_is_open(void) { return 0; }
 int kwl_corner_showing(void) { return 0; }
 int kwl_menu_is_open(void) { return 0; }
-int kwl_network_is_open(void) { return 0; }
 int kwl_notify_popup_showing(void) { return 0; }
 int kwl_online_bar_width(struct kwl_server *server) { (void)server; return 0; }
-int kwl_power_menu_is_open(void) { return 0; }
 int kwl_record_mark_width(void) { return 0; }
 int kwl_record_panel_is_open(void) { return 0; }
 int kwl_recording_bar_width(void) { return 0; }
 int kwl_status_panel_is_open(void) { return 0; }
 int kwl_switch_pad_swipe(struct kwl_server *server, unsigned direction) { (void)server; (void)direction; return 0; }
-int kwl_volume_is_open(void) { return 0; }
 int32_t kwl_media_width(void) { return 0; }
 int32_t glass_text_width(struct kwl_server *server, enum glass_size size, const char *text) { (void)server; (void)size; (void)text; return 0; }
 

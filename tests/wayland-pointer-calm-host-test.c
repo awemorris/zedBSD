@@ -173,19 +173,15 @@ int kwl_menu_is_open(void) { return test_menu; }
 float kwl_home_progress(struct kwl_server *server) { (void)server; return 0.0f; }
 int kwl_arrange_showing(struct kwl_server *server) { (void)server; return 0; }
 int kwl_bluetooth_ask_showing(void) { return 0; }
-int kwl_bluetooth_is_open(void) { return 0; }
 int kwl_cloud_is_open(void) { return 0; }
 int kwl_corner_showing(void) { return 0; }
 int kwl_keyboard_showing(void) { return 0; }
-int kwl_network_is_open(void) { return 0; }
 int kwl_notify_log_showing(void) { return 0; }
 int kwl_notify_popup_showing(void) { return 0; }
 int kwl_power_dialog_showing(struct kwl_server *server) { (void)server; return 0; }
-int kwl_power_menu_is_open(void) { return 0; }
 int kwl_record_panel_showing(void) { return 0; }
 int kwl_status_panel_is_open(void) { return 0; }
 int kwl_system_dialog_showing(void) { return 0; }
-int kwl_volume_is_open(void) { return 0; }
 unsigned kwl_popup_collect(struct kwl_server *server, struct kwl_object **popups, unsigned capacity) { (void)server; (void)popups; (void)capacity; return 0U; }
 
 /* One output, and a window drawn with the compositor's title bar. */

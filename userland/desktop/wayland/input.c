@@ -1706,8 +1706,8 @@ multitouch(
 }
 
 /*
- * Tells whether an Alt key is held now (the network's icon opens its
- * details on an Alt+click, network.c, ws099-p032).
+ * Tells whether an Alt key is held now (the window switcher ends when it is
+ * let go).
  */
 int
 kwl_input_alt_held(

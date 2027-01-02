@@ -30,6 +30,7 @@
  */
 
 #include "kwl.h"
+#include "status-page.h"
 
 #include "userland/desktop/libkeiland/system/kl-system-protocol.h"
 
@@ -191,6 +192,8 @@ kwl_bluetooth_tick(
 	struct kwl_server *server)
 {
 	unsigned changed;
+	unsigned look_before;
+	unsigned look;
 
 	/* The login screen's compositor has no Bluetooth. */
 	if (server->greeter)
@@ -214,13 +217,22 @@ kwl_bluetooth_tick(
 	changed = 0U;
 	(void)kl_backend_bluetooth_update(bt_state.backend, &changed);
 	if ((changed & (KL_BACKEND_BT_CHANGED_STATE | KL_BACKEND_BT_CHANGED_DEVICES)) != 0U) {
+		look_before = kwl_bluetooth_bar_look();
 		kl_backend_bluetooth_get_state(bt_state.backend, &bt_state.state);
 		bt_state.count = kl_backend_bluetooth_get_devices(bt_state.backend, bt_state.devices, KL_BACKEND_BT_DEVICES_MAX);
 		if (bt_state.count > KL_BACKEND_BT_DEVICES_MAX)
 			bt_state.count = KL_BACKEND_BT_DEVICES_MAX;
 		bt_log_state();
 		bt_tell(server);
-		server->dirty = 1;
+
+		/* The frame only when the bar's icon changed; else the popup alone. */
+		look = kwl_bluetooth_bar_look();
+		if (look != look_before) {
+			server->dirty = 1;
+		} else {
+			kwl_status_panel_damage_page(server, KWL_STATUS_CONTROLS);
+			kwl_status_panel_damage_page(server, KWL_STATUS_BLUETOOTH);
+		}
 	}
 
 	/* The answers, and a pairing's questions. */

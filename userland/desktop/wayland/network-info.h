@@ -6,11 +6,10 @@
  */
 
 /*
- * The network's details for the system bar (network-info.c, ws099-p032):
- * the rows of the panel an Alt+click on the network's icon opens, worked
- * out from the watch's state and scan and from a reading of the
- * interfaces and the DNS servers (libkeiland-backend's
- * kl_backend_network_get_links and _get_dns).
+ * The network's details for the system bar (network-info.c): the rows of the
+ * details the system indicator's Wi-Fi page shows, worked out from the
+ * watch's state and scan and from a reading of the interfaces and the DNS
+ * servers (libkeiland-backend's kl_backend_network_get_links and _get_dns).
  *
  * It draws nothing and keeps nothing but the caller's previous sample (for
  * the transfer rates), so the host tests run it alone.

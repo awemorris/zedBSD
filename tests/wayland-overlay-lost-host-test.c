@@ -91,10 +91,6 @@ static int frame_showing;
 /* The compositor's UI that has a box over the desktop, by the order of the overlay's list. */
 enum test_ui {
 	TEST_UI_MENU,
-	TEST_UI_NETWORK,
-	TEST_UI_BLUETOOTH,
-	TEST_UI_POWER,
-	TEST_UI_VOLUME,
 	TEST_UI_STATUS,
 	TEST_UI_ARRANGE,
 	TEST_UI_APPS,
@@ -1874,16 +1870,6 @@ kwl_menu_box(
 	return shown;
 }
 
-/* The other UIs' boxes, as the case placed them. */
-int
-kwl_network_box(
-	struct kwl_server *owner,
-	struct kwl_overlay_box *box)
-{
-	(void)owner;
-	return test_ui_box(TEST_UI_NETWORK, box);
-}
-
 int
 kwl_cloud_box(
 	struct kwl_server *owner,
@@ -1894,33 +1880,6 @@ kwl_cloud_box(
 
 	/* Not shown. */
 	return 0;
-}
-
-int
-kwl_bluetooth_box(
-	struct kwl_server *owner,
-	struct kwl_overlay_box *box)
-{
-	(void)owner;
-	return test_ui_box(TEST_UI_BLUETOOTH, box);
-}
-
-int
-kwl_power_menu_box(
-	struct kwl_server *owner,
-	struct kwl_overlay_box *box)
-{
-	(void)owner;
-	return test_ui_box(TEST_UI_POWER, box);
-}
-
-int
-kwl_volume_box(
-	struct kwl_server *owner,
-	struct kwl_overlay_box *box)
-{
-	(void)owner;
-	return test_ui_box(TEST_UI_VOLUME, box);
 }
 
 int
@@ -2092,8 +2051,7 @@ case_ui_above(
 {
 	static const enum kwl_overlay_why whys[TEST_UI_COUNT] = {
 		KWL_OVERLAY_WHY_MENU, KWL_OVERLAY_WHY_MENU, KWL_OVERLAY_WHY_MENU,
-		KWL_OVERLAY_WHY_MENU, KWL_OVERLAY_WHY_MENU, KWL_OVERLAY_WHY_MENU,
-		KWL_OVERLAY_WHY_MENU, KWL_OVERLAY_WHY_MENU, KWL_OVERLAY_WHY_MENU,
+		KWL_OVERLAY_WHY_MENU, KWL_OVERLAY_WHY_MENU,
 		KWL_OVERLAY_WHY_IME, KWL_OVERLAY_WHY_POPUP, KWL_OVERLAY_WHY_CURSOR
 	};
 	unsigned which;

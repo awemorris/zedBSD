@@ -1179,8 +1179,8 @@ the power strategy (`power-menu.c`) call the backend's
 implements them in `backend/zedbsd/overlay-zedbsd.c` (zedBSD's overlay
 extension of Vulkan and the kernel's GPU descriptor) and `power-zedbsd.c`
 (the kernel's thermal strategy); Linux and FreeBSD answer `ENOTSUP` or that
-there is no overlay, so every video is composed and the power menu shows no
-strategy rows. On Linux and FreeBSD the network display and the RDP headless
+there is no overlay, so every video is composed and the Power Mode page offers
+no choice of mode. On Linux and FreeBSD the network display and the RDP headless
 session cannot start either: libmedia's video encoder is not built there, and
 `compat/media-encoder-none.c` answers `ENOTSUP` to creating one. The Linux and FreeBSD builds are under `apps/` because they build
 the desktop for another operating system; each package's `Makefile.linux` and

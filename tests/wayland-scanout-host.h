@@ -246,12 +246,8 @@ int kwl_screenshot_waiting(void) { return 0; }
 int kwl_record_wants_frames(void) { return 0; }
 int kwl_glass_overlay(struct kwl_server *owner) { (void)owner; return 0; }
 int kwl_menu_is_open(void) { return menu_open; }
-int kwl_network_is_open(void) { return 0; }
-int kwl_bluetooth_is_open(void) { return 0; }
 int kwl_cloud_is_open(void) { return 0; }
-int kwl_power_menu_is_open(void) { return 0; }
 int kwl_bluetooth_ask_showing(void) { return 0; }
-int kwl_volume_is_open(void) { return 0; }
 int kwl_status_panel_is_open(void) { return 0; }
 int kwl_record_panel_showing(void) { return 0; }
 int kwl_power_dialog_showing(struct kwl_server *owner) { (void)owner; return 0; }
