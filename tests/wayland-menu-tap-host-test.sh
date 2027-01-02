@@ -26,7 +26,7 @@ FLAGS="-std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror \
 
 # The status panel's menus as they are, but for what the check fakes of them (their names set aside here).
 OBJECTS=
-for name in network bluetooth-bar cloud-bar cloud-words volume power-menu; do
+for name in network bluetooth-bar cloud-bar cloud-words volume power-menu text-wrap; do
 	$CC $FLAGS -Wno-format-truncation \
 	    -Dkwl_volume_panel_state=real_volume_panel_state \
 	    -Dkwl_volume_panel_slide=real_volume_panel_slide \

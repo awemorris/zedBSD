@@ -134,6 +134,8 @@ void kwl_bluetooth_bar_watch(unsigned on) { (void)on; }
 const char *kl_tr(const char *english) { return english; }
 struct kl_backend_online_status_watch *kwl_online_bar_watch(void) { return NULL; }
 void kwl_timer_wake_at(struct kwl_server *server, struct kwl_timer *timer, const char *name, uint64_t at_ms) { (void)server; (void)timer; (void)name; (void)at_ms; }
+void kwl_timer_init(struct kwl_timer *timer, const char *name, kwl_timer_fire_fn *fire) { timer->name = name; timer->fire = fire; }
+void kwl_timer_set(struct kwl_server *server, struct kwl_timer *timer, uint64_t at_ms) { (void)server; timer->due_ms = at_ms; }
 int kwl_io_device_submit(struct kwl_server *server, struct kwl_lane_job *job, const struct kwl_lane_ops *ops, uint64_t key) { (void)server; (void)ops; (void)key; test_job = job; return 0; }
 void kwl_seat_focus(struct kwl_server *server) { (void)server; }
 int kwl_plane_placed(const struct kwl_plane_places *places, unsigned slot, int32_t *x, int32_t *top) { (void)places; (void)slot; *x = TEST_STATUS_X; *top = 0; return 1; }
@@ -698,7 +700,7 @@ status_middle(
 	return 0;
 }
 
-/* The places of the status panel that open a menu of now, and the menu each opens. */
+/* The places of the status panel that open a menu or a page of it, and what each opens. */
 enum test_place {
 	TEST_PLACE_WIFI,
 	TEST_PLACE_BLUETOOTH,
@@ -716,7 +718,7 @@ place_open(
 	enum test_place place)
 {
 	if (place == TEST_PLACE_WIFI)
-		return kwl_network_is_open();
+		return kwl_status_panel_showing(KWL_STATUS_WIFI);
 	if (place == TEST_PLACE_BLUETOOTH)
 		return kwl_bluetooth_is_open();
 	if (place == TEST_PLACE_CLOUD)
@@ -749,7 +751,7 @@ test_row_stays(
 
 		/* The tap opens the menu, and the finger comes back and moves on. */
 		tap();
-		check(place_open(place) && !kwl_status_panel_is_open(), where, "the tap opens the menu");
+		check(place_open(place) && (place == TEST_PLACE_WIFI || !kwl_status_panel_is_open()), where, "the tap opens the menu");
 		test_now += gap;
 		finger(TEST_TO_ROW, 20);
 		check(place_open(place), where, "it stays open while the finger moves");
@@ -889,7 +891,7 @@ main(void)
 	test_popup_stays(TEST_ARRANGE, "arrangement menu");
 	test_popup_stays(TEST_CLIENT, "client's popup");
 	test_popup_inside();
-	test_row_stays(TEST_PLACE_WIFI, "network menu");
+	test_row_stays(TEST_PLACE_WIFI, "Wi-Fi page");
 	test_row_stays(TEST_PLACE_BLUETOOTH, "bluetooth menu");
 	test_row_stays(TEST_PLACE_CLOUD, "cloud popup");
 	test_row_stays(TEST_PLACE_SOUND, "volume popup");

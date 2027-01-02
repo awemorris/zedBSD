@@ -2692,10 +2692,12 @@ tall:
 | Controls | Tiles for the network, Bluetooth and Cloud Storage; the volume |
 | Cloud and Notifications | How far the sync has come, the newest notifications (without cloud storage, the notifications alone) |
 | More | The input language, screen recording, the power mode on a machine with a battery |
+| Wi-Fi | The network in use with its addresses; the other networks and the field for a key |
 
-- A tile's "›" opens the popup its subject has of its own (the network,
-  Bluetooth, Cloud Storage, the power mode; the sound's "›" the volume's), and
-  the rest of the tile acts. The foot has a button that opens Settings.
+- A tile's "›" opens the Wi-Fi page for the network, and for the others the
+  popup the subject has of its own (Bluetooth, Cloud Storage, the power mode;
+  the sound's "›" the volume's), and the rest of the tile acts. The foot has a
+  button that opens Settings.
 - The line at the bottom names the three pages. A finger that draws the popup
   aside, or two fingers on a touch pad, go to the page beside. A page longer
   than the popup scrolls within it, by a finger, the wheel or a touch pad.
@@ -2716,7 +2718,11 @@ The frame (`status-panel.c`, with `status-input.c` for the wheel, the touch pad
 and the keys, and `status-frame.c` for the drawing) owns the place, the pages,
 the scrolling, the focus and the keys. A page (`struct kwl_status_page_ops`,
 `status-page.h`) only says what its panes hold and what a press of an item does;
-the three pages are in `status-top.c`.
+the three top pages are in `status-top.c`, and the Wi-Fi page is in
+`network.c`, with the network's state. While the Wi-Fi page shows it keeps the
+radios scanning and reads the addresses again each second. A key typed on it is
+wiped when its field or the page goes, by whatever way, and is in no log and in
+no item's name.
 
 **Cloud Storage popup.** The "›" of the Cloud Storage tile, and the cloud pane
 of the second page, open the popup (`cloud-bar.c`), the second level of the
