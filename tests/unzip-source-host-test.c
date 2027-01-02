@@ -578,14 +578,23 @@ test_file(
 	int result;
 	int first;
 	int same;
+	int error;
 
-	/* Takes the whole file; one byte more so that an empty one has a buffer. */
+	/* Finds the length of the file. */
 	file = fopen(path, "rb");
-	if (file == NULL || fseek(file, 0, SEEK_END) != 0)
+	if (file == NULL)
+		exit(1);
+	error = fseek(file, 0, SEEK_END);
+	if (error != 0)
 		exit(1);
 	length = ftell(file);
-	if (length < 0 || fseek(file, 0, SEEK_SET) != 0)
+	if (length < 0)
 		exit(1);
+	error = fseek(file, 0, SEEK_SET);
+	if (error != 0)
+		exit(1);
+
+	/* Takes the whole file; one byte more so that an empty one has a buffer. */
 	bytes = malloc((size_t)length + 1U);
 	if (bytes == NULL)
 		exit(1);
