@@ -17,6 +17,7 @@
 #include "page/find.h"
 #include "page/page.h"
 #include "base/encoding.h"
+#include "base/os-time.h"
 #include "base/stats.h"
 #include "bind/internal.h"
 #include "bind/webauthn-core.h"
@@ -9749,6 +9750,7 @@ frame_scroller_move(
 	int gesture;
 	int dropped;
 	int moved;
+	int down;
 
 	if (state == NULL)
 		state = &own;
@@ -9798,6 +9800,7 @@ frame_scroller_move(
 
 			/* Whether the person moves it down or up, which the drawing may follow. */
 			moved = next_y != state->y;
+			down = next_y > state->y;
 
 			/* The state counts the layout's pixels; the element keeps CSS pixels of its document. */
 			element->scroll_x = next_x / state->zoom;
@@ -9807,8 +9810,14 @@ frame_scroller_move(
 			dom_note_change(&element->node, DOM_CHANGE_SCROLL, NULL, NULL);
 			(void)bind_note_scroll(&element->node, user);
 			page_scroll_shown_note(page, &element->node);
-			if (moved && document == page->document)
+			if (moved && document == page->document) {
+				/* Another scroller takes another turn (page_roll_state). */
+				if (page->roll_node != &element->node)
+					page->roll_turn++;
 				page->roll_node = &element->node;
+				page->roll_moved_ns = wb_os_monotonic_ns();
+				page->roll_way = down;
+			}
 		}
 		return 1;
 	}

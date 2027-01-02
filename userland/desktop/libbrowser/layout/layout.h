@@ -1822,6 +1822,8 @@ struct layout_tree {
 	/* The box the anchors were last looked at for (NULL: none), and whether one ties a box it moves to one it does not. */
 	const struct layout_box *roll_anchor_box;
 	int roll_anchored;
+	/* How far above and below its clip the content of the rolled scroller is painted (0: as of any scroller). */
+	layout_unit roll_room[2];
 	/* The scroll of the viewport the tree is built for (fixed boxes are placed in the viewport at that scroll); sticky.c moves them from it. */
 	layout_unit scroll_x;
 	layout_unit scroll_y;

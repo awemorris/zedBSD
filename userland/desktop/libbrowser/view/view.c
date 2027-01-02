@@ -4395,6 +4395,7 @@ view_scroll_choose(
 	int snaps;
 	int stopped;
 	int turns;
+	int waits;
 	int error;
 
 	/* A touch pad's page hears of the first move before its scroller is looked for. */
@@ -4405,6 +4406,7 @@ view_scroll_choose(
 
 	/* The scroller under the place, on the page as it is now (none: the page's own). */
 	scroller = NULL;
+	target = NULL;
 	held = 0;
 	picks = 0;
 	snaps = 0;
@@ -4458,6 +4460,12 @@ view_scroll_choose(
 
 		/* What the gesture moves. */
 		view->page->scroll_latch = scroller;
+
+		/* A listener that may cancel a pad's wheel there keeps the drawing from moving the scroller ahead of the page. */
+		waits = 0;
+		if (view->scroll_begin_pad && scroller != NULL && target != NULL)
+			waits = bind_wheel_held(page_input_window(view->page, target), target);
+		view->page->roll_waits = waits;
 		view->page->scroll_gesture = gesture;
 		view->page->picker_gesture = picks ? gesture : 0U;
 		if (view->scroll_begin_pad)
@@ -8241,6 +8249,8 @@ view_commit_scene(
 	struct view_place *place)
 {
 	struct paint_scene *made;
+	struct page_roll rolled;
+	const struct paint_list *list;
 	int error;
 
 	/* No page has nothing to commit. */
@@ -8296,7 +8306,52 @@ view_commit_scene(
 	place->user_fixed = !view_user_scrolls(view);
 	place->scroll_mark = page_scroll_mark_state(view->page);
 	place->page_serial = view->page_serial;
+
+	/* The scroller the drawing may move ahead, where the list holds its content. */
+	memset(&place->roll, 0, sizeof(place->roll));
+	place->roll_moves = 0;
+	page_roll_state(view->page, &rolled);
+	place->roll.low = rolled.low;
+	place->roll.high = rolled.high;
+	place->roll.gesture = rolled.gesture;
+	list = &view->scene->list;
+	if (list->roll != 0U) {
+		place->roll.y = list->pins[list->roll].rolled;
+		place->roll.shown_low = list->roll_low;
+		place->roll.shown_high = list->roll_high;
+
+		/* Only a list of the tree as it is now, whose content moves with nothing else, is moved. */
+		if (list->roll_flags == 0U &&
+		    list->pin_flags == 0U &&
+		    rolled.turn != 0U &&
+		    view->page->layout.roll_count != 0U &&
+		    view->page->layout.roll_pins[0].rolled == place->roll.y)
+			place->roll_moves = 1;
+	}
 	return 0;
+}
+
+/* Reports what names the page's scroller the drawing may move now, and the program's gesture that moves it. */
+void
+view_roll_now(
+	const struct browser_view *view,
+	struct view_roll_key *key,
+	uint32_t *gesture)
+{
+	struct page_roll rolled;
+
+	/* Without a page there is none. */
+	memset(key, 0, sizeof(*key));
+	*gesture = 0U;
+	key->page_serial = view->page_serial;
+	key->scale = view->device_scale;
+	if (view->page == NULL)
+		return;
+
+	/* The page's. */
+	page_roll_state(view->page, &rolled);
+	key->turn = rolled.turn;
+	*gesture = rolled.gesture;
 }
 
 /*

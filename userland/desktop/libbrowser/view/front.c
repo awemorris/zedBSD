@@ -259,6 +259,9 @@ struct front_item {
 	int64_t pushed_us;
 	int64_t stamp_us;
 	int64_t made_us;
+	/* The scroller the entry was drawn moving already (view_roll.id; 0: none), and how far (layout units). */
+	uint64_t roll_id;
+	int64_t roll_moved;
 };
 
 /*
@@ -458,6 +461,13 @@ struct view_front {
 	int64_t drawn_nav;
 	layout_unit drawn_scroll;
 	int presents;
+	/* The scroller's number, what it names, the last number given, and the distances queued under it that the page has run (the script thread's). */
+	struct view_roll_key roll_key;
+	uint64_t roll_number;
+	uint64_t roll_last;
+	int64_t roll_told;
+	/* Where the scroller stood in the picture drawn last (under the lock). */
+	layout_unit picture_roll;
 };
 
 /*
@@ -475,6 +485,7 @@ static int front_idle(struct view_front *front);
 static int front_free_time(struct view_front *front, int timeout);
 static void front_idle_sweep(struct view_front *front, int *timeout);
 static void front_execute(struct view_front *front, struct front_item *item);
+static uint64_t front_roll_number(struct view_front *front);
 static void front_fullscreen_left(struct view_front *front);
 static struct browser_drop *front_drop_copy(const struct browser_drop *drop);
 static void front_show(struct view_front *front, int visible);
@@ -2224,6 +2235,49 @@ view_front_commit(
 }
 
 /*
+ * Reports where a committed frame's scroller is drawn with what the program
+ * placed: the frame's place plus what was queued that the page had not run,
+ * within the scroll the person may move it to.
+ */
+layout_unit
+view_roll_place(
+	const struct view_roll *roll,
+	const struct view_draw *draw)
+{
+	int64_t place;
+
+	/* Nothing queued for it: where the frame has it. */
+	if (roll->id == 0U || draw->roll_id != roll->id)
+		return roll->y;
+
+	/* Succeeded: moved by what waits. */
+	place = (int64_t)roll->y + (draw->roll_sum - roll->told);
+	if (place < (int64_t)roll->low)
+		place = roll->low;
+	if (place > (int64_t)roll->high)
+		place = roll->high;
+	return (layout_unit)place;
+}
+
+/* Reports, on the view's script thread, the number of the page's scroller the drawing may move. */
+uint64_t
+view_front_roll_number(
+	struct browser_view *view)
+{
+	struct view_front *front;
+	uint64_t number;
+
+	/* A view of the caller's thread has none. */
+	front = view_front_of(view);
+	if (front == NULL)
+		return 0U;
+
+	/* Succeeded: the front's. */
+	number = front_roll_number(front);
+	return number;
+}
+
+/*
  * Holds the latest committed frame of a view of its own threads as
  * view_front_commit does, and takes what the program placed last in the same
  * hold of the front's lock, so that the placement and the frame are of one
@@ -2975,6 +3029,10 @@ front_loop(
 				unit = vm_agent_unit_begin(&front->agent, 0);
 				front_execute(front, item);
 				vm_agent_unit_end(unit);
+
+				/* A move drawn ahead is in the page now, whether or not the page moved by it. */
+				if (item->roll_id != 0U && item->roll_id == front_roll_number(front))
+					front->roll_told += item->roll_moved;
 				bind_event_input_time(0);
 				view_set_input_time(front->view, 0);
 				(void)view_focus_settle(front->view);
@@ -3869,6 +3927,11 @@ front_commit(
 	commit->user_fixed = place.user_fixed;
 	commit->scroll_mark = place.scroll_mark;
 	commit->page_serial = place.page_serial;
+	commit->roll = place.roll;
+	commit->roll.number = front_roll_number(front);
+	commit->roll.told = front->roll_told;
+	if (place.roll_moves)
+		commit->roll.id = commit->roll.number;
 	commit->place_done = front->place_done;
 	commit->scale = scale;
 	commit->scroll_held = place.scroll_held;
@@ -4079,6 +4142,36 @@ front_commit_shown(
 	if (old->scene == commit->scene)
 		return 1;
 	return paint_scene_alike(old->scene, commit->scene, commit->scroll_y, commit->layout_scroll, commit->width, commit->height);
+}
+
+/*
+ * Reports, on the script thread, the number of the page's scroller the drawing
+ * may move (0: none).  Another scroller, page or scale takes a new number, and
+ * nothing queued under the old one counts any more.
+ */
+static uint64_t
+front_roll_number(
+	struct view_front *front)
+{
+	struct view_roll_key key;
+	uint32_t gesture;
+
+	/* What names the scroller now. */
+	view_roll_now(front->view, &key, &gesture);
+	if (key.page_serial == front->roll_key.page_serial &&
+	    key.turn == front->roll_key.turn &&
+	    key.scale == front->roll_key.scale)
+		return front->roll_number;
+
+	/* Succeeded: another one, under a new number. */
+	front->roll_key = key;
+	front->roll_told = 0;
+	front->roll_number = 0U;
+	if (key.turn != 0U) {
+		front->roll_last++;
+		front->roll_number = front->roll_last;
+	}
+	return front->roll_number;
 }
 
 /*

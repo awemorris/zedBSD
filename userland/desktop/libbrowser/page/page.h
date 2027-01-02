@@ -1882,6 +1882,11 @@ struct page {
 	double scroll_shown_due;
 	/* The scroller of the page's document the person moved down or up last (an element, a root of the heap; NULL: none), whose content the drawing may move (layout/roll.c). */
 	struct dom_node *roll_node;
+	/* How many times roll_node was given another scroller, when the person moved it last (wb_os_monotonic_ns) and which way (1: down), and whether its gesture's moves wait for the page (a listener may cancel the wheel there). */
+	uint32_t roll_turn;
+	uint64_t roll_moved_ns;
+	int roll_way;
+	int roll_waits;
 	/* Whether the time the page's own place is shown ended since the view looked last: the view, which draws that place over the page, draws again without it. */
 	int scroll_mark_ended;
 	/* The node the person pressed last (a root of the heap; NULL: none), which a key's scroll starts at while no element of its document has the focus. */
@@ -3498,6 +3503,16 @@ struct page_scroll_state {
 	/* The one that keeps it (an element, or a frame's document), when kept is set. */
 	struct dom_node *keeper;
 };
+
+/* The scroller of the page's document the drawing may move, as it is now (page_roll_state): its turn (grows as another is chosen; 0: none), the program's gesture that moves it (0: none), its scroll and how far the person may move it (layout units). */
+struct page_roll {
+	uint32_t turn;
+	uint32_t gesture;
+	layout_unit y;
+	layout_unit low;
+	layout_unit high;
+};
+void page_roll_state(const struct page *page, struct page_roll *roll);
 int page_user_scroll_range(const struct layout_tree *tree, const struct dom_element *element, struct page_scroll_state *state);
 int page_script_scroll_range(const struct layout_tree *tree, const struct dom_element *element, struct page_scroll_state *state);
 const struct layout_box *page_layout_box(struct page *page, const struct dom_node *node);

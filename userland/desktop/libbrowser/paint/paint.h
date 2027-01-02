@@ -510,6 +510,9 @@ struct paint_list {
 	/* The pin of the content of the scroller the drawing may move (a LAYOUT_PIN_ROLL of pins; 0: none), and why it may not (LAYOUT_ROLL_*; 0: it may). */
 	uint32_t roll;
 	unsigned roll_flags;
+	/* The places of the rolled scroller's scroll its content is in the list for. */
+	layout_unit roll_low;
+	layout_unit roll_high;
 	/* The runs its items fall in, in order (in the arena, made with its scene or, for a drawing's resolved list, with the drawing; NULL: none, every item is walked). */
 	const struct paint_span *spans;
 	size_t span_count;
