@@ -727,6 +727,13 @@ test_left(void)
 	draw(0U);
 	check(text_of("Connecting to office...") != NULL && text_of("home-5g") == NULL, "left: the network waited for");
 
+	/* A long name wraps the state: "Connecting to office network" is 224 wide, the pane's whole width. */
+	set_connected();
+	(void)snprintf(network_view.connecting, sizeof(network_view.connecting), "office network of the third");
+	draw(0U);
+	check(text_at("Connecting to office network", 1322, 118 + 30 + 16, kwl_status_soft), "left: a long state's first line");
+	check(text_at("of the third...", 1322, 118 + 52 + 16, kwl_status_soft), "left: and its second");
+
 	/* A cable alone. */
 	set_connected();
 	network_view.state.kind = KL_BACKEND_NETWORK_WIRED;
