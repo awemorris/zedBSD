@@ -9,8 +9,9 @@
 
 /*
  * Host test of what init does with a halt, power-off or reboot asked for
- * while it starts a service, with a service that never was ready, and how it
- * asks the kernel to keep its messages off the console:
+ * while it starts a service, with a service that never was ready, how it
+ * asks the kernel to keep its messages off the console, and where the output
+ * of a service goes:
  * userland/base/init/main.c, unchanged.
  *
  * Every call of main.c that would act on the host is replaced by a mock, and
@@ -52,6 +53,7 @@
 #define NOTIFY_READ_DESCRIPTOR 1001
 #define NOTIFY_WRITE_DESCRIPTOR 1002
 #define LISTENER_DESCRIPTOR 1003
+#define NULL_DESCRIPTOR 1004
 
 /*
  * The process ids of the pretend services.  They are above the largest id a
@@ -184,6 +186,17 @@ static int console_log_count;
 static uint32_t console_log_value;
 static int system_closed;
 
+/* Where the program a pretend child runs returns to, and whether the next fork gives the child. */
+static jmp_buf program_runs;
+static int next_fork_is_child;
+
+/* The errno an open of /dev/null fails with, or 0. */
+static int null_open_errno;
+
+/* What the child's standard streams stand for (-1: still init's own), and whether the spare descriptor was closed. */
+static int child_streams[3];
+static int null_closed;
+
 static uint64_t host_clock_ms(void);
 static void advance(uint64_t milliseconds, int signal_ends_it);
 static void take_plan(struct plan *plan);
@@ -202,6 +215,7 @@ static int test_pause(void);
 static pid_t test_waitpid(pid_t pid, int *status, int options);
 static pid_t test_fork(void);
 static int test_execv(const char *path, char *const arguments[]);
+static int test_dup2(int from, int to);
 static int test_pipe2(int descriptors[2], int flags);
 static ssize_t test_read(int descriptor, void *buffer, size_t size);
 static int test_accept4(int descriptor, struct sockaddr *address, socklen_t *length, int flags);
@@ -217,6 +231,8 @@ static void plan_request(uint64_t when, const char *request);
 static int answer_has(int client, const char *text);
 static void run_console_log(char *text, size_t size);
 static void case_console_log(void);
+static int run_service_program(struct service *service);
+static void case_service_output(void);
 static void run_ready_notice(const char *name, uint64_t ready_at, char *text, size_t size);
 static void case_ready_notice(void);
 static void case_slow_ready(void);
@@ -430,6 +446,13 @@ test_open(
 	int differs;
 
 	(void)flags;
+	differs = strcmp(path, "/dev/null");
+	if (differs == 0 && null_open_errno != 0) {
+		errno = null_open_errno;
+		return -1;
+	}
+	if (differs == 0)
+		return NULL_DESCRIPTOR;
 	differs = strcmp(path, "/dev/system");
 	if (differs == 0 && system_open_errno != 0) {
 		errno = system_open_errno;
@@ -492,6 +515,8 @@ test_close(
 		notify_closed++;
 	if (descriptor == SYSTEM_DESCRIPTOR)
 		system_closed++;
+	if (descriptor == NULL_DESCRIPTOR)
+		null_closed++;
 	if (descriptor >= SYSTEM_DESCRIPTOR)
 		return 0;
 	return close(descriptor);
@@ -622,11 +647,17 @@ test_fork(
 	process_count++;
 	fork_count++;
 
-	/* Succeeded: init is always the parent. */
+	/* The child, in a case that follows it to its program. */
+	if (next_fork_is_child) {
+		next_fork_is_child = 0;
+		return 0;
+	}
+
+	/* Succeeded: init is the parent. */
 	return process->pid;
 }
 
-/* Starts no program; init's side of a fork never comes here. */
+/* Starts no program: hands control back to the case that made the child. */
 static int
 test_execv(
 	const char *path,
@@ -634,8 +665,20 @@ test_execv(
 {
 	(void)path;
 	(void)arguments;
-	errno = ENXIO;
-	return -1;
+
+	/* A program is run only by the child of a case, which waits for it. */
+	longjmp(program_runs, 1);
+}
+
+/* Records what a pretend child puts in the place of a standard stream. */
+static int
+test_dup2(
+	int from,
+	int to)
+{
+	if (to >= 0 && to < 3)
+		child_streams[to] = from;
+	return to;
 }
 
 /* Gives the pretend readiness pipe. */
@@ -784,6 +827,7 @@ static int test_load_system(struct rcconf_model *model);
 #define waitpid test_waitpid
 #define fork test_fork
 #define execv test_execv
+#define dup2 test_dup2
 #define pipe2 test_pipe2
 #define read test_read
 #define accept4 test_accept4
@@ -802,6 +846,7 @@ static int test_load_system(struct rcconf_model *model);
 
 #undef main
 #undef read
+#undef dup2
 #undef close
 
 /* The boot parameters are not read by this test. */
@@ -916,6 +961,11 @@ reset(
 	console_log_count = 0;
 	console_log_value = 0xffffffffU;
 	system_closed = 0;
+	next_fork_is_child = 0;
+	null_open_errno = 0;
+	null_closed = 0;
+	for (index = 0; index < 3; index++)
+		child_streams[index] = -1;
 	action_requested = INIT_ACTION_NONE;
 	reload_requested = 0;
 	emergency_requested = 0;
@@ -2445,6 +2495,7 @@ main(
 	case_rcconf_broken();
 	case_rcconf_defaults_broken();
 	case_console_log();
+	case_service_output();
 	case_ready_notice();
 	reset();
 
@@ -2603,6 +2654,56 @@ case_console_log(
 	run_console_log(text, sizeof(text));
 	CHECK(console_log_count == 0, "console log no open: not asked");
 	CHECK(strncmp(text, refused, sizeof(refused) - 1U) == 0, "console log no open: says so");
+}
+
+/* Starts a service as its own child does, up to the program; returns whether the program was run. */
+static int
+run_service_program(
+	struct service *service)
+{
+	next_fork_is_child = 1;
+	if (setjmp(program_runs) == 0) {
+		(void)spawn_service(service);
+		return 0;
+	}
+
+	/* Succeeded: the child came to its program. */
+	return 1;
+}
+
+/* A service's standard output is /dev/null, its standard input and error init's own. */
+static void
+case_service_output(
+	void)
+{
+	static const enum service_type types[] = {
+		SERVICE_DAEMON, SERVICE_ONESHOT, SERVICE_RESPAWN
+	};
+	struct service *service;
+	size_t index;
+	int ran;
+
+	/* Every kind of service. */
+	for (index = 0; index < sizeof(types) / sizeof(types[0]); index++) {
+		reset();
+		service = add_service("thermal", 0);
+		service->type = types[index];
+		ran = run_service_program(service);
+		CHECK(ran, "service output: the program is run");
+		CHECK(child_streams[1] == NULL_DESCRIPTOR, "service output: the standard output is the null device");
+		CHECK(child_streams[0] == -1, "service output: the standard input stays");
+		CHECK(child_streams[2] == -1, "service output: the standard error stays");
+		CHECK(null_closed == 1, "service output: the spare descriptor is closed");
+	}
+
+	/* Without the null device the service runs with the console. */
+	reset();
+	null_open_errno = ENOENT;
+	service = add_service("thermal", 0);
+	ran = run_service_program(service);
+	CHECK(ran, "service output no device: the program is run");
+	CHECK(child_streams[1] == -1, "service output no device: the standard output stays");
+	CHECK(null_closed == 0, "service output no device: nothing closed");
 }
 
 /* Starts a service that is ready at a moment, and takes what init wrote on the standard error meanwhile. */

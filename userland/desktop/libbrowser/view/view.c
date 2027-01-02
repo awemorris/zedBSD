@@ -103,12 +103,6 @@
 /* The most places find_next moves in one round. */
 #define VIEW_FIND_STEPS_MAX	1000
 
-/* How long a scroll rests before what it brought under the pointer is told of the pointer, in nanoseconds. */
-#define VIEW_OVER_REST_NS	100000000U
-
-/* How long after a layout what it brought under the pointer is told of the pointer, in nanoseconds (about a frame). */
-#define VIEW_OVER_LAYOUT_NS	16000000U
-
 /*
  * How long one browser_view_process spends on the requests that ended (the
  * scripts that arrived run in their callbacks), in nanoseconds: the rest
@@ -656,21 +650,29 @@ struct browser_view {
 	int drawn_frames_set;
 	/*
 	 * The filtered boxes the last drawing on the GPU left out for lack of room (paint_gpu_filters_left), and what it
-	 * drew: the frame, the scroll and the target's size.
+	 * drew: the frame, the scroll, the rolled scroller's scroll and the target's size.
 	 */
 	size_t filters_left;
 	uint64_t filters_frame;
 	layout_unit filters_scroll;
+	layout_unit filters_roll;
 	VkExtent2D filters_extent;
+	/* When the last move of a drawn scroller whose wait was counted was queued (the drawing thread's). */
+	int64_t roll_drawn_us;
 	/* The picture the CPU drew last of a scene that may be drawn again in part, the scene (held) and the scroll it was drawn at. */
 	struct paint_bitmap cpu_kept;
 	struct paint_scene *cpu_kept_scene;
 	layout_unit cpu_kept_scroll_y;
 	layout_unit cpu_kept_pin_scroll;
+	layout_unit cpu_kept_roll_y;
+	int cpu_kept_roll_set;
 	/* The frame of another agent the mouse's press went into, which has the mouse while a button is held (0: the page has it). */
 	uint64_t press_frame;
 	/* When the program handed over the input that runs now, which waited for the view's own thread (0: it did not wait). */
 	int64_t input_us;
+	/* The movements the move of the pointer that runs now merged (NULL: none), owned by the mailbox entry that runs. */
+	const struct bind_move *moves;
+	size_t move_count;
 	/* Who the keys go to (view_focus_settle): the frame of another agent (0: the page), the origin of the page's document that has them, and when that last changed. */
 	uint64_t owner_frame;
 	struct bind_origin owner_origin;
@@ -696,14 +698,6 @@ struct browser_view {
 	int pointer_inside;
 	/* Whether that place is a tap's, whose finger is gone: what comes under it is not told of a pointer. */
 	int pointer_tapped;
-	/*
-	 * The scroll, the time of the inner scroller's mark and the count of the page's layouts at the last round, and when
-	 * the pointer is told what a scroll or a layout brought under it (wb_os_monotonic_ns; 0: neither since it was).
-	 */
-	layout_unit over_scroll_y;
-	double over_shown_due;
-	uint32_t over_layout;
-	uint64_t over_due;
 	int press_button;
 	unsigned buttons_down;
 	/* The mouse's buttons whose press was given up for a drag (view_press_give_up): their releases are nobody's. */
@@ -1121,11 +1115,12 @@ static int view_render_cpu(struct browser_view *view, uint32_t *pixels, unsigned
 static int view_render_text(struct browser_view *view, struct text_bytes *const *faces, const struct text_adjust *adjust, uint32_t page_serial, int *changed);
 static int view_render_place(const struct view_commit *commit, const struct view_draw *draw, struct paint_scroll *scroll);
 static int view_render_mark(const struct view_commit *commit, const struct paint_scroll *scroll, struct paint_item *mark);
-static void view_render_counted(struct browser_view *view, const struct view_commit *commit, int placed);
+static void view_render_counted(struct browser_view *view, const struct view_commit *commit, const struct paint_scroll *scroll, int placed);
+static int64_t view_render_place_us(struct browser_view *view, const struct view_commit *commit, const struct view_draw *draw, int placed);
 static void view_gpu_glyphs(struct browser_view *view, const struct text_system *text);
 static int view_turn_list(const struct paint_list *list, float degrees, struct paint_list *copy, const struct paint_list **used);
 static void view_gpu_frame_done(struct browser_view *view);
-static void view_gpu_filters_again(struct browser_view *view, uint64_t frame, layout_unit scroll_y, VkExtent2D extent);
+static void view_gpu_filters_again(struct browser_view *view, uint64_t frame, layout_unit scroll_y, layout_unit roll_y, VkExtent2D extent);
 static void view_trim_page_text(struct browser_view *view);
 static int view_trim_glyphs(struct view_glyph_budget *budget, struct text_system *system, uint32_t page_serial);
 static void view_render_frames(struct browser_view *view, const struct paint_scene *scene, struct paint_drawing *drawing);
@@ -2675,32 +2670,21 @@ view_over_settle(
 	struct browser_view *view)
 {
 	struct page_pointer pointer;
-	uint64_t now;
 	int canceled;
 	int error;
+	int due;
 
-	/* No page, nothing scrolled. */
-	if (view->page == NULL) {
-		view->over_due = 0;
-		return;
-	}
-
-	/* A scroll since the last round, of the page or of a scroller in it (whose mark's time only ends otherwise), puts it off. */
-	now = wb_os_monotonic_ns();
-	if (view->scroll_y != view->over_scroll_y || view->page->scroll_shown_due > view->over_shown_due)
-		view->over_due = now + VIEW_OVER_REST_NS;
-	view->over_scroll_y = view->scroll_y;
-	view->over_shown_due = view->page->scroll_shown_due;
-
-	/* A layout since then may have moved or taken away what was under the pointer (it does not put off a round that waits). */
-	if (view->page->layout_serial != view->over_layout && view->over_due == 0 && !view->pointer_tapped)
-		view->over_due = now + VIEW_OVER_LAYOUT_NS;
-	view->over_layout = view->page->layout_serial;
-	if (view->over_due == 0 || now < view->over_due)
+	/* No page, nothing came under the pointer. */
+	if (view->page == NULL)
 		return;
 
-	/* It rests: told once, when the pointer is the page's. */
-	view->over_due = 0;
+	/* The round is noted; what it brought under the pointer is told once its time came. */
+	page_over_note(view->page, (double)view->scroll_y, !view->pointer_tapped);
+	due = page_over_take(view->page);
+	if (!due)
+		return;
+
+	/* The pointer left the page, a button is held, or a frame, a drag or an open picker has it. */
 	if (!view->pointer_inside || view->buttons_down != 0U || view->hover_frame != 0)
 		return;
 	if (view->drag_page == view->page || page_picker_shown(view->page))
@@ -2722,27 +2706,23 @@ static int
 view_over_timeout(
 	const struct browser_view *view)
 {
+	uint64_t due;
 	uint64_t now;
+	int layouts;
 
-	/* Nothing waits yet. */
-	if (view->over_due == 0) {
-		/* No page, or no mouse that rests over it. */
-		if (view->page == NULL || !view->pointer_inside || view->pointer_tapped)
-			return -1;
-
-		/* The frame drawn after the last round laid the page out: another round notes that soon, whatever else comes. */
-		if (view->page->layout_serial != view->over_layout)
-			return (int)(VIEW_OVER_LAYOUT_NS / 1000000U);
-
-		/* Nothing came under the pointer since it was told. */
+	/* No page, or nothing that waits for the pointer. */
+	if (view->page == NULL)
 		return -1;
-	}
+	layouts = view->pointer_inside && !view->pointer_tapped;
+	due = page_over_next(view->page, layouts);
+	if (due == UINT64_MAX)
+		return -1;
 
 	/* Up to the next millisecond. */
 	now = wb_os_monotonic_ns();
-	if (now >= view->over_due)
+	if (now >= due)
 		return 0;
-	return (int)((view->over_due - now + 999999U) / 1000000U);
+	return (int)((due - now + 999999U) / 1000000U);
 }
 
 /* Collects the page's heap while the view waits at most wait_ms (negative: no bound), when its collection is due soon; whether it did. */
@@ -3343,6 +3323,8 @@ browser_view_pointer_move(
 	if (error != 0)
 		return error;
 	view_pointer_at(view, x, y, 0, modifiers, &pointer);
+	pointer.moves = view->moves;
+	pointer.move_count = view->move_count;
 	error = page_pointer_mouse(view->page, PAGE_POINTER_MOVE, &pointer, &canceled);
 	if (error == 0 && !canceled)
 		error = page_list_box_drag(view->page, &pointer);
@@ -3798,7 +3780,7 @@ view_pointer_button_run(
 		wb_buffer_init(&link);
 		error = view_menu_link(view, &pointer, &link);
 		if (error == 0)
-			error = page_mouse_event(view->page, "contextmenu", &pointer, &menu);
+			error = page_mouse_menu(view->page, &pointer, &menu);
 		if (error != 0) {
 			wb_buffer_release(&link);
 			return error;
@@ -3849,13 +3831,13 @@ view_pointer_button_run(
 			return error;
 		view_pointer_at(view, x, y, button, modifiers, &pointer);
 		pointer.contact = contact;
-		error = page_mouse_event(view->page, "auxclick", &pointer, &menu);
+		error = page_mouse_click(view->page, &pointer, &menu);
 		if (error != 0)
 			return error;
 
 		/* The middle button's click the page did not cancel opens the link under it in a window behind the page. */
 		if (!menu && button == BROWSER_BUTTON_MIDDLE && view->page != NULL) {
-			error = page_link_click_apart(view->page, &pointer);
+			error = page_link_click_apart(view->page);
 			if (error != 0)
 				return error;
 		}
@@ -4420,6 +4402,7 @@ view_scroll_choose(
 	int snaps;
 	int stopped;
 	int turns;
+	int waits;
 	int error;
 
 	/* A touch pad's page hears of the first move before its scroller is looked for. */
@@ -4430,6 +4413,7 @@ view_scroll_choose(
 
 	/* The scroller under the place, on the page as it is now (none: the page's own). */
 	scroller = NULL;
+	target = NULL;
 	held = 0;
 	picks = 0;
 	snaps = 0;
@@ -4483,6 +4467,12 @@ view_scroll_choose(
 
 		/* What the gesture moves. */
 		view->page->scroll_latch = scroller;
+
+		/* A listener that may cancel a pad's wheel there keeps the drawing from moving the scroller ahead of the page. */
+		waits = 0;
+		if (view->scroll_begin_pad && scroller != NULL && target != NULL)
+			waits = bind_wheel_held(page_input_window(view->page, target), target);
+		view->page->roll_waits = waits;
 		view->page->scroll_gesture = gesture;
 		view->page->picker_gesture = picks ? gesture : 0U;
 		if (view->scroll_begin_pad)
@@ -5559,6 +5549,20 @@ view_set_input_time(
 	int64_t input_us)
 {
 	view->input_us = input_us;
+}
+
+/*
+ * Tells the view the movements the move of the pointer that is about to run on
+ * the view's own thread merged (NULL, 0: none).
+ */
+void
+view_set_moves(
+	struct browser_view *view,
+	const struct bind_move *moves,
+	size_t move_count)
+{
+	view->moves = moves;
+	view->move_count = move_count;
 }
 
 /* Tells the frames of other agents which of them has the focus of the page, and reports the one a key goes to (0: the page). */
@@ -7033,7 +7037,7 @@ browser_view_record(
 	paint_gpu_record(&view->gpu, commands, used, framebuffer, extent);
 	if (used == &turned)
 		wb_vector_release(&turned.items);
-	view_gpu_filters_again(view, view->page->paint_generation, view_drawn_scroll(view), extent);
+	view_gpu_filters_again(view, view->page->paint_generation, view_drawn_scroll(view), 0, extent);
 
 	/* Succeeded: the caller's commands draw the page. */
 	return 0;
@@ -7079,7 +7083,7 @@ browser_view_render(
 
 	error = view_render_gpu(view, target, commands, serial);
 	if (error != 0)
-		view_front_drawing(view, NULL, 0, 0, 0);
+		view_front_drawing(view, NULL, 0, 0, 0, 0);
 
 	wb_mutex_unlock(&view->render_lock);
 	if (error != 0)
@@ -7315,6 +7319,16 @@ browser_view_stats(
 	view_stats_put(stats, "scroll.async.refused.count", value);
 	value = portable_atomic_load(&view->stats.scroll_async_flags, PORTABLE_RELAXED);
 	view_stats_put(stats, "scroll.async.flags", value);
+	value = portable_atomic_load(&view->stats.scroll_inner_ready, PORTABLE_RELAXED);
+	view_stats_put(stats, "scroll.inner.ready.count", value);
+	value = portable_atomic_load(&view->stats.scroll_inner_refused, PORTABLE_RELAXED);
+	view_stats_put(stats, "scroll.inner.refused.count", value);
+	value = portable_atomic_load(&view->stats.scroll_inner_flags, PORTABLE_RELAXED);
+	view_stats_put(stats, "scroll.inner.flags", value);
+	value = portable_atomic_load(&view->stats.scroll_inner, PORTABLE_RELAXED);
+	view_stats_put(stats, "scroll.inner.count", value);
+	value = portable_atomic_load(&view->stats.scroll_inner_edge, PORTABLE_RELAXED);
+	view_stats_put(stats, "scroll.inner.edge.count", value);
 	samples = portable_atomic_load(&view->stats.place_present_count, PORTABLE_ACQUIRE);
 	if (samples > 0) {
 		view_stats_put(stats, "scroll.place.present.count", samples);
@@ -7445,6 +7459,12 @@ view_render_place(
 		scroll->pin_count = list->pin_count;
 	}
 
+	/* The scroller the drawing moves ahead of the page, with the moves the view's thread has not run. */
+	if (commit->roll.id != 0U) {
+		scroll->roll_y = view_roll_place(&commit->roll, draw);
+		scroll->roll_set = 1;
+	}
+
 	/* Nothing placed since the frame. */
 	placed_y = draw->y_place > commit->place_done && !commit->user_fixed;
 	placed_over = draw->over_place > commit->place_done;
@@ -7501,13 +7521,31 @@ view_render_mark(
 	return shown;
 }
 
-/* Counts a drawing at a placed scroll, or one the frame's list refused (and why), for the view's counters. */
+/* Counts a drawing at a placed scroll, or one the frame's list refused (and why), and one that moves a scroller ahead, for the view's counters. */
 static void
 view_render_counted(
 	struct browser_view *view,
 	const struct view_commit *commit,
+	const struct paint_scroll *scroll,
 	int placed)
 {
+	const struct paint_list *list;
+
+	/* Whether the drawing may move the content of the scroller the person moved last. */
+	list = &commit->scene->list;
+	if (list->roll_flags != 0U) {
+		portable_atomic_fetch_add(&view->stats.scroll_inner_refused, 1, PORTABLE_RELAXED);
+		portable_atomic_store(&view->stats.scroll_inner_flags, (int64_t)list->roll_flags, PORTABLE_RELAXED);
+	} else if (list->roll != 0U) {
+		portable_atomic_fetch_add(&view->stats.scroll_inner_ready, 1, PORTABLE_RELAXED);
+	}
+
+	/* A scroller drawn moved ahead of the page, and one past the places its list holds content for. */
+	if (scroll->roll_set && scroll->roll_y != commit->roll.y)
+		portable_atomic_fetch_add(&view->stats.scroll_inner, 1, PORTABLE_RELAXED);
+	if (scroll->roll_set && (scroll->roll_y < commit->roll.shown_low || scroll->roll_y > commit->roll.shown_high))
+		portable_atomic_fetch_add(&view->stats.scroll_inner_edge, 1, PORTABLE_RELAXED);
+
 	/* A drawing at the frame's own scroll is not counted. */
 	if (placed > 0)
 		portable_atomic_fetch_add(&view->stats.scroll_async, 1, PORTABLE_RELAXED);
@@ -7515,6 +7553,35 @@ view_render_counted(
 		portable_atomic_fetch_add(&view->stats.scroll_async_refused, 1, PORTABLE_RELAXED);
 		portable_atomic_store(&view->stats.scroll_async_flags, (int64_t)commit->scene->list.pin_flags, PORTABLE_RELAXED);
 	}
+}
+
+/*
+ * Reports when what a drawing shows first was placed, for the counters of the
+ * time from there to its present: a scroll of the page placed since the
+ * frame, else a move of the drawn scroller that waits, the first time it is
+ * drawn, else 0.
+ */
+static int64_t
+view_render_place_us(
+	struct browser_view *view,
+	const struct view_commit *commit,
+	const struct view_draw *draw,
+	int placed)
+{
+	/* A scroll of the page. */
+	if (placed > 0 && draw->y_place > commit->place_done)
+		return draw->y_place_us;
+
+	/* A move of the scroller drawn again at the same place waits no longer than the first time. */
+	if (commit->roll.id == 0U ||
+	    draw->roll_id != commit->roll.id ||
+	    draw->roll_sum == commit->roll.told ||
+	    draw->roll_place_us == view->roll_drawn_us)
+		return 0;
+
+	/* Succeeded: when the last move was queued. */
+	view->roll_drawn_us = draw->roll_place_us;
+	return draw->roll_place_us;
 }
 
 /* Records the latest committed frame on the drawing thread (the render lock held). */
@@ -7537,6 +7604,7 @@ view_render_gpu(
 	VkFramebuffer framebuffer;
 	VkExtent2D extent;
 	VkResult result;
+	int64_t placed_us;
 	int marked;
 	int placed;
 	int changed;
@@ -7550,9 +7618,9 @@ view_render_gpu(
 
 	/* The scroll it is drawn at: the program's placement when the view's thread has not run it yet (a list whose groups are turned is drawn again at each drawing). */
 	placed = view_render_place(commit, &draw, &scroll);
-	view_render_counted(view, commit, placed);
+	view_render_counted(view, commit, &scroll, placed);
 	marked = view_render_mark(commit, &scroll, &mark);
-	view_front_drawing(view, view->turn_degrees != 0.0f ? NULL : commit, scroll.scroll_y, scroll.pin_scroll, marked);
+	view_front_drawing(view, view->turn_degrees != 0.0f ? NULL : commit, scroll.scroll_y, scroll.pin_scroll, marked, view_roll_place(&commit->roll, &draw));
 
 	/* The frames of other agents its list shows, the drawing's faces for the fonts, the renderer for the target, and the framebuffer over it. */
 	view_render_frames(view, scene, &drawing);
@@ -7622,8 +7690,9 @@ view_render_gpu(
 	*serial = commit->serial;
 
 	/* The frame the drawing thread drew last, which its present is for, and the scroll it drew it at. */
-	view_front_drawn(view, commit, scroll.scroll_y, placed > 0 && draw.y_place > commit->place_done ? draw.y_place_us : 0);
-	view_gpu_filters_again(view, commit->serial, scroll.scroll_y, extent);
+	placed_us = view_render_place_us(view, commit, &draw, placed);
+	view_front_drawn(view, commit, scroll.scroll_y, placed_us);
+	view_gpu_filters_again(view, commit->serial, scroll.scroll_y, scroll.roll_y, extent);
 
 	/* Succeeded: the caller's commands draw the frame. */
 	return 0;
@@ -7648,6 +7717,7 @@ view_render_cpu(
 	const struct paint_list *list;
 	unsigned char *row_start;
 	unsigned row;
+	int64_t placed_us;
 	int marked;
 	int placed;
 	int kept;
@@ -7661,9 +7731,9 @@ view_render_cpu(
 
 	/* The scroll it is drawn at: the program's placement when the view's thread has not run it yet. */
 	placed = view_render_place(commit, &draw, &scroll);
-	view_render_counted(view, commit, placed);
+	view_render_counted(view, commit, &scroll, placed);
 	marked = view_render_mark(commit, &scroll, &mark);
-	view_front_drawing(view, commit, scroll.scroll_y, scroll.pin_scroll, marked);
+	view_front_drawing(view, commit, scroll.scroll_y, scroll.pin_scroll, marked, view_roll_place(&commit->roll, &draw));
 
 	/* The frames of other agents its list shows, and the drawing's faces for the fonts (a GPU atlas of other glyphs starts over). */
 	view_render_frames(view, commit->scene, &drawing);
@@ -7728,8 +7798,10 @@ view_render_cpu(
 	}
 
 	/* The frame the drawing thread drew last, which its present is for, and the scroll it drew it at. */
-	if (error == 0)
-		view_front_drawn(view, commit, scroll.scroll_y, placed > 0 && draw.y_place > commit->place_done ? draw.y_place_us : 0);
+	if (error == 0) {
+		placed_us = view_render_place_us(view, commit, &draw, placed);
+		view_front_drawn(view, commit, scroll.scroll_y, placed_us);
+	}
 
 	/* The frame is let go, with its frames. */
 	paint_drawing_release(&drawing);
@@ -7893,7 +7965,9 @@ view_route_at(
 	const struct paint_list *list;
 	struct view_commit *commit;
 	struct paint_scroll scroll;
+	struct page_roll rolled;
 	uint64_t found;
+	uint64_t number;
 	float document_y;
 
 	/* Only a view of its own threads has frames of other agents. */
@@ -7913,6 +7987,17 @@ view_route_at(
 		scroll.pin_scroll = view->scroll_y;
 		scroll.pins = list->pins;
 		scroll.pin_count = list->pin_count;
+	}
+
+	/* The rolled scroller where the page has it now, while the frame's is still the page's. */
+	if (commit->roll.id != 0U) {
+		scroll.roll_set = 1;
+		scroll.roll_y = commit->roll.y;
+		number = view_front_roll_number(view);
+		if (commit->roll.number == number && view->page != NULL) {
+			page_roll_state(view->page, &rolled);
+			scroll.roll_y = rolled.y;
+		}
 	}
 
 	/* The last frame item under the place (the one painted on top), inside the clips it is drawn in (their rounded corners too), or the frame's own. */
@@ -8254,6 +8339,8 @@ view_commit_scene(
 	struct view_place *place)
 {
 	struct paint_scene *made;
+	struct page_roll rolled;
+	const struct paint_list *list;
 	int error;
 
 	/* No page has nothing to commit. */
@@ -8309,7 +8396,52 @@ view_commit_scene(
 	place->user_fixed = !view_user_scrolls(view);
 	place->scroll_mark = page_scroll_mark_state(view->page);
 	place->page_serial = view->page_serial;
+
+	/* The scroller the drawing may move ahead, where the list holds its content. */
+	memset(&place->roll, 0, sizeof(place->roll));
+	place->roll_moves = 0;
+	page_roll_state(view->page, &rolled);
+	place->roll.low = rolled.low;
+	place->roll.high = rolled.high;
+	place->roll.gesture = rolled.gesture;
+	list = &view->scene->list;
+	if (list->roll != 0U) {
+		place->roll.y = list->pins[list->roll].rolled;
+		place->roll.shown_low = list->roll_low;
+		place->roll.shown_high = list->roll_high;
+
+		/* Only a list of the tree as it is now, whose content moves with nothing else, is moved. */
+		if (list->roll_flags == 0U &&
+		    list->pin_flags == 0U &&
+		    rolled.turn != 0U &&
+		    view->page->layout.roll_count != 0U &&
+		    view->page->layout.roll_pins[0].rolled == place->roll.y)
+			place->roll_moves = 1;
+	}
 	return 0;
+}
+
+/* Reports what names the page's scroller the drawing may move now, and the program's gesture that moves it. */
+void
+view_roll_now(
+	const struct browser_view *view,
+	struct view_roll_key *key,
+	uint32_t *gesture)
+{
+	struct page_roll rolled;
+
+	/* Without a page there is none. */
+	memset(key, 0, sizeof(*key));
+	*gesture = 0U;
+	key->page_serial = view->page_serial;
+	key->scale = view->device_scale;
+	if (view->page == NULL)
+		return;
+
+	/* The page's. */
+	page_roll_state(view->page, &rolled);
+	key->turn = rolled.turn;
+	*gesture = rolled.gesture;
 }
 
 /*
@@ -8697,7 +8829,7 @@ browser_view_render_pixels(
 
 	error = view_render_cpu(view, pixels, width, height, stride);
 	if (error != 0)
-		view_front_drawing(view, NULL, 0, 0, 0);
+		view_front_drawing(view, NULL, 0, 0, 0, 0);
 
 	wb_mutex_unlock(&view->render_lock);
 	if (error != 0)
@@ -14327,8 +14459,8 @@ view_user_scroll(
 /*
  * Asks for the view to be drawn again when the drawing just recorded left
  * filtered boxes out for lack of room on the GPU (a later drawing keeps the
- * ones drawn and draws more): the first time a frame (its number, scroll and
- * size) is drawn so, and after that only while each drawing of it leaves
+ * ones drawn and draws more): the first time a frame (its number, scroll,
+ * rolled scroller's scroll and size) is drawn so, and after that only while each drawing of it leaves
  * fewer, so that the asking ends.
  */
 static void
@@ -14336,6 +14468,7 @@ view_gpu_filters_again(
 	struct browser_view *view,
 	uint64_t frame,
 	layout_unit scroll_y,
+	layout_unit roll_y,
 	VkExtent2D extent)
 {
 	size_t before;
@@ -14345,12 +14478,14 @@ view_gpu_filters_again(
 	left = paint_gpu_filters_left(&view->gpu);
 	same = view->filters_frame == frame &&
 	    view->filters_scroll == scroll_y &&
+	    view->filters_roll == roll_y &&
 	    view->filters_extent.width == extent.width &&
 	    view->filters_extent.height == extent.height;
 	before = view->filters_left;
 	view->filters_left = left;
 	view->filters_frame = frame;
 	view->filters_scroll = scroll_y;
+	view->filters_roll = roll_y;
 	view->filters_extent = extent;
 	if (left == 0U)
 		return;
@@ -18865,6 +19000,7 @@ view_draw_kept(
 
 	/* Only the part that changed since the picture, or the whole. */
 	partial = view->cpu_kept_scene != NULL && view->cpu_kept_scroll_y == scroll->scroll_y && view->cpu_kept_pin_scroll == scroll->pin_scroll &&
+	    view->cpu_kept_roll_y == scroll->roll_y && view->cpu_kept_roll_set == scroll->roll_set &&
 	    paint_scene_damage(view->cpu_kept_scene, scene, scroll, width, height, &damage);
 	paint_scene_release(view->cpu_kept_scene);
 	view->cpu_kept_scene = NULL;
@@ -18886,6 +19022,8 @@ view_draw_kept(
 	view->cpu_kept_scene = scene;
 	view->cpu_kept_scroll_y = scroll->scroll_y;
 	view->cpu_kept_pin_scroll = scroll->pin_scroll;
+	view->cpu_kept_roll_y = scroll->roll_y;
+	view->cpu_kept_roll_set = scroll->roll_set;
 	return 0;
 }
 

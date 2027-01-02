@@ -146,6 +146,7 @@ class GraphDriveStore:
         self.quota_used = int(data.get("quota_used", 0))
         self.dl_base = data.get("dl_base")
         self.resync_code = str(data.get("resync_code", "resyncChangesApplyDifferences"))
+        self.omit_dl = bool(data.get("omit_dl", False))
         self.dl_expired_status = int(data.get("dl_expired_status", 403))
 
         self.items = {}
@@ -334,9 +335,8 @@ class GraphDriveStore:
             out["file"] = file_facet
             if rec.get("malware"):
                 out["malware"] = {}
-            if include_dl:
-                dl_base = self.dl_base if self.dl_base else f"https://localhost:{port}"
-                out["@microsoft.graph.downloadUrl"] = f"{dl_base}/dl/{urllib.parse.quote(rec['id'], safe='!')}?token={rec['dl_token']}"
+            if include_dl and not self.omit_dl:
+                out["@microsoft.graph.downloadUrl"] = self._download_url(rec, port)
         elif kind == "package":
             out["package"] = rec["package"] if rec["package"] is not None else {"type": "oneNote"}
             if rec.get("also_folder"):
@@ -358,6 +358,10 @@ class GraphDriveStore:
             out["malware"] = {}
 
         return out
+
+    def _download_url(self, rec, port: int):
+        dl_base = self.dl_base if self.dl_base else f"https://localhost:{port}"
+        return f"{dl_base}/dl/{urllib.parse.quote(rec['id'], safe='!')}?token={rec['dl_token']}"
 
     def _count_children_locked(self, folder_id: str) -> int:
         count = 0
@@ -413,6 +417,8 @@ class GraphDriveStore:
                     self.quota_used = int(payload["quota_used"])
                 if "dl_base" in payload:
                     self.dl_base = payload["dl_base"]
+                if "omit_dl" in payload:
+                    self.omit_dl = bool(payload["omit_dl"])
                 if "resync_code" in payload:
                     self.resync_code = str(payload["resync_code"])
                 if "session_ttl" in payload:
@@ -640,6 +646,13 @@ class GraphDriveStore:
         if m and method == "PUT":
             item_id = urllib.parse.unquote(m.group(1))
             return self._handle_put_content_item(item_id, headers, body, port)
+        if m and method == "GET":
+            # Answers a redirect to the same pre-authenticated URL as downloadUrl.
+            with self.lock:
+                rec = self.items.get(urllib.parse.unquote(m.group(1)))
+                if rec is None or rec["deleted"] or rec["kind"] != "file":
+                    return self._err(404, "itemNotFound", "Item does not exist")
+                return (302, {"Location": do_obj.get("location", self._download_url(rec, port))}, b"")
 
         # Example 3 & 6: children list or mkdir.
         m = re.match(r"^/v1.0/me/drive/items/([^/:]+)/children$", path)

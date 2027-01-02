@@ -389,6 +389,10 @@ enum ufs_stage {
 #define J3_ORDERED_FLUSH_SECTORS	65536U
 /* The magic numbers of the header, a descriptor, a commit record, the locator and the request. */
 #define J3_HEADER_MAGIC		0x334a555aU	/* "ZUJ3" */
+/* Marks a header whose slots the disk refused a write of ("ZUJX"): the next mount makes the journal again. */
+#define J3_HEADER_REFUSED	0x584a555aU
+/* Where the mark lies in the header: past the checked words, zero in a header without it. */
+#define J3_HEADER_MARK		56U
 #define J3_DESC_MAGIC		0x33444a5aU	/* "ZJD3" */
 #define J3_COMMIT_MAGIC		0x33434a5aU	/* "ZJC3" */
 #define J3_LOCATOR_MAGIC	0x4c334a5aU	/* "ZJ3L" */
@@ -787,6 +791,8 @@ struct ufs_j3 {
 	int active;
 	/* The volume has a v3 journal: a locator names a valid header. */
 	int present;
+	/* The disk refused a write of a slot; the header says so, for the next mount. */
+	int refused;
 	/* The journal's own handling of its file may look the name up. */
 	int creating;
 	/* Serializes the running transaction and its commit. */
@@ -2005,6 +2011,7 @@ static void j3_flush_counts(struct disk *disk, uint64_t counts[3]);
 static void j3_unpin_ranges(struct mount *mountp, const struct ufs_j3_range *ranges, unsigned count, uint64_t pin);
 static int j3_home_direct(struct mount *mountp, struct ufs_j3 *j3, const struct ufs_j3_range *range, uint64_t cursor);
 static int j3_close_transaction(struct ufs_mount_state *ms, struct mount *mountp, int *closed);
+static void j3_header_mark(struct mount *mountp, struct ufs_j3 *j3);
 static int j3_finish_commit(struct ufs_mount_state *ms, struct mount *mountp);
 static int j3_error_passes(int error);
 static void j3_commit_failed(struct mount *mountp, struct ufs_j3 *j3, const char *reason, int error);
@@ -2033,7 +2040,8 @@ static int j3_file_open(struct ufs_mount_state *ms, struct inode *root, struct i
 static int j3_file_matches(struct ufs_mount_state *ms, struct inode *root, int *matches);
 static int j3_locator_erase(struct mount *mountp);
 static int j3_file_fill(struct ufs_mount_state *ms, struct inode *inode, uint64_t blocks, struct ufs_j3_extent *extents, unsigned capacity, unsigned *count);
-static int j3_allocate(struct ufs_mount_state *ms, struct inode *root, uint64_t sectors);
+static int j3_allocate(struct ufs_mount_state *ms, struct inode *root, uint64_t sectors, int *held);
+static int j3_probe(struct mount *mountp, struct ufs_j3 *j3);
 static int j3_make(struct mount *mountp, struct ufs_mount_state *ms, struct inode *root, uint64_t sectors);
 static int j3_size_fits(struct ufs_mount_state *ms, uint64_t sectors);
 static int j3_plan(struct mount *mountp, struct ufs_mount_state *ms, struct inode *root, uint64_t extra_blocks, struct ufs_j3_plan *plan);
@@ -29080,6 +29088,10 @@ j3_write_header(
 	sum = checksum(header, 52);
 	put32(header + 52, sum);
 
+	/* Keeps the mark of a refused slot through every rewrite, a replay's included. */
+	if (j3->refused)
+		put32(header + J3_HEADER_MARK, J3_HEADER_REFUSED);
+
 	/* Writes the header where the journal's first sectors lie. */
 	error = j3_io(mountp, j3, 0, j3->header_sectors, header, 1);
 
@@ -29632,6 +29644,12 @@ j3_close_transaction(
 	 */
 	buf_reserve_enter(&use, j3->reserve, BUF_RESERVE_COMMIT);
 	error = j3_commit_payload(mountp, j3, descriptor, desc_sectors);
+
+	/* A slot the disk refused is marked before the volume stops or goes on. */
+	if (error == EIO)
+		j3_header_mark(mountp, j3);
+
+	/* Gives the commit's share of the reserve back. */
 	buf_reserve_leave(&use);
 	if (error != 0) {
 		j3_commit_failed(mountp, j3, "a j3 transaction could not be committed", error);
@@ -29708,6 +29726,43 @@ j3_close_transaction(
 }
 
 /*
+ * Marks the header of a journal whose slot the disk refused a write of, and
+ * makes the mark durable, so that the next mount makes the journal again
+ * instead of committing into the same sectors.  A mark that cannot be
+ * written changes nothing but a line in the log.
+ */
+static void
+j3_header_mark(
+	struct mount *mountp,
+	struct ufs_j3 *j3)
+{
+	int error;
+
+	/* Writes the mark once: a second failure has nothing new to say. */
+	if (j3->refused)
+		return;
+	j3->refused = 1;
+
+	/* Rewrites the header with the mark, and brings it to the disk. */
+	error = j3_write_header(mountp, j3);
+
+	/* Writes the header's cached sectors. */
+	if (error == 0)
+		error = j3_writeback(mountp, j3, 0, j3->header_sectors);
+
+	/* Makes them durable on the device. */
+	if (error == 0)
+		error = bio_flush(mountp->m_disk);
+
+	/* Says that the next mount will not know. */
+	if (error != 0) {
+		kern_logf("ufs: %s: the batched journal could not be marked as refused (error %d)\n",
+			  mountp->m_disk->d_name,
+			  error);
+	}
+}
+
+/*
  * Seals the closed transaction and lets its sectors go home (ws073-p051).
  * Runs with neither the mount lock nor the journal lock, so that the
  * device's flushes hold up no lookup or change of the volume; the closed
@@ -29749,8 +29804,15 @@ j3_finish_commit(
 	start = clock_ticks();
 	error = j3_ordered_seal_prepare(ms, mountp);
 	prepared = clock_ticks();
-	if (error == 0)
+	if (error == 0) {
 		error = j3_commit_seal(mountp, j3, j3->closed_descriptor, j3->closed_desc_sectors, j3->closed_sequence);
+
+		/* Marks a slot the disk refused; a file's data refused above is none of the journal's. */
+		if (error == EIO)
+			j3_header_mark(mountp, j3);
+	}
+
+	/* Notes when the record was done with, for the parts' counts. */
 	recorded = clock_ticks();
 
 	/*
@@ -31748,6 +31810,7 @@ j3_load(
 	uint32_t block_sectors;
 	uint32_t count;
 	uint32_t slot_sectors;
+	uint32_t mark;
 	int error;
 
 	/* Takes a buffer for the first block of the file, which is the header. */
@@ -31780,6 +31843,12 @@ j3_load(
 		j3->block_sectors = block_sectors;
 		j3->header_sectors = block_sectors;
 		j3->sequence = j3->applied + 1U;
+
+		/* Takes the mark of a slot the disk refused a write of. */
+		mark = get32(header + J3_HEADER_MARK);
+		j3->refused = 0;
+		if (mark == J3_HEADER_REFUSED)
+			j3->refused = 1;
 	}
 
 	/* The extents cover exactly the sectors the journal has. */
@@ -32622,13 +32691,15 @@ j3_file_fill(
 /*
  * Gives the journal file the wanted size and records its extents: finds or
  * creates `.ufs-journal`, cuts it to nothing, allocates its blocks again,
- * and merges adjacent blocks into extents.
+ * and merges adjacent blocks into extents.  *held reports that the file it
+ * found already held blocks.
  */
 static int
 j3_allocate(
 	struct ufs_mount_state *ms,
 	struct inode *root,
-	uint64_t sectors)
+	uint64_t sectors,
+	int *held)
 {
 	struct ufs_j3 *j3;
 	struct inode *inode;
@@ -32652,8 +32723,13 @@ j3_allocate(
 		return ENOMEM;
 
 	/* Finds the file, or creates it. */
+	*held = 0;
 	inode = NULL;
 	error = j3_file_open(ms, root, &inode);
+
+	/* Notes, before the cut, that the file held blocks. */
+	if (error == 0 && inode->i_size != 0)
+		*held = 1;
 
 	/*
 	 * Delays the allocation's metadata writes and makes them durable once
@@ -32711,6 +32787,60 @@ j3_allocate(
 }
 
 /*
+ * Writes zeroes over every block of the journal beneath the cache, so that a
+ * sector the disk refuses is found before anything names the journal.  The
+ * write goes beneath the cache, so that a refused one leaves no dirty line to
+ * fail the syncs of a volume that goes on without a journal.
+ */
+static int
+j3_probe(
+	struct mount *mountp,
+	struct ufs_j3 *j3)
+{
+	const struct ufs_j3_extent *extent;
+	uint8_t *zeroes;
+	uint32_t done;
+	uint32_t amount;
+	unsigned n;
+	int error;
+
+	/* Says why the mount takes as long as writing the whole journal. */
+	kern_logf("ufs: %s: writing every block of the batched journal (%llu KiB) to check it: an earlier one was not finished, or the disk refused a write of it\n",
+		  mountp->m_disk->d_name,
+		  (unsigned long long)(j3->total_sectors * SECTOR_SIZE / 1024U));
+
+	/* Takes a buffer of zeroes for one run. */
+	zeroes = kern_calloc(J3_STAGING_SECTORS, SECTOR_SIZE);
+	if (zeroes == NULL)
+		return ENOMEM;
+
+	/* Writes each extent a run at a time, and stops at the first refusal. */
+	error = 0;
+	for (n = 0; n < j3->extent_count && error == 0; n++) {
+		extent = &j3->extents[n];
+		for (done = 0; done < extent->count && error == 0; done += amount) {
+			/* Takes no more of the extent than the buffer holds. */
+			amount = extent->count - done;
+			if (amount > J3_STAGING_SECTORS)
+				amount = J3_STAGING_SECTORS;
+
+			/* Writes the run as the file system's own. */
+			error = ufs_write_beneath(mountp->m_disk, extent->lba + done, amount, zeroes);
+		}
+	}
+
+	/* Gives the buffer back. */
+	kern_free(zeroes);
+
+	/* Reports why a block could not be written. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: every block of the journal took its write. */
+	return 0;
+}
+
+/*
  * Makes a fresh journal of the wanted size: a new file layout, a new
  * identity, empty slots, and a locator naming it.
  *
@@ -32732,28 +32862,52 @@ j3_make(
 	uint64_t record;
 	uint32_t run;
 	unsigned slot;
+	int named;
+	int probe;
+	int held;
 	int error;
+
+	/*
+	 * A journal the disk refused a write of, and one whose making never
+	 * finished (blocks in the file, no locator), is checked block by block.
+	 */
+	j3 = &ms->j3;
+	named = j3->present;
+	probe = j3->refused;
 
 	/*
 	 * Unnames the old journal, durably, before its file is cut: a make
 	 * that fails after the cut must not leave a locator naming blocks
 	 * that are free again (BUG-294).
 	 */
-	j3 = &ms->j3;
 	j3->present = 0;
 	error = j3_locator_erase(mountp);
 	if (error != 0)
 		return error;
 
+	/* The new header carries no mark; only now, so that a crash before keeps it. */
+	j3->refused = 0;
+
 	/* Allocates the file; the volume has no journal until the locator names it. */
-	error = j3_allocate(ms, root, sectors);
+	error = j3_allocate(ms, root, sectors, &held);
 	if (error != 0)
 		return error;
+
+	/* A file with blocks and no locator is what a make that failed left. */
+	if (held && !named)
+		probe = 1;
 
 	/* Lays the slots out. */
 	error = j3_geometry(j3);
 	if (error != 0)
 		return error;
+
+	/* Writes every block of the journal when the disk has to be asked. */
+	if (probe) {
+		error = j3_probe(mountp, j3);
+		if (error != 0)
+			return error;
+	}
 
 	/*
 	 * Gives the journal a new identity, so that records a former journal
@@ -33203,7 +33357,7 @@ j3_plan(
 	 * a journal reused there would write over other files.
 	 */
 	have = 0;
-	if (j3->present && j3->total_sectors > smallest) {
+	if (j3->present && j3->total_sectors > smallest && !j3->refused) {
 		fits = j3_size_fits(ms, j3->total_sectors);
 		if (fits) {
 			error = j3_file_matches(ms, root, &matches);

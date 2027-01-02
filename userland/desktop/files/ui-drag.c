@@ -21,7 +21,8 @@
  * drop events.  A drop coming in has a folder as its target: a folder among
  * the items, a folder of the sidebar, another tab's folder, a part of the
  * titlebar's path, or else the folder shown; its action (move or copy) is
- * the compositor's choice, made a copy across devices.
+ * the compositor's choice, made a copy across devices.  A picture without
+ * file names (drop_content) is taken by the same folders, as a new file.
  */
 
 #include "files.h"
@@ -296,6 +297,14 @@ fm_drop_event(
 		if (event->pressed != 0 && app->drag_outside != 0)
 			app->drop_self = 1;
 		app->drop_files = event->focused;
+		app->drop_kinds = event->button;
+
+		/* A picture without file names becomes a new file of the folder it is dropped on. */
+		app->drop_content = 0;
+		if (app->drop_self == 0 && app->drop_files == 0 && (app->drop_kinds & KL_DROP_IMAGE) != 0U)
+			app->drop_content = 1;
+
+		/* Where it is, with no target yet. */
 		app->drop_x = event->x;
 		app->drop_y = event->y;
 		app->drag_target = FM_DRAG_NONE;
@@ -303,6 +312,9 @@ fm_drop_event(
 		app->drag_hit_index = -1;
 		fm_log("DROP enter self=%d files=%d x=%d y=%d", app->drop_self, app->drop_files, event->x, event->y);
 		drop_find(app);
+
+		/* The compositor is answered even where nothing takes it, which it cannot know. */
+		app->drop_answer = 1;
 		break;
 	case FM_EVENT_DROP_MOTION:
 		/* It moves over the window. */
@@ -341,8 +353,10 @@ fm_drop_event(
 			app->request = FM_REQUEST_DROP;
 			fm_log("DROP drop self=%d destination=%s action=%u", app->drop_self, app->drop_folder, app->drop_action);
 
-			/* "Ask": the choice in a context menu at the drop's place first. */
-			if (app->drop_action == FM_DND_ASK) {
+			/* A picture is a copy with no choice; for files, "ask" is the choice in a context menu at the drop's place first. */
+			if (app->drop_content != 0) {
+				app->drop_operation = FM_TASK_COPY;
+			} else if (app->drop_action == FM_DND_ASK) {
 				app->request = FM_REQUEST_DROP_ASK;
 				app->context_where = FM_CONTEXT_DROP;
 				app->context_x = app->drop_x;
@@ -1188,7 +1202,8 @@ drag_go_out(
  * Finds the target of a drop coming in, where it is now: the part of the
  * titlebar's path it is over, or a folder under it (as for a drag within
  * the window), or else the folder shown (for another window's items).
- * Only folders are targets; a changed target is answered to the compositor.
+ * Only folders are targets, and the Trash for files; a changed target is
+ * answered to the compositor.
  */
 static void
 drop_find(
@@ -1206,8 +1221,8 @@ drop_find(
 	previous = app->drag_target;
 	snprintf(folder, sizeof(folder), "%s", app->drag_folder);
 
-	/* A drag without file names has no target here. */
-	if (app->drop_self == 0 && app->drop_files == 0) {
+	/* A drag of neither file names nor a picture has no target here. */
+	if (app->drop_self == 0 && app->drop_files == 0 && app->drop_content == 0) {
 		drag_target(app, FM_DRAG_NONE, FM_HIT_NONE, -1, "");
 	} else if (app->drop_part >= 0) {
 		/* A part of the path: its folder (the folder shown is no target for the window's own items). */
@@ -1224,7 +1239,7 @@ drop_find(
 	} else {
 		/* Under the pointer as for a drag within the window; only a folder and the Trash count. */
 		drag_find(app, app->drop_x, app->drop_y);
-		if (app->drag_target != FM_DRAG_FOLDER && app->drag_target != FM_DRAG_TRASH)
+		if (app->drag_target != FM_DRAG_FOLDER && (app->drag_target != FM_DRAG_TRASH || app->drop_content != 0))
 			drag_target(app, FM_DRAG_NONE, FM_HIT_NONE, -1, "");
 
 		/* Another window's items can go into the folder shown, anywhere on the content. */

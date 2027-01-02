@@ -1019,7 +1019,7 @@ window_choose(
 
 	/* HTML files first, the form other browsers write. */
 	memset(&options, 0, sizeof(options));
-	options.application = LIBRARY_APP;
+	options.application = SHELL_APPLICATION_ID;
 	options.mode = KL_FILE_CHOOSER_OPEN;
 	options.title = kl_tr("Import Bookmarks");
 	if (saving) {

@@ -3246,7 +3246,7 @@ vm_object_map_attributes(
 		/* The values are not moved, so a property's slot must be its place in the order. */
 		assert(slots[index] == index);
 		wanted = map(context, keys[index], attributes[index]);
-		assert(((wanted ^ attributes[index]) & (VM_PROPERTY_ACCESSOR | VM_PROPERTY_WRITABLE)) == 0U);
+		assert(((wanted ^ attributes[index]) & VM_PROPERTY_ACCESSOR) == 0U);
 		if (wanted != attributes[index])
 			changed = 1;
 		attributes[index] = wanted;

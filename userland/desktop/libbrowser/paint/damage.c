@@ -431,6 +431,8 @@ damage_reason(
 		return PAINT_DAMAGE_CANVAS;
 	if (state->scroll_y != last->scroll_y || state->pin_scroll != last->pin_scroll)
 		return PAINT_DAMAGE_SCROLL;
+	if (state->roll_y != last->roll_y || state->roll_set != last->roll_set)
+		return PAINT_DAMAGE_SCROLL;
 
 	/* A list that was not made, or a run of whole frames whose turn to compare this is not. */
 	if (!tracker->listed || !tracker->has_previous)

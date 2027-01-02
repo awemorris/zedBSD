@@ -113,6 +113,8 @@ struct kl_backend_online_status_watch {
 static void online_notify(void *context);
 static void online_handle_answer(struct kl_backend_online_status_watch *state, uint32_t req_id, char *json);
 static void online_summarize(const struct ol_status *raw, struct kl_backend_online_status *out, struct kl_backend_online_account_info *infos, size_t *info_count);
+static void online_copy_work(const struct ol_work *work, struct kl_backend_online_work *out);
+static void online_count_work(const struct ol_status_account *account, struct kl_backend_online_status *out);
 static int online_parse_error(const char *json, size_t length);
 static int online_parse_files_section(unsigned section, const char *json, size_t length, struct online_section_cache *out);
 static void online_parse_file_entry(unsigned section, struct mj_value *obj, struct kl_backend_online_file *dst);
@@ -748,9 +750,14 @@ online_summarize(
 	unsigned paused_count;
 	size_t i;
 	size_t copied;
-	uint64_t left;
 
+	/* Starts with nothing counted; a whole and a percent that no account gives are unknown. */
 	memset(out, 0, sizeof(*out));
+	out->work.list_total = -1;
+	out->work.list_percent = -1;
+	out->work.up_percent = -1;
+	out->work.down_percent = -1;
+	out->work.percent = -1;
 	copied = 0U;
 
 	/* Records whether the daemon is running and total reported accounts. */
@@ -775,22 +782,17 @@ online_summarize(
 			infos[copied].total = account->total;
 			infos[copied].done = account->done;
 			infos[copied].paused = account->paused;
+			online_copy_work(&account->work, &infos[copied].work);
 			copied++;
 		}
 
 		if (account->paused != 0 || strcmp(account->phase, "paused") == 0)
 			paused_count++;
 
-		if (strcmp(account->phase, "syncing") == 0) {
-			out->busy++;
-			if (account->total > 0 && account->done >= 0 && account->total > account->done) {
-				left = (uint64_t)(account->total - account->done);
-				if (left > UINT_MAX - out->items)
-					out->items = UINT_MAX;
-				else
-					out->items += (unsigned)left;
-			}
-		} else if (strcmp(account->phase, "sign_in") == 0) {
+		/* Counts what the account is doing. */
+		online_count_work(account, out);
+
+		if (strcmp(account->phase, "sign_in") == 0) {
 			out->sign_in++;
 			out->attention++;
 		} else if (strcmp(account->phase, "full") == 0) {
@@ -807,6 +809,151 @@ online_summarize(
 	if (raw->count > 0U && paused_count == raw->count)
 		out->paused = 1U;
 	*info_count = copied;
+}
+
+/* Copies one account's work, with the percent of its list that the screens share. */
+static void
+online_copy_work(
+	const struct ol_work *work,
+	struct kl_backend_online_work *out)
+{
+	/* The list of the service. */
+	out->listing = work->listing != 0 ? 1U : 0U;
+	out->first = work->first != 0 ? 1U : 0U;
+	out->list_done = work->list_done;
+	out->list_total = work->list_total;
+	out->list_percent = ol_work_list_percent(work);
+
+	/* The changes sent and the files fetched. */
+	out->up_files = work->up_files;
+	out->up_all = work->up_all;
+	out->up_percent = work->up_percent;
+	out->down_files = work->down_files;
+	out->down_all = work->down_all;
+	out->down_percent = work->down_percent;
+	out->percent = work->percent;
+}
+
+/*
+ * Adds what one account is doing to the summary.  The counts of the working
+ * accounts are summed; a percent stands only while a single account works.
+ */
+static void
+online_count_work(
+	const struct ol_status_account *account,
+	struct kl_backend_online_status *out)
+{
+	struct kl_backend_online_work work;
+	unsigned stopped;
+	unsigned syncing;
+	unsigned waiting;
+	unsigned idle;
+	unsigned moves;
+	unsigned lists;
+	unsigned unanswered;
+	int compared;
+
+	/* An account the user stopped does nothing, whatever it still holds. */
+	stopped = 0U;
+	compared = strcmp(account->phase, "paused");
+	if (account->paused != 0)
+		stopped = 1U;
+	else if (compared == 0)
+		stopped = 1U;
+	if (stopped != 0U)
+		return;
+
+	/* Names the phase the account is in, as far as the work depends on it. */
+	syncing = 0U;
+	compared = strcmp(account->phase, "syncing");
+	if (compared == 0)
+		syncing = 1U;
+	waiting = 0U;
+	compared = strcmp(account->phase, "waiting");
+	if (compared == 0)
+		waiting = 1U;
+	idle = 0U;
+	compared = strcmp(account->phase, "idle");
+	if (compared == 0)
+		idle = 1U;
+
+	/* The account's work in the compositor's own terms. */
+	online_copy_work(&account->work, &work);
+
+	/* Tells whether the account waits for an answer of the service that did not come. */
+	unanswered = 0U;
+	compared = strcmp(account->error, "service");
+	if (waiting != 0U && compared == 0)
+		unanswered = 1U;
+
+	/* Files move while the account is idle, syncing or waiting, but not while it waits for that answer; a list only while it is syncing. */
+	moves = 0U;
+	if ((idle != 0U || syncing != 0U || waiting != 0U) &&
+	    unanswered == 0U &&
+	    (work.up_all > 0 || work.down_all > 0))
+		moves = 1U;
+	lists = 0U;
+	if (syncing != 0U && work.listing != 0U)
+		lists = 1U;
+
+	/* A check of the service that moves nothing is busy all the same. */
+	if (moves != 0U || lists != 0U || syncing != 0U)
+		out->busy++;
+
+	/* The service gave no answer. */
+	if (unanswered != 0U)
+		out->retrying++;
+
+	/* No round has ever finished, and nothing is wrong. */
+	if (account->last == 0 &&
+	    (syncing != 0U || (waiting != 0U && account->error[0] == '\0')))
+		out->preparing++;
+
+	/* The rest is the sum of the accounts at work. */
+	if (moves == 0U && lists == 0U)
+		return;
+	out->working++;
+
+	/* Adds the items listed; one unknown whole leaves the sum of the wholes unknown. */
+	if (lists != 0U) {
+		if (out->work.listing == 0U)
+			out->work.list_total = work.list_total;
+		else if (out->work.list_total >= 0 && work.list_total >= 0)
+			out->work.list_total += work.list_total;
+		else
+			out->work.list_total = -1;
+
+		out->work.listing = 1U;
+		out->work.list_done += work.list_done;
+		if (work.first != 0U)
+			out->work.first = 1U;
+	}
+
+	/* Adds the files sent and fetched. */
+	if (moves != 0U) {
+		out->work.up_files += work.up_files;
+		out->work.up_all += work.up_all;
+		out->work.down_files += work.down_files;
+		out->work.down_all += work.down_all;
+	}
+
+	/* A second account at work takes the percents away. */
+	if (out->working > 1U) {
+		out->work.list_percent = -1;
+		out->work.up_percent = -1;
+		out->work.down_percent = -1;
+		out->work.percent = -1;
+		return;
+	}
+
+	/* The only account at work so far gives its percents. */
+	if (lists != 0U)
+		out->work.list_percent = work.list_percent;
+	if (moves != 0U) {
+		out->work.up_percent = work.up_percent;
+		out->work.down_percent = work.down_percent;
+		out->work.percent = work.percent;
+	}
 }
 
 /* Extracts the integer error field from a control reply JSON payload. */

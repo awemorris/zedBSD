@@ -59,8 +59,13 @@ void dynamic_free(void *ir);
 
 #include "src/drivers/gpu/compiler/spirv.c"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+
+/* The deepest loops a run follows, and the most passes of them together. */
+#define RUN_LOOPS	4U
+#define RUN_PASSES	1000U
 
 /* What a refused or a failed run says, kept until the next one. */
 static char front_end_message[256];
@@ -232,9 +237,14 @@ dynamic_run_io(
 	float x;
 	float y;
 	float sum;
+	uint32_t loops[RUN_LOOPS];
+	uint32_t depth;
+	uint32_t passes;
 	int inside;
 
-	/* A value for each SSA name. */
+	/* A value for each SSA name, outside every loop. */
+	depth = 0U;
+	passes = 0U;
 	shader = ir;
 	values = calloc(shader->value_count + 1U, sizeof(*values));
 	if (values == NULL)
@@ -260,6 +270,7 @@ dynamic_run_io(
 			break;
 		case DRV_GPU_IR_CONST:
 		case DRV_GPU_IR_ICONST:
+		case DRV_GPU_IR_BOOL:
 			values[inst->dst] = inst->immediate;
 			break;
 		case DRV_GPU_IR_LOAD_UBO:
@@ -280,6 +291,9 @@ dynamic_run_io(
 			values[inst->dst] = block[a / 4U];
 			break;
 		case DRV_GPU_IR_STORE_STORAGE:
+			/* A store under a predicate that does not hold writes nothing. */
+			if (inst->component != 0U && values[inst->src[2]] == 0U)
+				break;
 			if ((uint64_t)a + 4ULL > block_bytes || (a & 3U) != 0U) {
 				snprintf(front_end_message, sizeof(front_end_message), "storage write at %u of %lu", a, block_bytes);
 				break;
@@ -289,6 +303,11 @@ dynamic_run_io(
 		case DRV_GPU_IR_IEQ:
 			values[inst->dst] = 0U;
 			if (a == b)
+				values[inst->dst] = 0xFFFFFFFFU;
+			break;
+		case DRV_GPU_IR_INE:
+			values[inst->dst] = 0U;
+			if (a != b)
 				values[inst->dst] = 0xFFFFFFFFU;
 			break;
 		case DRV_GPU_IR_ULT:
@@ -338,10 +357,43 @@ dynamic_run_io(
 		case DRV_GPU_IR_NOT:
 			values[inst->dst] = ~a;
 			break;
+		case DRV_GPU_IR_ISUB:
+			values[inst->dst] = a - b;
+			break;
 		case DRV_GPU_IR_ILT:
 			values[inst->dst] = 0U;
 			if ((int32_t)a < (int32_t)b)
 				values[inst->dst] = 0xFFFFFFFFU;
+			break;
+		case DRV_GPU_IR_LOOP_BEGIN:
+			if (depth == RUN_LOOPS) {
+				snprintf(front_end_message, sizeof(front_end_message), "loops nested too deep");
+				break;
+			}
+			loops[depth] = index;
+			depth++;
+			break;
+		case DRV_GPU_IR_LOOP_END:
+			/* Another pass while the one channel is in the loop. */
+			passes++;
+			if (depth == 0U || passes > RUN_PASSES) {
+				snprintf(front_end_message, sizeof(front_end_message), "loop that does not end");
+				break;
+			}
+			if (a != 0U) {
+				index = loops[depth - 1U];
+			} else {
+				depth--;
+			}
+			break;
+		case DRV_GPU_IR_I2F:
+			sum = (float)(int32_t)a;
+			memcpy(&values[inst->dst], &sum, sizeof(sum));
+			break;
+		case DRV_GPU_IR_FTRUNC:
+			memcpy(&x, &a, sizeof(x));
+			sum = truncf(x);
+			memcpy(&values[inst->dst], &sum, sizeof(sum));
 			break;
 		case DRV_GPU_IR_FADD:
 		case DRV_GPU_IR_FSUB:
@@ -420,6 +472,9 @@ load_in_block(
 /* The most bytes a built shader of locals takes, and the words a storage buffer of its results holds past n, k and j. */
 #define TEXT_ROOM	32768U
 #define RESULT_WORDS	256U
+
+/* The most values an index of a shader of locals takes: 256 parts and the three past them. */
+#define LOCALS_VALUES	259
 
 /*
  * One shader of a run-time index: the version of the language, the
@@ -526,6 +581,7 @@ static void fill_block(unsigned int *block, int n, int k, int j);
 static int run_indices(const struct form *form, const void *ir, int n, int k, int j, int compare);
 
 static void text_add(struct text *text, const char *format, ...);
+static void drop_unstored(uint32_t *code, size_t words);
 static int check_locals(const struct locals_form *form);
 static int index_values(int length, int *values);
 static int in_range(int index, int length);
@@ -564,6 +620,16 @@ static void source_swizzled_parts(struct text *head, struct text *body);
 static void model_swizzled_parts(int n, int k, int j, unsigned int *words);
 static void source_swizzled_once(struct text *head, struct text *body);
 static void model_swizzled_once(int n, int k, int j, unsigned int *words);
+static void source_table_pairs(struct text *head, struct text *body);
+static void model_table_pairs(int n, int k, int j, unsigned int *words);
+static void source_table_vectors(struct text *head, struct text *body);
+static void model_table_vectors(int n, int k, int j, unsigned int *words);
+static void source_table_structs(struct text *head, struct text *body);
+static void model_table_structs(int n, int k, int j, unsigned int *words);
+static void source_table_written(struct text *head, struct text *body);
+static void model_table_written(int n, int k, int j, unsigned int *words);
+static void source_loop_locals(struct text *head, struct text *body);
+static void model_loop_locals(int n, int k, int j, unsigned int *words);
 
 /* What a backend says of a shader it cannot lower. */
 #define TOO_LONG	"dynamic index into an array longer than supported"
@@ -605,7 +671,12 @@ static const struct locals_form locals_forms[] = {
 	{ "local struct of 20 scalars", { 3, 3, 1 }, source_wide, model_wide },
 	{ "swizzle component of a vector", { 3, 2, 1 }, source_swizzled, model_swizzled },
 	{ "swizzle component of a column and an element", { 2, 3, 3 }, source_swizzled_parts, model_swizzled_parts },
-	{ "swizzle component, subscripts once", { 3, 3, 1 }, source_swizzled_once, model_swizzled_once }
+	{ "swizzle component, subscripts once", { 3, 3, 1 }, source_swizzled_once, model_swizzled_once },
+	{ "constant table of 129 vec2", { 129, 1, 1 }, source_table_pairs, model_table_pairs },
+	{ "constant table of 256 vec4", { 256, 4, 1 }, source_table_vectors, model_table_vectors },
+	{ "constant table of structures", { 5, 2, 1 }, source_table_structs, model_table_structs },
+	{ "arrays of constants written elsewhere", { 20, 2, 1 }, source_table_written, model_table_written },
+	{ "locals stored in a loop", { 5, 5, 1 }, source_loop_locals, model_loop_locals }
 };
 
 /* The head of the fragment shaders of inputs and outputs, and of the vertex shaders. */
@@ -1771,6 +1842,320 @@ model_wide(
 		put_result(words, (unsigned)(60 + i), w[picked(k, 3)][i]);
 }
 
+/* A constant table longer than a local may be, read at one index, in a loop and past its 256th scalar. */
+static void
+source_table_pairs(
+	struct text *head,
+	struct text *body)
+{
+	int i;
+
+	/* The table, each scalar its own number. */
+	text_add(head, "const vec2 t[129] = vec2[129](vec2(1.0, 2.0)");
+	for (i = 1; i < 129; i++)
+		text_add(head, ", vec2(%d.0, %d.0)", 2 * i + 1, 2 * i + 2);
+	text_add(head, ");\n");
+
+	/* At an index, at constants, and through a loop's index. */
+	text_add(body, "r[0] = t[n].x;\nr[1] = t[n].y;\nr[2] = t[128].y;\nr[3] = t[5].x;\nfloat s = 0.0;\n");
+	text_add(body, "for (int i = 0; i < 4; i++) { if (i != 2) s += t[i * 40 + 3].y; }\nr[4] = s;\n");
+}
+
+/* What source_table_pairs() leaves. */
+static void
+model_table_pairs(
+	int n,
+	int k,
+	int j,
+	unsigned int *words)
+{
+	float s;
+	int i;
+
+	/* The pair the index names, the constant places and the sum. */
+	(void)k;
+	(void)j;
+	put_result(words, 0U, (float)(2 * picked(n, 129) + 1));
+	put_result(words, 1U, (float)(2 * picked(n, 129) + 2));
+	put_result(words, 2U, 258.0f);
+	put_result(words, 3U, 11.0f);
+	s = 0.0f;
+	for (i = 0; i < 4; i++) {
+		if (i != 2)
+			s += (float)(2 * (i * 40 + 3) + 2);
+	}
+	put_result(words, 4U, s);
+}
+
+/* The largest constant table, read whole at an index and through two. */
+static void
+source_table_vectors(
+	struct text *head,
+	struct text *body)
+{
+	int i;
+
+	/* The table, each scalar its own number. */
+	text_add(head, "const ivec4 t[256] = ivec4[256](ivec4(1, 2, 3, 4)");
+	for (i = 1; i < 256; i++)
+		text_add(head, ", ivec4(%d, %d, %d, %d)", 4 * i + 1, 4 * i + 2, 4 * i + 3, 4 * i + 4);
+	text_add(head, ");\n");
+
+	/* An element and a component of one. */
+	text_add(body, "ivec4 v = t[n];\nr[0] = float(t[n][k]);\n");
+	for (i = 0; i < 4; i++)
+		text_add(body, "r[%d] = float(v[%d]);\n", i + 1, i);
+}
+
+/* What source_table_vectors() leaves. */
+static void
+model_table_vectors(
+	int n,
+	int k,
+	int j,
+	unsigned int *words)
+{
+	int i;
+
+	/* The component the indices name, and the element. */
+	(void)j;
+	put_result(words, 0U, (float)(4 * picked(n, 256) + picked(k, 4) + 1));
+	for (i = 0; i < 4; i++)
+		put_result(words, (unsigned)(i + 1), (float)(4 * picked(n, 256) + i + 1));
+}
+
+/* A constant table of structures: a float, two integers, a Boolean and a matrix to an element. */
+static void
+source_table_structs(
+	struct text *head,
+	struct text *body)
+{
+	int i;
+
+	/* The structure and five of them. */
+	text_add(head, "struct S { float a; ivec2 b; bool c; mat2 m; };\nconst S t[5] = S[5](");
+	for (i = 0; i < 5; i++) {
+		if (i != 0)
+			text_add(head, ", ");
+		text_add(head, "S(%d.0, ivec2(%d, %d), ", 10 * i + 1, 10 * i + 2, 10 * i + 3);
+		if (i % 2 == 0) {
+			text_add(head, "true, ");
+		} else {
+			text_add(head, "false, ");
+		}
+		text_add(head, "mat2(%d.0, %d.0, %d.0, %d.0))", 10 * i + 5, 10 * i + 6, 10 * i + 7, 10 * i + 8);
+	}
+	text_add(head, ");\n");
+
+	/* Each kind of member at an index. */
+	text_add(body, "r[0] = t[n].a;\nr[1] = float(t[n].b.y);\nr[2] = t[n].c ? 1.0 : 2.0;\nr[3] = t[n].m[k].y;\nr[4] = t[3].m[1].x;\n");
+}
+
+/* What source_table_structs() leaves. */
+static void
+model_table_structs(
+	int n,
+	int k,
+	int j,
+	unsigned int *words)
+{
+	int at;
+
+	/* The members of the element the index names. */
+	(void)j;
+	at = picked(n, 5);
+	put_result(words, 0U, (float)(10 * at + 1));
+	put_result(words, 1U, (float)(10 * at + 3));
+	put_result(words, 2U, 2.0f);
+	if (at % 2 == 0)
+		put_result(words, 2U, 1.0f);
+	put_result(words, 3U, (float)(10 * at + 6 + 2 * picked(k, 2)));
+	put_result(words, 4U, 37.0f);
+}
+
+/* Arrays stored a constant whole that something else writes too: none of them is a table. */
+static void
+source_table_written(
+	struct text *head,
+	struct text *body)
+{
+	int i;
+
+	/* Two constants of 20 floats, and a function that writes what it is given. */
+	text_add(head, "const float one[20] = float[20](1.0");
+	for (i = 1; i < 20; i++)
+		text_add(head, ", %d.0", i + 1);
+	text_add(head, ");\nconst float two[20] = float[20](101.0");
+	for (i = 1; i < 20; i++)
+		text_add(head, ", %d.0", i + 101);
+	text_add(head, ");\nvoid add(inout float x) { x += 50.0; }\n");
+
+	/* Stored either constant, one element stored, one passed to a function, one written by a built-in, one in a loop. */
+	text_add(body, "float a[20] = one;\nif (k == 1) a = two;\nr[0] = a[n];\n");
+	text_add(body, "float b[20] = one;\nb[n] = 200.0;\nr[1] = b[n];\nr[2] = b[3];\n");
+	text_add(body, "float c[20] = one;\nadd(c[n]);\nr[3] = c[n];\nr[4] = c[4];\n");
+	text_add(body, "float d[20] = one;\nfloat f = modf(300.25, d[n]);\nr[5] = d[n];\nr[6] = d[5] + f;\n");
+	text_add(body, "float e[20] = one;\nfor (int i = 0; i < 3; i++) { r[7 + i] = e[6]; e[6] += 1.0; if (i == 1) e = two; }\n");
+}
+
+/* What source_table_written() leaves. */
+static void
+model_table_written(
+	int n,
+	int k,
+	int j,
+	unsigned int *words)
+{
+	float written;
+	int at;
+
+	/* The array of either constant. */
+	(void)j;
+	at = picked(n, 20);
+	written = (float)(at + 1);
+	if (k == 1)
+		written += 100.0f;
+	put_result(words, 0U, written);
+
+	/* An index past the array writes nothing and reads the first element. */
+	put_result(words, 1U, 1.0f);
+	put_result(words, 3U, 1.0f);
+	put_result(words, 5U, 1.0f);
+	if (in_range(n, 20)) {
+		put_result(words, 1U, 200.0f);
+		put_result(words, 3U, (float)(at + 51));
+		put_result(words, 5U, 300.0f);
+	}
+
+	/* The elements at constant places, written only where the index names them. */
+	put_result(words, 2U, 4.0f);
+	if (n == 3)
+		put_result(words, 2U, 200.0f);
+	put_result(words, 4U, 5.0f);
+	if (n == 4)
+		put_result(words, 4U, 55.0f);
+	put_result(words, 6U, 6.25f);
+	if (n == 5)
+		put_result(words, 6U, 300.25f);
+
+	/* The passes of the loop: the constant's, one more, then the other constant's. */
+	put_result(words, 7U, 7.0f);
+	put_result(words, 8U, 8.0f);
+	put_result(words, 9U, 107.0f);
+}
+
+/*
+ * Locals a loop stores and nothing stores before it (drop_unstored() takes
+ * the declarations' stores of 1234 out): one of a pass's own, and
+ * ones an earlier pass's store is read from: by a later pass that does not
+ * store it, by the loop's step after a continue, and after the loop.
+ */
+static void
+source_loop_locals(
+	struct text *head,
+	struct text *body)
+{
+	/* The locals. */
+	(void)head;
+	text_add(body, "float sum = 0.0;\nfloat own = 1234.0;\nfloat kept = 1234.0;\nfloat step = 1234.0;\nfloat last = 1234.0;\nfloat inner = 1234.0;\nfloat tail = 1234.0;\nvec2 pair = vec2(1234.0);\n");
+
+	/* The passes; the first stores every local, and pass k + 1 continues. */
+	text_add(body, "for (int i = 0; i < 5; i++, sum += step) {\n");
+	text_add(body, "own = float(i) * 2.0 + 1.0;\nif (i == 0 || i == n) kept = own + 0.5;\nsum += kept * 0.5;\npair.x = own;\nif (i == 0) pair.y = own + 8.0;\nsum += pair.x * pair.y;\n");
+	text_add(body, "if (i - 1 == k) continue;\nstep = own + 0.25;\nlast = own * 3.0;\ntail = own - 0.5;\nsum += tail;\n");
+
+	/* An inner loop, which stores one local in its first pass only. */
+	text_add(body, "for (int p = 0; p < 3; p++) { if (p == 0) inner = own; sum += inner * 0.125; own += 1.0; }\n}\n");
+
+	/* What they hold in the end. */
+	text_add(body, "r[0] = sum;\nr[1] = last;\n");
+}
+
+/* What source_loop_locals() leaves. */
+static void
+model_loop_locals(
+	int n,
+	int k,
+	int j,
+	unsigned int *words)
+{
+	float sum;
+	float own;
+	float kept;
+	float step;
+	float last;
+	float inner;
+	int i;
+	int p;
+
+	/* The same statements on the host. */
+	(void)j;
+	sum = 0.0f;
+	kept = 0.0f;
+	step = 0.0f;
+	last = 0.0f;
+	inner = 0.0f;
+	for (i = 0; i < 5; i++, sum += step) {
+		own = (float)i * 2.0f + 1.0f;
+		if (i == 0 || i == n)
+			kept = own + 0.5f;
+		sum += kept * 0.5f;
+		sum += own * 9.0f;
+		if (i - 1 == k)
+			continue;
+		step = own + 0.25f;
+		last = own * 3.0f;
+		sum += own - 0.5f;
+		for (p = 0; p < 3; p++) {
+			if (p == 0)
+				inner = own;
+			sum += inner * 0.125f;
+			own += 1.0f;
+		}
+	}
+	put_result(words, 0U, sum);
+	put_result(words, 1U, last);
+}
+
+/*
+ * Takes the stores of the float 1234 out of a module, which leaves the locals
+ * they begin as a compiler that stores nothing at a declaration does.
+ */
+static void
+drop_unstored(
+	uint32_t *code,
+	size_t words)
+{
+	float marked;
+	uint32_t bits;
+	uint32_t constant;
+	uint32_t vector;
+	size_t offset;
+	size_t count;
+
+	/* The constant (OpConstant) and a vec2 of it (OpConstantComposite), then the OpStores of them, each word an OpNop. */
+	marked = 1234.0f;
+	memcpy(&bits, &marked, sizeof(bits));
+	constant = 0U;
+	vector = 0U;
+	for (offset = 5U; offset < words; offset += count) {
+		count = code[offset] >> 16;
+		if (count == 0U)
+			break;
+		if (code[offset] == (4U << 16 | 43U) && code[offset + 3U] == bits)
+			constant = code[offset + 2U];
+		if (constant != 0U && code[offset] == (5U << 16 | 44U) && code[offset + 3U] == constant)
+			vector = code[offset + 2U];
+		if (constant != 0U &&
+		    code[offset] == (3U << 16 | 62U) &&
+		    (code[offset + 2U] == constant || code[offset + 2U] == vector)) {
+			code[offset] = 1U << 16;
+			code[offset + 1U] = 1U << 16;
+			code[offset + 2U] = 1U << 16;
+		}
+	}
+}
+
 /* A shader of locals at every value of its indices; returns whether it passed. */
 static int
 check_locals(
@@ -1786,7 +2171,7 @@ check_locals(
 	const char *refused;
 	const char *failure;
 	unsigned int color[4];
-	int values[3][40];
+	int values[3][LOCALS_VALUES];
 	int counts[3];
 	void *ir;
 	char *log;
@@ -1827,6 +2212,7 @@ check_locals(
 	}
 	free(log);
 	ir = NULL;
+	drop_unstored(program.code[GLSL_STAGE_COMPUTE], program.words[GLSL_STAGE_COMPUTE]);
 	refused = dynamic_parse(program.code[GLSL_STAGE_COMPUTE], program.words[GLSL_STAGE_COMPUTE], STAGE_COMPUTE, 0, &ir);
 	glsl_program_free(&program);
 	if (refused != NULL) {

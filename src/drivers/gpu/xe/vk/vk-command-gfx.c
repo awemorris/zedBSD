@@ -63,7 +63,6 @@ static int xe_execute_nv12_copy(struct xe_vk_session *session, const struct xe_g
 static int xe_attachment_surface(const struct xe_gfx_view *view, struct xe_gfx_surface *surface);
 static int xe_clear_stencil(struct xe_vk_session *session, const struct xe_gfx_view *view, const struct xe_gfx_rect *area, uint32_t value);
 static uint32_t xe_unorm8_float_bits(uint32_t value);
-static void xe_depth_words_surface(const struct xe_gfx_image *image, struct xe_gfx_surface *surface);
 static int xe_execute_clear(struct xe_vk_session *session, const struct xe_gfx_op *op);
 static int xe_execute_clear_layer(struct xe_vk_session *session, const struct xe_gfx_op *op, uint32_t index, const struct xe_gfx_view *view);
 static int xe_execute_clear_attachment(struct xe_vk_session *session, const struct xe_gfx_draw_state *state, const struct xe_gfx_op *op);
@@ -479,42 +478,13 @@ xe_unorm8_float_bits(
 }
 
 /*
- * Turns the surface of a D32 image's slice into the R32_FLOAT view of the
- * slice's bytes, padding rows included: a whole-slice clear writes the same
- * float everywhere, so the Tile4 layout does not matter.  The slice is the
- * image's slice rows, or all its rows for an image of one slice.  A D16
- * image is not cleared this way: its word of two values (1.0 is
- * 0xffffffff) is a NaN as a float, which the fill does not carry as it is;
- * it is drawn into as the Tile4 R16_UNORM target instead.  Nor is a
- * multisampled image, whose slice may be wider than a surface state names
- * (its interleaved plane is filled instead).
- */
-static void
-xe_depth_words_surface(
-	const struct xe_gfx_image *image,
-	struct xe_gfx_surface *surface)
-{
-	/* Every word of the slice (of the depth plane, before a stencil plane), the surface's address kept. */
-	surface->format = VK_FORMAT_R32_SFLOAT;
-	surface->tiled = XE_GFX_SURFACE_LINEAR;
-	surface->samples = 1U;
-	surface->width = image->pitch / 4U;
-	surface->height = image->slice_rows;
-	if (surface->height == 0U && image->stencil != 0U)
-		surface->height = (uint32_t)(image->stencil_offset / image->pitch);
-	if (surface->height == 0U)
-		surface->height = (uint32_t)(image->bytes / image->pitch);
-}
-
-/*
  * Runs the clears of a render pass's begin (loadOp CLEAR), one GPU fill for
  * each attachment.
  *
- * A D32 clear of one sample writes the depth value through an R32_FLOAT
- * view of the attachment's slice (xe_depth_words_surface()): every word
- * gets the same value, so the depth buffer's tiling does not matter.  A
- * D16 clear draws the depth into the Tile4 R16_UNORM surface of the
- * attachment, and a multisampled depth clear into its interleaved plane.
+ * A depth clear draws the depth as the colour the plane holds, R32_FLOAT or
+ * R16_UNORM in Tile4, and a multisampled one into its interleaved Tile64
+ * plane.  The plane is never filled as linear rows: a linear render target
+ * is written several times slower than a tiled one.
  * A stencil plane that loads with a clear is filled with the value.
  * XXX: the whole attachment is cleared, not the render area.
  */
@@ -617,16 +587,9 @@ xe_execute_clear_layer(
 	if (error != 0)
 		return error;
 
-	/*
-	 * Takes the value: D32 of one sample through the R32_FLOAT view, any
-	 * other depth as the target's colour, or the four colour words.
-	 */
+	/* Takes the value: the depth as the target's colour, or the four colour words. */
 	kern_memset(words, 0, sizeof(words));
-	if (op->u.begin.clear_is_depth[index] != 0U && image->samples <= 1U &&
-	    (image->format == VK_FORMAT_D32_SFLOAT || image->format == VK_FORMAT_D32_SFLOAT_S8_UINT)) {
-		xe_depth_words_surface(image, &surface);
-		words[0] = drv_xe_gfx_depth_clear_word(image->format, op->u.begin.clear_words[index][0]);
-	} else if (op->u.begin.clear_is_depth[index] != 0U) {
+	if (op->u.begin.clear_is_depth[index] != 0U) {
 		words[0] = op->u.begin.clear_words[index][0];
 	} else {
 		kern_memcpy(words, op->u.begin.clear_words[index], sizeof(words));
@@ -735,26 +698,6 @@ xe_execute_clear_rect(
 	if (error != 0)
 		return error;
 	kern_memcpy(words, op->u.clear_attachment.words, sizeof(words));
-
-	/*
-	 * A D32 rectangle covering an attachment of one sample fills the words
-	 * of its whole slice, padding included, as the pass begin does; a
-	 * smaller one, any D16 one and a multisampled one are drawn into the
-	 * R32_FLOAT or R16_UNORM surface of the depth buffer (Tile4, or the
-	 * interleaved Tile64 plane) with the depth as the colour.
-	 */
-	if (op->u.clear_attachment.is_depth != 0U && image->samples <= 1U &&
-	    (image->format == VK_FORMAT_D32_SFLOAT || image->format == VK_FORMAT_D32_SFLOAT_S8_UINT) &&
-	    rect.x <= 0 && rect.y <= 0 &&
-	    (int64_t)rect.x + rect.w >= (int64_t)surface.width &&
-	    (int64_t)rect.y + rect.h >= (int64_t)surface.height) {
-		xe_depth_words_surface(image, &surface);
-		words[0] = drv_xe_gfx_depth_clear_word(image->format, words[0]);
-		rect.x = 0;
-		rect.y = 0;
-		rect.w = surface.width;
-		rect.h = surface.height;
-	}
 
 	/* Clips the rectangle to the surface; an empty one clears nothing. */
 	right = (int64_t)rect.x + rect.w;

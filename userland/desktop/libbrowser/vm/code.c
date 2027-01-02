@@ -35,7 +35,10 @@ static void *code_array(void **array, size_t size, int take);
 static int code_is_start(const uint8_t *starts, uint32_t word_count, uint32_t offset);
 static int code_falls_off(const struct vm_code *code, uint32_t last);
 static int code_is_unit(vm_value value);
+static size_t code_own_bytes(const struct vm_code *code);
 static void code_make_caches(struct vm_code *code);
+static size_t code_cache_bytes(uint32_t count, uint32_t size);
+static uint32_t *code_cache_places(const struct vm_code *code);
 static uint32_t code_cache_sites(const struct vm_code *code, uint32_t *offsets);
 static uint32_t code_cache_choose(const uint32_t *offsets, uint32_t count, uint8_t *taken, uint32_t size, uint32_t limit, uint32_t *multiplier);
 static uint32_t code_cache_shared(const uint32_t *offsets, uint32_t count, uint32_t multiplier, uint32_t mask, uint8_t *taken, uint32_t stop);
@@ -290,6 +293,7 @@ code_create(
 	uint32_t *bad_offset)
 {
 	struct vm_code *made;
+	size_t bytes;
 	void *array;
 	int error;
 	int raw;
@@ -347,12 +351,17 @@ code_create(
 		memcpy(made->handlers, model->handlers, (size_t)model->handler_count * sizeof(struct vm_handler));
 
 	/* The source positions (a unit made by hand has none). */
-	made->position_count = model->position_count;
-	array = model->positions;
-	made->positions = code_array(&array, (size_t)model->position_count * sizeof(struct vm_position), take);
-	model->positions = array;
-	if (made->positions == NULL)
-		return ENOMEM;
+	bytes = vm_positions_bytes(model->positions);
+	if (bytes != 0U) {
+		array = model->positions;
+		made->positions = code_array(&array, bytes, take);
+		model->positions = array;
+		if (made->positions == NULL)
+			return ENOMEM;
+	}
+
+	/* The heap counts what the unit has outside it (a unit that failed above is freed without having been counted). */
+	vm_code_tell(heap, made);
 
 	/* Succeeded: the code unit. */
 	*code = made;
@@ -454,6 +463,7 @@ vm_code_create_stub(
 	/* The constant, which the collector may now see. */
 	made->constants = constants;
 	made->constant_count = 1;
+	vm_code_tell(heap, made);
 
 	/* Succeeded: the stub. */
 	*code = made;
@@ -524,7 +534,8 @@ vm_code_fill_checked(
 	uint32_t *words;
 	vm_value *constants;
 	struct vm_handler *handlers;
-	struct vm_position *positions;
+	struct vm_positions *positions;
+	size_t position_bytes;
 	int allowed;
 
 	/* Only a stub that was not filled, with the flags its callers read, is filled. */
@@ -539,14 +550,15 @@ vm_code_fill_checked(
 	constants = NULL;
 	handlers = NULL;
 	positions = NULL;
+	position_bytes = vm_positions_bytes(model->positions);
 	words = malloc((size_t)model->word_count * sizeof(uint32_t) + 1U);
 	if (words != NULL)
 		constants = malloc((size_t)model->constant_count * sizeof(vm_value) + 1U);
 	if (constants != NULL)
 		handlers = malloc((size_t)model->handler_count * sizeof(struct vm_handler) + 1U);
-	if (handlers != NULL)
-		positions = malloc((size_t)model->position_count * sizeof(struct vm_position) + 1U);
-	if (positions == NULL) {
+	if (handlers != NULL && position_bytes != 0U)
+		positions = malloc(position_bytes);
+	if (handlers == NULL || (positions == NULL && position_bytes != 0U)) {
 		free(handlers);
 		free(constants);
 		free(words);
@@ -557,8 +569,8 @@ vm_code_fill_checked(
 		memcpy(constants, model->constants, (size_t)model->constant_count * sizeof(vm_value));
 	if (model->handler_count != 0)
 		memcpy(handlers, model->handlers, (size_t)model->handler_count * sizeof(struct vm_handler));
-	if (model->position_count != 0)
-		memcpy(positions, model->positions, (size_t)model->position_count * sizeof(struct vm_position));
+	if (position_bytes != 0)
+		memcpy(positions, model->positions, position_bytes);
 
 	/* The old constant goes, and the copies are the stub's: nothing here fails. */
 	free(stub->constants);
@@ -569,7 +581,6 @@ vm_code_fill_checked(
 	stub->handlers = handlers;
 	stub->handler_count = model->handler_count;
 	stub->positions = positions;
-	stub->position_count = model->position_count;
 	stub->register_count = model->register_count;
 	stub->parameter_count = model->parameter_count;
 	stub->arguments_register = model->arguments_register;
@@ -580,6 +591,7 @@ vm_code_fill_checked(
 	if ((model->flags & VM_CODE_WASM) != 0U)
 		stub->flags |= VM_CODE_RAW;
 	vm_heap_barrier_owner(heap, &stub->cell);
+	vm_code_tell(heap, stub);
 
 	/* Succeeded: the stub is a code unit. */
 	return 0;
@@ -599,32 +611,17 @@ vm_code_position(
 	uint32_t *line,
 	uint32_t *column)
 {
-	const struct vm_position *found;
-	uint32_t low;
-	uint32_t high;
-	uint32_t middle;
-
-	/* Searches the positions, which are in the order of their offsets, for the last one at or before the offset. */
-	found = NULL;
-	low = 0;
-	high = code->position_count;
-	while (low < high) {
-		middle = low + (high - low) / 2U;
-		if (code->positions[middle].offset <= offset) {
-			found = &code->positions[middle];
-			low = middle + 1U;
-		} else {
-			high = middle;
-		}
-	}
+	struct vm_position position;
+	int found;
 
 	/* An instruction before the first position has none. */
-	if (found == NULL)
+	found = vm_positions_find(code->positions, offset, &position);
+	if (!found)
 		return 0;
 
 	/* Succeeded: the position that covers the instruction. */
-	*line = found->line;
-	*column = found->column;
+	*line = position.line;
+	*column = position.column;
 	return 1;
 }
 
@@ -640,14 +637,88 @@ vm_code_cache(
 	struct vm_code *code,
 	uint32_t offset)
 {
+	const uint32_t *places;
+
 	/* The table made the first time a property instruction runs. */
 	if (code->cache_state == 0)
 		code_make_caches(code);
 	if (code->caches == NULL)
 		return NULL;
 
-	/* The entry the offset hashes to. */
-	return &code->caches[code_cache_index(offset, code->cache_multiplier, code->cache_mask)];
+	/* The entry whose place the offset hashes to. */
+	places = code_cache_places(code);
+	return &code->caches[places[code_cache_index(offset, code->cache_multiplier, code->cache_mask)]];
+}
+
+/*
+ * Tells the heap what a code unit's own arrays take outside it, when that
+ * changed.  Whoever makes a unit calls this, and each marking of every cell
+ * does for the units it reached: the inline caches and the literals are made
+ * by code that runs, which does not tell of them.  It does not collect.
+ */
+void
+vm_code_tell(
+	struct vm_heap *heap,
+	struct vm_code *code)
+{
+	size_t now;
+
+	/* What the counts say. */
+	now = code_own_bytes(code);
+	vm_heap_tell_own(heap, WB_STAT_JS_CODE_BYTES, &code->told, now);
+}
+
+/*
+ * Tells the heap the bytes that a cell of the engine's own (a code unit, a
+ * shape) keeps outside it: the change from *told, which becomes now.  They are
+ * the scripts' memory in the process's counters too, and counted under stat by
+ * themselves.  It does not collect, and a finalizer may call it.
+ */
+void
+vm_heap_tell_own(
+	struct vm_heap *heap,
+	enum wb_stat stat,
+	size_t *told,
+	size_t now)
+{
+	ptrdiff_t change;
+
+	/* Nothing changed. */
+	if (now == *told)
+		return;
+
+	/* The change, up or down. */
+	change = (ptrdiff_t)now - (ptrdiff_t)*told;
+	*told = now;
+	wb_stats_add(stat, (int64_t)change);
+	wb_stats_memory_add(WB_MEMORY_JS, (int64_t)change);
+	vm_heap_external(heap, change);
+}
+
+/* Reports the bytes of the arrays a unit has of its own, by their counts (the allocator's rounding is not in it). */
+static size_t
+code_own_bytes(
+	const struct vm_code *code)
+{
+	size_t bytes;
+
+	/* The words, the handlers and the positions, unless a template of the process owns them. */
+	bytes = 0;
+	if ((code->flags & VM_CODE_SHARED) == 0U) {
+		bytes += (size_t)code->word_count * sizeof(*code->words);
+		bytes += (size_t)code->handler_count * sizeof(*code->handlers);
+		bytes += vm_positions_bytes(code->positions);
+	}
+
+	/* The constants, and the two tables made when they are first needed. */
+	bytes += (size_t)code->constant_count * sizeof(*code->constants);
+	if (code->caches != NULL)
+		bytes += code_cache_bytes(code->cache_count, code->cache_mask + 1U);
+	if (code->literals != NULL)
+		bytes += ((size_t)code->constant_count + 1U) * sizeof(*code->literals);
+
+	/* All of them. */
+	return bytes;
 }
 
 /*
@@ -900,6 +971,7 @@ dump_unit(
 	struct wb_buffer *out)
 {
 	const struct vm_cell *cell;
+	struct vm_position position;
 	vm_value value;
 	uint32_t index;
 	uint32_t found;
@@ -908,6 +980,7 @@ dump_unit(
 	int is_number;
 	int is_int;
 	int error;
+	int there;
 
 	/* The heading, the name and the counts. */
 	error = wb_buffer_printf(out, "\n== unit %u\nname \"", number);
@@ -965,9 +1038,12 @@ dump_unit(
 	for (index = 0; error == 0 && index < code->handler_count; index++)
 		error = wb_buffer_printf(out, "h%u %u %u %u %u\n", index, code->handlers[index].start, code->handlers[index].end,
 		    code->handlers[index].handler, code->handlers[index].exception_register);
-	for (index = 0; error == 0 && index < code->position_count; index++)
-		error = wb_buffer_printf(out, "p%u %u %u %u\n", index, code->positions[index].offset,
-		    code->positions[index].line, code->positions[index].column);
+	for (index = 0; error == 0; index++) {
+		there = vm_positions_at(code->positions, index, &position);
+		if (!there)
+			break;
+		error = wb_buffer_printf(out, "p%u %u %u %u\n", index, position.offset, position.line, position.column);
+	}
 
 	/* Reports a buffer that could not grow. */
 	if (error != 0)
@@ -1032,7 +1108,7 @@ vm_code_forget_shapes(
 		return;
 
 	/* Every place of every entry, those included that what the entry is now for does not read. */
-	for (index = 0; index <= code->cache_mask; index++) {
+	for (index = 0; index < code->cache_count; index++) {
 		entry = &code->caches[index];
 		for (level = 0; level <= VM_INLINE_CACHE_DEPTH_MAX; level++) {
 			shape = entry->shapes[level];
@@ -1081,8 +1157,11 @@ code_finalize(
 {
 	struct vm_code *code;
 
-	/* The words, the handlers and the positions, unless a template of the process owns them. */
+	/* The heap counts the unit's arrays no more. */
 	code = (struct vm_code *)cell;
+	vm_heap_tell_own(heap, WB_STAT_JS_CODE_BYTES, &code->told, 0U);
+
+	/* The words, the handlers and the positions, unless a template of the process owns them. */
 	if ((code->flags & VM_CODE_SHARED) == 0U) {
 		free(code->words);
 		free(code->handlers);
@@ -1361,11 +1440,12 @@ code_is_unit(
 }
 
 /*
- * Makes the table of inline caches of the property, define and global
- * variable instructions: a power of two of entries, at least two for each
- * instruction and, when that is what it takes to give each its own, up to
- * CODE_CACHE_SITE_ENTRIES.  Instructions that share an entry take it from
- * each other in turn and miss every time in a loop.
+ * Makes the inline caches of the property, define and global variable
+ * instructions: an entry for each, and a hash table of their places, a power
+ * of two of them, at least two for each instruction and, when that is what it
+ * takes to give each its own, up to CODE_CACHE_SITE_ENTRIES.  Instructions
+ * that hash to one place share its entry, take it from each other in turn and
+ * miss every time in a loop.
  *
  * The table's size and multiplier are settled here, once.  The table is
  * never remade or moved while the unit lives, so that compiled code may
@@ -1377,10 +1457,15 @@ code_make_caches(
 	struct vm_code *code)
 {
 	uint32_t *offsets;
+	uint32_t *places;
 	uint8_t *taken;
+	size_t bytes;
 	uint32_t count;
 	uint32_t size;
 	uint32_t limit;
+	uint32_t index;
+	uint32_t place;
+	uint32_t made;
 
 	/* Counts the instructions that look in the table. */
 	code->cache_state = 1U;
@@ -1398,22 +1483,70 @@ code_make_caches(
 	while (limit * 2U <= count * CODE_CACHE_SITE_ENTRIES && limit < CODE_CACHE_ENTRIES_MAX)
 		limit *= 2U;
 
-	/* Finds the size and the multiplier; without memory to try them, the smallest table and the first multiplier serve. */
-	code->cache_multiplier = code_cache_multipliers[0];
+	/* Finds the size and the multiplier that give the fewest instructions the place of another. */
 	offsets = malloc((size_t)count * sizeof(*offsets));
 	taken = malloc((size_t)limit);
-	if (offsets != NULL && taken != NULL) {
-		code_cache_sites(code, offsets);
-		size = code_cache_choose(offsets, count, taken, size, limit, &code->cache_multiplier);
+	if (offsets == NULL || taken == NULL) {
+		free(offsets);
+		free(taken);
+		return;
 	}
-	free(offsets);
+	code_cache_sites(code, offsets);
+	size = code_cache_choose(offsets, count, taken, size, limit, &code->cache_multiplier);
 	free(taken);
 
-	/* The table, every entry unused. */
-	code->caches = calloc(size, sizeof(*code->caches));
-	if (code->caches == NULL)
+	/* The entries, every one unused, and the table of their places. */
+	bytes = code_cache_bytes(count, size);
+	code->caches = calloc(1U, bytes);
+	if (code->caches == NULL) {
+		free(offsets);
 		return;
+	}
+	code->cache_count = count;
 	code->cache_mask = size - 1U;
+
+	/* Each instruction's entry, in their order: a place holds its entry's number plus one until all have theirs. */
+	places = code_cache_places(code);
+	made = 0;
+	for (index = 0; index < count; index++) {
+		place = code_cache_index(offsets[index], code->cache_multiplier, code->cache_mask);
+		if (places[place] != 0U)
+			continue;
+		made++;
+		places[place] = made;
+	}
+	free(offsets);
+
+	/* A place that no instruction has is never asked for. */
+	for (index = 0; index < size; index++) {
+		if (places[index] != 0U)
+			places[index]--;
+	}
+}
+
+/* Reports the bytes of count inline caches and the table of size places that follows them. */
+static size_t
+code_cache_bytes(
+	uint32_t count,
+	uint32_t size)
+{
+	size_t bytes;
+
+	/* The entries, then the places. */
+	bytes = (size_t)count * sizeof(struct vm_inline_cache);
+	bytes += (size_t)size * sizeof(uint32_t);
+
+	/* The two together. */
+	return bytes;
+}
+
+/* Reports the table of places of a unit that has inline caches. */
+static uint32_t *
+code_cache_places(
+	const struct vm_code *code)
+{
+	/* It follows the entries. */
+	return (uint32_t *)(void *)(code->caches + code->cache_count);
 }
 
 /* Counts the instructions that have an inline cache, and writes their word offsets when offsets is not NULL. */

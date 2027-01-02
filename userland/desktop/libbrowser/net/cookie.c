@@ -27,6 +27,10 @@
  * all but the Strict ones (with an unsafe method, only the None ones and
  * those without SameSite set in the last two minutes) and may set any.
  * A None cookie must be Secure.
+ * A Partitioned cookie, which must be Secure too, is another cookie than the
+ * one of its name without the attribute: neither replaces or removes the
+ * other.  It is kept apart for the site's own pages and for the site inside
+ * other sites' pages (all of those together), and goes only where it was set.
  * A Domain that is a public suffix makes a host-only cookie when it is
  * the host itself, and no cookie otherwise.  Only a secure URL (https,
  * wss, or a loopback host: localhost, a name under it, 127.0.0.0/8,
@@ -108,6 +112,7 @@ struct cookie {
 	int secure;
 	int http_only;
 	unsigned same_site;	/* WB_STORAGE_COOKIE_SAME_SITE_* as its record had it (unset until SameSite is read) */
+	unsigned partition;	/* WB_STORAGE_COOKIE_PARTITION_*, or 0 for one that is not Partitioned */
 	int64_t expires;	/* ms since 1970 UTC, or COOKIE_SESSION */
 	int64_t created;	/* when it was first set, kept when it is replaced */
 	int64_t used;		/* when it was last sent or read; changed in memory only */
@@ -183,7 +188,7 @@ static const char *cookie_domain_key(const char *domain);
 static int cookie_domain_counts(const char *domain, const char *key);
 static size_t cookie_domain_victim(const struct net_cookie_jar *jar, const char *key, int64_t now);
 static void cookie_trim_domain(struct net_cookie_jar *jar, const char *domain, int64_t now);
-static int cookie_store(struct net_cookie_jar *jar, const struct net_url *url, int context, const char *header, size_t length, int from_script);
+static int cookie_store(struct net_cookie_jar *jar, const struct net_url *url, int context, int64_t served, const char *header, size_t length, int from_script);
 static int cookie_pairs(struct net_cookie_jar *jar, const struct net_url *url, int context, int for_script, struct wb_buffer *out);
 static int cookie_fits(const struct cookie *cookie, const struct net_url *url, int context, int for_script, int64_t now);
 static int cookie_list(struct net_cookie_jar *jar, const struct net_url *url, int context, struct wb_buffer *out);
@@ -195,12 +200,12 @@ static int cookie_duplicate(const struct cookie *from, struct cookie *to);
 static int cookie_unchanged(const struct cookie *old, const struct cookie *cookie);
 static void cookie_order_by_path(struct cookie **chosen, size_t count);
 static int cookie_sent(const struct cookie *cookie, int context, int64_t now);
+static unsigned cookie_partition(int context);
 static const char *cookie_site_scheme(const char *scheme);
 static int cookie_site_address(const char *host);
 static const char *cookie_site_host(const char *host);
 static int64_t cookie_now(void);
 static int cookie_max_age(const char *value, size_t length, int64_t now, int64_t *expires);
-static int cookie_parse_date(const char *text, size_t length, int64_t *time);
 static int cookie_date_delimiter(unsigned char c);
 static int cookie_date_time(const char *token, size_t length, int *hour, int *minute, int *second);
 static int cookie_date_digits(const char *token, size_t length, size_t least, size_t most, int *number);
@@ -323,6 +328,31 @@ net_cookie_store(
 {
 	int error;
 
+	/* When the response was sent is not known. */
+	error = net_cookie_store_served(jar, url, context, -1, header, length);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the jar is up to date. */
+	return 0;
+}
+
+/*
+ * As net_cookie_store, for a response the server sent at served, its Date in
+ * milliseconds since 1970 UTC (-1: not known): an Expires is a time of the
+ * server's clock, and the cookie lasts here as long as it does by that clock.
+ */
+int
+net_cookie_store_served(
+	struct net_cookie_jar *jar,
+	const struct net_url *url,
+	int context,
+	int64_t served,
+	const char *header,
+	size_t length)
+{
+	int error;
+
 	/* Without a jar nothing is kept. */
 	if (jar == NULL)
 		return 0;
@@ -330,7 +360,7 @@ net_cookie_store(
 	/* A response may set any cookie. */
 	wb_mutex_lock(&jar->lock);
 
-	error = cookie_store(jar, url, context, header, length, 0);
+	error = cookie_store(jar, url, context, served, header, length, 0);
 
 	wb_mutex_unlock(&jar->lock);
 
@@ -365,7 +395,7 @@ net_cookie_store_script(
 	/* A script may not touch the cookies only HTTP sees. */
 	wb_mutex_lock(&jar->lock);
 
-	error = cookie_store(jar, url, context, text, length, 1);
+	error = cookie_store(jar, url, context, -1, text, length, 1);
 
 	wb_mutex_unlock(&jar->lock);
 
@@ -764,6 +794,7 @@ cookie_from_record(
 	if ((record->flags & WB_STORAGE_COOKIE_HOST_ONLY) != 0)
 		cookie->host_only = 1;
 	cookie->same_site = record->flags & WB_STORAGE_COOKIE_SAME_SITE;
+	cookie->partition = record->flags & WB_STORAGE_COOKIE_PARTITION;
 
 	/* The times and the key. */
 	cookie->expires = record->expires;
@@ -947,6 +978,7 @@ cookie_store(
 	struct net_cookie_jar *jar,
 	const struct net_url *url,
 	int context,
+	int64_t served,
 	const char *header,
 	size_t length,
 	int from_script)
@@ -977,6 +1009,7 @@ cookie_store(
 	int matches;
 	int found;
 	int replaced;
+	int differs;
 	int save_error;
 	struct cookie gone;
 	struct cookie set;
@@ -1073,7 +1106,7 @@ cookie_store(
 		/* Expires: a cookie date (RFC 6265 section 5.1.1); one that does not parse is ignored. */
 		found = cookie_attribute(attributes, (size_t)(next - attributes), "expires", &value, &value_length);
 		if (found) {
-			found = cookie_parse_date(value, value_length, &date_expires);
+			found = net_cookie_date(value, value_length, &date_expires);
 			if (found)
 				has_expires = 1;
 		}
@@ -1085,6 +1118,11 @@ cookie_store(
 		found = cookie_attribute(attributes, (size_t)(next - attributes), "httponly", &value, &value_length);
 		if (found)
 			cookie.http_only = 1;
+
+		/* Partitioned: kept apart from a cookie of the same name without it, in the part of the top-level site or in that of an embedded one. */
+		found = cookie_attribute(attributes, (size_t)(next - attributes), "partitioned", &value, &value_length);
+		if (found)
+			cookie.partition = cookie_partition(context);
 
 		/* SameSite: Strict, Lax or None in any case; another value leaves it unset (Lax by default). A later one replaces an earlier one. */
 		found = cookie_attribute(attributes, (size_t)(next - attributes), "samesite", &value, &value_length);
@@ -1106,6 +1144,15 @@ cookie_store(
 		cookie.expires = max_age_expires;
 	} else if (has_expires) {
 		cookie.expires = date_expires;
+
+		/* The date is by the server's clock: one that is off from this one's moves it by as much. */
+		if (served >= 0) {
+			cookie.expires += now - served;
+			if (cookie.expires < 0)
+				cookie.expires = 0;
+			if (cookie.expires > COOKIE_EXPIRY_MAX)
+				cookie.expires = COOKIE_EXPIRY_MAX;
+		}
 	}
 
 	/* Whether it is over already, and its times (a replaced cookie's creation time is kept below). */
@@ -1116,8 +1163,8 @@ cookie_store(
 	cookie.used = now;
 	cookie.same_site = same_site;
 
-	/* A None cookie must be Secure; any other is set only by a same-site request or a top-level navigation. */
-	if ((same_site == WB_STORAGE_COOKIE_SAME_SITE_NONE && !cookie.secure)
+	/* A None or a Partitioned cookie must be Secure; any but None is set only by a same-site request or a top-level navigation. */
+	if (((same_site == WB_STORAGE_COOKIE_SAME_SITE_NONE || cookie.partition != 0) && !cookie.secure)
 	    || (same_site != WB_STORAGE_COOKIE_SAME_SITE_NONE && context == NET_COOKIE_CROSS_SITE)) {
 		cookie_free(&cookie);
 		return 0;
@@ -1204,13 +1251,18 @@ cookie_store(
 		}
 
 		/*
-		 * The old cookie gives way, its creation time staying with the
-		 * new one (RFC 6265 section 5.3, step 11.3).  A persistent new
+		 * The old cookie gives way.  Its creation time stays with the
+		 * new one (RFC 6265 section 5.3, step 11.3) when the value is
+		 * the same; another value makes the cookie a new one, which a
+		 * site that leads back to itself by a POST may have set only
+		 * now (COOKIE_LAX_UNSAFE_AGE).  A persistent new
 		 * one takes over its record's key, so the write replaces the
 		 * record; otherwise the record goes with it (a session cookie
 		 * left in its place must not come back after a restart).
 		 */
-		cookie.created = jar->cookies[index].created;
+		differs = strcmp(jar->cookies[index].value, cookie.value);
+		if (differs == 0)
+			cookie.created = jar->cookies[index].created;
 
 		/* What a watch is told of: the cookie that goes (for one removed), or whether anything changed. */
 		if (watched) {
@@ -1405,6 +1457,10 @@ cookie_fits(
 		return 0;
 	matches = cookie_path_matches(url->path, cookie->path);
 	if (!matches)
+		return 0;
+
+	/* A Partitioned cookie goes only where the site stands as it did when it was set. */
+	if (cookie->partition != 0 && cookie->partition != cookie_partition(context))
 		return 0;
 
 	/* A Secure cookie goes to a secure URL only. */
@@ -1714,6 +1770,19 @@ cookie_sent(
 	return cookie->same_site == WB_STORAGE_COOKIE_SAME_SITE_NONE;
 }
 
+/* The partition of a Partitioned cookie that is set, or may be sent, in a context (a NET_COOKIE_*). */
+static unsigned
+cookie_partition(
+	int context)
+{
+	/* A site inside another site's page, or asked by one. */
+	if (context == NET_COOKIE_CROSS_SITE)
+		return WB_STORAGE_COOKIE_PARTITION_EMBEDDED;
+
+	/* The top-level site's own. */
+	return WB_STORAGE_COOKIE_PARTITION_OWN;
+}
+
 /*
  * Works out how a request to a URL stands to the site of its cookies (a
  * NET_COOKIE_*), on each of its hops: of the same site when its URL is of
@@ -1964,8 +2033,8 @@ cookie_max_age(
  * as 1970 to 2069.  Reports 1 with the time in milliseconds since 1970 UTC
  * (no later than COOKIE_EXPIRY_MAX), or 0 when it is not a date.
  */
-static int
-cookie_parse_date(
+int
+net_cookie_date(
 	const char *text,
 	size_t length,
 	int64_t *time)
@@ -2299,7 +2368,7 @@ cookie_record(
 	record->used = cookie->used;
 
 	/* The flags. */
-	record->flags = cookie->same_site;
+	record->flags = cookie->same_site | cookie->partition;
 	if (cookie->secure)
 		record->flags |= WB_STORAGE_COOKIE_SECURE;
 	if (cookie->http_only)
@@ -2597,7 +2666,7 @@ cookie_remove(
 	jar->count--;
 }
 
-/* Tells whether two cookies have the same name, domain and path (one replaces the other). */
+/* Tells whether two cookies have the same name, domain, path and partition (one replaces the other). */
 static int
 cookie_same(
 	const struct cookie *a,
@@ -2613,7 +2682,7 @@ cookie_same(
 	if (differs != 0)
 		return 0;
 	differs = strcmp(a->path, b->path);
-	if (differs != 0)
+	if (differs != 0 || a->partition != b->partition)
 		return 0;
 
 	/* The same cookie. */

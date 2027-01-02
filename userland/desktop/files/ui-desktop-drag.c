@@ -96,6 +96,10 @@ fm_desktop_drag_motion(
 	if (dx * dx + dy * dy <= DESKTOP_DRAG_START * DESKTOP_DRAG_START)
 		return 1;
 
+	/* Movement consumes a possible double click even if the drag cannot start. */
+	desk->press_open = 0;
+	desk->click_index = -1;
+
 	/* The pressed item must still be one of the items. */
 	tab = fm_ui_tab(app);
 	if (desk->press_index < 0 || (size_t)desk->press_index >= tab->listing.count) {
@@ -114,7 +118,6 @@ fm_desktop_drag_motion(
 	 * pressed item and the count are what the drag's picture shows.
 	 */
 	desk->dragging = 1;
-	desk->click_index = -1;
 	app->press_index = desk->press_index;
 	app->drag_count = fm_select_count(tab, &bytes);
 	app->drag_outside = 1;
@@ -125,7 +128,8 @@ fm_desktop_drag_motion(
 }
 
 /*
- * Ends a press on an item at its release, when it did not become a drag.
+ * Ends a press on an item at its release, when it did not become a drag:
+ * the second press of a double click opens the item.
  */
 void
 fm_desktop_drag_release(
@@ -133,20 +137,31 @@ fm_desktop_drag_release(
 {
 	struct fm_desktop *desk;
 	struct fm_tab *tab;
+	int open;
 
 	/* A drag goes on until the compositor ends it. */
 	desk = &app->desk;
 	if (desk->dragging)
 		return;
 
-	/* The press is over; a plain click on a selected item selects it alone now. */
+	/* The press is over, and so is what its release was to do. */
+	open = desk->press_open;
 	desk->pressing = 0;
+	desk->press_open = 0;
+
+	/* A plain click on a selected item, or a double click, selects it alone now. */
 	tab = fm_ui_tab(app);
-	if (desk->press_alone &&
+	if ((desk->press_alone || open) &&
 	    desk->press_index >= 0 &&
 	    (size_t)desk->press_index < tab->listing.count) {
 		fm_select_only(tab, desk->press_index);
 		app->dirty = 1;
+
+		/* A completed double click opens it. */
+		if (open) {
+			fm_log("DESKTOP open name=%s via=double-click", tab->listing.entries[desk->press_index].name);
+			fm_desktop_open_selected(app);
+		}
 	}
 
 	/* The click is done with. */

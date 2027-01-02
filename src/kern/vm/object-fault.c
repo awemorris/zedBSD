@@ -1034,8 +1034,8 @@ vm_object_page_store_faults(
 /*
  * Counts a page that a shared mapping is about to let stores into as dirty.
  *
- * The page stays charged, and dirty, until its write-back has revoked every
- * mapping of it, so the store after that faults and is counted again.
+ * The page stays charged, and dirty, until its write-back has taken the stores
+ * from every mapping of it, so the store after that faults and is counted again.
  * Returns the budget this call charged, which writeback_store_wait() takes
  * once the caller holds nothing, or NULL when it charged nothing.  The
  * caller keeps the page from being written back meanwhile, by a hold of it
@@ -1310,6 +1310,9 @@ vm_object_mapping_add(
 	object_page->mapping_count++;
 	object_page->hold_count--;
 
+	/* The space counts the page while the mapping is published. */
+	(void)atomic_fetch_add_relaxed(&mapping->vm->resident_object, 1U);
+
 	/*
 	 * A shared mapping that may be written can store into the page
 	 * without a write through the file; from now on a sync looks at
@@ -1362,6 +1365,9 @@ vm_object_mapping_remove_locked(
 	if (object_page->mapping_count == 0)
 		HAL_FATAL("VM object mapping counter underflow");
 	object_page->mapping_count--;
+
+	/* The space no longer counts the page. */
+	(void)atomic_fetch_add_relaxed(&mapping->vm->resident_object, (unsigned)-1);
 }
 
 /*

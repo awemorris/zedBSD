@@ -425,7 +425,7 @@ layout_block_beside(
 		error = layout_control_fit(tree, box, containing_width, room);
 		if (error != 0)
 			return error;
-		layout_replaced_size(box, containing_width, room, tree->containing_height, tree->containing_height_definite);
+		layout_replaced_size(box, layout_replaced_basis(tree, box, containing_width), room, tree->containing_height, tree->containing_height_definite);
 		layout_auto_margins(box, room);
 		box->collapsed_top = layout_margin_from(box->margin[CSS_TOP]);
 		box->collapsed_bottom = layout_margin_from(box->margin[CSS_BOTTOM]);
@@ -2314,9 +2314,9 @@ block_max_width_free(
 		return 0;
 	if (box->style->display != CSS_DISPLAY_BLOCK && box->style->display != CSS_DISPLAY_LIST_ITEM)
 		return 0;
-	if (box->parent->kind != LAYOUT_BLOCK || box->parent->children_inline)
-		return 0;
 	display = box->parent->style->display;
+	if ((box->parent->kind != LAYOUT_BLOCK && display != CSS_DISPLAY_TABLE_CELL) || box->parent->children_inline)
+		return 0;
 
 	/* An item of a column flex container that does not wrap is a block in the flow of the container's width. */
 	if ((display == CSS_DISPLAY_FLEX || display == CSS_DISPLAY_INLINE_FLEX) &&
@@ -2398,6 +2398,10 @@ block_width(
 	} else if (box->style->width.unit == CSS_UNIT_AUTO ||
 	    (cyclic && (css_length_relative(&box->style->width) || box->style->width.unit == CSS_UNIT_STRETCH))) {
 		width = block_clamp_unit((int64_t)room - box->margin[CSS_LEFT] - box->margin[CSS_RIGHT] - frame);
+
+		/* The limits of its height limit it too, through the ratio (a measurement of the widest content goes without limits). */
+		if (box->style->width.unit == CSS_UNIT_AUTO && tree->logical_mode == CSS_WRITING_HORIZONTAL_TB && containing_width < LAYOUT_MEASURE_ROOM)
+			width = layout_carried_limits(box, tree->containing_height_definite ? tree->containing_height : -1, width);
 	} else {
 		width = block_resolve(&box->style->width, containing_width) - sizing;
 	}

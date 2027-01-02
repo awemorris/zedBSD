@@ -82,7 +82,7 @@ msg	Accounts on this computer.	このコンピュータのアカウント。
 # userland/desktop/locale/settings.keys:45
 msg	The accounts you use for mail, calendars and files.	メール、カレンダー、ストレージで使うアカウントです。
 # userland/desktop/locale/settings.keys:46
-msg	Online Accounts	外部アカウント
+msg	Cloud	クラウド
 # userland/desktop/locale/settings.keys:47
 msg	Updates	アップデート
 # userland/desktop/locale/settings.keys:48
@@ -132,7 +132,7 @@ msg	The time for everyone on this computer.	このコンピュータを使う全
 # userland/desktop/locale/settings.keys:73
 msg	Add your accounts	アカウントを追加
 # userland/desktop/locale/settings.keys:74
-msg	Use your mail, calendars and files here. You can also add accounts later, under Online Accounts in Settings.	お使いのメール、カレンダー、ストレージをここで使えるようにします。あとで「設定」の「外部アカウント」からも追加できます。
+msg	Use your mail, calendars and files here. You can also add accounts later, under Cloud in Settings.	お使いのメール、カレンダー、ストレージをここで使えるようにします。あとで「設定」の「クラウド」からも追加できます。
 # userland/desktop/locale/settings.keys:75
 msg	Keys to know	覚えておきたいキー
 # userland/desktop/locale/settings.keys:76
@@ -465,6 +465,7 @@ msg	Sign in with a browser	ブラウザでサインイン
 msg	Next	次へ
 # userland/desktop/settings/cloud-dialog.c:509
 msg	Choose what to use on this computer. Only the permissions for the chosen things are asked for.	このコンピュータで使う物を選んでください。選んだ物の許可だけを求めます。
+msg	Choose what to use on this computer. To use iCloud Mail, add it in Mail with Other (IMAP).	このコンピュータで使う物を選んでください。iCloud メールは、「メール」の「その他（IMAP）」で追加できます。
 # userland/desktop/settings/cloud-dialog.c:607
 msg	You are done in the browser. Close this page and go back to Settings.	ブラウザでの操作は終わりました。このページを閉じて、設定に戻ってください。
 # userland/desktop/settings/cloud-dialog.c:620, userland/desktop/settings/cloud-dialog.c:638
@@ -882,25 +883,24 @@ msg	Other mail (IMAP) is added in Mail.	ほかのメール（IMAP）は Mail で
 # userland/desktop/settings/page-cloud.c:1477
 msg	Choose a service	サービスを選ぶ
 # userland/desktop/settings/page-cloud.c:1562
-msg	iCloud Mail and Calendar (with an app-specific password)	iCloud メール、カレンダー（App 用パスワードを使います）
+msg	iCloud Calendar (with an app-specific password)	iCloud カレンダー（App 用パスワードを使います）
 # userland/desktop/settings/page-cloud.c:1670
-msg	Work or school account	会社や学校のアカウント
+msg	Work or school. Mail, calendar, OneDrive	会社や学校。メール・カレンダー・OneDrive
 # userland/desktop/settings/page-cloud.c:1672
-msg	Personal Microsoft account	個人の Microsoft アカウント
+msg	Personal. Mail, calendar, OneDrive	個人。メール・カレンダー・OneDrive
 # userland/desktop/settings/page-cloud.c:1674
-msg	Gmail, Google Calendar, Google Drive	Gmail、Google カレンダー、Google ドライブ
-# userland/desktop/settings/page-cloud.c:1680
-msg	iCloud Mail and Calendar	iCloud メール、カレンダー
+msg	Mail, calendar, Drive	メール・カレンダー・ドライブ
 # userland/desktop/settings/page-cloud.c:1805
-msg	Microsoft 365 · Exchange Online	Microsoft 365・Exchange Online
+msg	Entra ID (Azure AD)	Entra ID（Azure AD）
 # userland/desktop/settings/page-cloud.c:1807
-msg	Outlook.com · OneDrive	Outlook.com・OneDrive
+msg	Microsoft Account	Microsoft アカウント
 # userland/desktop/settings/page-cloud.c:1809
-msg	Google	Google
+msg	Google Account	Google アカウント
 # userland/desktop/settings/page-cloud.c:1811
 msg	Apple Account	Apple Account
 # userland/desktop/settings/page-cloud.c:1849
 msg	Storage is not available	ストレージは使えません
+msg	Mail is not available	メールは使えません
 # userland/desktop/settings/page-cloud-files.c:232
 msg	Files that could not be synced: {1}	同期できないファイル {1}
 # userland/desktop/settings/page-cloud-files.c:233, userland/desktop/settings/page-network.c:881
@@ -1588,9 +1588,9 @@ msg	Log in with	ログイン方法
 # userland/desktop/settings/page-sharing.c:121
 msg	Cloud storage	クラウドストレージ
 # userland/desktop/settings/page-sharing.c:122
-msg	The cloud accounts are under Online Accounts.	クラウドのアカウントは「外部アカウント」のページにあります。
+msg	The cloud accounts are on the Cloud page.	クラウドのアカウントは「クラウド」のページにあります。
 # userland/desktop/settings/page-sharing.c:123
-msg	Open Online Accounts	外部アカウントを開く
+msg	Open Cloud	「クラウド」を開く
 # userland/desktop/settings/page-sharing.c:160, userland/desktop/settings/page-sharing.c:240
 msg	This desktop cannot change Remote Login.	このデスクトップではリモートログインを変更できません。
 # userland/desktop/settings/page-sharing.c:234
@@ -2114,3 +2114,9 @@ msg	The security key is added. The login and locked screens take it from now on.
 msg	The key's name or PIN is not accepted.	キーの名前か PIN が使えません。
 msg	This desktop cannot use security keys.	このデスクトップではセキュリティキーを使えません。
 msg	The key may or may not have been reset. If it no longer signs in, add it again.	キーは初期化されたかもしれませんし、されていないかもしれません。サインインできなくなった場合は、もう一度追加してください。
+msg	Sign in automatically	自動でサインイン
+msg	Sign In Automatically	自動でサインインする
+msg	Stop Automatic Sign-in	自動のサインインをやめる
+msg	Change whether the chosen user is signed in when the computer starts	選んだユーザーを起動の時に自動でサインインさせるかを変える
+msg	On: whoever turns this computer on is signed in to this account.	オンにすると、このコンピュータの電源を入れた人は誰でも、このアカウントで使い始めます。
+msg	This account is locked, expired or not set up to sign in.	このアカウントは、ロック中か期限切れか、サインインの設定がありません。

@@ -6,8 +6,10 @@
  */
 
 /*
- * PDF Viewer: a PDF document in a Wayland window, drawn on the CPU with
- * libpdf and shown with Vulkan.
+ * PDF Viewer: a PDF document in a Wayland window.  The document is read and
+ * its pages are drawn by a helper process (keiland-pdf) that a worker thread
+ * talks to (worker.h); the frame is composed on the CPU and shown with
+ * Vulkan.
  *
  *   pdfviewer [--display=NAME] [--font=PATH] [--width=N] [--height=N]
  *             [--mode=scroll|page] [--timeout-s=N] [FILE]
@@ -58,10 +60,6 @@
 
 /* The most bytes of a file's name the question before a print shows. */
 #define MAIN_ASK_NAME		80U
-
-/* An image dragged out of the window: drawn at twice the page's points, its longer side at most this. */
-#define MAIN_DRAG_SCALE		2.0
-#define MAIN_DRAG_SIDE		2048.0
 
 /*
  * What the command line asked for.
@@ -182,7 +180,8 @@ static void main_print_follow(void);
 static void main_appearance_changed(void);
 static void main_accent(void);
 static void main_drag(void);
-static int main_drag_image_pixels(uint32_t **pixels, int *width, int *height);
+static void main_drag_image(uint32_t serial);
+static void main_wake(void *context);
 
 /*
  * Runs PDF Viewer.
@@ -252,6 +251,7 @@ main(
 
 	/* The viewer at the presenter's size, in the mode asked for, with the file when one was given. */
 	pv_app_init(&main_app, &main_text, (int)main_width, (int)main_height);
+	main_app.wake = main_wake;
 	if (options.page_mode)
 		pv_app_action(&main_app, PV_ACTION_MODE_PAGE);
 	if (options.file != NULL)
@@ -464,7 +464,6 @@ main_loop(
 	struct pv_state state;
 	uint64_t started;
 	uint64_t now;
-	int prefetched;
 	int taken;
 	int status;
 	int timeout;
@@ -499,16 +498,17 @@ main_loop(
 		if (main_app.dirty)
 			timeout = 0;
 
+		/* So does a copy that waited for its words and now has them, for the clipboard. */
+		if (main_app.copy_text != NULL)
+			timeout = 0;
+
 		/* A frame the compositor could not take yet waits for a buffer it gives back, which arrives as an event. */
 		if (main_busy && (main_app.dirty || timeout > MAIN_FRAME_MS))
 			timeout = MAIN_FRAME_MS;
 
-		/* With time to spare, the pages next to the view are drawn ahead, one a round. */
-		if (timeout > 0) {
-			prefetched = pv_app_prefetch(&main_app);
-			if (prefetched)
-				timeout = 0;
-		}
+		/* With time to spare, a page next to the view is asked for ahead; its answer wakes the loop. */
+		if (timeout > 0)
+			pv_app_prefetch(&main_app);
 
 		/*
 		 * Waits; a lost connection ends the run.  A key held repeats
@@ -541,8 +541,7 @@ main_loop(
 		/* The chooser the viewer asked for (File > Open), or one it no longer waits for closed. */
 		main_choose();
 
-		/* A document opened: its title and the recent files; an annotation asked for: Notes. */
-		main_opened();
+		/* An annotation asked for: Notes. */
 		if (main_app.want_annotate) {
 			main_app.want_annotate = 0;
 			main_annotate();
@@ -592,6 +591,9 @@ main_loop(
 		/* Time passes for the viewer and the fingers; the menus and the titlebar show its state. */
 		(void)pv_app_tick(&main_app, now);
 		(void)pv_touch_tick(&main_touch, &main_app, kl_clock_us());
+
+		/* A document opened, whose answer the time above may have taken: its title and the recent files. */
+		main_opened();
 		main_state(&state);
 		pv_menu_refresh(&main_menu, &state);
 
@@ -1433,24 +1435,16 @@ main_print_follow(void)
 
 /*
  * Starts the drag out of the window the view asked for: the selection's words
- * as text, or the image under a press held still as a picture (the page drawn
- * within its corners, a PNG), with the picture under the pointer.  The press
- * is the drag's from here.
+ * as text, or the image under a press held still as a picture, with the press
+ * the drag's from here.
  */
 static void
 main_drag(void)
 {
-	struct kl_drag_data data;
-	struct kl_drag_icon icon;
-	unsigned char *png;
-	uint32_t *pixels;
 	char *text;
 	size_t length;
-	size_t size;
 	uint32_t serial;
 	int request;
-	int width;
-	int height;
 	int error;
 	char length_room[TYPED_LOG_ROOM];
 	const char *said_length;
@@ -1460,27 +1454,55 @@ main_drag(void)
 	main_app.drag_request = PV_DRAG_NONE;
 	serial = kl_window_press_serial(main_window.kui);
 
-	/* The words: the selection's text, taken from the copy (not the clipboard). */
-	if (request == PV_DRAG_TEXT) {
-		pv_select_copy(&main_app);
-		text = main_app.copy_text;
-		length = main_app.copy_length;
-		main_app.copy_text = NULL;
-		if (text == NULL)
-			return;
-		error = kl_window_drag_text(main_window.kui, text, length, serial);
-		free(text);
-		said_length = typed_log_bytes(length_room, length);
-		pv_log("DND drag text%s errno=%d", said_length, error);
+	/* An image is dragged as its picture. */
+	if (request == PV_DRAG_IMAGE) {
+		main_drag_image(serial);
 		return;
 	}
 
-	/* The image: the page drawn within its corners. */
-	error = main_drag_image_pixels(&pixels, &width, &height);
-	if (error != 0) {
-		pv_log("DND drag image failed errno=%d", error);
+	/* Anything else that is not the words is no drag. */
+	if (request != PV_DRAG_TEXT)
 		return;
-	}
+
+	/* The words: the selection's text, taken from the copy (not the clipboard); none starts while they are not there. */
+	pv_select_copy(&main_app, 0);
+	text = main_app.copy_text;
+	length = main_app.copy_length;
+	main_app.copy_text = NULL;
+	if (text == NULL)
+		return;
+
+	/* The drag of the words, logged for the tests. */
+	error = kl_window_drag_text(main_window.kui, text, length, serial);
+	free(text);
+	said_length = typed_log_bytes(length_room, length);
+	pv_log("DND drag text%s errno=%d", said_length, error);
+}
+
+/*
+ * Drags the image whose pixels the view holds as a PNG, with the picture
+ * under the pointer at its middle; the pixels are taken from the view.
+ */
+static void
+main_drag_image(
+	uint32_t serial)
+{
+	struct kl_drag_data data;
+	struct kl_drag_icon icon;
+	unsigned char *png;
+	uint32_t *pixels;
+	size_t size;
+	int width;
+	int height;
+	int error;
+
+	/* Takes the pixels; none are left when another press came before this drag started. */
+	pixels = main_app.drag_pixels;
+	main_app.drag_pixels = NULL;
+	width = main_app.drag_width;
+	height = main_app.drag_height;
+	if (pixels == NULL)
+		return;
 
 	/* The drag, the picture under the pointer at its middle; its PNG filled in after it starts. */
 	data.type = "image/png";
@@ -1511,86 +1533,12 @@ main_drag(void)
 	pv_log("DND drag image page=%lu size=%dx%d bytes=%lu errno=%d", (unsigned long)main_app.drag_page, width, height, (unsigned long)size, error);
 }
 
-/*
- * Draws the part of the page within the dragged image's corners on white:
- * at MAIN_DRAG_SCALE, its longer side at most MAIN_DRAG_SIDE.  Returns 0
- * with the pixels (the caller frees them), or an errno value.
- */
-static int
-main_drag_image_pixels(
-	uint32_t **pixels,
-	int *width,
-	int *height)
+/* Wakes the loop for a worker's answer, which is taken there; called on the worker's thread. */
+static void
+main_wake(
+	void *context)
 {
-	struct pdf_display_list *list;
-	double left;
-	double top;
-	double right;
-	double bottom;
-	double scale;
-	size_t count;
-	size_t index;
-	unsigned corner;
-	int error;
-
-	/* The corners' bounds on the page. */
-	*pixels = NULL;
-	left = main_app.drag_quad[0];
-	right = left;
-	top = main_app.drag_quad[1];
-	bottom = top;
-	for (corner = 1U; corner < 4U; corner++) {
-		if (main_app.drag_quad[corner * 2U] < left)
-			left = main_app.drag_quad[corner * 2U];
-		if (main_app.drag_quad[corner * 2U] > right)
-			right = main_app.drag_quad[corner * 2U];
-		if (main_app.drag_quad[corner * 2U + 1U] < top)
-			top = main_app.drag_quad[corner * 2U + 1U];
-		if (main_app.drag_quad[corner * 2U + 1U] > bottom)
-			bottom = main_app.drag_quad[corner * 2U + 1U];
-	}
-
-	/* An image too small to draw is none. */
-	if (right - left < 1.0 || bottom - top < 1.0)
-		return EINVAL;
-
-	/* The scale: twice the points, the longer side within the limit. */
-	scale = MAIN_DRAG_SCALE;
-	if ((right - left) * scale > MAIN_DRAG_SIDE)
-		scale = MAIN_DRAG_SIDE / (right - left);
-	if ((bottom - top) * scale > MAIN_DRAG_SIDE)
-		scale = MAIN_DRAG_SIDE / (bottom - top);
-	*width = (int)((right - left) * scale + 0.5);
-	*height = (int)((bottom - top) * scale + 0.5);
-	if (*width < 1)
-		*width = 1;
-	if (*height < 1)
-		*height = 1;
-
-	/* White pixels to draw on. */
-	count = (size_t)*width * (size_t)*height;
-	*pixels = malloc(count * sizeof(**pixels));
-	if (*pixels == NULL)
-		return ENOMEM;
-
-	/* Every pixel white, the page's paper. */
-	for (index = 0; index < count; index++)
-		(*pixels)[index] = 0xffffffffU;
-
-	/* The page's drawing, moved so that the corners' top left is the pixels' (a page point p lands on p * scale + offset). */
-	error = pdf_page_render(main_app.document.document, main_app.drag_page, &list);
-	if (error == 0) {
-		error = pdf_display_list_rasterize(list, *pixels, (size_t)*width, (size_t)*width, (size_t)*height, scale, -left * scale, -top * scale);
-		pdf_display_list_destroy(list);
-	}
-
-	/* A page that cannot be drawn gives no image. */
-	if (error != 0) {
-		free(*pixels);
-		*pixels = NULL;
-		return error;
-	}
-
-	/* Succeeded: the image's pixels. */
-	return 0;
+	/* The event itself carries nothing. */
+	(void)context;
+	(void)kl_app_post(main_kl, 0U, NULL);
 }

@@ -17,7 +17,7 @@
 #include "menu-keys.h"
 
 /* The length of one turn of a wait, and the turns of a second. */
-#define ZBL_UEFI_WAIT_TURN_MICROSECONDS 20000U
+#define ZBL_UEFI_WAIT_TURN_MS 20U
 #define ZBL_UEFI_WAIT_TURNS_PER_SECOND 50U
 
 /* What one turn of the wait saw. */
@@ -45,7 +45,7 @@ void zbl_uefi_wait_open(struct zbl_uefi_wait *wait, EFI_BOOT_SERVICES *boot, str
 /* Reads one key, or stalls 20 ms when there is none; every 50th stall is a second. */
 enum zbl_uefi_wait_event zbl_uefi_wait_turn(struct zbl_uefi_wait *wait, struct zbl_menu_key *key);
 
-/* Waits the seconds for any key; reports which ended the wait. */
-enum zbl_uefi_start_end zbl_uefi_start_wait(struct zbl_uefi_wait *wait, unsigned seconds);
+/* Waits the milliseconds for any key; reports which ended the wait. */
+enum zbl_uefi_start_end zbl_uefi_start_wait(struct zbl_uefi_wait *wait, unsigned milliseconds);
 
 #endif

@@ -1,0 +1,17 @@
+pointerover i b-1
+mouseover i b0
+pointermove i b-1
+mousemove i b0
+pointerdown i b0
+mousedown i b0
+pointerout i b-1
+pointerover o b-1
+gotpointercapture o b-1
+mouseout i b0
+mouseover o b0
+pointermove o b-1
+mousemove o b0
+pointerup o b0
+mouseup o b0
+lostpointercapture o b0
+click o b0

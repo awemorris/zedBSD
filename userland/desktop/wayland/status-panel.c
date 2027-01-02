@@ -149,6 +149,7 @@ static const struct status_row *status_sound_row(void);
 static void status_log_layout(void);
 static void status_draw_row(struct kwl_server *server, struct kwl_list *command, const struct status_row *row);
 static void status_draw_switch_row(struct kwl_server *server, struct kwl_list *command, const struct status_row *row, const char *name, const char *state, unsigned on, unsigned usable, unsigned alert);
+static int32_t status_switch_row_limit(const struct status_row *row);
 static void status_draw_sound(struct kwl_server *server, struct kwl_list *command, const struct status_row *row);
 static void status_draw_switch(struct kwl_server *server, struct kwl_list *command, int32_t x, int32_t y, unsigned on, float fade);
 
@@ -1147,12 +1148,14 @@ status_draw_row(
 	static const float soft[4] = { 0.34f, 0.38f, 0.46f, 1.0f };
 	char name[64];
 	char state[160];
+	char brief[160];
 	char percent[48];
 	unsigned on;
 	unsigned usable;
 	unsigned alert;
 	size_t length;
 	int32_t width;
+	int32_t limit;
 	unsigned phase;
 
 	/* The card the row's controls stand on. */
@@ -1176,6 +1179,16 @@ status_draw_row(
 	case STATUS_ROW_CLOUD:
 		/* Cloud Storage switch and 1-line status. */
 		kwl_online_bar_panel_state(&usable, &on, &alert, state, sizeof(state));
+
+		/* Words too long for the row give way to their shorter form. */
+		width = glass_text_width(server, SIZE_BAR, state);
+		limit = status_switch_row_limit(row);
+		if (width > limit) {
+			kwl_online_bar_panel_brief(brief, sizeof(brief));
+			if (brief[0] != '\0')
+				(void)snprintf(state, sizeof(state), "%s", brief);
+		}
+
 		status_draw_switch_row(server, command, row, kl_tr("Cloud Storage"), state, on, usable, alert);
 		break;
 	case STATUS_ROW_SOUND:
@@ -1271,7 +1284,7 @@ status_draw_switch_row(
 	int32_t y;
 
 	/* The name and the state, short of the switch. */
-	limit = row->width - STATUS_MORE_WIDTH - STATUS_SWITCH_WIDTH - 28;
+	limit = status_switch_row_limit(row);
 	glass_draw_text(server, command, SIZE_TITLE, row->x + 14, row->y + 24, name, limit, dark);
 	state_color = soft;
 	if (alert != 0U)
@@ -1288,6 +1301,15 @@ status_draw_switch_row(
 
 	/* The "›" that opens the radio's own menu. */
 	glass_draw_text(server, command, SIZE_TITLE, row->x + row->width - STATUS_MORE_WIDTH + 12, row->y + row->height / 2 + 8, "\xe2\x80\xba", STATUS_MORE_WIDTH, dark);
+}
+
+/* Gives the width the name and the state of a switch row have, short of the switch. */
+static int32_t
+status_switch_row_limit(
+	const struct status_row *row)
+{
+	/* What the switch, the "›" and the margins leave. */
+	return row->width - STATUS_MORE_WIDTH - STATUS_SWITCH_WIDTH - 28;
 }
 
 /* Draws the sound's row: the title and the volume over the mute button and the slider. */

@@ -123,6 +123,9 @@ struct ml_window {
 	struct ml_view view;
 	int dirty;
 
+	/* Whether input came that may press a widget, so that the frame after the one that takes it is drawn too. */
+	int pressed;
+
 	/*
 	 * The status line: what the mail's work last said, the accounts (a bit
 	 * each) whose saved password could not be read and those with none as
@@ -312,6 +315,7 @@ static void ml_sync_begin(struct ml_window *mailer);
 static int ml_sync_ready(void *context);
 static void ml_servers_restart(struct ml_window *mailer);
 static int ml_form_config(struct ml_window *mailer, struct ml_account_config *config);
+static int ml_icloud_domain(const char *domain);
 static void ml_request_check(struct ml_window *mailer);
 static const char *ml_accounts_keep(struct ml_window *mailer);
 static void ml_forget_add(struct ml_window *mailer, const char *address);
@@ -979,6 +983,12 @@ ml_input(
 	if ((pane_flags & PN_TOOK) != 0U)
 		return;
 
+	/* A release or a key may press a widget, which acts while the next frame is drawn. */
+	if (event->kind == KL_WINDOW_KEY ||
+	    event->kind == KL_WINDOW_TOUCH_UP ||
+	    (event->kind == KL_WINDOW_BUTTON && !event->pressed))
+		mailer->pressed = 1;
+
 	/*
 	 * Any input may change the view, but a motion of the pointer only when
 	 * it lights another widget or drags (BUG-226: a frame for every motion
@@ -1173,6 +1183,7 @@ ml_draw(
 	int taken;
 	int need;
 	int pace;
+	int pressed;
 
 	/* Nothing changed and nothing moves: no frame. */
 	if (!mailer->dirty && !mailer->moving && !mailer->lit_changed)
@@ -1214,6 +1225,8 @@ ml_draw(
 
 	/* The view, all of it. */
 	mailer->dirty = 0;
+	pressed = mailer->pressed;
+	mailer->pressed = 0;
 	if (part_count == 0U) {
 		kl_ui_begin(mailer->ui, now_us);
 		ml_view_draw(&mailer->view, mailer->ui, &mailer->style, (int)mailer->logical_width, (int)mailer->logical_height, now_us);
@@ -1234,6 +1247,10 @@ ml_draw(
 
 	/* The question over it. */
 	ml_draw_question(mailer, now_us);
+
+	/* A widget pressed acts while the view is drawn, which may still show what was before: it is drawn once more. */
+	if (pressed)
+		mailer->dirty = 1;
 
 	/*
 	 * The text input is asked for while a field has the keyboard, and told
@@ -3458,8 +3475,8 @@ ml_request_check(
 
 /*
  * Reads the form into an account: the servers by the address's domain when
- * they are not written.  Returns 0, or -1 with the status saying what is
- * missing.
+ * they are not written, and iCloud's for its addresses.  Returns 0, or -1
+ * with the status saying what is missing.
  */
 static int
 ml_form_config(
@@ -3468,6 +3485,7 @@ ml_form_config(
 {
 	const char *domain;
 	char server[ML_TEXT_MAX + 8U];
+	int icloud;
 	int error;
 
 	/* An address with a domain, and a password. */
@@ -3477,8 +3495,9 @@ ml_form_config(
 		return -1;
 	}
 
-	/* The domain after the at sign. */
+	/* The domain after the at sign, and whether it is one of iCloud's. */
 	domain++;
+	icloud = ml_icloud_domain(domain);
 
 	/* The account. */
 	memset(config, 0, sizeof(*config));
@@ -3491,13 +3510,17 @@ ml_form_config(
 
 	/* The IMAP server, imap.<domain> when it is not written. */
 	(void)snprintf(server, sizeof(server), "%s", mailer->view.setup_imap.text);
-	if (server[0] == '\0')
+	if (server[0] == '\0' && icloud)
+		(void)snprintf(server, sizeof(server), "imap.mail.me.com:993");
+	else if (server[0] == '\0')
 		(void)snprintf(server, sizeof(server), "imap.%s", domain);
 	error = ml_server_parse(server, 993U, &config->imap);
 
 	/* The SMTP server, smtp.<domain> when it is not written. */
 	(void)snprintf(server, sizeof(server), "%s", mailer->view.setup_smtp.text);
-	if (server[0] == '\0')
+	if (server[0] == '\0' && icloud)
+		(void)snprintf(server, sizeof(server), "smtp.mail.me.com:587");
+	else if (server[0] == '\0')
 		(void)snprintf(server, sizeof(server), "smtp.%s", domain);
 	if (error == 0)
 		error = ml_server_parse(server, 465U, &config->smtp);
@@ -3507,6 +3530,26 @@ ml_form_config(
 	}
 
 	/* Succeeded: the form's account is read. */
+	return 0;
+}
+
+/* Tells whether a domain is one of iCloud's mail, whose servers it does not name. */
+static int
+ml_icloud_domain(
+	const char *domain)
+{
+	static const char *const domains[] = { "icloud.com", "me.com", "mac.com" };
+	size_t index;
+	int differs;
+
+	/* Each of its domains. */
+	for (index = 0; index < sizeof(domains) / sizeof(domains[0]); index++) {
+		differs = strcasecmp(domain, domains[index]);
+		if (differs == 0)
+			return 1;
+	}
+
+	/* Another service's. */
 	return 0;
 }
 

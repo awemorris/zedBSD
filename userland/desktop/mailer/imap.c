@@ -41,6 +41,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
+
+/* iCloud's IMAP server (a test names its own). */
+#ifndef IMAP_ICLOUD_HOST
+#define IMAP_ICLOUD_HOST	"imap.mail.me.com"
+#endif
 
 /* The longest command line, with its NUL. */
 #define IMAP_COMMAND_MAX	1024U
@@ -144,6 +150,7 @@ ml_imap_open(
 	const struct ml_account_config *account)
 {
 	char greeting[ML_LINE_MAX];
+	char name[ML_TEXT_MAX];
 	char user[ML_TEXT_MAX * 2U];
 	char password[ML_TEXT_MAX * 2U];
 	int same;
@@ -196,17 +203,32 @@ ml_imap_open(
 		}
 	}
 
-	/* The user and the password as quoted strings. */
-	error = imap_quote(account->user, user, sizeof(user));
-	if (error == 0)
-		error = imap_quote(account->password, password, sizeof(password));
+	/* The password as a quoted string. */
+	error = imap_quote(account->password, password, sizeof(password));
 	if (error != 0) {
 		ml_imap_close(imap);
 		return error;
 	}
 
-	/* The login. */
-	error = imap_run(imap, NULL, NULL, "LOGIN %s %s", user, password);
+	/* iCloud's server takes the name before the at sign; its SMTP server takes the address, which is the user kept. */
+	error = EACCES;
+	same = strcasecmp(account->imap.host, IMAP_ICLOUD_HOST);
+	if (same == 0) {
+		(void)snprintf(name, sizeof(name), "%s", account->user);
+		name[strcspn(name, "@")] = '\0';
+		error = imap_quote(name, user, sizeof(user));
+		if (error == 0)
+			error = imap_run(imap, NULL, NULL, "LOGIN %s %s", user, password);
+	}
+
+	/* The login with the user as it is, which iCloud's server takes where it refuses the name. */
+	if (error == EACCES) {
+		error = imap_quote(account->user, user, sizeof(user));
+		if (error == 0)
+			error = imap_run(imap, NULL, NULL, "LOGIN %s %s", user, password);
+	}
+
+	/* The password is done with. */
 	memset(password, 0, sizeof(password));
 	if (error != 0) {
 		ml_imap_close(imap);

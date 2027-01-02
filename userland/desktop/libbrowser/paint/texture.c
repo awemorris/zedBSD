@@ -38,7 +38,6 @@ static int texture_room(const struct paint_gpu_textures *textures, uint64_t fram
 static int texture_make(struct paint_gpu *gpu, const struct img_bitmap *image, const int *rect, uint32_t step, int64_t now, size_t *index);
 static int texture_patchable(const struct paint_gpu_texture *texture, const struct img_bitmap *image, uint32_t step);
 static void texture_fill(struct paint_gpu *gpu, struct paint_gpu_texture *texture, const struct img_bitmap *image, const int *part, const int *region, uint32_t step, int64_t now);
-static void texture_shrink(struct paint_gpu_texture *texture, const struct img_bitmap *image, const int *region, uint32_t step);
 static uint32_t texture_mean(const uint32_t *samples, uint32_t count);
 
 /*
@@ -579,7 +578,7 @@ texture_fill(
 			paint_gpu_premultiply_row((uint32_t *)(void *)(texture->map + row * texture->pitch) + left, image->pixels + row * (size_t)image->width + left, (size_t)(right - left));
 		copied = (size_t)(right - left) * (size_t)(bottom - top) * 4U;
 	} else {
-		texture_shrink(texture, image, region, step);
+		texture_shrink(texture->map, texture->pitch, image, region, step);
 		texture_texels(region, step, &across, &down);
 		copied = (size_t)across * (size_t)down * 4U;
 	}
@@ -601,73 +600,6 @@ texture_fill(
 	}
 	texture->used = gpu->frame;
 	texture->stamp = now;
-}
-
-/*
- * Writes a rectangle of an image into a texture with step texels of the image on
- * a side made one: the mean of their premultiplied values, over at most
- * TEXTURE_SAMPLES of them along each side, spread over the step.
- */
-static void
-texture_shrink(
-	struct paint_gpu_texture *texture,
-	const struct img_bitmap *image,
-	const int *region,
-	uint32_t step)
-{
-	uint32_t samples[TEXTURE_SAMPLES * TEXTURE_SAMPLES];
-	const uint32_t *line;
-	uint32_t *out;
-	uint32_t columns;
-	uint32_t rows;
-	uint32_t column;
-	uint32_t row;
-	uint32_t first_x;
-	uint32_t first_y;
-	uint32_t width;
-	uint32_t height;
-	uint32_t across;
-	uint32_t down;
-	uint32_t at_x;
-	uint32_t at_y;
-	uint32_t count;
-
-	/* The texture's texels, a row at a time. */
-	texture_texels(region, step, &columns, &rows);
-	for (row = 0U; row < rows; row++) {
-		/* The step's rows of the image, fewer at the region's end. */
-		first_y = (uint32_t)region[1] + row * step;
-		height = (uint32_t)region[3] - first_y;
-		if (height > step)
-			height = step;
-		down = height;
-		if (down > TEXTURE_SAMPLES)
-			down = TEXTURE_SAMPLES;
-		out = (uint32_t *)(void *)(texture->map + (size_t)row * texture->pitch);
-
-		/* Each texel of the row from its own step's texels. */
-		for (column = 0U; column < columns; column++) {
-			first_x = (uint32_t)region[0] + column * step;
-			width = (uint32_t)region[2] - first_x;
-			if (width > step)
-				width = step;
-			across = width;
-			if (across > TEXTURE_SAMPLES)
-				across = TEXTURE_SAMPLES;
-
-			/* The texels read, the middle of each of the equal parts of the step. */
-			count = 0U;
-			for (at_y = 0U; at_y < down; at_y++) {
-				line = image->pixels + (size_t)(first_y + (2U * at_y + 1U) * height / (2U * down)) * (size_t)image->width;
-				for (at_x = 0U; at_x < across; at_x++)
-					samples[count++] = line[first_x + (2U * at_x + 1U) * width / (2U * across)];
-			}
-
-			/* Their mean, after their colors are premultiplied by their alpha. */
-			paint_gpu_premultiply_row(samples, samples, count);
-			out[column] = texture_mean(samples, count);
-		}
-	}
 }
 
 /* The mean of premultiplied texels, channel by channel, rounded to the nearest. */
@@ -908,6 +840,76 @@ texture_drop(
 
 	texture = wb_vector_at(&gpu->textures->table, index);
 	texture_destroy(gpu, gpu->textures, texture);
+}
+
+/*
+ * Writes a rectangle of an image with step texels of the image on a side made
+ * one: the mean of their premultiplied values, over at most TEXTURE_SAMPLES of
+ * them along each side, spread over the step.  map is where the first row of
+ * the result goes and pitch the bytes between its rows (a texture's, or a place
+ * in the atlas).
+ */
+void
+texture_shrink(
+	unsigned char *map,
+	size_t pitch,
+	const struct img_bitmap *image,
+	const int *region,
+	uint32_t step)
+{
+	uint32_t samples[TEXTURE_SAMPLES * TEXTURE_SAMPLES];
+	const uint32_t *line;
+	uint32_t *out;
+	uint32_t columns;
+	uint32_t rows;
+	uint32_t column;
+	uint32_t row;
+	uint32_t first_x;
+	uint32_t first_y;
+	uint32_t width;
+	uint32_t height;
+	uint32_t across;
+	uint32_t down;
+	uint32_t at_x;
+	uint32_t at_y;
+	uint32_t count;
+
+	/* The texture's texels, a row at a time. */
+	texture_texels(region, step, &columns, &rows);
+	for (row = 0U; row < rows; row++) {
+		/* The step's rows of the image, fewer at the region's end. */
+		first_y = (uint32_t)region[1] + row * step;
+		height = (uint32_t)region[3] - first_y;
+		if (height > step)
+			height = step;
+		down = height;
+		if (down > TEXTURE_SAMPLES)
+			down = TEXTURE_SAMPLES;
+		out = (uint32_t *)(void *)(map + (size_t)row * pitch);
+
+		/* Each texel of the row from its own step's texels. */
+		for (column = 0U; column < columns; column++) {
+			first_x = (uint32_t)region[0] + column * step;
+			width = (uint32_t)region[2] - first_x;
+			if (width > step)
+				width = step;
+			across = width;
+			if (across > TEXTURE_SAMPLES)
+				across = TEXTURE_SAMPLES;
+
+			/* The texels read, the middle of each of the equal parts of the step. */
+			count = 0U;
+			for (at_y = 0U; at_y < down; at_y++) {
+				line = image->pixels + (size_t)(first_y + (2U * at_y + 1U) * height / (2U * down)) * (size_t)image->width;
+				for (at_x = 0U; at_x < across; at_x++)
+					samples[count++] = line[first_x + (2U * at_x + 1U) * width / (2U * across)];
+			}
+
+			/* Their mean, after their colors are premultiplied by their alpha. */
+			paint_gpu_premultiply_row(samples, samples, count);
+			out[column] = texture_mean(samples, count);
+		}
+	}
 }
 
 /*

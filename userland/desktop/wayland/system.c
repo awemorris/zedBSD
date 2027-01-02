@@ -902,6 +902,22 @@ kwl_system_network_gone(
 }
 
 /*
+ * Tells whether an account's change was given and is not answered yet: the
+ * thread that makes it waits for its tool, whose end the event loop leaves.
+ */
+int
+kwl_system_account_running(
+	void)
+{
+	/* One change at a time. */
+	if (system_account_busy)
+		return 1;
+
+	/* None. */
+	return 0;
+}
+
+/*
  * Waits for the threads' jobs at the compositor's end, before the backend
  * closes (the power's thread uses it).
  */
@@ -2544,6 +2560,9 @@ system_account_done(
 	server = context;
 	job = (struct system_account_job *)lane_job;
 	system_account_busy = 0U;
+
+	/* The children that ended meanwhile are collected by the next pass. */
+	kwl_thread_wake(server->wake[1]);
 	printf("KWL SYSTEM account result client=%llu number=%u error=%d reason=%s\n", (unsigned long long)job->client, job->number, job->error, job->reason);
 
 	/* The asking object, when its client and it are still there. */

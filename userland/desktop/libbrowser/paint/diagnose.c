@@ -60,6 +60,8 @@ struct paint_diagnose {
 	int has_scroll;
 	layout_unit scroll_y;
 	layout_unit pin_scroll;
+	layout_unit roll_y;
+	int roll_set;
 	int scrolled;
 
 	/* The lists of the frames compared, when the counters are on. */
@@ -233,9 +235,13 @@ paint_diagnose_frame(
 		diagnose->scrolled = 1;
 	if (diagnose->has_scroll && diagnose->pin_scroll != scroll->pin_scroll)
 		diagnose->scrolled = 1;
+	if (diagnose->has_scroll && (diagnose->roll_y != scroll->roll_y || diagnose->roll_set != scroll->roll_set))
+		diagnose->scrolled = 1;
 	diagnose->has_scroll = 1;
 	diagnose->scroll_y = scroll->scroll_y;
 	diagnose->pin_scroll = scroll->pin_scroll;
+	diagnose->roll_y = scroll->roll_y;
+	diagnose->roll_set = scroll->roll_set;
 
 	/* The counters. */
 	if (!diagnose->profile)
@@ -760,6 +766,8 @@ diagnose_damage(
 	state.canvas = canvas;
 	state.scroll_y = scroll->scroll_y;
 	state.pin_scroll = scroll->pin_scroll;
+	state.roll_y = scroll->roll_y;
+	state.roll_set = scroll->roll_set;
 	state.dropped = gpu->dropped != 0U;
 	state.turned = gpu->turned;
 	for (at = 0; at < gpu->commands.count; at++) {

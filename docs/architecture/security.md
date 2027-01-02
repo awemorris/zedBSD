@@ -2,8 +2,9 @@
 
 This document records where zedBSD and Keiland draw their privilege
 boundaries and why. It covers account administration, the authentication of
-the graphical login and the process that reads a PDF for the browser. Later
-sections will cover the other privileged paths.
+the graphical login, and the processes that read a PDF for the browser and PDF
+Viewer and pictures for the desktop's programs. Later sections will cover the
+other privileged paths.
 The secrets of external online accounts and the programs' named secrets are
 held by the account daemon; see [Online accounts](online-accounts.md).
 
@@ -52,7 +53,9 @@ An administrator can do the following from Settings > Users:
   puts only the groups it is given);
 - remove a user, keeping the home directory by default;
 - reset another user's password;
-- add a user to or remove a user from the `wheel` and `network` groups.
+- add a user to or remove a user from the `wheel` and `network` groups;
+- choose the one account that is signed in by itself when the computer
+  starts, or none.
 
 root can do the same and a little more from a terminal with `useradd`,
 `usermod` and `userdel`: set the shell, the display name, the user ID of a
@@ -122,6 +125,7 @@ A caller that is not root (Settings) gives its password first:
 | `group-add` | name, group (`wheel` or `network`) |
 | `group-remove` | name, group (`wheel` or `network`) |
 | `system-language` | `en` or `ja` (the login screen's language) |
+| `automatic-login` | name, `on` or `off` |
 
 root (real user ID 0) gives no password. The first line is the operation,
 and every other line is `KEY VALUE`: the key, one space, and the value to
@@ -172,9 +176,10 @@ exit status is 0 or 1. The reasons are fixed words, such as
 digits), `last-administrator`, `self`, `root`, `busy`,
 `home-exists`, `failed`, `bad-request`, `bad-value` (a key's value outside
 its rules), `id-taken`, `no-password` (an unlock with no password behind
-the lock) and `home-failed` (the account was made but its home could not
-be), so that Settings and the front ends can show a message in the user's
-language.
+the lock), `home-failed` (the account was made but its home could not
+be) and `cannot-log-in` (an automatic login for an account that cannot
+sign in), so that Settings and the front ends can show a message in the
+user's language.
 
 ### Checks, in order
 
@@ -273,6 +278,17 @@ Only after every check passes does the tool change anything.
   said in the log. To find a running process (`busy`), the tool looks for
   any process with that user's ID in the kernel's process list, and for a
   login record naming them.
+- **automatic-login:** writes `/etc/keiland/autologin` (mode 0644,
+  replaced atomically, under the lock of the account files), the file
+  `sessiond` reads when the computer starts. `on` makes it the name and one
+  line end, in place of any name that was there: only one account is signed
+  in by itself, and an administrator may choose their own. The account must
+  be a person's (`root` otherwise) with a password or `*passkey`, not locked
+  and not expired (`cannot-log-in`), and a name of at most 63 bytes, which
+  `sessiond` reads whole (`bad-name`). `off` empties the file, as the
+  installer leaves it for no automatic login, only when it names that user;
+  otherwise nothing changes and the answer is `ok`, so that a stale list
+  never turns off another's.
 - **Leftovers:** if a crash left lines of a name without its `/etc/passwd`
   line, removing that name cleans its shadow line, its own group, its name
   in the member lists and its `/etc/passkey` lines. The answer is
@@ -1267,40 +1283,86 @@ What it does not protect against:
 
 ## The PDF reader's process
 
-The browser does not read a PDF itself: a PDF is hostile input, so a separate
-program, `keiland-pdf` (`userland/desktop/pdfhelper/`), reads one document and
-draws tiles of it. It holds the pipe of the requests (descriptor 0), the pipe
-of the answers (1) and the shared file of the pixels (3), and no standard
-error. It has no path to a file, no network, no new process and no other
-descriptor.
+Neither the browser nor PDF Viewer reads a PDF itself: a PDF is hostile input,
+so a separate program, `keiland-pdf` (`userland/desktop/pdfhelper/`), reads one
+document and draws tiles of it. It holds the pipe of the requests (descriptor
+0), the pipe of the answers (1) and the shared file of the pixels (3), and no
+standard error. It has no path to a file, no network, no new process and no
+other descriptor.
 
-- **zedBSD:** the browser starts it with `sandbox_spawn`, so the kernel
-  confines it from its first instruction. The program only checks that it is in
+- **zedBSD:** the program that starts it uses `sandbox_spawn`, so the kernel
+  confines it from its first instruction. The reader only checks that it is in
   a sandbox.
-- **Linux:** the browser starts it with only those descriptors, an empty
-  environment, limits and no new privileges. Before it reads a byte, the
-  program asks to be killed when its browser ends (`PR_SET_PDEATHSIG`), checks
-  its limits and installs a seccomp filter. It exits without reading if it
-  cannot.
-- **FreeBSD** has no such confinement, so no reader is started there.
+- **Linux:** the program that starts it gives it only those descriptors, an
+  empty environment, limits and no new privileges. Before it reads a byte, the
+  reader asks to be killed when the program that started it ends
+  (`PR_SET_PDEATHSIG`), checks its limits and installs a seccomp filter. It
+  exits without reading if it cannot.
+- **FreeBSD** has no such confinement. The browser starts no reader there. PDF
+  Viewer there runs the same reader on a thread of its own process: the
+  requests and the answers are the same, but nothing confines it, so a PDF that
+  takes over the reader takes over the viewer.
 
-It has limits of memory, CPU time and file size. Neither side trusts the other.
-The browser checks that each answer is for the request it sent (its sequence,
-and the pages or the page and slot it names) and ends a reader whose answer is
-not. It takes from the reader only a status, a page count, page sizes, flags
-and pixels, the pixels copied out of the shared file, and it does not use a
-page size outside the protocol's range. The reader checks every request and
-ends on one that is not as the protocol says.
+The process has limits of memory, CPU time and file size; the viewer's thread
+on FreeBSD has none of its own. Neither side trusts the other. The program that
+starts the reader checks that each answer is for the request it sent (its
+sequence, and the pages or the page and slot it names) and ends a reader whose
+answer is not. It copies the pixels out of the shared file before it uses
+them, and it does not use a page size outside the protocol's range. The reader
+checks every request and ends on one that is not as the protocol says.
 
-The browser also asks the reader for a page's links and text. It takes the
-boxes, the pages and the URIs (printable ASCII only, one after another) after
-checking each one against the protocol's ranges. A reader that fails at these
-is ended and the document is not asked for them again, and its pages go on
-being drawn; it writes neither a URI nor a character of the document to a log.
+To show a document the browser takes from the reader only a status, a page
+count, page sizes, flags and pixels. It also asks for a page's links and text,
+and takes the boxes, the pages and the URIs (printable ASCII only, one after
+another) after checking each one against the protocol's ranges. A reader that
+fails at these is ended and the document is not asked for them again, and its
+pages go on being drawn; it writes neither a URI nor a character of the
+document to a log.
 
-The boundary keeps a PDF that takes over the reader away from the user's files,
-cookies and network. It does not judge how that PDF itself looks, and it does
-not keep it from using processor time and memory up to the limits.
+PDF Viewer starts one reader for each document it shows. It opens the file
+read-only and sends a copy of its bytes down the pipe of the requests: the
+reader gets neither a descriptor of the file nor its path. A file of more than
+256 MiB is not given to a reader. Besides sizes and pixels the viewer asks for
+a page's text, the table of contents and the image at a point, and uses them
+only after checking them against the protocol's ranges. A reader that ends or
+fails is replaced, until eight have failed; the document is then given up. The
+viewer keeps a document's password while the document is open, for another
+reader, and wipes it when the document is closed.
+
+Where the reader is confined, the boundary keeps a PDF that takes over the
+reader away from the user's files, cookies and network. It does not judge how
+that PDF itself looks, and it does not keep it from using processor time and
+memory up to the limits.
+
+## The picture reader's process
+
+A picture from elsewhere is hostile input too. Image Viewer, Files, Photos,
+Settings and Phone do not decode one themselves: they have `keiland-preview`
+(`userland/desktop/preview/`) read it, a program that can do nothing but
+compute. The caller opens the input file and an output file; the program gets
+the input as descriptor 0 and the output as descriptor 1, and nothing else. It
+reads one file, writes one result and ends, so a file that takes it over holds
+no other file and nothing of the next one.
+
+- **zedBSD:** the caller starts it with `sandbox_spawn`, so the kernel
+  confines it from its first instruction.
+- **Linux:** the caller starts it with only those descriptors, an empty
+  environment and limits, and the program installs a seccomp filter before it
+  reads a byte.
+- **FreeBSD** has no such confinement yet, so the picture is still decoded in
+  the caller's own process.
+
+It has limits of memory (1 GiB), time and file size. A small preview is a
+binary PPM. Every pixel of a picture, as Image Viewer asks (`--view`), is a
+header of 64 bytes and then the pixels (`view.h`), at most 352 MiB, from an
+input of at most 192 MiB, made within 30 seconds. The caller does not trust
+what was written: it reads it only after the program has ended and been
+collected, checks every number of the header and the file's length against
+what those numbers make before it takes memory, and then copies the pixels.
+
+The boundary keeps a picture that takes over the reader away from the user's
+files and network. It does not judge the pixels themselves, and it does not
+keep it from using processor time and memory up to the limits.
 
 ## The security chip's node
 

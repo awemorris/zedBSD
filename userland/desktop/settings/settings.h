@@ -1191,12 +1191,15 @@ struct se_user_row {
 	int admin;
 	int network;
 	int self;
+	/* The user the computer signs in by itself when it starts. */
+	int automatic;
 };
 
 /*
  * The administrator's changes of the Users page (page-users-admin.c): none chosen, adding a user, resetting the chosen
- * user's password, removing the chosen user, and turning the chosen user's
- * administrator or Wi-Fi membership on or off.
+ * user's password, removing the chosen user, turning the chosen user's
+ * administrator or Wi-Fi membership on or off, and turning the chosen user's
+ * automatic sign-in on or off.
  */
 enum se_admin_mode {
 	SE_ADMIN_NONE,
@@ -1204,7 +1207,8 @@ enum se_admin_mode {
 	SE_ADMIN_RESET,
 	SE_ADMIN_REMOVE,
 	SE_ADMIN_WHEEL,
-	SE_ADMIN_NETWORK
+	SE_ADMIN_NETWORK,
+	SE_ADMIN_AUTOMATIC
 };
 
 /* The administration's fields: the new user's name and full name, a new password, the new user's PIN, and the administrator's own password. */
@@ -2455,6 +2459,9 @@ int se_users_admin_press(struct se_app *app, int index);
 int se_users_admin_key(struct se_app *app, const struct se_event *event);
 int se_users_admin_result(struct se_app *app, uint32_t request, int error);
 void se_users_admin_wipe(struct se_users *users);
+/* A sentence on lines of a width, at size 13, 18 pixels a line: how many it takes, and drawn from a top edge (returns the edge below it). */
+int se_text_lines(struct se_app *app, const char *text, int width, int most);
+int se_text_lines_draw(struct se_app *app, struct kl_canvas *canvas, const char *text, int x, int y, int width, int most, kl_color color);
 
 /* The Users page's password and sign-in methods (page-users-password.c). */
 int se_password_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);

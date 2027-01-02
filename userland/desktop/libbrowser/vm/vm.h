@@ -1299,8 +1299,7 @@ struct vm_rejection {
  * beside JavaScript's boxed ones there), and lives until vm_realm_destroy.
  * A managed child is itself a cell: functions, global/prototype internal values
  * and embedding Documents retain it. Only GC releases its stack and host hooks.
- * depth counts how many times the interpreter is entered from C, which a
- * native function calling a script function does.  host is what the
+ * host is what the
  * embedder keeps with the realm (the DOM binding's window).  The
  * microtasks the next checkpoint runs wait in the heap's one queue (the
  * agent's), each with the realm it runs in.
@@ -1404,9 +1403,6 @@ struct vm_realm {
 	uint32_t stack_top;
 	/* The stack's first slots that are committed (the rest is only reserved); never below stack_top. */
 	uint32_t stack_committed;
-	unsigned depth;
-	/* Counts realm-aware property calls so native fallback chains cannot recurse without a bound. */
-	unsigned property_depth;
 	/* The arrays being joined now, innermost first: one met again joins as empty (a cycle). */
 	const struct vm_join_frame *joining;
 	/* The global object's values being made now, innermost first: one read again while it is made fails (ELOOP). */
@@ -1762,9 +1758,9 @@ typedef uint32_t (*vm_attribute_map)(void *context, vm_value key, uint32_t attri
  * Changes the attributes of an object's named properties, all at once: map is
  * called once for each, and the shape is made again only when one changes.
  * The values stay in their slots.  Elements (indices) are not covered; the
- * accessor and writable bits must not change; map makes no cell and runs no
- * script.  The caller holds the object (a root or a reference that the
- * collector scans).  0, or ENOMEM with the object as it was.
+ * accessor bit must not change, which says what the slot holds; map makes no
+ * cell and runs no script.  The caller holds the object (a root or a reference
+ * that the collector scans).  0, or ENOMEM with the object as it was.
  */
 int vm_object_map_attributes(struct vm_heap *heap, struct vm_object *object, vm_attribute_map map, void *context);
 /* Gives the key of an accessor of a table by its index, or VM_VALUE_EMPTY for an index that names none.  0 or an error number. */

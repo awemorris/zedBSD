@@ -655,6 +655,8 @@ test_table_and_pagination(void)
 	char q_exp[65];
 	char big_id[700];
 	char cmd[2048];
+	char address[2201];
+	char large[4096];
 	struct cl_seen seen;
 	unsigned i;
 	static const uint8_t sample_bytes[] = "OneDrive sample content bytes!";
@@ -911,6 +913,26 @@ test_table_and_pagination(void)
 	CHECK(cl_tree_get(env.acct->tree, "K0000", &seen) == 0);
 	CHECK(cl_tree_get(env.acct->tree, "K0999", &seen) == 0);
 	CHECK(cl_tree_count(env.acct->tree) >= 1000U);
+	cl_account_unlock(env.acct);
+	od_env_close(&env);
+	check_zero_auth_leaks();
+
+	/* Verifies a page of long addresses whose reply is larger than the usual limit of a body. */
+	memset(address, 'n', sizeof(address) - 1U);
+	address[sizeof(address) - 1U] = '\0';
+	reset_server(NULL);
+	ctrl_call("POST", "/change", "{\"op\":\"config\",\"business\":false,\"page_size\":500}", NULL);
+	for (i = 0U; i < 500U; i++) {
+		(void)snprintf(large, sizeof(large),
+			       "{\"op\":\"put\",\"id\":\"L%04u\",\"parent\":\"R1\",\"name\":\"large_%04u.txt\",\"kind\":\"file\",\"content\":\"x\",\"webUrl\":\"%s\"}",
+			       i, i, address);
+		ctrl_call("POST", "/change", large, NULL);
+	}
+	od_env_open(&env, "t1_large_page", 1);
+	env_round_ok(&env);
+	cl_account_lock(env.acct);
+	CHECK(cl_tree_get(env.acct->tree, "L0000", &seen) == 0);
+	CHECK(cl_tree_get(env.acct->tree, "L0499", &seen) == 0);
 	cl_account_unlock(env.acct);
 	od_env_close(&env);
 	check_zero_auth_leaks();
@@ -1333,6 +1355,51 @@ test_read_faults_and_auth_isolation(void)
 	free(sb.data);
 	ol_outcome_clear(&out);
 
+	/* 4i. An item without downloadUrl, also after the address expired: /content says where the bytes are. */
+	ci.size = sizeof(payload) - 1U;
+	ctrl_call("POST", "/plan", "[]", NULL);
+	ctrl_call("POST", "/change", "{\"op\":\"config\",\"omit_dl\":true}", NULL);
+	for (idx = 0U; idx < 2U; idx++) {
+		ctrl_call("POST", "/change", "{\"op\":\"expire_download_urls\",\"status\":403}", NULL);
+		memset(&sb, 0, sizeof(sb));
+		sb.expected_base = 7ULL;
+		memset(&out, 0, sizeof(out));
+		cl_onedrive_remote()->read(env.od, &env.line, "RF1", &ci, 7ULL, 9ULL, sink_collect, &sb, &out);
+		CHECK(out.kind == OL_DONE && sb.len == 9U);
+		CHECK(memcmp(sb.data, payload + 7, 9U) == 0);
+		free(sb.data);
+		ol_outcome_clear(&out);
+	}
+
+	/* 4j. The address is kept: the next read is one request. */
+	stats = ctrl_get_json("/stats");
+	CHECK(ol_json_integer(stats, "total_requests", &before_reqs) == 0);
+	mj_free(stats);
+	memset(&sb, 0, sizeof(sb));
+	memset(&out, 0, sizeof(out));
+	cl_onedrive_remote()->read(env.od, &env.line, "RF1", &ci, 0ULL, 4ULL, sink_collect, &sb, &out);
+	CHECK(out.kind == OL_DONE && sb.len == 4U);
+	free(sb.data);
+	ol_outcome_clear(&out);
+	stats = ctrl_get_json("/stats");
+	CHECK(ol_json_integer(stats, "total_requests", &after_reqs) == 0);
+	CHECK(after_reqs == before_reqs + 1);
+	mj_free(stats);
+
+	/* 4k. A redirect to something that is not https is refused, with a word that says so. */
+	test_mono_advance(301000LL);
+	ctrl_call("POST", "/plan",
+		  "[{\"when\":{\"method\":\"GET\",\"path\":\"^/v1.0/me/drive/items/RF1/content$\"},\"do\":{\"location\":\"http://example.invalid/a\"}}]",
+		  NULL);
+	memset(&sb, 0, sizeof(sb));
+	memset(&out, 0, sizeof(out));
+	cl_onedrive_remote()->read(env.od, &env.line, "RF1", &ci, 0ULL, 4ULL, sink_collect, &sb, &out);
+	CHECK(out.kind == OL_BROKEN && out.status == 302 && strcmp(out.word, "no_address") == 0);
+	CHECK(sb.len == 0U);
+	free(sb.data);
+	ol_outcome_clear(&out);
+
+	ctrl_call("POST", "/change", "{\"op\":\"config\",\"omit_dl\":false}", NULL);
 	ctrl_call("POST", "/plan", "[]", NULL);
 	cl_item_clear(&ci);
 	od_env_close(&env);

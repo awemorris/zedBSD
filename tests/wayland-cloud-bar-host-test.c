@@ -43,6 +43,7 @@
 #define TEST_ACTIONS	32U
 #define TEST_HELD	32U
 #define TEST_TEXTS	256U
+#define TEST_BARS	64U
 #define TEST_HITS	128U
 #define TEST_REPLY	(64U * 1024U)
 
@@ -77,10 +78,20 @@ struct srv_held {
 	uint32_t request;
 };
 
-/* One drawn text. */
+/* One drawn text, with the place its letters take (the fake font's width, cut at the limit). */
 struct test_text {
 	char text[256];
+	int32_t x;
 	int32_t baseline;
+	int32_t width;
+	unsigned red;
+};
+
+/* One drawn solid of the height of a progress bar: its track, then its filled part. */
+struct test_bar {
+	int32_t x;
+	int32_t y;
+	int32_t width;
 };
 
 static unsigned test_checks;
@@ -91,7 +102,10 @@ static unsigned screen_width = 1280U;
 static unsigned screen_height = 800U;
 static struct test_text texts[TEST_TEXTS];
 static unsigned text_count;
+static struct test_bar bars[TEST_BARS];
+static unsigned bar_count;
 static unsigned solid_count;
+static unsigned shown_busy_stub = 1U;
 static unsigned shape_count;
 static struct kwl_overlay_box popup_box;
 static struct kwl_cloud_hit hits[TEST_HITS];
@@ -142,6 +156,7 @@ static struct {
 
 static void check(int ok, const char *what);
 static uint64_t real_ms(void);
+static const struct kwl_cloud_hit *find_hit(unsigned action, const char *key);
 
 /*
  * Stubs for the compositor and glass helpers the popup calls.
@@ -245,16 +260,19 @@ glass_draw_text(
 	int32_t limit,
 	const float *color)
 {
-	(void)server;
+	int32_t width;
+
 	(void)command;
-	(void)size;
-	(void)x;
-	(void)limit;
-	(void)color;
 	if (text_count >= TEST_TEXTS)
 		return;
 	(void)snprintf(texts[text_count].text, sizeof(texts[0].text), "%s", text);
 	texts[text_count].baseline = baseline;
+	texts[text_count].x = x;
+	width = glass_text_width(server, size, text);
+	if (width > limit)
+		width = limit;
+	texts[text_count].width = width;
+	texts[text_count].red = color[0] > 0.70f && color[1] < 0.20f;
 	text_count++;
 }
 
@@ -271,12 +289,15 @@ glass_draw_solid(
 {
 	(void)server;
 	(void)command;
-	(void)x;
-	(void)y;
-	(void)width;
-	(void)height;
 	(void)radius;
 	(void)color;
+	if (height == 5.0f && bar_count < TEST_BARS) {
+		bars[bar_count].x = (int32_t)x;
+		bars[bar_count].y = (int32_t)y;
+		bars[bar_count].width = (int32_t)width;
+		bar_count++;
+	}
+
 	solid_count++;
 }
 
@@ -477,6 +498,13 @@ kwl_online_bar_panel_state(
 	*alert = 0U;
 	if (text != NULL && size > 0U)
 		text[0] = '\0';
+}
+
+unsigned
+kwl_online_bar_shown_busy(
+	void)
+{
+	return shown_busy_stub;
 }
 
 void
@@ -774,18 +802,23 @@ srv_thread_fn(void *arg)
 	return NULL;
 }
 
-/* Publishes the daemon's state: two idle accounts. */
+/* Publishes the daemon's state: the first account as given, the second idle and never synced. */
 static void
-srv_set_status(void)
+srv_set_account(const char *phase, int64_t last, unsigned pending, unsigned blocked, const char *error, int paused)
 {
 	struct ol_status_account accounts[2];
 	char *json;
 	size_t len;
 
 	memset(accounts, 0, sizeof(accounts));
+	accounts[0].last = last;
+	accounts[0].pending = pending;
+	accounts[0].blocked = blocked;
+	accounts[0].paused = paused;
+	(void)snprintf(accounts[0].error, sizeof(accounts[0].error), "%s", error);
 	(void)snprintf(accounts[0].id, sizeof(accounts[0].id), "a1");
 	(void)snprintf(accounts[1].id, sizeof(accounts[1].id), "a2");
-	(void)snprintf(accounts[0].phase, sizeof(accounts[0].phase), "idle");
+	(void)snprintf(accounts[0].phase, sizeof(accounts[0].phase), "%s", phase);
 	(void)snprintf(accounts[1].phase, sizeof(accounts[1].phase), "idle");
 	accounts[0].total = -1;
 	accounts[1].total = -1;
@@ -800,6 +833,56 @@ srv_set_status(void)
 	srv.status_len = len;
 	srv.status_dirty = 1U;
 	(void)pthread_mutex_unlock(&srv.lock);
+}
+
+/* Publishes the daemon's state with the first account's work as given; the second is idle and never synced. */
+static void
+srv_set_work(const struct ol_status_account *first)
+{
+	struct ol_status_account accounts[2];
+	char *json;
+	size_t len;
+
+	memset(accounts, 0, sizeof(accounts));
+	accounts[0] = *first;
+	(void)snprintf(accounts[0].id, sizeof(accounts[0].id), "a1");
+	(void)snprintf(accounts[1].id, sizeof(accounts[1].id), "a2");
+	(void)snprintf(accounts[1].phase, sizeof(accounts[1].phase), "idle");
+	accounts[0].total = -1;
+	accounts[1].total = -1;
+	ol_work_clear(&accounts[1].work);
+	json = NULL;
+	len = 0U;
+	if (ol_status_to_json("cloud", accounts, 2U, &json, &len) != 0)
+		return;
+
+	(void)pthread_mutex_lock(&srv.lock);
+	free(srv.status_json);
+	srv.status_json = json;
+	srv.status_len = len;
+	srv.status_dirty = 1U;
+	(void)pthread_mutex_unlock(&srv.lock);
+}
+
+/* Makes the first account's state: a phase and an error, with no work. */
+static struct ol_status_account
+work_account(const char *phase, const char *error, int64_t last)
+{
+	struct ol_status_account account;
+
+	memset(&account, 0, sizeof(account));
+	(void)snprintf(account.phase, sizeof(account.phase), "%s", phase);
+	(void)snprintf(account.error, sizeof(account.error), "%s", error);
+	account.last = last;
+	ol_work_clear(&account.work);
+	return account;
+}
+
+/* Publishes two idle accounts. */
+static void
+srv_set_status(void)
+{
+	srv_set_account("idle", 0, 0U, 0U, "", 0);
 }
 
 static void
@@ -928,6 +1011,7 @@ draw(struct kwl_server *server)
 
 	memset(&command, 0, sizeof(command));
 	text_count = 0U;
+	bar_count = 0U;
 	solid_count = 0U;
 	shape_count = 0U;
 	memset(&popup_box, 0, sizeof(popup_box));
@@ -1312,7 +1396,7 @@ test_actions(struct kwl_server *server)
 	/* The moving rows: the bar or what it waits behind. */
 	srv_files(0U, 3U, 0U);
 	reopen(server);
-	check(drawn("Syncing: 3") && drawn("Waiting for first.bin first"), "moving rows");
+	check(drawn("Uploading") && drawn("Downloading") && drawn("Waiting for first.bin first"), "moving rows");
 
 	/* An unnamed file is said by its key's number; unknown words say refused; the service's words. */
 	srv_files(32U, 0U, 0U);
@@ -1471,6 +1555,375 @@ test_daemon_trouble(struct kwl_server *server)
 	check(drawn("Sync is not running"), "a lost daemon says not running");
 }
 
+/* The text drawn one line under a text, or "" when nothing is there. */
+static const char *
+drawn_under(const char *part)
+{
+	unsigned index;
+	unsigned other;
+
+	for (index = 0U; index < text_count; index++) {
+		if (strstr(texts[index].text, part) == NULL)
+			continue;
+		for (other = index + 1U; other < text_count; other++) {
+			if (texts[other].baseline == texts[index].baseline + 20)
+				return texts[other].text;
+		}
+	}
+
+	return "";
+}
+
+/* One state of the first account and what the popup says under its address. */
+struct state_case {
+	const char *name;
+	const char *phase;
+	const char *error;
+	int synced;		/* 0 never, 1 today, 2 in 2001 */
+	unsigned pending;
+	unsigned blocked;
+	int paused;
+	unsigned shown_busy;
+	int listing;
+	int first;
+	int64_t list_total;
+	int64_t up_all;
+	int64_t down_all;
+	const char *says;
+	unsigned red;		/* 1: a warning, with a button */
+	unsigned bar;		/* 1: the thin bar under the state */
+	unsigned note;		/* 1: the line saying that files are missing */
+};
+
+#define NOTE_WORDS	"Some files do not appear until this finishes."
+
+static const struct state_case state_cases[] = {
+	{ "never synced, waiting", "waiting", "", 0, 0U, 0U, 0, 1U, 0, 0, -1, 0, 0, "Getting ready", 0U, 0U, 0U },
+	{ "never synced, waiting, changes held", "waiting", "", 0, 2U, 0U, 0, 1U, 0, 0, -1, 0, 0, "Getting ready", 0U, 0U, 0U },
+	{ "a first check, not yet shown", "syncing", "", 0, 0U, 0U, 0, 0U, 0, 0, -1, 0, 0, "Getting ready", 0U, 0U, 0U },
+	{ "a first check gone on", "syncing", "", 0, 0U, 0U, 0, 1U, 0, 0, -1, 0, 0, "Syncing...", 0U, 0U, 0U },
+	{ "held", "held", "", 1, 0U, 0U, 0, 1U, 0, 0, -1, 0, 0, "Getting ready to remove", 0U, 0U, 0U },
+	{ "keeping", "keeping", "", 1, 0U, 0U, 0, 1U, 0, 0, -1, 0, 0, "Getting ready to remove", 0U, 0U, 0U },
+	{ "off with changes", "paused", "", 0, 3U, 0U, 1, 1U, 0, 0, -1, 0, 0, "Off - 3 changes waiting", 0U, 0U, 0U },
+	{ "off with changes and a list", "paused", "", 0, 3U, 0U, 1, 1U, 1, 1, -1, 0, 0, "Off - 3 changes waiting", 0U, 0U, 0U },
+	{ "off during a list", "paused", "", 0, 0U, 0U, 1, 1U, 1, 1, -1, 0, 0, "Off - the list is not complete (120,500 items)", 0U, 0U, 0U },
+	{ "off", "paused", "", 1, 0U, 0U, 1, 1U, 0, 0, -1, 0, 0, "Off", 0U, 0U, 0U },
+	{ "off, never synced", "waiting", "", 0, 0U, 0U, 1, 1U, 0, 0, -1, 0, 0, "Off", 0U, 0U, 0U },
+	{ "off after a service error", "paused", "service", 1, 0U, 0U, 1, 1U, 0, 0, -1, 0, 0, "Off", 0U, 0U, 0U },
+	{ "offline during a list", "offline", "offline", 0, 0U, 0U, 0, 1U, 1, 1, -1, 0, 0, "Offline - the list is not complete (120,500 items)", 0U, 0U, 0U },
+	{ "offline", "offline", "offline", 1, 0U, 0U, 0, 1U, 0, 0, -1, 0, 0, "Offline", 0U, 0U, 0U },
+	{ "offline without an error", "offline", "", 1, 0U, 0U, 0, 1U, 0, 0, -1, 0, 0, "Offline", 0U, 0U, 0U },
+	{ "no answer during a list", "waiting", "service", 0, 0U, 0U, 0, 1U, 1, 1, -1, 0, 0, "Waiting for the service (120,500 items so far)", 0U, 0U, 0U },
+	{ "no answer during a later list", "waiting", "service", 1, 0U, 0U, 0, 1U, 1, 0, 249300, 0, 0, "Waiting for the service (120,500 items so far)", 0U, 0U, 0U },
+	{ "no answer, never synced", "waiting", "service", 0, 0U, 0U, 0, 1U, 0, 0, -1, 0, 0, "Trying again", 0U, 0U, 0U },
+	{ "no answer, never synced, with changes", "waiting", "service", 0, 2U, 0U, 0, 1U, 0, 0, -1, 3, 0, "Trying again", 0U, 0U, 0U },
+	{ "no answer after a sync", "waiting", "service", 1, 0U, 0U, 0, 1U, 0, 0, -1, 0, 0, "The service is having trouble.", 1U, 0U, 0U },
+	{ "a list of a known whole", "syncing", "", 1, 0U, 0U, 0, 1U, 1, 0, 249300, 0, 0, "Listing 120,500 of about 249,300 items (48%)", 0U, 1U, 0U },
+	{ "a first list", "syncing", "", 0, 0U, 0U, 0, 1U, 1, 1, -1, 0, 0, "Listing 120,500 items", 0U, 0U, 1U },
+	{ "a later list of an unknown whole", "syncing", "", 1, 0U, 0U, 0, 1U, 1, 0, -1, 0, 0, "Listing 120,500 items", 0U, 0U, 0U },
+	{ "a list with changes", "syncing", "", 1, 2U, 0U, 0, 1U, 1, 0, -1, 12, 0, "Listing 120,500 items", 0U, 0U, 0U },
+	{ "sending", "idle", "", 1, 0U, 0U, 0, 0U, 0, 0, -1, 12, 0, "Syncing...", 0U, 0U, 0U },
+	{ "fetching", "idle", "", 1, 0U, 0U, 0, 0U, 0, 0, -1, 0, 8, "Syncing...", 0U, 0U, 0U },
+	{ "changes waiting", "idle", "", 1, 2U, 0U, 0, 0U, 0, 0, -1, 0, 0, "Syncing...", 0U, 0U, 0U },
+	{ "changes waiting beside refused ones", "syncing", "", 1, 5U, 2U, 0, 0U, 0, 0, -1, 0, 0, "Syncing...", 0U, 0U, 0U },
+	{ "a check gone on", "syncing", "", 1, 0U, 0U, 0, 1U, 0, 0, -1, 0, 0, "Syncing...", 0U, 0U, 0U },
+	{ "a short check", "syncing", "", 1, 0U, 0U, 0, 0U, 0, 0, -1, 0, 0, "Up to date \xc2\xb7 Last synced ", 0U, 0U, 0U },
+	{ "only refused changes left", "idle", "", 1, 2U, 2U, 0, 1U, 0, 0, -1, 0, 0, "2 items could not be synced", 0U, 0U, 0U },
+	{ "at rest", "idle", "", 1, 0U, 0U, 0, 1U, 0, 0, -1, 0, 0, "Up to date \xc2\xb7 Last synced ", 0U, 0U, 0U },
+	{ "at rest, never synced", "idle", "", 0, 0U, 0U, 0, 1U, 0, 0, -1, 0, 0, "Up to date", 0U, 0U, 0U },
+	{ "at rest after a wait", "waiting", "", 1, 0U, 0U, 0, 1U, 0, 0, -1, 0, 0, "Up to date \xc2\xb7 Last synced ", 0U, 0U, 0U },
+	{ "at rest, synced long ago", "idle", "", 2, 0U, 0U, 0, 1U, 0, 0, -1, 0, 0, "Up to date \xc2\xb7 Last synced 2001-09-0", 0U, 0U, 0U },
+	{ "sign in", "sign_in", "sign_in", 1, 0U, 0U, 0, 1U, 0, 0, -1, 0, 0, "Sign in again", 1U, 0U, 0U }
+};
+
+/* Publishes the first account as one case says. */
+static void
+publish_case(const struct state_case *state, int64_t last)
+{
+	struct ol_status_account account;
+
+	account = work_account(state->phase, state->error, last);
+	account.pending = state->pending;
+	account.blocked = state->blocked;
+	account.paused = state->paused;
+	if (state->listing != 0) {
+		account.work.listing = 1;
+		account.work.list_done = 120500;
+		account.work.list_total = state->list_total;
+		account.work.first = state->first;
+	}
+
+	account.work.up_all = state->up_all;
+	account.work.down_all = state->down_all;
+	srv_set_work(&account);
+}
+
+/* The text of the popup's that starts with a part, or NULL. */
+static const struct test_text *
+text_of(const char *part)
+{
+	unsigned index;
+
+	for (index = 0U; index < text_count; index++) {
+		if (strstr(texts[index].text, part) != NULL)
+			return &texts[index];
+	}
+
+	return NULL;
+}
+
+/* No text lies on another, and no bar lies on a text; the badge's letter stands on its square. */
+static void
+check_apart(const char *what)
+{
+	const struct test_text *a;
+	const struct test_text *b;
+	unsigned index;
+	unsigned other;
+	unsigned bar;
+	int apart;
+
+	apart = 1;
+	for (index = 0U; index < text_count; index++) {
+		a = &texts[index];
+		for (other = index + 1U; other < text_count; other++) {
+			b = &texts[other];
+			if (a->x < b->x + b->width && b->x < a->x + a->width &&
+			    a->baseline - 13 < b->baseline + 4 && b->baseline - 13 < a->baseline + 4) {
+				apart = 0;
+				printf("overlap %s: \"%s\" and \"%s\"\n", what, a->text, b->text);
+			}
+		}
+
+		for (bar = 0U; bar < bar_count; bar++) {
+			if (a->x < bars[bar].x + bars[bar].width && bars[bar].x < a->x + a->width &&
+			    a->baseline - 13 < bars[bar].y + 5 && bars[bar].y < a->baseline + 4) {
+				apart = 0;
+				printf("overlap %s: \"%s\" and a bar\n", what, a->text);
+			}
+		}
+	}
+
+	check(apart, what);
+}
+
+/* Prints where the things of the popup lie, to be looked over by eye. */
+static void
+print_picture(const char *what)
+{
+	unsigned index;
+
+	printf("picture %s: popup %d,%d %ux%u\n", what, popup_box.x, popup_box.y, (unsigned)popup_box.width, (unsigned)popup_box.height);
+	for (index = 0U; index < text_count; index++)
+		printf("  text %4d,%4d w=%3d \"%s\"\n", texts[index].x - popup_box.x, texts[index].baseline - popup_box.y, texts[index].width, texts[index].text);
+	for (index = 0U; index < bar_count; index++)
+		printf("  bar  %4d,%4d w=%3d\n", bars[index].x - popup_box.x, bars[index].y - popup_box.y, bars[index].width);
+}
+
+/* Each account always says its state under its address, in every state and on every screen. */
+static void
+test_states(struct kwl_server *server)
+{
+	static const unsigned screens[][2] = { { 1024U, 600U }, { 1280U, 800U }, { 1920U, 1080U } };
+	const struct state_case *state;
+	const struct test_text *said;
+	const struct test_text *note;
+	struct tm parts;
+	char expected[96];
+	char clock_text[16];
+	const char *says;
+	unsigned index;
+	unsigned screen;
+	time_t now;
+	time_t last;
+	int same;
+
+	srv_files(0U, 0U, 0U);
+	for (index = 0U; index < sizeof(state_cases) / sizeof(state_cases[0]); index++) {
+		state = &state_cases[index];
+		now = time(NULL);
+		last = 0;
+		clock_text[0] = '\0';
+		if (state->synced == 1) {
+			last = now;
+			(void)strftime(clock_text, sizeof(clock_text), "%H:%M", localtime_r(&last, &parts));
+		}
+		if (state->synced == 2)
+			last = 1000000000;
+		(void)snprintf(expected, sizeof(expected), "%s", state->says);
+		if (strncmp(expected, "Up to date \xc2\xb7", 13U) == 0 && state->synced == 1)
+			(void)snprintf(expected, sizeof(expected), "%s%s", state->says, clock_text);
+
+		shown_busy_stub = state->shown_busy;
+		publish_case(state, (int64_t)last);
+		for (screen = 0U; screen < 3U; screen++) {
+			screen_width = screens[screen][0];
+			screen_height = screens[screen][1];
+			reopen(server);
+			if (screen == 0U)
+				settle(server);
+			says = drawn_under("SECRETADDRESS@example.com");
+			same = strcmp(says, expected);
+			if (state->synced == 2)
+				same = strncmp(says, expected, strlen(expected));
+			if (same != 0)
+				printf("state %s: \"%s\", not \"%s\"\n", state->name, says, expected);
+			check(same == 0, "the account says its state under its address");
+			check(strcmp(drawn_under("SECRETADDRESS@example.org"), "Up to date") == 0, "the other account says its own");
+			check_layout("state");
+			check_apart(state->name);
+
+			/* The warning colour and the button come together, only for a real warning. */
+			said = text_of(expected);
+			if (said != NULL && said->red != state->red)
+				printf("state %s: red=%u\n", state->name, said->red);
+			check(said != NULL && said->red == state->red, "the warning colour is for warnings");
+			if ((find_hit(KWL_CLOUD_SIGN_IN, NULL) != NULL) != (state->red != 0U))
+				printf("state %s: button\n", state->name);
+			check((find_hit(KWL_CLOUD_SIGN_IN, NULL) != NULL) == (state->red != 0U), "a warning has the button, others not");
+
+			/* The bar of a list with a known whole: its filled part is the percent. */
+			if ((bar_count > 0U) != (state->bar != 0U))
+				printf("state %s: %u bars\n", state->name, bar_count);
+			check((bar_count > 0U) == (state->bar != 0U), "a bar only when the whole is known");
+			if (state->bar != 0U) {
+				said = text_of(expected);
+				check(bar_count == 2U && said != NULL && bars[0].x == said->x && bars[0].y == said->baseline + 8,
+				    "the bar is under the state, where the text starts");
+				check(bar_count == 2U && bars[1].width == bars[0].width * 48 / 100, "the bar is filled to the percent");
+			}
+
+			/* The note of a first list. */
+			note = text_of(NOTE_WORDS);
+			if ((note != NULL) != (state->note != 0U))
+				printf("state %s: note=%d\n", state->name, note != NULL);
+			check((note != NULL) == (state->note != 0U), "the note only for a first list");
+		}
+	}
+
+	shown_busy_stub = 1U;
+	screen_width = 1280U;
+	screen_height = 800U;
+
+	/* An account the daemon says nothing of prepares. */
+	(void)snprintf(stub_accounts[0].id, sizeof(stub_accounts[0].id), "zz");
+	srv_set_status();
+	settle(server);
+	reopen(server);
+	check(strcmp(drawn_under("SECRETADDRESS@example.com"), "Getting ready") == 0, "an unknown account prepares");
+	(void)snprintf(stub_accounts[0].id, sizeof(stub_accounts[0].id), "a1");
+
+	srv_set_status();
+	settle(server);
+}
+
+/* The files sent and fetched stand under two headings, and what cannot fit is counted once. */
+static void
+test_headings(struct kwl_server *server)
+{
+	const struct test_text *up;
+	const struct test_text *down;
+	const struct test_text *first;
+	const struct test_text *second;
+	const struct test_text *third;
+	struct ol_status_account account;
+	unsigned index;
+	unsigned more;
+
+	/* Two files go up and one comes down; the counts of the status head them. */
+	account = work_account("idle", "", 100);
+	account.work.up_files = 1;
+	account.work.up_all = 2;
+	account.work.up_percent = 45;
+	account.work.down_files = 0;
+	account.work.down_all = 1;
+	account.work.down_percent = 10;
+	account.work.percent = 30;
+	srv_set_work(&account);
+	srv_files(0U, 3U, 0U);
+	reopen(server);
+	settle(server);
+	up = text_of("Uploading 1 of 2 (45%)");
+	down = text_of("Downloading 0 of 1 (10%)");
+	first = text_of("moving-0.bin");
+	third = text_of("moving-2.bin");
+	second = text_of("moving-1.bin");
+	check(up != NULL && down != NULL && first != NULL && second != NULL && third != NULL, "two headings and three rows");
+	if (up != NULL && down != NULL && first != NULL && second != NULL && third != NULL) {
+		check(up->baseline < first->baseline && first->baseline < third->baseline &&
+		    third->baseline < down->baseline && down->baseline < second->baseline, "the ways are apart, sending first");
+	}
+	check_apart("headings");
+	print_picture("files going and coming (F)");
+
+	/* Without counts yet only the ways are said, and a way without files and rows not at all. */
+	account = work_account("idle", "", 100);
+	srv_set_work(&account);
+	srv_files(0U, 3U, 0U);
+	reopen(server);
+	settle(server);
+	check(text_of("Uploading") != NULL && text_of("Downloading") != NULL && !drawn("Uploading ") && !drawn("Downloading "),
+	    "rows without counts have bare headings");
+	srv_files(0U, 1U, 0U);
+	reopen(server);
+	settle(server);
+	check(text_of("Uploading") != NULL && text_of("Downloading") == NULL, "no heading for a way with nothing");
+
+	/* The counts head the way even before the rows come. */
+	account.work.up_files = 3;
+	account.work.up_all = 12;
+	account.work.up_percent = 45;
+	account.work.percent = 45;
+	srv_set_work(&account);
+	srv_files(0U, 0U, 0U);
+	reopen(server);
+	settle(server);
+	check(drawn("Uploading 3 of 12 (45%)") && !drawn("Downloading"), "the counts alone give the heading");
+
+	/* Too many rows for the screen: one line says how many are left out. */
+	srv_files(0U, 32U, 0U);
+	screen_height = 600U;
+	reopen(server);
+	settle(server);
+	more = 0U;
+	for (index = 0U; index < text_count; index++) {
+		if (strstr(texts[index].text, " more") != NULL)
+			more++;
+	}
+	check(more == 1U, "what is left out is counted once");
+	check_layout("many moving");
+	check_apart("many moving");
+
+	/* A low screen: one account with a first list and its note fits. */
+	srv_files(0U, 0U, 0U);
+	account = work_account("syncing", "", 0);
+	account.work.listing = 1;
+	account.work.list_done = 120500;
+	account.work.first = 1;
+	srv_set_work(&account);
+	stub_account_count = 1U;
+	screen_height = 300U;
+	reopen(server);
+	settle(server);
+	check(drawn(NOTE_WORDS), "the note shows on a low screen");
+	check_layout("low screen");
+	print_picture("a first list (B)");
+
+	account.work.list_total = 249300;
+	account.work.first = 0;
+	account.last = 100;
+	srv_set_work(&account);
+	reopen(server);
+	settle(server);
+	check_layout("low screen, a bar");
+	print_picture("a list of a known whole (C)");
+
+	stub_account_count = 2U;
+	screen_height = 800U;
+	srv_set_status();
+	settle(server);
+}
+
 int
 main(
 	int argc,
@@ -1512,6 +1965,8 @@ main(
 	pump(&server, 300U);
 
 	test_layout(&server);
+	test_states(&server);
+	test_headings(&server);
 	test_actions(&server);
 	test_discard(&server);
 	test_closing(&server);

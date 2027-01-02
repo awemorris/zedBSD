@@ -1,0 +1,15 @@
+<!DOCTYPE html><meta charset=utf-8><title>capture</title>
+<style>body{margin:0} div{position:absolute} #o{left:0;top:0;width:200px;height:100px;background:#ddd} #i{left:20px;top:20px;width:60px;height:40px;background:#9cf}
+#g{left:0;top:200px;width:200px;height:100px;background:#ddd} #h{left:20px;top:20px;width:60px;height:40px;background:#9cf} #e{left:300px;top:0;width:100px;height:100px;background:#fc9}</style>
+<div id=o><div id=i></div></div><div id=g><div id=h></div></div><div id=e></div>
+<iframe id=f style="position:absolute;left:400px;top:200px;width:200px;height:100px;border:0"></iframe>
+<script>
+function name(t){return t.id||t.nodeName}
+const all=['pointerover','pointerout','pointerdown','pointermove','pointerup','pointercancel','mouseover','mouseout','mousedown','mousemove','mouseup','click','auxclick','contextmenu','gotpointercapture','lostpointercapture'];
+for (const t of all) document.addEventListener(t,e=>console.log('TT',t,name(e.target),'b'+e.button),true);
+i.addEventListener('pointerdown',e=>o.setPointerCapture(e.pointerId));
+h.addEventListener('mousedown',e=>{h.remove()});
+e.addEventListener('pointerdown',ev=>{f.contentDocument.body.setPointerCapture(ev.pointerId)});
+f.contentDocument.write('<!DOCTYPE html><body id=fb style="margin:0;height:100px"><script>for(const t of ["pointerdown","pointerup","gotpointercapture","lostpointercapture","pointermove"])document.addEventListener(t,e=>console.log("TT frame",t,e.target.id||e.target.nodeName),true);<\/script>');
+f.contentDocument.close();
+</script>

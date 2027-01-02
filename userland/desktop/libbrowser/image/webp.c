@@ -7,17 +7,20 @@
 
 /*
  * WebP through libwebp: a still image (lossy, lossless, with or
- * without alpha) decoded straight into the bitmap's pixels.  Of an animated
- * file only the first frame is shown.  libwebp decodes still images only, so
- * the frame's chunks are put together into a still file of their own, and its
- * pixels are placed on a transparent canvas.  The background colour of the
- * animation is not used.
+ * without alpha) decoded straight into the bitmap's pixels.  libwebp decodes
+ * still images only, so a frame of an animated file has its chunks put
+ * together into a still file of their own.  Of such a file img_decode_webp
+ * shows only the first frame, placed on a transparent canvas; the movement is
+ * laid by image/anim.c, for which this file reads the table of the frames and
+ * makes the still file of one.  The background colour of the animation is not
+ * used.
  *
  * The container layout is that of the WebP container specification
  * (RFC 9649 section 2).  The bytes come from the network, so every length is
  * checked against the bytes left before it is used.
  */
 
+#include "image/anim.h"
 #include "image/image.h"
 
 #include <webp/decode.h>
@@ -41,8 +44,20 @@
 /* The bytes of an ANMF chunk's fields, which come before the frame's own chunks. */
 #define WEBP_ANMF_FIELDS	16U
 
+/* Where in an ANMF chunk's fields the frame's time and its flags are. */
+#define WEBP_ANMF_DELAY		12U
+#define WEBP_ANMF_FLAGS		15U
+
+/* The ANMF flags that say the frame's rectangle is cleared after it, and that the frame replaces what is under it. */
+#define WEBP_ANMF_DISPOSE	0x01U
+#define WEBP_ANMF_REPLACE	0x02U
+
+/* The bytes of an ANIM chunk's fields, and where in them the loop count is. */
+#define WEBP_ANIM_FIELDS	6U
+#define WEBP_ANIM_LOOPS		4U
+
 /*
- * The first frame of an animation, found in the caller's bytes: where it sits
+ * A frame of an animation, found in the caller's bytes: where it sits
  * on the canvas, and its chunks (header and payload; the pad byte is not
  * counted).  alpha is NULL when the frame has no ALPH chunk.  It owns nothing.
  */
@@ -59,6 +74,8 @@ struct webp_frame {
 
 static int webp_decode_animation(const unsigned char *bytes, size_t length, int canvas_width, int canvas_height, struct img_bitmap *bitmap);
 static int webp_find_frame(const unsigned char *bytes, size_t length, uint32_t canvas_width, uint32_t canvas_height, struct webp_frame *frame);
+static int webp_riff_end(const unsigned char *bytes, size_t length, size_t *end);
+static void webp_table_frame(const struct webp_frame *frame, const unsigned char *payload, struct img_anim_frame *entry);
 static int webp_parse_frame(const unsigned char *payload, size_t size, uint32_t canvas_width, uint32_t canvas_height, struct webp_frame *frame);
 static int webp_next_chunk(const unsigned char *bytes, size_t end, size_t *position, const unsigned char **chunk, size_t *payload_size);
 static int webp_is_chunk(const unsigned char *chunk, const char *name);
@@ -161,6 +178,130 @@ img_decode_webp(
 }
 
 /*
+ * Reads an animated WebP's frames into an empty table, with its canvas and
+ * how many times it is played (the ANIM chunk's count, 0 for ever; once with
+ * no ANIM chunk).  A frame's offset up to end is its ANMF chunk's payload.
+ * The walk ends at the end of the file, at a chunk cut short, at a frame that
+ * cannot be read and at a full table.  Reports 0 (the table may then have no
+ * frames, as for a still image or a file shorter than it says) or ENOMEM.
+ */
+int
+img_anim_scan_webp(
+	const unsigned char *bytes,
+	size_t length,
+	struct img_anim_table *table)
+{
+	WebPBitstreamFeatures features;
+	VP8StatusCode found;
+	struct webp_frame frame;
+	struct img_anim_frame entry;
+	const unsigned char *chunk;
+	const unsigned char *payload;
+	size_t payload_size;
+	size_t position;
+	size_t end;
+	int is_loops;
+	int is_frame;
+	int error;
+
+	/* Only a file that says it moves has frames. */
+	found = WebPGetFeatures(bytes, length, &features);
+	if (found != VP8_STATUS_OK || features.has_animation == 0)
+		return 0;
+
+	/* The whole file has to be there. */
+	error = webp_riff_end(bytes, length, &end);
+	if (error != 0)
+		return 0;
+
+	/* The canvas, and one playing unless an ANIM chunk says otherwise. */
+	table->width = features.width;
+	table->height = features.height;
+	table->plays = 1;
+
+	/* Each chunk after the RIFF header, until one cannot be read. */
+	position = WEBP_RIFF_HEADER;
+	for (;;) {
+		error = webp_next_chunk(bytes, end, &position, &chunk, &payload_size);
+		if (error != 0)
+			break;
+		payload = chunk + WEBP_CHUNK_HEADER;
+
+		/* The ANIM chunk's loop count; one too short to hold it says nothing. */
+		is_loops = webp_is_chunk(chunk, "ANIM");
+		if (is_loops && payload_size >= WEBP_ANIM_FIELDS) {
+			table->plays = (int)((uint32_t)payload[WEBP_ANIM_LOOPS] | ((uint32_t)payload[WEBP_ANIM_LOOPS + 1U] << 8));
+			continue;
+		}
+
+		/* Each ANMF chunk is a frame; the others are passed over. */
+		is_frame = webp_is_chunk(chunk, "ANMF");
+		if (!is_frame)
+			continue;
+
+		/* A damaged frame ends the animation before it. */
+		error = webp_parse_frame(payload, payload_size, (uint32_t)features.width, (uint32_t)features.height, &frame);
+		if (error != 0)
+			break;
+
+		/* The frame after the others. */
+		webp_table_frame(&frame, payload, &entry);
+		entry.offset = (size_t)(payload - bytes);
+		entry.end = entry.offset + payload_size;
+		error = img_anim_table_add(table, &entry);
+		if (error == ENOMEM)
+			return ENOMEM;
+		if (error != 0)
+			break;
+	}
+
+	/* Succeeded: the table holds the frames read. */
+	return 0;
+}
+
+/*
+ * Makes a still WebP file of one frame of the table.  *still is the caller's
+ * to free.  Reports 0, ENOMEM, or EINVAL for a frame that is not of this
+ * file.
+ */
+int
+img_anim_still_webp(
+	const unsigned char *bytes,
+	size_t length,
+	const struct img_anim_frame *frame,
+	unsigned char **still,
+	size_t *still_length)
+{
+	struct webp_frame piece;
+	uint32_t right;
+	uint32_t bottom;
+	int error;
+
+	/* Nothing is given unless the file is made. */
+	*still = NULL;
+	*still_length = 0;
+
+	/* The frame's payload lies within the file. */
+	if (frame->end > length || frame->offset > frame->end)
+		return EINVAL;
+
+	/* The frame's chunks, found again; the frame's own reach is canvas enough for them. */
+	right = (uint32_t)(frame->x + frame->width);
+	bottom = (uint32_t)(frame->y + frame->height);
+	error = webp_parse_frame(bytes + frame->offset, frame->end - frame->offset, right, bottom, &piece);
+	if (error != 0)
+		return error;
+
+	/* The chunks as a still file of their own. */
+	error = webp_build_still(&piece, length, still, still_length);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the caller has the still file. */
+	return 0;
+}
+
+/*
  * Draws an animation's first frame on a transparent canvas of the size the
  * file's VP8X chunk gives.
  */
@@ -222,8 +363,7 @@ webp_decode_animation(
 
 /*
  * Walks the chunks of an animated file to its first ANMF chunk and reads the
- * frame there.  The file is File Size plus 8 bytes long, and bytes after that
- * are not part of it; a file cut short of that is EINVAL, as a still one is.
+ * frame there.
  */
 static int
 webp_find_frame(
@@ -237,19 +377,13 @@ webp_find_frame(
 	size_t payload_size;
 	size_t position;
 	size_t end;
-	uint32_t riff_size;
 	int is_frame;
 	int error;
 
-	/* The RIFF header has to be there. */
-	if (length < WEBP_RIFF_HEADER)
-		return EINVAL;
-
-	/* File Size covers at least "WEBP" and no more than the bytes there are. */
-	riff_size = webp_read_le32(bytes + 4);
-	if (riff_size < 4U || riff_size > length - 8U)
-		return EINVAL;
-	end = (size_t)riff_size + 8U;
+	/* The whole file has to be there. */
+	error = webp_riff_end(bytes, length, &end);
+	if (error != 0)
+		return error;
 
 	/* Each chunk after the RIFF header, until the first frame's. */
 	position = WEBP_RIFF_HEADER;
@@ -272,6 +406,63 @@ webp_find_frame(
 
 	/* Succeeded: the first frame is found. */
 	return 0;
+}
+
+/*
+ * Finds where a file ends: it is File Size plus 8 bytes long, and bytes after
+ * that are not part of it; a file cut short of that is EINVAL, as a still one
+ * is.
+ */
+static int
+webp_riff_end(
+	const unsigned char *bytes,
+	size_t length,
+	size_t *end)
+{
+	uint32_t riff_size;
+
+	/* The RIFF header has to be there. */
+	if (length < WEBP_RIFF_HEADER)
+		return EINVAL;
+
+	/* File Size covers at least "WEBP" and no more than the bytes there are. */
+	riff_size = webp_read_le32(bytes + 4);
+	if (riff_size < 4U || riff_size > length - 8U)
+		return EINVAL;
+
+	/* Succeeded: where the file ends. */
+	*end = (size_t)riff_size + 8U;
+	return 0;
+}
+
+/* The table's record of a frame, from its place and its ANMF fields; where its data is, the caller fills in. */
+static void
+webp_table_frame(
+	const struct webp_frame *frame,
+	const unsigned char *payload,
+	struct img_anim_frame *entry)
+{
+	unsigned flags;
+
+	/* The rectangle and the time; a WebP has no transparent index. */
+	memset(entry, 0, sizeof(*entry));
+	entry->x = (int)frame->x;
+	entry->y = (int)frame->y;
+	entry->width = (int)frame->width;
+	entry->height = (int)frame->height;
+	entry->delay = (int)webp_read_le24(payload + WEBP_ANMF_DELAY);
+	entry->transparent = -1;
+
+	/* What becomes of the rectangle after the frame. */
+	flags = payload[WEBP_ANMF_FLAGS];
+	entry->dispose = IMG_ANIM_KEEP;
+	if ((flags & WEBP_ANMF_DISPOSE) != 0U)
+		entry->dispose = IMG_ANIM_CLEAR;
+
+	/* Whether the frame is blended over the canvas or replaces it. */
+	entry->blend = 1;
+	if ((flags & WEBP_ANMF_REPLACE) != 0U)
+		entry->blend = 0;
 }
 
 /*

@@ -28,6 +28,20 @@
  * Uncoloured tiling patterns and the other shadings are left out and
  * the list says so (PDF_DISPLAY_SKIPPED).
  *
+ * An ExtGState's soft mask (/SMask) is drawn when gs names it: its
+ * group goes into a list of its own, and the light or the alpha of the
+ * drawing becomes the coverage the list's items are drawn through.  A
+ * luminosity mask's group is drawn over its backdrop colour (/BC, black
+ * without one), and a transfer function (/TR) changes the mask's levels;
+ * what of the two cannot be read is left out and the list says so
+ * (PDF_DISPLAY_SKIPPED).  An image with a soft mask of its own is drawn
+ * through that one in place of gs's, and through the mask of the
+ * transparency groups around it.
+ *
+ * Over the content go the normal appearances of the page's
+ * annotations (/Annots, /AP /N), each run as a form XObject fitted to
+ * its /Rect, from the page's initial state.
+ *
  * The content is not trusted.  Operators, operands, the q nesting,
  * the clips, the forms' nesting and the list's size are bounded; a
  * malformed token ends the content (PDF_DISPLAY_DAMAGED) and a limit
@@ -82,12 +96,33 @@
 #define PDF_CONTENT_TILE_COPIES_MAX 8
 #define PDF_CONTENT_TILE_LENGTH_MAX 1e6
 
+/*
+ * Soft masks: the pixels a point of a mask gets (half of it where the
+ * list is in pixels already), and the largest side of a mask, which keeps
+ * a mask within 2^22 pixels.
+ */
+#define PDF_CONTENT_MASK_DENSITY 2.0
+#define PDF_CONTENT_MASK_SIDE_MAX 2048
+
 /* The most characters one shown string draws. */
 #define PDF_CONTENT_STRING_MAX ((size_t)1048576)
 
 /* How far a flattened curve may stray from the true one, and the width of a zero-width line, in page points. */
 #define PDF_CONTENT_TOLERANCE 0.05
 #define PDF_CONTENT_HAIRLINE 0.25
+
+/* The most annotations of one page that are drawn. */
+#define PDF_CONTENT_ANNOTATIONS_MAX 4096
+
+/* The bits of an annotation's /F that keep it off the screen: Hidden and NoView. */
+#define PDF_CONTENT_ANNOTATION_HIDDEN 2L
+#define PDF_CONTENT_ANNOTATION_NO_VIEW 32L
+
+/* The side a rectangle or a box of an annotation must be longer than to have a size. */
+#define PDF_CONTENT_ANNOTATION_SIDE_MIN 1e-9
+
+/* The magnitude every number that places an annotation must stay below. */
+#define PDF_CONTENT_ANNOTATION_NUMBER_MAX 1e9
 
 /* The kinds of object the scan lists (pdf.h's enum pdf_edit_kind). */
 #define CONTENT_SCAN_IMAGE	1U
@@ -192,6 +227,8 @@ struct content_operand {
  * The colours are RGB from 0 to 1; a colour space the interpreter
  * cannot read leaves its colour unusable (fill_usable,
  * stroke_usable), and what would be painted with it is left out.
+ * fill_space and stroke_space are the spaces sc and scn read their
+ * values in (PDF_SPACE_NONE when the space cannot be read).
  * clips counts the clips pushed on the list at this level, which its
  * Q pops.
  *
@@ -203,13 +240,19 @@ struct content_operand {
  * one the reader can use) and its size, the character and word
  * spacing, the horizontal scale (1 is 100%), the leading, the rise,
  * and the rendering mode (0 to 7).
+ *
+ * The group alpha and blend mode are those of the transparency groups
+ * around the content, which its own gs does not replace.  mask is the
+ * soft mask in force, as the number the list gave it (0 for none), and
+ * group_mask the one applied to the transparency groups around the
+ * content, which mask already includes and /SMask /None returns to.
  */
 struct content_state {
 	double ctm[6];
 	double fill[3];
 	double stroke[3];
-	int fill_components;
-	int stroke_components;
+	struct pdf_color_space fill_space;
+	struct pdf_color_space stroke_space;
 	int fill_usable;
 	int stroke_usable;
 	double fill_alpha;
@@ -219,6 +262,10 @@ struct content_state {
 	struct pdf_object *fill_pattern;
 	struct pdf_object *stroke_pattern;
 	enum pdf_blend_mode blend;
+	double group_alpha;
+	enum pdf_blend_mode group_blend;
+	unsigned char mask;
+	unsigned char group_mask;
 	double line_width;
 	int line_cap;
 	int line_join;
@@ -258,6 +305,18 @@ struct content_tile {
 };
 
 /*
+ * One soft mask a run has put on its list, kept for the next gs of the
+ * same mask: the /SMask dictionary, the matrix it was drawn under, the
+ * mask around it, and the number the list gave it.
+ */
+struct content_mask {
+	struct pdf_object *object;
+	double ctm[6];
+	unsigned char parent;
+	unsigned char number;
+};
+
+/*
  * The path being built, in user space.
  */
 struct content_path {
@@ -287,8 +346,10 @@ struct content_path {
  * pattern_base is the matrix of the content stream being run (the
  * page's, or a form's), which a pattern's own matrix is relative to.
  * tiles are the tiling patterns' tiles drawn for the list so far, and
- * pattern_depth how deep in patterns' cells the run is (0 for a
- * page).
+ * pattern_depth how deep in patterns' cells and soft masks' groups the
+ * run is (0 for a page).  masks are the soft masks put on this run's
+ * list, and masks_made counts the masks the whole page has made, which
+ * is bounded.
  *
  * A text object has its text matrix and line matrix; the glyphs of
  * its strings shown in a clipping mode gather in text_clip (in the
@@ -333,6 +394,9 @@ struct content_run {
 	struct content_tile tiles[PDF_CONTENT_TILES_MAX];
 	size_t tiles_count;
 	int pattern_depth;
+	struct content_mask masks[PDF_DISPLAY_MASKS_MAX];
+	size_t masks_count;
+	size_t masks_made;
 	double text_matrix[6];
 	double line_matrix[6];
 	int text_clipping;
@@ -476,6 +540,7 @@ static void save_state(struct content_run *run);
 static void restore_state(struct content_run *run);
 static void unwind_to(struct content_run *run, size_t depth);
 static void end_clips(struct content_run *run);
+static void use_mask(struct content_run *run);
 static void concat_matrix(double ctm[6], const double matrix[6]);
 static int read_numbers(const struct content_run *run, size_t count, double *numbers);
 static void set_dash(struct content_state *state, const struct pdf_object *array, double phase);
@@ -486,6 +551,18 @@ static void state_dash(struct content_run *run, struct pdf_object *dictionary);
 static void state_blend(struct content_run *run, struct pdf_object *dictionary);
 static void apply_blend(struct content_run *run, struct pdf_object *mode);
 static int blend_known(struct pdf_object *mode);
+static void apply_soft_mask(struct content_run *run, struct pdf_object *dictionary);
+static int make_mask(struct content_run *run, struct pdf_object *dictionary, unsigned char *number);
+static struct content_mask *find_mask(struct content_run *run, const struct pdf_object *dictionary);
+static int read_mask_group(struct content_run *run, struct pdf_object *dictionary, struct pdf_object **group, int *luminosity, double matrix[6], double box[4], struct pdf_object **resources);
+static void read_backdrop(struct content_run *run, struct pdf_object *dictionary, struct pdf_object *group, unsigned rgb[3]);
+static int read_transfer(struct content_run *run, struct pdf_object *dictionary, unsigned char table[256]);
+static unsigned char light_of(unsigned red, unsigned green, unsigned blue);
+static int read_mask_matrix(struct content_run *run, struct pdf_object *group, double matrix[6]);
+static int bound_mask(const struct content_run *run, const double matrix[6], const double box[4], double rectangle[4]);
+static int place_mask(const struct content_run *run, const double matrix[6], const double box[4], struct pdf_display_mask *mask);
+static int draw_mask(struct content_run *run, struct pdf_object *group, struct pdf_object *resources, int luminosity, const unsigned backdrop[3], const double matrix[6], const double box[4], const struct pdf_display_mask *mask, unsigned char **levels);
+static int take_mask_levels(const struct pdf_display_builder *drawing, size_t width, size_t height, int luminosity, const unsigned backdrop[3], unsigned char **levels);
 static int find_resource(struct content_run *run, struct pdf_object *resources, const char *category, struct pdf_object **found);
 static int find_named_resource(struct content_run *run, struct pdf_object *resources, const char *category, const struct content_operand *operand, struct pdf_object **found);
 static void execute_text(struct content_run *run, enum content_operator code, struct pdf_object *resources);
@@ -514,9 +591,12 @@ static int run_cell(struct content_run *run, const unsigned char *data, size_t s
 static int take_cell_image(struct pdf_display_builder *cell, const double space[6], const double box[4], size_t width, size_t height, struct content_tile *tile, unsigned char **pixels);
 static int draw_cell(struct pdf_display_builder *cell, const double steps[2], const double box[4], size_t width, size_t height, unsigned char **pixels);
 static void init_state(struct content_state *state);
-static int space_components(struct content_run *run, struct pdf_object *resources, int *components);
+static double shown_alpha(const struct content_state *state, double alpha);
+static enum pdf_blend_mode shown_blend(const struct content_state *state);
+static int is_group(struct content_run *run, struct pdf_object *form);
+static int find_space(struct content_run *run, struct pdf_object *resources, struct pdf_color_space *space);
 static int device_components(const unsigned char *name, size_t length);
-static void set_color(struct content_run *run, int stroke, int components, const double *values);
+static void set_color(struct content_run *run, int stroke, const struct pdf_color_space *space, const double *values);
 static int path_add(struct content_run *run, enum pdf_path_verb verb, const double *coordinates, size_t count);
 static int add_rectangle(struct content_run *run, double left, double bottom, double right, double top);
 static void path_clear(struct content_run *run);
@@ -529,6 +609,12 @@ static double matrix_scale(const double matrix[6]);
 static void draw_xobject(struct content_run *run, struct pdf_object *resources);
 static void draw_image(struct content_run *run, struct pdf_object *image);
 static void run_form(struct content_run *run, struct pdf_object *form, struct pdf_object *resources);
+static void draw_annotations(struct content_run *run, struct pdf_object *page, struct pdf_object *resources, const struct pdf_page_box *box);
+static void reset_page_state(struct content_run *run, const struct pdf_page_box *box);
+static void draw_annotation(struct content_run *run, struct pdf_object *annotation, struct pdf_object *resources);
+static struct pdf_object *find_appearance(struct content_run *run, struct pdf_object *annotation);
+static int place_annotation(struct content_run *run, struct pdf_object *annotation, struct pdf_object *form, double placement[6]);
+static int read_box(struct content_run *run, const struct pdf_object *dictionary, const char *key, double box[4]);
 static void draw_type3_glyph(struct content_run *run, unsigned code);
 static void draw_inline_image(struct content_run *run, struct pdf_lexer *lexer, struct pdf_object *resources);
 static int read_inline_dictionary(struct content_run *run, struct pdf_lexer *lexer, struct pdf_object *resources, struct pdf_object **image);
@@ -768,6 +854,9 @@ page_run(
 	size_t size;
 	int error;
 
+	/* Gives the page its own share of computing for its functions. */
+	pdf_function_start_page(document);
+
 	/* Reads the page's boxes, which place the content on the page. */
 	error = pdf_document_page_box(document, index, &box);
 	if (error != 0)
@@ -798,11 +887,9 @@ page_run(
 	run->document = document;
 	run->builder = builder;
 	run->scan = scan;
-	pdf_page_base_matrix(&box, run->stack[0].ctm);
-	memcpy(run->pattern_base, run->stack[0].ctm, sizeof(run->pattern_base));
+	reset_page_state(run, &box);
 	if (scan != NULL)
 		memcpy(scan->base, run->stack[0].ctm, sizeof(scan->base));
-	init_state(&run->stack[0]);
 
 	/* Reads the page's content streams, joined (or the content given, which is the caller's). */
 	content = NULL;
@@ -827,6 +914,10 @@ page_run(
 		run_content(run, content, size, resources);
 	unwind_to(run, 0);
 	end_clips(run);
+
+	/* The annotations' looks go over the content; a scan notes the page's own content only. */
+	if (scan == NULL)
+		draw_annotations(run, page, resources, &box);
 
 	/* The scan's end: the q left open, and whether the content stopped before its end. */
 	if (scan != NULL) {
@@ -1463,8 +1554,9 @@ execute_color(
 	struct pdf_object *resources)
 {
 	struct content_state *state;
-	double numbers[4];
-	int components;
+	struct pdf_color_space device;
+	struct pdf_color_space *space;
+	double numbers[PDF_SPACE_COMPONENTS_MAX];
 	int stroke;
 	int is_pattern;
 	int in_pattern;
@@ -1480,25 +1572,39 @@ execute_color(
 	    code == OP_COLOR_STROKE)
 		stroke = 1;
 
-	/* Sets the colour, and the device space it is in, by the operator. */
+	/* The space in force on that side. */
+	space = &state->fill_space;
+	if (stroke)
+		space = &state->stroke_space;
+
+	/* Sets the colour, and the space it is in, by the operator. */
 	switch (code) {
 	case OP_GRAY_FILL:
 	case OP_GRAY_STROKE:
 		error = read_numbers(run, 1, numbers);
-		if (error == 0)
-			set_color(run, stroke, 1, numbers);
+		if (error == 0) {
+			pdf_space_device(1, &device);
+			set_color(run, stroke, &device, numbers);
+		}
+
 		break;
 	case OP_RGB_FILL:
 	case OP_RGB_STROKE:
 		error = read_numbers(run, 3, numbers);
-		if (error == 0)
-			set_color(run, stroke, 3, numbers);
+		if (error == 0) {
+			pdf_space_device(3, &device);
+			set_color(run, stroke, &device, numbers);
+		}
+
 		break;
 	case OP_CMYK_FILL:
 	case OP_CMYK_STROKE:
 		error = read_numbers(run, 4, numbers);
-		if (error == 0)
-			set_color(run, stroke, 4, numbers);
+		if (error == 0) {
+			pdf_space_device(4, &device);
+			set_color(run, stroke, &device, numbers);
+		}
+
 		break;
 	case OP_SPACE_FILL:
 	case OP_SPACE_STROKE:
@@ -1519,27 +1625,27 @@ execute_color(
 			break;
 		}
 
-		/* A new space starts at its initial colour, black. */
-		error = space_components(run, resources, &components);
-		numbers[0] = 0.0;
-		numbers[1] = 0.0;
-		numbers[2] = 0.0;
-		numbers[3] = 1.0;
+		/* Finds the space the operator names. */
+		error = find_space(run, resources, &device);
 		if (error != 0) {
-			/* A space the interpreter cannot read makes the colour unusable. */
+			/* A space that cannot be read paints nothing, until another colour or space is set. */
+			memset(space, 0, sizeof(*space));
 			if (stroke) {
 				state->stroke_usable = 0;
+				state->stroke_pattern_space = 0;
+				state->stroke_pattern = NULL;
 			} else {
 				state->fill_usable = 0;
+				state->fill_pattern_space = 0;
+				state->fill_pattern = NULL;
 			}
 
 			break;
 		}
 
 		/* The space's initial colour. */
-		if (components == 1)
-			numbers[0] = 0.0;
-		set_color(run, stroke, components, numbers);
+		pdf_space_initial(&device, numbers);
+		set_color(run, stroke, &device, numbers);
 		break;
 	case OP_COLOR_FILL:
 	case OP_COLOR_STROKE:
@@ -1552,13 +1658,14 @@ execute_color(
 			break;
 		}
 
+		/* In a space that cannot be read there is no colour to set. */
+		if (space->components == 0)
+			break;
+
 		/* The values of the space in force; a wrong count is not read. */
-		components = state->fill_components;
-		if (stroke)
-			components = state->stroke_components;
-		error = read_numbers(run, (size_t)components, numbers);
+		error = read_numbers(run, (size_t)space->components, numbers);
 		if (error == 0)
-			set_color(run, stroke, components, numbers);
+			set_color(run, stroke, space, numbers);
 		break;
 	default:
 		break;
@@ -1613,6 +1720,9 @@ unwind_to(
 		end_clips(run);
 		run->depth--;
 	}
+
+	/* The mask of the level now in force is the one used again. */
+	use_mask(run);
 }
 
 /* Ends the clips pushed at the level in force. */
@@ -1633,6 +1743,15 @@ end_clips(
 
 	/* The level holds no clip any more. */
 	run->stack[run->depth].clips = 0;
+}
+
+/* Chooses the soft mask of the level in force for what the list is given next. */
+static void
+use_mask(
+	struct content_run *run)
+{
+	/* The items added from here on are drawn through the level's mask. */
+	pdf_display_use_mask(run->builder, run->stack[run->depth].mask);
 }
 
 /* Concatenates a matrix before the CTM (the new user space is the matrix applied in the old one). */
@@ -1750,7 +1869,7 @@ set_dash(
 	state->dash_phase = phase;
 }
 
-/* Applies an ExtGState resource (gs): the alphas, the blend mode and the line style it sets. */
+/* Applies an ExtGState resource (gs): the alphas, the blend mode, the line style and the soft mask it sets. */
 static void
 apply_extgstate(
 	struct content_run *run,
@@ -1758,7 +1877,6 @@ apply_extgstate(
 {
 	struct content_state *state;
 	struct pdf_object *dictionary;
-	struct pdf_object *value;
 	double number;
 	long integer;
 	int found;
@@ -1812,15 +1930,8 @@ apply_extgstate(
 	/* The blend mode. */
 	state_blend(run, dictionary);
 
-	/* A soft mask is drawn from stage 3. */
-	error = pdf_reader_resolve_key(run->document, dictionary, "SMask", &value);
-	if (error != 0)
-		return;
-	if (value->type == PDF_OBJECT_NULL)
-		return;
-	found = pdf_object_is_name(value, "None");
-	if (!found)
-		run->flags |= PDF_DISPLAY_SKIPPED;
+	/* The soft mask. */
+	apply_soft_mask(run, dictionary);
 }
 
 /* Reads a number of an ExtGState; reports whether it has one. */
@@ -2001,6 +2112,762 @@ blend_known(
 }
 
 /*
+ * Applies an ExtGState's soft mask (SMask): /None goes back to the mask
+ * of the groups around, a dictionary makes a mask, and no entry leaves
+ * the mask as it is.  A mask the reader cannot draw is left off and the
+ * list says so.
+ */
+static void
+apply_soft_mask(
+	struct content_run *run,
+	struct pdf_object *dictionary)
+{
+	struct content_state *state;
+	struct pdf_object *value;
+	unsigned char number;
+	int none;
+	int error;
+
+	/* No entry leaves the mask as it is. */
+	error = pdf_reader_resolve_key(run->document, dictionary, "SMask", &value);
+	if (error != 0)
+		return;
+	if (value->type == PDF_OBJECT_NULL)
+		return;
+
+	/* /None takes the content's own mask off; that of the groups around stays. */
+	state = &run->stack[run->depth];
+	none = pdf_object_is_name(value, "None");
+	if (none) {
+		state->mask = state->group_mask;
+		use_mask(run);
+		return;
+	}
+
+	/* Anything but a dictionary is no mask the reader knows. */
+	if (value->type != PDF_OBJECT_DICTIONARY) {
+		run->flags |= PDF_DISPLAY_SKIPPED;
+		return;
+	}
+
+	/* Makes the mask under the matrix in force, or finds it made. */
+	error = make_mask(run, value, &number);
+	if (error == ENOMEM) {
+		stop_for(run, ENOMEM);
+		return;
+	}
+
+	/* A mask the reader does not draw leaves only that of the groups around. */
+	if (error != 0) {
+		state->mask = state->group_mask;
+		run->flags |= PDF_DISPLAY_SKIPPED;
+	} else {
+		state->mask = number;
+	}
+
+	/* What is drawn next goes through the new mask. */
+	use_mask(run);
+}
+
+/*
+ * Finds the soft mask a /SMask dictionary names under the matrix in
+ * force, drawing it into the list when it is not there yet, and reports
+ * its number on the list.
+ *
+ * Reports ENOTSUP for a mask the reader does not draw (past the page's
+ * count or the depth, or one it cannot read) and ENOMEM when memory or
+ * the list's pixels run out.
+ */
+static int
+make_mask(
+	struct content_run *run,
+	struct pdf_object *dictionary,
+	unsigned char *number)
+{
+	struct content_mask *made;
+	struct pdf_display_mask mask;
+	struct content_state *state;
+	struct pdf_object *group;
+	struct pdf_object *resources;
+	unsigned char *levels;
+	unsigned char transfer[256];
+	unsigned backdrop[3];
+	double matrix[6];
+	double box[4];
+	size_t index;
+	int luminosity;
+	int transferred;
+	int error;
+
+	/* A mask of the same dictionary, matrix and surrounding mask is drawn already. */
+	made = find_mask(run, dictionary);
+	if (made != NULL) {
+		*number = made->number;
+		return 0;
+	}
+
+	/* Refuses a mask past the page's count, or one inside the drawings of cells and masks past the depth. */
+	if (run->masks_made >= PDF_DISPLAY_MASKS_MAX)
+		return ENOTSUP;
+	if (run->pattern_depth >= PDF_CONTENT_PATTERNS_MAX)
+		return ENOTSUP;
+
+	/* Counts the mask before it is drawn, so that masks inside its group are counted after it. */
+	run->masks_made++;
+
+	/* Reads the mask's group and which of its values makes the coverage. */
+	error = read_mask_group(run, dictionary, &group, &luminosity, matrix, box, &resources);
+	if (error != 0)
+		return error;
+
+	/* Places the mask's pixels over the part of the list the group's box reaches; past it nothing shows. */
+	state = &run->stack[run->depth];
+	memset(&mask, 0, sizeof(mask));
+	mask.parent = state->group_mask;
+	error = place_mask(run, matrix, box, &mask);
+	if (error != 0)
+		return error;
+
+	/* A luminosity mask's group is drawn over its backdrop, whose light the mask has past the group. */
+	backdrop[0] = 0;
+	backdrop[1] = 0;
+	backdrop[2] = 0;
+	if (luminosity) {
+		read_backdrop(run, dictionary, group, backdrop);
+		mask.outside = light_of(backdrop[0], backdrop[1], backdrop[2]);
+	}
+
+	/* Draws the group there; a mask without pixels draws nothing. */
+	levels = NULL;
+	if (mask.width != 0) {
+		error = draw_mask(run, group, resources, luminosity, backdrop, matrix, box, &mask, &levels);
+		if (error != 0)
+			return error;
+	}
+
+	/* A transfer function changes every level of the mask, the one past its pixels too. */
+	transferred = read_transfer(run, dictionary, transfer);
+	if (transferred) {
+		for (index = 0; index < mask.width * mask.height; index++)
+			levels[index] = transfer[levels[index]];
+		mask.outside = transfer[mask.outside];
+	}
+
+	/* Hands the coverage to the list, which frees it even when it refuses the mask. */
+	error = pdf_display_add_mask(run->builder, levels, &mask, number);
+	if (error != 0)
+		return error;
+
+	/* Records the mask for the next gs of it; the list holds no more masks than the records. */
+	made = &run->masks[run->masks_count];
+	made->object = dictionary;
+	memcpy(made->ctm, state->ctm, sizeof(made->ctm));
+	made->parent = state->group_mask;
+	made->number = *number;
+	run->masks_count++;
+
+	/* Succeeded: number is the mask on the list. */
+	return 0;
+}
+
+/*
+ * Finds the record of a mask of a dictionary made under the matrix and
+ * the surrounding mask in force, or NULL.
+ */
+static struct content_mask *
+find_mask(
+	struct content_run *run,
+	const struct pdf_object *dictionary)
+{
+	const struct content_state *state;
+	struct content_mask *made;
+	size_t index;
+	size_t entry;
+	int differs;
+
+	/* Looks through the masks put on the list so far. */
+	state = &run->stack[run->depth];
+	for (index = 0; index < run->masks_count; index++) {
+		made = &run->masks[index];
+		if (made->object != dictionary)
+			continue;
+		if (made->parent != state->group_mask)
+			continue;
+
+		/* The matrix must be the same, number for number. */
+		differs = 0;
+		for (entry = 0; entry < 6; entry++) {
+			if (made->ctm[entry] != state->ctm[entry])
+				differs = 1;
+		}
+
+		/* The record is of this mask. */
+		if (!differs)
+			return made;
+	}
+
+	/* None of them is. */
+	return NULL;
+}
+
+/*
+ * Reads a soft mask dictionary: its subtype (/S, Luminosity or Alpha),
+ * its group (/G, a form), the group's matrix, box (left, bottom, right,
+ * top) and resources (NULL for none).  Reports ENOTSUP for a mask that
+ * cannot be read and ENOMEM.
+ */
+static int
+read_mask_group(
+	struct content_run *run,
+	struct pdf_object *dictionary,
+	struct pdf_object **group,
+	int *luminosity,
+	double matrix[6],
+	double box[4],
+	struct pdf_object **resources)
+{
+	struct pdf_object *value;
+	double swap;
+	int alpha;
+	int read;
+	int error;
+
+	/* The subtype says whether the group's light or its alpha is the coverage. */
+	error = pdf_reader_resolve_key(run->document, dictionary, "S", &value);
+	if (error == ENOMEM)
+		return ENOMEM;
+	if (error != 0)
+		return ENOTSUP;
+	*luminosity = pdf_object_is_name(value, "Luminosity");
+	alpha = pdf_object_is_name(value, "Alpha");
+	if (!*luminosity && !alpha)
+		return ENOTSUP;
+
+	/* The group is a form, which is a stream. */
+	error = pdf_reader_resolve_key(run->document, dictionary, "G", group);
+	if (error == ENOMEM)
+		return ENOMEM;
+	if (error != 0)
+		return ENOTSUP;
+	if ((*group)->type != PDF_OBJECT_STREAM)
+		return ENOTSUP;
+
+	/* The group needs a box of four numbers, given by any two opposite corners. */
+	read = read_box(run, *group, "BBox", box);
+	if (!read)
+		return ENOTSUP;
+	if (box[0] > box[2]) {
+		swap = box[0];
+		box[0] = box[2];
+		box[2] = swap;
+	}
+
+	/* The same for the lower and the upper edge. */
+	if (box[1] > box[3]) {
+		swap = box[1];
+		box[1] = box[3];
+		box[3] = swap;
+	}
+
+	/* Its matrix, the identity by default. */
+	error = read_mask_matrix(run, *group, matrix);
+	if (error != 0)
+		return error;
+
+	/* Its resources, when it has them. */
+	error = pdf_reader_resolve_key(run->document, *group, "Resources", resources);
+	if (error == ENOMEM)
+		return ENOMEM;
+	if (error != 0 || (*resources)->type != PDF_OBJECT_DICTIONARY)
+		*resources = NULL;
+
+	/* Succeeded: the mask's group is read. */
+	return 0;
+}
+
+/*
+ * Gives the backdrop colour a luminosity mask's group is drawn over, as
+ * bytes of red, green and blue: /BC in the space of the group's /CS, or
+ * that space's initial colour without /BC, or black without either.  A
+ * colour that cannot be read is black and the list says so.
+ */
+static void
+read_backdrop(
+	struct content_run *run,
+	struct pdf_object *dictionary,
+	struct pdf_object *group,
+	unsigned rgb[3])
+{
+	struct pdf_color_space space;
+	struct pdf_object *colour;
+	struct pdf_object *attributes;
+	struct pdf_object *named;
+	struct pdf_object *item;
+	double values[PDF_SPACE_COMPONENTS_MAX];
+	double converted[3];
+	int index;
+	int error;
+
+	/* Black until the mask says otherwise. */
+	rgb[0] = 0;
+	rgb[1] = 0;
+	rgb[2] = 0;
+
+	/* The colour the mask names, and the space of the group, which that colour is in. */
+	error = pdf_reader_resolve_key(run->document, dictionary, "BC", &colour);
+	if (error != 0) {
+		run->flags |= PDF_DISPLAY_SKIPPED;
+		return;
+	}
+
+	/* The group's transparency attributes, which hold its space. */
+	error = pdf_reader_resolve_key(run->document, group, "Group", &attributes);
+	if (error != 0) {
+		run->flags |= PDF_DISPLAY_SKIPPED;
+		return;
+	}
+
+	/* The space itself, null when the group names none. */
+	error = pdf_reader_resolve_key(run->document, attributes, "CS", &named);
+	if (error != 0) {
+		run->flags |= PDF_DISPLAY_SKIPPED;
+		return;
+	}
+
+	/* Without a space there is no colour to convert, which matters only when one is named. */
+	if (named->type == PDF_OBJECT_NULL) {
+		if (colour->type != PDF_OBJECT_NULL)
+			run->flags |= PDF_DISPLAY_SKIPPED;
+		return;
+	}
+
+	/* Reads the space. */
+	error = pdf_space_read(run->document, named, &space);
+	if (error != 0) {
+		run->flags |= PDF_DISPLAY_SKIPPED;
+		return;
+	}
+	pdf_space_initial(&space, values);
+
+	/* The named colour needs a number for each of the space's components. */
+	if (colour->type != PDF_OBJECT_NULL) {
+		if (colour->type != PDF_OBJECT_ARRAY || colour->count < (size_t)space.components) {
+			run->flags |= PDF_DISPLAY_SKIPPED;
+			return;
+		}
+
+		/* Reads them, each of which may be a reference. */
+		for (index = 0; index < space.components; index++) {
+			error = pdf_reader_resolve(run->document, colour->values[index], &item);
+			if (error != 0) {
+				run->flags |= PDF_DISPLAY_SKIPPED;
+				return;
+			}
+
+			/* The component must be a number. */
+			error = pdf_object_number(item, &values[index]);
+			if (error != 0) {
+				run->flags |= PDF_DISPLAY_SKIPPED;
+				return;
+			}
+
+			/* A number out of range (or not a number) is refused. */
+			if (!(values[index] > -PDF_CONTENT_ANNOTATION_NUMBER_MAX && values[index] < PDF_CONTENT_ANNOTATION_NUMBER_MAX)) {
+				run->flags |= PDF_DISPLAY_SKIPPED;
+				return;
+			}
+		}
+	}
+
+	/* Converts the colour; an approximation is used, and the list says so. */
+	error = pdf_space_rgb(run->document, &space, values, converted);
+	if (error != 0)
+		run->flags |= PDF_DISPLAY_SKIPPED;
+	for (index = 0; index < 3; index++)
+		rgb[index] = (unsigned)(clamp_unit(converted[index]) * 255.0 + 0.5);
+}
+
+/*
+ * Tabulates a soft mask's transfer function (/TR) over the 256 levels;
+ * reports whether the table is to be used.  Without one, with /Identity,
+ * or with one that cannot be computed (which the list says), the levels
+ * stay as they are.
+ */
+static int
+read_transfer(
+	struct content_run *run,
+	struct pdf_object *dictionary,
+	unsigned char table[256])
+{
+	struct pdf_object *function;
+	double input;
+	double level;
+	int identity;
+	int index;
+	int error;
+
+	/* Finds the function. */
+	error = pdf_reader_resolve_key(run->document, dictionary, "TR", &function);
+	if (error != 0) {
+		run->flags |= PDF_DISPLAY_SKIPPED;
+		return 0;
+	}
+
+	/* No entry and /Identity change nothing. */
+	if (function->type == PDF_OBJECT_NULL)
+		return 0;
+	identity = pdf_object_is_name(function, "Identity");
+	if (identity)
+		return 0;
+
+	/* Computes each level's new one. */
+	for (index = 0; index < 256; index++) {
+		input = (double)index / 255.0;
+		error = pdf_function_evaluate(run->document, function, &input, 1, &level, 1);
+		if (error != 0) {
+			run->flags |= PDF_DISPLAY_SKIPPED;
+			return 0;
+		}
+
+		/* Keeps it as the byte the level becomes. */
+		table[index] = (unsigned char)(clamp_unit(level) * 255.0 + 0.5);
+	}
+
+	/* Succeeded: table is the function's. */
+	return 1;
+}
+
+/* The light of a colour given as bytes, which is what a luminosity mask takes. */
+static unsigned char
+light_of(
+	unsigned red,
+	unsigned green,
+	unsigned blue)
+{
+	/* Reports the weighted sum, rounded. */
+	return (unsigned char)((30U * red + 59U * green + 11U * blue + 50U) / 100U);
+}
+
+/*
+ * Reads the matrix of a soft mask's group, the identity when it has no
+ * array of six.  Reports ENOTSUP for an entry that is not a number in
+ * range and ENOMEM.
+ */
+static int
+read_mask_matrix(
+	struct content_run *run,
+	struct pdf_object *group,
+	double matrix[6])
+{
+	struct pdf_object *array;
+	struct pdf_object *item;
+	size_t index;
+	int error;
+
+	/* The identity until the group says otherwise. */
+	matrix[0] = 1.0;
+	matrix[1] = 0.0;
+	matrix[2] = 0.0;
+	matrix[3] = 1.0;
+	matrix[4] = 0.0;
+	matrix[5] = 0.0;
+	error = pdf_reader_resolve_key(run->document, group, "Matrix", &array);
+	if (error == ENOMEM)
+		return ENOMEM;
+	if (error != 0)
+		return ENOTSUP;
+	if (array->type != PDF_OBJECT_ARRAY || array->count != 6)
+		return 0;
+
+	/* Reads the six numbers, each of which may be a reference. */
+	for (index = 0; index < 6; index++) {
+		error = pdf_reader_resolve(run->document, array->values[index], &item);
+		if (error == ENOMEM)
+			return ENOMEM;
+		if (error != 0)
+			return ENOTSUP;
+		error = pdf_object_number(item, &matrix[index]);
+		if (error != 0)
+			return ENOTSUP;
+
+		/* A number out of range (or not a number) is refused. */
+		if (!(matrix[index] > -PDF_CONTENT_ANNOTATION_NUMBER_MAX && matrix[index] < PDF_CONTENT_ANNOTATION_NUMBER_MAX))
+			return ENOTSUP;
+	}
+
+	/* Succeeded: matrix is the group's. */
+	return 0;
+}
+
+/*
+ * Finds the upright rectangle of the list (left, top, right, bottom) that
+ * a soft mask's group reaches: its box's corners through the group's
+ * matrix and the matrix in force, kept on the list.  Reports ENOTSUP for
+ * a corner that is not a number in range.
+ */
+static int
+bound_mask(
+	const struct content_run *run,
+	const double matrix[6],
+	const double box[4],
+	double rectangle[4])
+{
+	double combined[6];
+	double corner_x;
+	double corner_y;
+	double page_x;
+	double page_y;
+	int corner;
+
+	/* The group's space on the list: its matrix, then the matrix in force. */
+	memcpy(combined, run->stack[run->depth].ctm, sizeof(combined));
+	concat_matrix(combined, matrix);
+
+	/* Maps the box's four corners there. */
+	for (corner = 0; corner < 4; corner++) {
+		corner_x = box[0];
+		if (corner == 1 || corner == 2)
+			corner_x = box[2];
+		corner_y = box[1];
+		if (corner >= 2)
+			corner_y = box[3];
+		page_x = combined[0] * corner_x + combined[2] * corner_y + combined[4];
+		page_y = combined[1] * corner_x + combined[3] * corner_y + combined[5];
+		if (!(page_x > -PDF_CONTENT_ANNOTATION_NUMBER_MAX && page_x < PDF_CONTENT_ANNOTATION_NUMBER_MAX))
+			return ENOTSUP;
+		if (!(page_y > -PDF_CONTENT_ANNOTATION_NUMBER_MAX && page_y < PDF_CONTENT_ANNOTATION_NUMBER_MAX))
+			return ENOTSUP;
+
+		/* The first corner starts the rectangle, the others widen it. */
+		if (corner == 0 || page_x < rectangle[0])
+			rectangle[0] = page_x;
+		if (corner == 0 || page_y < rectangle[1])
+			rectangle[1] = page_y;
+		if (corner == 0 || page_x > rectangle[2])
+			rectangle[2] = page_x;
+		if (corner == 0 || page_y > rectangle[3])
+			rectangle[3] = page_y;
+	}
+
+	/* Keeps the part on the list. */
+	if (rectangle[0] < 0.0)
+		rectangle[0] = 0.0;
+	if (rectangle[1] < 0.0)
+		rectangle[1] = 0.0;
+	if (rectangle[2] > run->builder->list.width)
+		rectangle[2] = run->builder->list.width;
+	if (rectangle[3] > run->builder->list.height)
+		rectangle[3] = run->builder->list.height;
+
+	/* Succeeded: rectangle is what the group reaches. */
+	return 0;
+}
+
+/*
+ * Places a soft mask over the part of the list the group's box reaches:
+ * its left and top, its pixels a point and its size.  The size stays 0
+ * when the box misses the list.  Reports ENOTSUP for a box that does not
+ * land on numbers in range.
+ */
+static int
+place_mask(
+	const struct content_run *run,
+	const double matrix[6],
+	const double box[4],
+	struct pdf_display_mask *mask)
+{
+	double rectangle[4];
+	double across;
+	double down;
+	double density;
+	double columns;
+	double rows;
+	int error;
+
+	/* Finds where the group reaches on the list. */
+	error = bound_mask(run, matrix, box, rectangle);
+	if (error != 0)
+		return error;
+
+	/* Nothing of the group is on the list: a mask without pixels hides everything. */
+	across = rectangle[2] - rectangle[0];
+	down = rectangle[3] - rectangle[1];
+	mask->density = 1.0;
+	if (!(across > 0.0 && down > 0.0))
+		return 0;
+
+	/* A list in pixels (a cell's or a mask's drawing) needs no more than one pixel of its own. */
+	density = PDF_CONTENT_MASK_DENSITY;
+	if (run->pattern_depth != 0)
+		density = 1.0;
+
+	/* Coarsens a mask whose sides would pass the limit. */
+	if (across * density > (double)PDF_CONTENT_MASK_SIDE_MAX)
+		density = (double)PDF_CONTENT_MASK_SIDE_MAX / across;
+	if (down * density > (double)PDF_CONTENT_MASK_SIDE_MAX)
+		density = (double)PDF_CONTENT_MASK_SIDE_MAX / down;
+
+	/* The pixels that cover the rectangle, at least one; rounding must not pass the limit. */
+	columns = ceil(across * density);
+	rows = ceil(down * density);
+	if (columns > (double)PDF_CONTENT_MASK_SIDE_MAX)
+		columns = (double)PDF_CONTENT_MASK_SIDE_MAX;
+	if (rows > (double)PDF_CONTENT_MASK_SIDE_MAX)
+		rows = (double)PDF_CONTENT_MASK_SIDE_MAX;
+	if (columns < 1.0)
+		columns = 1.0;
+	if (rows < 1.0)
+		rows = 1.0;
+
+	/* Succeeded: the mask's place and size on the list. */
+	mask->left = rectangle[0];
+	mask->top = rectangle[1];
+	mask->density = density;
+	mask->width = (size_t)columns;
+	mask->height = (size_t)rows;
+	return 0;
+}
+
+/*
+ * Draws a soft mask's group into a list of its own over the mask's
+ * pixels and gives the coverage of each (levels, malloc'd), a luminosity
+ * mask's over its backdrop.  Reports
+ * ENOTSUP for content that cannot be decoded, and the error of drawing.
+ */
+static int
+draw_mask(
+	struct content_run *run,
+	struct pdf_object *group,
+	struct pdf_object *resources,
+	int luminosity,
+	const unsigned backdrop[3],
+	const double matrix[6],
+	const double box[4],
+	const struct pdf_display_mask *mask,
+	unsigned char **levels)
+{
+	struct pdf_display_builder *drawing;
+	const unsigned char *data;
+	unsigned char *owned;
+	double space[6];
+	size_t data_size;
+	int dct;
+	int error;
+
+	/* The group's space in the mask's pixels: its matrix, the matrix in force, then the mask's rectangle. */
+	space[0] = mask->density;
+	space[1] = 0.0;
+	space[2] = 0.0;
+	space[3] = mask->density;
+	space[4] = -mask->left * mask->density;
+	space[5] = -mask->top * mask->density;
+	concat_matrix(space, run->stack[run->depth].ctm);
+	concat_matrix(space, matrix);
+
+	/* Decodes the group's content. */
+	error = pdf_filter_decode(run->document, group, 0, &data, &data_size, &owned, &dct);
+	if (error == ENOMEM)
+		return ENOMEM;
+	if (error != 0)
+		return ENOTSUP;
+
+	/* Makes the list the group is drawn into, in the mask's pixels. */
+	error = pdf_display_create(&drawing);
+	if (error != 0) {
+		free(owned);
+		return error;
+	}
+	drawing->list.width = (double)mask->width;
+	drawing->list.height = (double)mask->height;
+
+	/* Runs the group, clipped to its box, into its list. */
+	error = run_cell(run, data, data_size, resources, space, box, drawing);
+	free(owned);
+	if (error != 0) {
+		pdf_display_free(drawing);
+		return error;
+	}
+	pdf_display_finish(drawing);
+
+	/* Takes the coverage from the drawing's light or alpha. */
+	error = take_mask_levels(drawing, mask->width, mask->height, luminosity, backdrop, levels);
+	pdf_display_free(drawing);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: levels is the mask's coverage. */
+	return 0;
+}
+
+/*
+ * Rasterizes a soft mask's drawing and gives the coverage of each pixel
+ * (malloc'd): with luminosity the light of the drawing over the
+ * backdrop, otherwise its alpha over nothing.  The sides are within the mask's
+ * limit, so the sizes cannot overflow.
+ */
+static int
+take_mask_levels(
+	const struct pdf_display_builder *drawing,
+	size_t width,
+	size_t height,
+	int luminosity,
+	const unsigned backdrop[3],
+	unsigned char **levels)
+{
+	uint32_t *pixels;
+	uint32_t ground;
+	unsigned char *made;
+	unsigned red;
+	unsigned green;
+	unsigned blue;
+	size_t index;
+	int error;
+
+	/* Allocates the drawing, clear. */
+	pixels = calloc(width * height, sizeof(*pixels));
+	if (pixels == NULL)
+		return ENOMEM;
+
+	/* A luminosity mask's group is drawn over its backdrop, opaque. */
+	if (luminosity) {
+		ground = 0xff000000U | (backdrop[0] << 16) | (backdrop[1] << 8) | backdrop[2];
+		for (index = 0; index < width * height; index++)
+			pixels[index] = ground;
+	}
+
+	/* Draws the group's list, a pixel for a unit. */
+	error = pdf_display_list_rasterize(&drawing->list, pixels, width, width, height, 1.0, 0.0, 0.0);
+	if (error != 0) {
+		free(pixels);
+		return error;
+	}
+
+	/* Allocates the coverage. */
+	made = malloc(width * height);
+	if (made == NULL) {
+		free(pixels);
+		return ENOMEM;
+	}
+
+	/* Takes each pixel's light (over the opaque backdrop, its colours are straight) or its alpha. */
+	for (index = 0; index < width * height; index++) {
+		if (luminosity) {
+			red = (pixels[index] >> 16) & 0xffU;
+			green = (pixels[index] >> 8) & 0xffU;
+			blue = pixels[index] & 0xffU;
+			made[index] = light_of(red, green, blue);
+		} else {
+			made[index] = (unsigned char)(pixels[index] >> 24);
+		}
+	}
+	free(pixels);
+
+	/* Succeeded: the caller owns the coverage. */
+	*levels = made;
+	return 0;
+}
+
+/*
  * Finds the resource the operator's last operand names in a category of
  * the resources (ExtGState, XObject, ColorSpace).
  */
@@ -2073,20 +2940,18 @@ find_named_resource(
 }
 
 /*
- * Tells how many components the colour space named by the operand has:
- * a device space by its name, or a space of the resources built on one.
+ * Finds the colour space the last operand names: a device space by its
+ * name, or a space of the resources.
  */
 static int
-space_components(
+find_space(
 	struct content_run *run,
 	struct pdf_object *resources,
-	int *components)
+	struct pdf_color_space *space)
 {
 	const struct content_operand *operand;
-	struct pdf_object *space;
-	struct pdf_object *family;
-	struct pdf_object *count;
-	int is_name;
+	struct pdf_object *object;
+	int components;
 	int error;
 
 	/* The name is the last operand. */
@@ -2097,67 +2962,21 @@ space_components(
 		return PDF_EFORMAT;
 
 	/* The device spaces by name. */
-	*components = device_components(operand->bytes, operand->length);
-	if (*components != 0)
-		return 0;
-
-	/* Any other name is a resource: a device space's name, or an array whose family decides. */
-	error = find_resource(run, resources, "ColorSpace", &space);
-	if (error != 0)
-		return error;
-	if (space->type == PDF_OBJECT_NAME) {
-		*components = device_components(space->bytes, space->length);
-		if (*components == 0)
-			return ENOTSUP;
+	components = device_components(operand->bytes, operand->length);
+	if (components != 0) {
+		pdf_space_device(components, space);
 		return 0;
 	}
 
-	/* Any other space is an array whose first element names its family. */
-	if (space->type != PDF_OBJECT_ARRAY)
-		return PDF_EFORMAT;
-	if (space->count == 0)
-		return PDF_EFORMAT;
-	error = pdf_reader_resolve(run->document, space->values[0], &family);
+	/* Any other name is a resource. */
+	error = find_resource(run, resources, "ColorSpace", &object);
+	if (error != 0)
+		return error;
+	error = pdf_space_read(run->document, object, space);
 	if (error != 0)
 		return error;
 
-	/* The calibrated spaces. */
-	is_name = pdf_object_is_name(family, "CalGray");
-	if (is_name) {
-		*components = 1;
-		return 0;
-	}
-
-	/* The calibrated RGB space. */
-	is_name = pdf_object_is_name(family, "CalRGB");
-	if (is_name) {
-		*components = 3;
-		return 0;
-	}
-
-	/* An ICC-based space by its profile's component count; anything else is from later stages. */
-	is_name = pdf_object_is_name(family, "ICCBased");
-	if (!is_name)
-		return ENOTSUP;
-	if (space->count < 2)
-		return ENOTSUP;
-	error = pdf_reader_resolve(run->document, space->values[1], &family);
-	if (error != 0)
-		return error;
-	if (family->type != PDF_OBJECT_STREAM)
-		return PDF_EFORMAT;
-	error = pdf_reader_resolve_key(run->document, family, "N", &count);
-	if (error != 0)
-		return error;
-	if (count->type != PDF_OBJECT_INTEGER)
-		return PDF_EFORMAT;
-	if (count->integer != 1 &&
-	    count->integer != 3 &&
-	    count->integer != 4)
-		return ENOTSUP;
-
-	/* Succeeded: the space's component count. */
-	*components = (int)count->integer;
+	/* Succeeded: space is the named space. */
 	return 0;
 }
 
@@ -2194,43 +3013,34 @@ device_components(
 	return 0;
 }
 
-/* Sets the fill or stroke colour from a device space's values (1 gray, 3 RGB, 4 CMYK). */
+/* Sets the fill or stroke colour from a colour space's values; an approximated colour is said in the flags. */
 static void
 set_color(
 	struct content_run *run,
 	int stroke,
-	int components,
+	const struct pdf_color_space *space,
 	const double *values)
 {
 	struct content_state *state;
 	double rgb[3];
+	int error;
 
-	/* Converts the values to RGB. */
-	if (components == 1) {
-		rgb[0] = clamp_unit(values[0]);
-		rgb[1] = rgb[0];
-		rgb[2] = rgb[0];
-	} else if (components == 3) {
-		rgb[0] = clamp_unit(values[0]);
-		rgb[1] = clamp_unit(values[1]);
-		rgb[2] = clamp_unit(values[2]);
-	} else {
-		rgb[0] = (1.0 - clamp_unit(values[0])) * (1.0 - clamp_unit(values[3]));
-		rgb[1] = (1.0 - clamp_unit(values[1])) * (1.0 - clamp_unit(values[3]));
-		rgb[2] = (1.0 - clamp_unit(values[2])) * (1.0 - clamp_unit(values[3]));
-	}
+	/* Converts the values to RGB; what could only be approximated is still painted. */
+	error = pdf_space_rgb(run->document, space, values, rgb);
+	if (error != 0)
+		run->flags |= PDF_DISPLAY_SKIPPED;
 
 	/* Stores the colour and its space in the level in force, which is no longer a pattern. */
 	state = &run->stack[run->depth];
 	if (stroke) {
 		memcpy(state->stroke, rgb, sizeof(rgb));
-		state->stroke_components = components;
+		state->stroke_space = *space;
 		state->stroke_usable = 1;
 		state->stroke_pattern_space = 0;
 		state->stroke_pattern = NULL;
 	} else {
 		memcpy(state->fill, rgb, sizeof(rgb));
-		state->fill_components = components;
+		state->fill_space = *space;
 		state->fill_usable = 1;
 		state->fill_pattern_space = 0;
 		state->fill_pattern = NULL;
@@ -2440,7 +3250,7 @@ fill_path(
 
 	/* A shading pattern fills the path with its shading. */
 	if (state->fill_pattern != NULL) {
-		paint_pattern(run, state->fill_pattern, run->path.verbs, run->path.verb_count, transformed, run->path.point_count, rule, state->fill_alpha);
+		paint_pattern(run, state->fill_pattern, run->path.verbs, run->path.verb_count, transformed, run->path.point_count, rule, shown_alpha(state, state->fill_alpha));
 		return;
 	}
 
@@ -2450,8 +3260,8 @@ fill_path(
 	style.red = state->fill[0];
 	style.green = state->fill[1];
 	style.blue = state->fill[2];
-	style.alpha = state->fill_alpha;
-	style.blend = state->blend;
+	style.alpha = shown_alpha(state, state->fill_alpha);
+	style.blend = shown_blend(state);
 	error = pdf_display_add_path(run->builder, PDF_ITEM_FILL, run->path.verbs, run->path.verb_count, transformed, run->path.point_count, &style);
 	if (error != 0)
 		stop_for(run, error);
@@ -2519,7 +3329,7 @@ stroke_path(
 	/* A shading pattern fills the outline with its shading. */
 	if (state->stroke_pattern != NULL) {
 		if (verb_count > 0)
-			paint_pattern(run, state->stroke_pattern, verbs, verb_count, transformed, point_count, PDF_FILL_NONZERO, state->stroke_alpha);
+			paint_pattern(run, state->stroke_pattern, verbs, verb_count, transformed, point_count, PDF_FILL_NONZERO, shown_alpha(state, state->stroke_alpha));
 		free(verbs);
 		free(points);
 		return;
@@ -2531,8 +3341,8 @@ stroke_path(
 	style.red = state->stroke[0];
 	style.green = state->stroke[1];
 	style.blue = state->stroke[2];
-	style.alpha = state->stroke_alpha;
-	style.blend = state->blend;
+	style.alpha = shown_alpha(state, state->stroke_alpha);
+	style.blend = shown_blend(state);
 	error = 0;
 	if (verb_count > 0)
 		error = pdf_display_add_path(run->builder, PDF_ITEM_FILL, verbs, verb_count, transformed, point_count, &style);
@@ -3498,7 +4308,7 @@ paint_shading(
 	}
 
 	/* Paints the shading in user space. */
-	error = add_shading_image(run, shading, state->ctm, bounds, state->fill_alpha);
+	error = add_shading_image(run, shading, state->ctm, bounds, shown_alpha(state, state->fill_alpha));
 	if (error != 0)
 		stop_for(run, error);
 }
@@ -3664,7 +4474,7 @@ add_shading_image(
 
 	/* Draws the shading. */
 	memset(&style, 0, sizeof(style));
-	error = pdf_shading_image(run->document, shading, matrix, bounds, &pixels, &width, &height, style.matrix);
+	error = pdf_shading_image(run->document, shading, matrix, bounds, &pixels, &width, &height, style.matrix, &run->flags);
 	if (error == ENOMEM)
 		return ENOMEM;
 	if (error != 0) {
@@ -3676,7 +4486,7 @@ add_shading_image(
 	style.image_width = width;
 	style.image_height = height;
 	style.alpha = alpha;
-	style.blend = run->stack[run->depth].blend;
+	style.blend = shown_blend(&run->stack[run->depth]);
 	style.interpolate = 1;
 	error = pdf_display_add_image(run->builder, pixels, &style);
 	if (error != 0)
@@ -3726,7 +4536,7 @@ paint_tiling(
 	memset(&style, 0, sizeof(style));
 	style.rule = rule;
 	style.alpha = alpha;
-	style.blend = run->stack[run->depth].blend;
+	style.blend = shown_blend(&run->stack[run->depth]);
 	style.pixels = tile->pixels;
 	style.image_width = tile->width;
 	style.image_height = tile->height;
@@ -4018,10 +4828,11 @@ read_tiling(
 }
 
 /*
- * Runs a pattern's cell into a list of its own: the cell's content in a
- * level of its own on the given space, clipped to its box, with the
- * resources given, one level of patterns deeper than the run that paints
- * with it.  The cell shares the page's count of operators and of forms.
+ * Runs a pattern's cell, or a soft mask's group, into a list of its own:
+ * its content in a level of its own on the given space, clipped to its
+ * box, with the resources given, one level deeper than the run that
+ * paints with it.  It shares the page's count of operators, forms and
+ * soft masks.
  */
 static int
 run_cell(
@@ -4050,6 +4861,7 @@ run_cell(
 	cell->pattern_depth = run->pattern_depth + 1;
 	cell->form_depth = run->form_depth;
 	cell->operators = run->operators;
+	cell->masks_made = run->masks_made;
 
 	/* Clips to the cell's box. */
 	error = add_rectangle(cell, box[0], box[1], box[2], box[3]);
@@ -4064,9 +4876,10 @@ run_cell(
 	unwind_to(cell, 0);
 	end_clips(cell);
 
-	/* What the cell could not draw is the page's, and so are the operators it ran. */
+	/* What the cell could not draw is the page's, and so are the operators it ran and the masks it made. */
 	run->flags |= cell->flags;
 	run->operators = cell->operators;
+	run->masks_made = cell->masks_made;
 
 	/* Frees the interpretation. */
 	pdf_arena_free(&cell->arena);
@@ -4120,6 +4933,10 @@ take_cell_image(
 
 	/* The image paints as it is: opaque in the Normal mode. */
 	if (image->alpha != 1.0 || image->blend != PDF_BLEND_NORMAL)
+		return 0;
+
+	/* An image drawn through a soft mask is not its own pixels. */
+	if (cell->item_masks[1] != 0)
 		return 0;
 
 	/* Its pixels' axes lie along the tile's. */
@@ -4268,8 +5085,8 @@ init_state(
 {
 	/* The colours and their spaces. */
 	state->horizontal_scale = 1.0;
-	state->fill_components = 1;
-	state->stroke_components = 1;
+	pdf_space_device(1, &state->fill_space);
+	pdf_space_device(1, &state->stroke_space);
 	state->fill_usable = 1;
 	state->stroke_usable = 1;
 
@@ -4278,9 +5095,40 @@ init_state(
 	state->stroke_alpha = 1.0;
 	state->blend = PDF_BLEND_NORMAL;
 
+	/* No group is around the content. */
+	state->group_alpha = 1.0;
+	state->group_blend = PDF_BLEND_NORMAL;
+
 	/* The line. */
 	state->line_width = 1.0;
 	state->miter_limit = 10.0;
+}
+
+/* Gives the alpha an item is painted with: the state's own, within the groups'. */
+static double
+shown_alpha(
+	const struct content_state *state,
+	double alpha)
+{
+	/* A group thins everything painted inside it. */
+	return alpha * state->group_alpha;
+}
+
+/* Gives the blend mode an item is painted with: Multiply when the state or a group multiplies. */
+static enum pdf_blend_mode
+shown_blend(
+	const struct content_state *state)
+{
+	/* The state's own mode. */
+	if (state->blend == PDF_BLEND_MULTIPLY)
+		return PDF_BLEND_MULTIPLY;
+
+	/* The mode of a group around it. */
+	if (state->group_blend == PDF_BLEND_MULTIPLY)
+		return PDF_BLEND_MULTIPLY;
+
+	/* Neither multiplies. */
+	return PDF_BLEND_NORMAL;
 }
 
 /* Draws the XObject the operand names: an image, or a form's content. */
@@ -4338,17 +5186,25 @@ draw_image(
 {
 	struct content_state *state;
 	struct pdf_display_item style;
+	struct pdf_object *own_mask;
 	unsigned char *pixels;
 	size_t width;
 	size_t height;
 	int interpolate;
 	int scanned;
+	int masked;
 	int error;
 
 	/* An image at the page's top level is one object for the editor's scan, drawn or not. */
 	scanned = scan_here(run);
 	if (scanned)
 		scan_image(run, image);
+
+	/* Whether the image brings a soft mask of its own, which its pixels' alpha then holds. */
+	masked = 0;
+	error = pdf_reader_resolve_key(run->document, image, "SMask", &own_mask);
+	if (error == 0 && own_mask->type == PDF_OBJECT_STREAM)
+		masked = 1;
 
 	/* Decodes the image; one the reader cannot decode is left out. */
 	state = &run->stack[run->depth];
@@ -4377,10 +5233,20 @@ draw_image(
 	style.matrix[3] = -state->ctm[3];
 	style.matrix[4] = state->ctm[2] + state->ctm[4];
 	style.matrix[5] = state->ctm[3] + state->ctm[5];
-	style.alpha = state->fill_alpha;
-	style.blend = state->blend;
+	style.alpha = shown_alpha(state, state->fill_alpha);
+	style.blend = shown_blend(state);
 	style.interpolate = interpolate;
+
+	/*
+	 * An image's own soft mask stands in for the one gs set, so that only
+	 * the mask of the groups around goes over it (ISO 32000-1, table 89).
+	 */
+	if (masked)
+		pdf_display_use_mask(run->builder, state->group_mask);
 	error = pdf_display_add_image(run->builder, pixels, &style);
+
+	/* What is drawn next goes through the level's mask again. */
+	use_mask(run);
 	if (error != 0)
 		stop_for(run, error);
 }
@@ -4399,6 +5265,7 @@ run_form(
 	struct pdf_object *matrix_object;
 	struct pdf_object *box_object;
 	struct pdf_object *form_resources;
+	struct content_state *state;
 	const unsigned char *data;
 	unsigned char *owned;
 	double matrix[6];
@@ -4409,6 +5276,7 @@ run_form(
 	size_t saved_ignored;
 	size_t form_depth;
 	size_t index;
+	int grouped;
 	int dct;
 	int error;
 
@@ -4481,6 +5349,9 @@ run_form(
 		return;
 	}
 
+	/* Whether the form is a transparency group. */
+	grouped = is_group(run, form);
+
 	/* Opens the form's level, which starts from the caller's state; the form's own q past the limit are its own. */
 	save_state(run);
 	form_depth = run->depth;
@@ -4489,6 +5360,22 @@ run_form(
 	run->base_depth = form_depth;
 	run->ignored_saves = 0;
 	run->form_depth++;
+
+	/*
+	 * A transparency group starts opaque and Normal, and the state it is
+	 * drawn in applies to its result: the alpha is the fill's, not the
+	 * stroke's (ISO 32000-1, 11.6.6).  The soft mask in force applies to
+	 * the whole group, whatever the group's own gs does.
+	 */
+	if (grouped) {
+		state = &run->stack[run->depth];
+		state->group_alpha = shown_alpha(state, state->fill_alpha);
+		state->group_blend = shown_blend(state);
+		state->group_mask = state->mask;
+		state->fill_alpha = 1.0;
+		state->stroke_alpha = 1.0;
+		state->blend = PDF_BLEND_NORMAL;
+	}
 
 	/* A form's level, whose text is noted, and a new run of its text. */
 	run->text_forms++;
@@ -4521,6 +5408,393 @@ run_form(
 
 	/* The caller's operands were the form's name; the form's own are gone with its content. */
 	run->operand_count = 0;
+}
+
+/* Tells whether a form is a transparency group; one whose group cannot be read is not. */
+static int
+is_group(
+	struct content_run *run,
+	struct pdf_object *form)
+{
+	struct pdf_object *group;
+	struct pdf_object *kind;
+	int transparency;
+	int error;
+
+	/* The form's group dictionary. */
+	error = pdf_reader_resolve_key(run->document, form, "Group", &group);
+	if (error != 0)
+		return 0;
+
+	/* A form without a group dictionary is not a group. */
+	if (group->type != PDF_OBJECT_DICTIONARY)
+		return 0;
+
+	/* The kind of group it is. */
+	error = pdf_reader_resolve_key(run->document, group, "S", &kind);
+	if (error != 0)
+		return 0;
+
+	/* A group of transparency. */
+	transparency = pdf_object_is_name(kind, "Transparency");
+	if (!transparency)
+		return 0;
+
+	/* Succeeded: the form is a transparency group. */
+	return 1;
+}
+
+/*
+ * Draws the normal appearances of the page's annotations over what the
+ * content drew.  The run is at the page's level with its clips ended.
+ */
+static void
+draw_annotations(
+	struct content_run *run,
+	struct pdf_object *page,
+	struct pdf_object *resources,
+	const struct pdf_page_box *box)
+{
+	struct pdf_object *list;
+	struct pdf_object *annotation;
+	size_t index;
+	int error;
+
+	/* Reads the page's annotations; a page without a list of them has none to draw. */
+	error = pdf_reader_resolve_key(run->document, page, "Annots", &list);
+	if (error != 0)
+		return;
+	if (list->type != PDF_OBJECT_ARRAY)
+		return;
+
+	/* Draws each annotation, up to the bound. */
+	for (index = 0; index < list->count && index < PDF_CONTENT_ANNOTATIONS_MAX; index++) {
+		/* A page stopped by a limit draws nothing more. */
+		if ((run->flags & PDF_DISPLAY_LIMITED) != 0U)
+			return;
+
+		/* Starts each one from the page's initial state; damage before it does not stop it. */
+		run->stopped = 0;
+		reset_page_state(run, box);
+
+		/* Reads the annotation; an entry that is not one is passed over. */
+		error = pdf_reader_resolve(run->document, list->values[index], &annotation);
+		if (error != 0)
+			continue;
+		if (annotation->type != PDF_OBJECT_DICTIONARY)
+			continue;
+
+		/* Draws its appearance. */
+		draw_annotation(run, annotation, resources);
+	}
+}
+
+/*
+ * Puts the run at the page's initial state.  The caller has the run at
+ * depth 0 with the level's clips ended (or a run not yet used).
+ */
+static void
+reset_page_state(
+	struct content_run *run,
+	const struct pdf_page_box *box)
+{
+	/* The initial graphics state on the page's shown space, which patterns are relative to. */
+	memset(&run->stack[0], 0, sizeof(run->stack[0]));
+	pdf_page_base_matrix(box, run->stack[0].ctm);
+	init_state(&run->stack[0]);
+	memcpy(run->pattern_base, run->stack[0].ctm, sizeof(run->pattern_base));
+
+	/* Nothing of an earlier content is pending: no q, clip, operand, text or path. */
+	run->base_depth = 0;
+	run->ignored_saves = 0;
+	run->clip_pending = 0;
+	run->operand_count = 0;
+	run->text_clipping = 0;
+	run->text_clip_verb_count = 0;
+	run->text_clip_point_count = 0;
+	run->text_resources = NULL;
+	path_clear(run);
+
+	/* The initial state has no soft mask. */
+	use_mask(run);
+}
+
+/* Draws one annotation's appearance, when it is one the screen shows. */
+static void
+draw_annotation(
+	struct content_run *run,
+	struct pdf_object *annotation,
+	struct pdf_object *resources)
+{
+	struct pdf_object *subtype;
+	struct pdf_object *bits;
+	struct pdf_object *form;
+	double placement[6];
+	int is_popup;
+	int placed;
+	int error;
+
+	/* A pop-up is the window of a note, not a mark on the page. */
+	error = pdf_reader_resolve_key(run->document, annotation, "Subtype", &subtype);
+	if (error != 0)
+		return;
+	is_popup = pdf_object_is_name(subtype, "Popup");
+	if (is_popup)
+		return;
+
+	/* An annotation flagged as hidden or as not for viewing is left out. */
+	error = pdf_reader_resolve_key(run->document, annotation, "F", &bits);
+	if (error != 0)
+		return;
+	if (bits->type == PDF_OBJECT_INTEGER && (bits->integer & (PDF_CONTENT_ANNOTATION_HIDDEN | PDF_CONTENT_ANNOTATION_NO_VIEW)) != 0L)
+		return;
+
+	/* Finds how it looks; one without an appearance draws nothing. */
+	form = find_appearance(run, annotation);
+	if (form == NULL)
+		return;
+
+	/* Fits the appearance to the annotation's rectangle. */
+	placed = place_annotation(run, annotation, form, placement);
+	if (!placed)
+		return;
+
+	/* Runs it as a form, which applies its own matrix before the placement. */
+	concat_matrix(run->stack[0].ctm, placement);
+	run_form(run, form, resources);
+}
+
+/*
+ * Finds an annotation's normal appearance stream (/AP /N, or the one of
+ * its looks that /AS names).  Returns NULL when it has none.
+ */
+static struct pdf_object *
+find_appearance(
+	struct content_run *run,
+	struct pdf_object *annotation)
+{
+	struct pdf_object *appearance;
+	struct pdf_object *normal;
+	struct pdf_object *name;
+	struct pdf_object *form;
+	size_t name_length;
+	int error;
+
+	/* Reads the appearance dictionary and its normal entry. */
+	error = pdf_reader_resolve_key(run->document, annotation, "AP", &appearance);
+	if (error != 0)
+		return NULL;
+	if (appearance->type != PDF_OBJECT_DICTIONARY)
+		return NULL;
+	error = pdf_reader_resolve_key(run->document, appearance, "N", &normal);
+	if (error != 0)
+		return NULL;
+
+	/* A stream is the one look. */
+	if (normal->type == PDF_OBJECT_STREAM)
+		return normal;
+
+	/* A dictionary holds several looks, of which /AS names the one in force. */
+	if (normal->type != PDF_OBJECT_DICTIONARY)
+		return NULL;
+	error = pdf_reader_resolve_key(run->document, annotation, "AS", &name);
+	if (error != 0)
+		return NULL;
+	if (name->type != PDF_OBJECT_NAME)
+		return NULL;
+
+	/* A name with a NUL inside cannot be looked up as a key. */
+	name_length = strlen((const char *)name->bytes);
+	if (name_length != name->length)
+		return NULL;
+
+	/* Looks the name up among the looks. */
+	error = pdf_reader_resolve_key(run->document, normal, (const char *)name->bytes, &form);
+	if (error != 0)
+		return NULL;
+	if (form->type != PDF_OBJECT_STREAM)
+		return NULL;
+
+	/* Succeeded: the look /AS names. */
+	return form;
+}
+
+/*
+ * Makes the matrix that fits an appearance to its annotation's /Rect
+ * (ISO 32000-1 12.5.5, appearance streams): the form's /BBox is mapped
+ * through its /Matrix, and the upright rectangle around the result is
+ * scaled and moved onto /Rect.  The matrix goes after the form's
+ * /Matrix.  Returns 1, or 0 when the annotation cannot be placed.
+ */
+static int
+place_annotation(
+	struct content_run *run,
+	struct pdf_object *annotation,
+	struct pdf_object *form,
+	double placement[6])
+{
+	struct pdf_object *matrix_object;
+	double matrix[6];
+	double rect[4];
+	double box[4];
+	double corners[8];
+	double quad[8];
+	double rect_left;
+	double rect_bottom;
+	double rect_width;
+	double rect_height;
+	double left;
+	double bottom;
+	double right;
+	double top;
+	double width;
+	double height;
+	double scale_x;
+	double scale_y;
+	size_t index;
+	int read;
+	int error;
+
+	/* Reads the annotation's rectangle and the form's box. */
+	read = read_box(run, annotation, "Rect", rect);
+	if (!read)
+		return 0;
+	read = read_box(run, form, "BBox", box);
+	if (!read)
+		return 0;
+
+	/* The rectangle may be given by any two opposite corners. */
+	rect_left = rect[0];
+	rect_width = rect[2] - rect[0];
+	if (rect_width < 0.0) {
+		rect_left = rect[2];
+		rect_width = -rect_width;
+	}
+
+	/* The same for its lower edge and height. */
+	rect_bottom = rect[1];
+	rect_height = rect[3] - rect[1];
+	if (rect_height < 0.0) {
+		rect_bottom = rect[3];
+		rect_height = -rect_height;
+	}
+
+	/* Reads the form's matrix, the identity by default. */
+	matrix[0] = 1.0;
+	matrix[1] = 0.0;
+	matrix[2] = 0.0;
+	matrix[3] = 1.0;
+	matrix[4] = 0.0;
+	matrix[5] = 0.0;
+	error = pdf_reader_resolve_key(run->document, form, "Matrix", &matrix_object);
+	if (error != 0)
+		return 0;
+	if (matrix_object->type == PDF_OBJECT_ARRAY && matrix_object->count == 6) {
+		for (index = 0; index < 6; index++) {
+			error = pdf_object_number(matrix_object->values[index], &matrix[index]);
+			if (error != 0)
+				return 0;
+
+			/* A number out of range (or not a number) would not place the form. */
+			if (!(matrix[index] > -PDF_CONTENT_ANNOTATION_NUMBER_MAX && matrix[index] < PDF_CONTENT_ANNOTATION_NUMBER_MAX))
+				return 0;
+		}
+	}
+
+	/* Maps the box's four corners through the matrix. */
+	corners[0] = box[0];
+	corners[1] = box[3];
+	corners[2] = box[2];
+	corners[3] = box[3];
+	corners[4] = box[2];
+	corners[5] = box[1];
+	corners[6] = box[0];
+	corners[7] = box[1];
+	scan_corners(matrix, corners, quad);
+
+	/* Takes the upright rectangle around the mapped corners. */
+	left = quad[0];
+	right = quad[0];
+	bottom = quad[1];
+	top = quad[1];
+	for (index = 1; index < 4; index++) {
+		if (quad[2 * index] < left)
+			left = quad[2 * index];
+		if (quad[2 * index] > right)
+			right = quad[2 * index];
+		if (quad[2 * index + 1] < bottom)
+			bottom = quad[2 * index + 1];
+		if (quad[2 * index + 1] > top)
+			top = quad[2 * index + 1];
+	}
+
+	/* A rectangle or a box without a size has nothing to show. */
+	width = right - left;
+	height = top - bottom;
+	if (rect_width <= PDF_CONTENT_ANNOTATION_SIDE_MIN)
+		return 0;
+	if (rect_height <= PDF_CONTENT_ANNOTATION_SIDE_MIN)
+		return 0;
+	if (width <= PDF_CONTENT_ANNOTATION_SIDE_MIN)
+		return 0;
+	if (height <= PDF_CONTENT_ANNOTATION_SIDE_MIN)
+		return 0;
+
+	/* Scales the one onto the other and moves its lower left corner there. */
+	scale_x = rect_width / width;
+	scale_y = rect_height / height;
+	placement[0] = scale_x;
+	placement[1] = 0.0;
+	placement[2] = 0.0;
+	placement[3] = scale_y;
+	placement[4] = rect_left - left * scale_x;
+	placement[5] = rect_bottom - bottom * scale_y;
+
+	/* Succeeded: the placement puts the appearance on the rectangle. */
+	return 1;
+}
+
+/*
+ * Reads a dictionary's array of four numbers within the range that
+ * places an annotation.  Returns 1, or 0 when it has no such array.
+ */
+static int
+read_box(
+	struct content_run *run,
+	const struct pdf_object *dictionary,
+	const char *key,
+	double box[4])
+{
+	struct pdf_object *array;
+	struct pdf_object *item;
+	size_t index;
+	int error;
+
+	/* Finds the array of four. */
+	error = pdf_reader_resolve_key(run->document, dictionary, key, &array);
+	if (error != 0)
+		return 0;
+	if (array->type != PDF_OBJECT_ARRAY)
+		return 0;
+	if (array->count != 4)
+		return 0;
+
+	/* Reads the four numbers, each of which may be a reference. */
+	for (index = 0; index < 4; index++) {
+		error = pdf_reader_resolve(run->document, array->values[index], &item);
+		if (error != 0)
+			return 0;
+		error = pdf_object_number(item, &box[index]);
+		if (error != 0)
+			return 0;
+
+		/* A number out of range (or not a number) is refused. */
+		if (!(box[index] > -PDF_CONTENT_ANNOTATION_NUMBER_MAX && box[index] < PDF_CONTENT_ANNOTATION_NUMBER_MAX))
+			return 0;
+	}
+
+	/* Succeeded: box holds the four numbers. */
+	return 1;
 }
 
 /*

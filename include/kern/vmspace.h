@@ -309,6 +309,16 @@ struct vmspace {
 	atomic_uint_t borrowers;
 
 	/*
+	 * How many pages in memory the space's mappings refer to: those of
+	 * tracked private backings, and those of memory objects (files and
+	 * shared memory).  Each mapping counts its page, so a page two spaces
+	 * share is in the count of both.  A device's pages are in neither.
+	 * They move with the metadata lock held and are read without a lock.
+	 */
+	atomic_uint_t resident_private;
+	atomic_uint_t resident_object;
+
+	/*
 	 * Serializes region/page metadata; generation changes on every commit.
 	 */
 	struct rwlock lock;
@@ -699,6 +709,16 @@ vmspace_object_page_revoke(
 	struct vm_object_page *object_page,
 	uint32_t *observed_flags);
 
+/*
+ * Takes the stores, and only them, from every mapping of a BUSY shared
+ * object page, whose dirty state is reported as by the revoke.  The
+ * mappings stay, and the next store through one of them faults.
+ */
+int
+vmspace_object_page_write_protect(
+	struct vm_object_page *object_page,
+	uint32_t *observed_flags);
+
 int
 vmspace_pin_user_pages(
 	struct vmspace *vm,
@@ -876,6 +896,40 @@ vm_object_set_retire_notify(
 
 unsigned
 vmspace_count(void);
+
+/*
+ * The memory a process uses, in bytes.  resident is every page in memory
+ * that the space maps, and shared is the part of it that memory objects
+ * (files and shared memory) hold.  The rest takes a walk of the pages:
+ * proportional gives each page divided by the mappings it has, unique is
+ * the pages with no other mapping, and swapped the pages on swap.
+ */
+struct vm_memory_usage {
+	uint64_t resident;
+	uint64_t shared;
+	uint64_t proportional;
+	uint64_t unique;
+	uint64_t swapped;
+};
+
+/*
+ * Reports the counts a space keeps, without a walk of its pages and
+ * without a lock.
+ */
+void
+vmspace_memory_counts(
+	const struct vmspace *vm,
+	struct vm_memory_usage *usage);
+
+/*
+ * Measures a space page by page, all the fields from the same walk, and
+ * lets the locks go between batches.  EINTR for a caller that is ending,
+ * and EAGAIN for a space that changes faster than it can be walked.
+ */
+int
+vmspace_memory_measure(
+	struct vmspace *vm,
+	struct vm_memory_usage *usage);
 
 int
 vmspace_set_address_limit(

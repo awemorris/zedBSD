@@ -77,7 +77,7 @@ shell_files_start(
 		if (options.title == NULL)
 			options.title = "Choose File";
 	}
-	options.application = "browser";
+	options.application = SHELL_APPLICATION_ID;
 	options.folder = files_folder;
 
 	/* The page's extensions first, every file one choice away. */

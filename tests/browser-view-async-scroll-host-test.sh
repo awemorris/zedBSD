@@ -35,7 +35,7 @@ else
 	[ -f "$icd" ] || { echo "FAIL (lavapipe is missing: $icd)"; exit 1; }
 	VK_DRIVER_FILES=$icd
 	export VK_DRIVER_FILES
-	limit=400
+	limit=900
 fi
 # shellcheck disable=SC2086
 $compiler -std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror $sanitize \

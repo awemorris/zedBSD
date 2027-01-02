@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name=Mikuscape
+GenericName=Web Browser
+GenericName[ja]=Webブラウザ
+Comment=Mikuscape Web Browser
+Comment[ja]=Mikuscape Webブラウザ
+Exec=mikuscape %u
+Icon=io.noctvm.mikuscape
+Terminal=false
+Categories=Network;WebBrowser;
+Keywords=web;browser;web browser;internet;
+MimeType=text/html;application/xhtml+xml;x-scheme-handler/http;x-scheme-handler/https;
+StartupWMClass=io.noctvm.mikuscape
+StartupNotify=true

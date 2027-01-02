@@ -15,6 +15,7 @@
 #include "vm/vm.h"
 #include "vm/bytecode.h"
 #include "vm/jit/jit.h"
+#include "base/stats.h"
 #include "userland/desktop/portable.h"
 
 #include <assert.h>
@@ -428,7 +429,7 @@ struct vm_heap {
 	/* The bottom of the C stack the collector scans up to. */
 	const void *stack_base;
 
-	/* How many bytes of the C stack from its base may be used without a closer look (vm_stack_check); 0 until the first look, and while pins_short. */
+	/* How many bytes of the C stack from its base may be used without a closer look (vm_stack_step); 0 until the first look, and while pins_short. */
 	size_t stack_budget;
 
 	/* The compiled code of the embedder's own sources, kept to run again in other realms of this heap (keyed by the source's address). */
@@ -1346,6 +1347,7 @@ int heap_pins_create(struct vm_heap *heap);
 void heap_pins_destroy(struct vm_heap *heap);
 void heap_pins_visit(struct vm_heap *heap);
 int heap_pins_short(struct vm_heap *heap);
+int vm_stack_look(struct vm_realm *realm);
 
 /* Frees the memory vm_heap_free_later took (heap.c). */
 void heap_later_free(struct vm_heap *heap);
@@ -1378,6 +1380,9 @@ void vm_shapes_prune(struct vm_heap *heap);
 void vm_code_forget_shapes(const struct heap_space *space, struct vm_code *code);
 #endif
 
+/* Tells the heap the bytes that a cell of the engine's own keeps outside it, the change from *told (code.c). */
+void vm_heap_tell_own(struct vm_heap *heap, enum wb_stat stat, size_t *told, size_t now);
+
 /* Adds what the global variable caches counted to the process's counters (access.c). */
 void vm_global_ic_flush(struct vm_heap *heap);
 
@@ -1390,5 +1395,34 @@ struct vm_string *vm_string_from_latin1_old(struct vm_heap *heap, const unsigned
 struct vm_string *vm_string_from_units_old(struct vm_heap *heap, const uint16_t *units, size_t length);
 unsigned char *vm_string_latin1_mutable(struct vm_string *string);
 uint16_t *vm_string_units_mutable(struct vm_string *string);
+
+/*
+ * Tells whether the C stack has room for one more nested native step, which
+ * every way from C into a script, a native or a Proxy's trap asks before it
+ * goes on.
+ *
+ * It is the one bound of such nesting.  Returns 0 when there is room, and
+ * VM_THROWN with a RangeError when there is none (vm_stack_look).
+ * The frame address and the stack base are only subtracted, to give a count of
+ * bytes: nothing is read from memory at either address.
+ */
+static PORTABLE_ALWAYS_INLINE int
+vm_stack_step(
+	struct vm_realm *realm)
+{
+	const struct vm_heap *heap;
+	size_t used;
+	int status;
+
+	/* Within the budget, on a stack that grows down from the base: nothing more to look at. */
+	heap = realm->heap;
+	used = (size_t)((uintptr_t)heap->stack_base - (uintptr_t)PORTABLE_FRAME_ADDRESS());
+	if (used <= heap->stack_budget)
+		return 0;
+
+	/* Any other case is looked at. */
+	status = vm_stack_look(realm);
+	return status;
+}
 
 #endif

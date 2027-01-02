@@ -148,6 +148,9 @@ struct pdf_token {
 #define PDF_DISPLAY_POINTS_MAX ((size_t)8388608)
 #define PDF_DISPLAY_PIXELS_MAX ((size_t)64 * 1024 * 1024)
 
+/* The most soft masks one display list may hold. */
+#define PDF_DISPLAY_MASKS_MAX 64
+
 /*
  * How far one item of a finished list reaches, in the page's shown space
  * (points): the rasterizer skips an item that cannot touch its target.
@@ -165,6 +168,24 @@ struct pdf_display_bounds {
 };
 
 /*
+ * A soft mask of a display list: how much of what it covers shows, a level
+ * of 0 to 255 for each of its pixels (levels, the builder's), density
+ * pixels a point from left and top in the list's space.  outside is the
+ * level beyond them.  parent is another mask applied as well, as one more
+ * than its index (always a lower one; 0 for none).
+ */
+struct pdf_display_mask {
+	const unsigned char *levels;
+	size_t width;
+	size_t height;
+	double left;
+	double top;
+	double density;
+	unsigned char outside;
+	unsigned char parent;
+};
+
+/*
  * A display list while a page is interpreted into it.
  *
  * The public list comes first, so the builder is the list the caller
@@ -172,8 +193,12 @@ struct pdf_display_bounds {
  * point arrays while they may still move; pdf_display_finish() turns the
  * offsets into the items' pointers, and records how far each item reaches
  * (bounds, one for each item; NULL when there is no memory for them, and
- * then nothing is skipped).  The images' pixels belong to the builder and
- * are freed with it.
+ * then nothing is skipped).  The images' pixels and the masks' levels belong
+ * to the builder and are freed with it.
+ *
+ * item_masks holds, for each item, the soft mask it is drawn through, as one
+ * more than the mask's index in masks (0 for none); mask_number is the one
+ * the items added next are given.
  */
 struct pdf_display_builder {
 	struct pdf_display_list list;
@@ -193,6 +218,10 @@ struct pdf_display_builder {
 	size_t images_count;
 	size_t images_capacity;
 	size_t pixels_count;
+	struct pdf_display_mask masks[PDF_DISPLAY_MASKS_MAX];
+	size_t masks_count;
+	unsigned char *item_masks;
+	unsigned char mask_number;
 };
 
 void *pdf_arena_allocate(struct pdf_arena *arena, size_t size);
@@ -257,6 +286,8 @@ int pdf_display_add_image(struct pdf_display_builder *builder, unsigned char *pi
 int pdf_display_add_clip_pop(struct pdf_display_builder *builder);
 int pdf_display_keep_pixels(struct pdf_display_builder *builder, unsigned char *pixels, size_t width, size_t height);
 int pdf_display_add_pattern(struct pdf_display_builder *builder, const unsigned char *verbs, size_t verb_count, const struct pdf_point *points, size_t point_count, const struct pdf_display_item *style);
+int pdf_display_add_mask(struct pdf_display_builder *builder, unsigned char *levels, const struct pdf_display_mask *mask, unsigned char *number);
+void pdf_display_use_mask(struct pdf_display_builder *builder, unsigned char number);
 void pdf_display_finish(struct pdf_display_builder *builder);
 
 /* The stroker (stroke.c): the outline a stroked path covers, in the path's own space. */
@@ -392,8 +423,61 @@ int pdf_crypt_decrypt(const struct pdf_crypt *crypt, int stream, unsigned long n
 struct pdf_crypt *pdf_reader_crypt(const struct pdf_document *document);
 
 /* The smooth shadings (shading.c): a shading drawn into an image over a region of the page. */
-int pdf_shading_image(struct pdf_document *document, struct pdf_object *object, const double matrix[6], const double bounds[4], unsigned char **pixels, size_t *width, size_t *height, double placement[6]);
+int pdf_shading_image(struct pdf_document *document, struct pdf_object *object, const double matrix[6], const double bounds[4], unsigned char **pixels, size_t *width, size_t *height, double placement[6], unsigned *flags);
 void pdf_reader_set_font_cache(struct pdf_document *document, struct pdf_font_cache *cache, void (*release)(struct pdf_font_cache *cache));
+
+/*
+ * The functions of a document: their evaluation (shading.c), the programs
+ * and tables of samples kept read and the computing one page may take
+ * (function.c).
+ */
+/* How much computing the functions of one page may take (steps of programs, corners of tables, and the bytes decoded for them). */
+#define PDF_FUNCTION_WORK_MAX ((size_t)1 << 27)
+struct pdf_function_cache;
+
+int pdf_function_evaluate(struct pdf_document *document, struct pdf_object *function, const double *inputs, int input_count, double *output, int outputs);
+int pdf_function_program(struct pdf_document *document, struct pdf_object *function, const double *inputs, int input_count, double *output, int outputs);
+int pdf_function_samples(struct pdf_document *document, struct pdf_object *function, const double *inputs, int input_count, double *output, int outputs);
+int pdf_function_numbers(struct pdf_document *document, struct pdf_object *array, double *numbers, size_t count);
+int pdf_function_spend(struct pdf_document *document, size_t amount);
+void pdf_function_start_page(struct pdf_document *document);
+struct pdf_function_cache *pdf_reader_function_cache(struct pdf_document *document);
+void pdf_reader_set_function_cache(struct pdf_document *document, struct pdf_function_cache *cache, void (*release)(struct pdf_function_cache *cache));
+
+/* The most components a colour space may have, and a Separation or DeviceN colour so the most inks. */
+#define PDF_SPACE_COMPONENTS_MAX 32
+
+/* The kinds of colour space the content's colours are read in (space.c). */
+enum pdf_space_kind {
+	PDF_SPACE_NONE = 0,
+	PDF_SPACE_GRAY,
+	PDF_SPACE_RGB,
+	PDF_SPACE_CMYK,
+	PDF_SPACE_LAB,
+	PDF_SPACE_TINT
+};
+
+/*
+ * A colour space.
+ *
+ * components is how many values a colour has (0 for PDF_SPACE_NONE, a space
+ * that cannot be read).  A Separation or DeviceN space (PDF_SPACE_TINT) maps
+ * its inks through the function tint into the space alternate, one of the
+ * kinds before it.  tint lives in the document's arena.  lab_range is the
+ * least and the greatest a and b of a Lab space, or of a Lab alternate.
+ */
+struct pdf_color_space {
+	enum pdf_space_kind kind;
+	int components;
+	enum pdf_space_kind alternate;
+	struct pdf_object *tint;
+	double lab_range[4];
+};
+
+int pdf_space_read(struct pdf_document *document, struct pdf_object *object, struct pdf_color_space *space);
+void pdf_space_device(int components, struct pdf_color_space *space);
+void pdf_space_initial(const struct pdf_color_space *space, double *values);
+int pdf_space_rgb(struct pdf_document *document, const struct pdf_color_space *space, const double *values, double rgb[3]);
 
 /*
  * One object of a page's content the editor can change: an image (an
@@ -584,6 +668,17 @@ int pdf_tounicode_parse(const unsigned char *data, size_t size, struct pdf_touni
 int pdf_tounicode_lookup(const struct pdf_tounicode *map, unsigned code, unsigned length, uint32_t *characters, size_t capacity, size_t *count);
 int pdf_tounicode_reverse(const struct pdf_tounicode *map, uint32_t character, unsigned *code, unsigned *length);
 void pdf_tounicode_free(struct pdf_tounicode *map);
+
+/* A PostScript calculator function's program (calculator.c), read once and run for each colour. */
+#define PDF_CALCULATOR_STEPS_MAX 16384
+#define PDF_CALCULATOR_NESTING_MAX 32
+#define PDF_CALCULATOR_STACK_MAX 100
+struct pdf_calculator;
+
+int pdf_calculator_read(const unsigned char *text, size_t size, struct pdf_calculator **calculator);
+size_t pdf_calculator_steps(const struct pdf_calculator *calculator);
+int pdf_calculator_run(const struct pdf_calculator *calculator, const double *inputs, int input_count, double *outputs, int output_count);
+void pdf_calculator_free(struct pdf_calculator *calculator);
 
 /*
  * The replacement fonts the editor writes new words in replace.c.

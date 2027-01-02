@@ -74,6 +74,11 @@
 /* The deepest element nesting the style dump descends (the parser caps nesting too). */
 #define PAGE_DUMP_DEPTH		512
 
+/* The content of a scroller the person moved is painted further the way it goes for this long after the last move, by what it shows, within these bounds (pixels). */
+#define PAGE_ROLL_ROOM_NS	1000000000ULL
+#define PAGE_ROLL_ROOM_LEAST	512.0
+#define PAGE_ROLL_ROOM_MOST	2048.0
+
 /* The longest the animations' clock stays at a frame's time (milliseconds, two frames): past it, the frames stopped. */
 #define PAGE_ANIMATION_FRAME	32.0
 
@@ -296,6 +301,9 @@ static int page_reframe_regions(struct page *page, const struct paint_scene *old
 static int page_paint_marks_over(struct page *page, const struct layout_box *const *boxes, size_t count);
 static int page_paint_node_inside(const struct page *page, const struct dom_node *node, const struct layout_box *const *boxes, size_t count);
 static void page_paint_states(struct page *page);
+static void page_roll_choose(struct page *page);
+static void page_roll_room(struct page *page);
+static unsigned page_roll_flags(struct page *page, const struct layout_box *box);
 /* Unbounded clip edges used when opening the first clip inside a transformed group. */
 #define PAGE_PAINT_CLIP_MIN	((int64_t)-1000000000000LL)
 #define PAGE_PAINT_CLIP_MAX	((int64_t)1000000000000LL)
@@ -927,6 +935,7 @@ page_trace(
 	for (index = 0; index < PAGE_SCROLL_MOTIONS; index++)
 		page_trace_slot(heap, (struct vm_cell **)&page->scroll_motions[index].scroller);
 	page_trace_slot(heap, (struct vm_cell **)&page->scroll_shown);
+	page_trace_slot(heap, (struct vm_cell **)&page->roll_node);
 	page_trace_slot(heap, (struct vm_cell **)&page->bubble.owner);
 	page_trace_slot(heap, (struct vm_cell **)&page->scroll_from);
 	page_trace_slot(heap, (struct vm_cell **)&page->list_pressed);
@@ -6199,6 +6208,7 @@ page_layout_verify(
 	struct css_engine *fresh;
 	struct wb_buffer our_dump;
 	struct wb_buffer their_dump;
+	layout_unit room[2];
 	int differs;
 	int error;
 
@@ -6230,9 +6240,17 @@ page_layout_verify(
 		memset(&their_list, 0, sizeof(their_list));
 		wb_buffer_init(&our_dump);
 		wb_buffer_init(&their_dump);
+
+		/* The extra room of the rolled scroller is the last paint's, which the whole tree never had: both are painted without it. */
+		room[0] = ours->roll_room[0];
+		room[1] = ours->roll_room[1];
+		ours->roll_room[0] = 0;
+		ours->roll_room[1] = 0;
 		error = paint_build(&our_list, ours);
 		if (error == 0)
 			error = paint_build(&their_list, &whole);
+		ours->roll_room[0] = room[0];
+		ours->roll_room[1] = room[1];
 		if (error == 0)
 			error = paint_dump(&our_list, &our_dump);
 		if (error == 0)
@@ -9725,6 +9743,7 @@ page_paint_list_scan(
 		return 0;
 
 	/* Prepares the renderer-matching scroll and root viewport clip rectangle. */
+	memset(&scroll, 0, sizeof(scroll));
 	scroll.scroll_y = scroll_y;
 	scroll.pin_scroll = scroll_y;
 	if (range->use_pins) {
@@ -10725,12 +10744,12 @@ page_paint_frame_touched(
 		return 1;
 
 	/* Checks the iframe node itself for direct style, layout, or paint changes. */
-	own_mask = DOM_CHANGED_STYLE | DOM_CHANGED_STYLE_SUBTREE | DOM_CHANGED_LAYOUT | DOM_CHANGED_PAINT;
+	own_mask = DOM_CHANGED_STYLE | DOM_CHANGED_STYLE_SUBTREE | DOM_CHANGED_STYLE_DOUBT | DOM_CHANGED_LAYOUT | DOM_CHANGED_PAINT;
 	if ((element->node.change & own_mask) != 0U)
 		return 1;
 
 	/* Checks ancestors for subtree or sibling style changes that can reach the iframe. */
-	ancestor_mask = DOM_CHANGED_STYLE | DOM_CHANGED_STYLE_SUBTREE | DOM_CHANGED_STYLE_SIBLINGS;
+	ancestor_mask = DOM_CHANGED_STYLE | DOM_CHANGED_STYLE_SUBTREE | DOM_CHANGED_STYLE_SIBLINGS | DOM_CHANGED_STYLE_DOUBT;
 	for (node = element->node.parent; node != NULL; node = node->parent) {
 		if ((node->change & ancestor_mask) != 0U)
 			return 1;
@@ -11725,6 +11744,7 @@ page_paint_make(
 	page->images_variant_clock++;
 	page->images_svg_list = 1;
 	page_paint_states(page);
+	page_roll_choose(page);
 	error = paint_build(&page->paint, &page->layout);
 	page->images_svg_list = 0;
 	page_highlights_release(&page->layout);
@@ -11800,6 +11820,158 @@ page_paint_states(
 
 	/* The custom highlights over the texts, until the painting that asked releases them. */
 	page_highlights_make(page, page->css, &page->layout, page->window);
+}
+
+/*
+ * Makes the scroller of the page's document the person moved last the one
+ * whose content the drawing may move, with its pins (layout/roll.c), or none:
+ * a scroller that is gone is forgotten.  Without memory for the pins the page
+ * is painted with none.
+ */
+static void
+page_roll_choose(
+	struct page *page)
+{
+	const struct layout_box *box;
+	struct dom_node *node;
+	unsigned flags;
+	int connected;
+
+	/* A scroller no longer in the page's document is forgotten. */
+	node = page->roll_node;
+	if (node != NULL) {
+		connected = dom_is_connected(node);
+		if (!connected || node->document != page->document) {
+			page->roll_node = NULL;
+			node = NULL;
+		}
+	}
+
+	/* Without one with a box of its own, the drawing moves nothing. */
+	page->layout.roll_room[0] = 0;
+	page->layout.roll_room[1] = 0;
+	box = NULL;
+	if (node != NULL)
+		box = layout_box_of(&page->layout, node);
+	if (box == NULL || box->node != node) {
+		(void)layout_roll_apply(&page->layout, NULL, 0U);
+		return;
+	}
+
+	/* The scroller's pins, or the reason the page does not let the drawing move it. */
+	flags = page_roll_flags(page, box);
+	(void)layout_roll_apply(&page->layout, box, flags);
+	page_roll_room(page);
+}
+
+/*
+ * Gives the rolled scroller more room to be painted the way the person moves
+ * it, for a while after the last move, so that the drawing has content to show
+ * there.
+ */
+static void
+page_roll_room(
+	struct page *page)
+{
+	const struct dom_element *element;
+	struct page_scroll_state state;
+	uint64_t now;
+	double room;
+	int scrolls;
+
+	/* Only just after a move. */
+	now = wb_os_monotonic_ns();
+	if (now - page->roll_moved_ns >= PAGE_ROLL_ROOM_NS)
+		return;
+
+	/* As much again as it shows, within bounds. */
+	element = (const struct dom_element *)page->roll_node;
+	scrolls = page_user_scroll_range(&page->layout, element, &state);
+	if (scrolls == 0)
+		return;
+	room = state.height;
+	if (room < PAGE_ROLL_ROOM_LEAST)
+		room = PAGE_ROLL_ROOM_LEAST;
+	if (room > PAGE_ROLL_ROOM_MOST)
+		room = PAGE_ROLL_ROOM_MOST;
+
+	/* The side it moves toward. */
+	page->layout.roll_room[page->roll_way] = layout_place_from_px((float)room);
+}
+
+/*
+ * Reports the scroller of the page's document the drawing may move, as it is
+ * now.
+ */
+void
+page_roll_state(
+	const struct page *page,
+	struct page_roll *roll)
+{
+	const struct dom_element *element;
+	struct page_scroll_state state;
+	int scrolls;
+
+	/* Nothing to say without a scroller the person moved. */
+	memset(roll, 0, sizeof(*roll));
+	if (page->roll_node == NULL)
+		return;
+	roll->turn = page->roll_turn;
+
+	/* The program's gesture moves it ahead unless a picker has it or a listener may cancel its wheel. */
+	if (page->scroll_latch == page->roll_node && page->picker_gesture == 0U && !page->roll_waits)
+		roll->gesture = page->scroll_gesture;
+
+	/* Where it is and how far the person may move it. */
+	element = (const struct dom_element *)page->roll_node;
+	scrolls = page_user_scroll_range(&page->layout, element, &state);
+	if (scrolls == 0)
+		return;
+	roll->y = layout_place_from_px((float)state.y);
+	roll->low = layout_place_from_px((float)state.low_y);
+	roll->high = layout_place_from_px((float)state.high_y);
+}
+
+/*
+ * Tells why the drawing may not move the content of a scroller of the page's
+ * document by the person's distance (LAYOUT_ROLL_TRANSITION,
+ * LAYOUT_ROLL_PAGE), or 0.
+ */
+static unsigned
+page_roll_flags(
+	struct page *page,
+	const struct layout_box *box)
+{
+	const struct dom_element *element;
+	const struct page_scroll_motion *motion;
+	struct page_scroll_state state;
+	int scrolls;
+	int shown;
+
+	/* While a view transition is shown the page is drawn by its images. */
+	if (page->layout.transition != NULL && page->layout.transition->show)
+		return LAYOUT_ROLL_TRANSITION;
+
+	/* The person must be able to move it down or up, and not across. */
+	element = (const struct dom_element *)page->roll_node;
+	scrolls = page_user_scroll_range(&page->layout, element, &state);
+	if (scrolls == 0 || state.high_y <= state.low_y || state.high_x > state.low_x)
+		return LAYOUT_ROLL_PAGE;
+
+	/* A box whose content is not boxes of its own (a control, lines of text), or that snaps. */
+	if (box->kind != LAYOUT_BLOCK || box->control != DOM_CONTROL_NONE || box->children_inline)
+		return LAYOUT_ROLL_PAGE;
+	if (box->style->scroll_snap_type != CSS_SNAP_NONE)
+		return LAYOUT_ROLL_PAGE;
+
+	/* A scroll that moves by itself, and a picker or a bubble placed over the page. */
+	motion = page_scroll_motion_find(page, page->roll_node);
+	shown = page_picker_shown(page) || page_bubble_shown(page);
+	if (motion != NULL || shown)
+		return LAYOUT_ROLL_PAGE;
+
+	/* The drawing may move it. */
+	return 0U;
 }
 
 /*

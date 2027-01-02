@@ -23,6 +23,10 @@
  * the empty password does not open shows the password card, which takes every
  * key and click until the document opens or the card is cancelled.
  *
+ * A document is read by a worker (worker.h): opening one only starts it, the
+ * document shown staying until pv_app_tick has the new one's answer, and the
+ * pages drawn are collected there too.  Nothing here waits for either.
+ *
  * Find and the selection (find.c): Ctrl+F gives the titlebar's find field the
  * keyboard, F3 and Shift+F3 show the next and the previous place found, a
  * press on a page's words selects instead of dragging the view, Ctrl+C copies
@@ -37,6 +41,8 @@
  */
 
 #include "viewer.h"
+
+#include "worker.h"
 
 #include <keiland/keiland.h>
 
@@ -92,6 +98,9 @@
 /* How many thumbnails past the sidebar's view are drawn ahead. */
 #define VIEW_THUMBNAIL_AHEAD	2U
 
+/* The longest the program's end waits for the workers' threads, in milliseconds. */
+#define VIEW_WORKERS_MS		500U
+
 /*
  * The character each key types without shift, by evdev code; 0 for a key
  * that types none.  The US layout, as the compositor sends no keymap.
@@ -121,12 +130,18 @@ static void keep_anchor(struct pv_app *app, size_t page, double fraction);
 static void handle_key(struct pv_app *app, const struct pv_event *event);
 static void handle_button(struct pv_app *app, const struct pv_event *event);
 static void handle_motion(struct pv_app *app, const struct pv_event *event);
-static int image_at(struct pv_app *app, int x, int y);
+static int ask_held_image(struct pv_app *app);
+static int ask_view_needs(struct pv_app *app);
+static void keep_image(struct pv_app *app, struct pv_answer *answer);
+static void drop_drag_pixels(struct pv_app *app);
 static void handle_axis(struct pv_app *app, const struct pv_event *event);
 static void open_chooser(struct pv_app *app);
 static const char *reason_of(int error);
 static double page_mode_top(const struct pv_app *app);
-static int open_document(struct pv_app *app, const char *path, const char *password);
+static int begin_open(struct pv_app *app, const char *path, const char *password);
+static void finish_open(struct pv_app *app, struct pv_answer *answer);
+static void refuse_open(struct pv_app *app, const char *path, int error);
+static void take_answers(struct pv_app *app);
 static void relayout(struct pv_app *app);
 static void show_contents(struct pv_app *app);
 static int sidebar_takes(const struct pv_app *app, const struct pv_event *event, int sidebar);
@@ -174,19 +189,26 @@ void
 pv_app_release(
 	struct pv_app *app)
 {
-	/* Closes what is open, forgets a password being typed, and words copied that were not taken. */
+	/* Closes what is open or being opened, forgets a password being typed, and words copied and an image's pixels that were not taken. */
 	pv_app_close_document(app);
+	pv_worker_close(app->opening);
+	app->opening = NULL;
 	forget_password(app);
 	free(app->copy_text);
 	app->copy_text = NULL;
+	drop_drag_pixels(app);
+
+	/* Gives the workers' threads a moment to end their helpers. */
+	pv_workers_wait(VIEW_WORKERS_MS);
 }
 
 /*
- * Opens a PDF file in place of the one shown; a file that cannot be opened
- * leaves a message and the document shown before, and an encrypted one the
- * empty password does not open shows the password card.
+ * Opens a PDF file in place of the one shown, which stays until the new one
+ * has opened (pv_app_tick); a file that cannot be opened leaves a message
+ * and the document shown before, and an encrypted one the empty password
+ * does not open shows the password card.
  *
- * Returns 0, or an errno value (PDF_EPASSWORD while the card asks).
+ * Returns 0 once the opening has started, or an errno value.
  */
 int
 pv_app_open(
@@ -195,12 +217,12 @@ pv_app_open(
 {
 	int error;
 
-	/* Opens it without a password. */
-	error = open_document(app, path, NULL);
+	/* Starts opening it without a password. */
+	error = begin_open(app, path, NULL);
 	if (error != 0)
 		return error;
 
-	/* Succeeded: the document is shown. */
+	/* Succeeded: the answer will show the document. */
 	return 0;
 }
 
@@ -225,6 +247,7 @@ pv_app_close_document(
 	app->turning = 0;
 	app->pressed = 0;
 	app->dragging = 0;
+	drop_drag_pixels(app);
 	app->thumbnail_pressed = 0;
 	app->thumbnail_dragging = 0;
 	app->thumbnail_scroll = 0.0;
@@ -238,6 +261,11 @@ pv_app_close_document(
 	pv_find_clear(app);
 	pv_page_bar_close(app);
 	app->ask_print = 0;
+
+	/* The places were counted on its pages: those of the next document are counted anew. */
+	app->find_counted = 0;
+	app->find_total = 0;
+	app->find_count_next = 0;
 
 	/* The pages take the whole window again: the sidebar needs a document. */
 	app->width = app->window_width;
@@ -495,7 +523,7 @@ pv_app_action(
 		pv_find_next(app, -1);
 		break;
 	case PV_ACTION_COPY:
-		pv_select_copy(app);
+		pv_select_copy(app, 1);
 		break;
 	case PV_ACTION_SELECT_ALL:
 		pv_select_all(app);
@@ -511,7 +539,8 @@ pv_app_action(
 
 /*
  * Moves time on: the page turn slides, and the indicator and the message
- * go when their time is up.
+ * go when their time is up.  What is in view and still missing is asked for,
+ * and then Find counts on.
  *
  * Returns how many milliseconds until something is due (-1 for nothing).
  */
@@ -525,11 +554,15 @@ pv_app_tick(
 	size_t page;
 	int sidebar;
 	int counting;
+	int holding;
 	int due;
 
 	/* The time of the frame. */
 	app->now = now;
 	due = -1;
+
+	/* The answers that have come: a document opened, and the pages drawn. */
+	take_answers(app);
 
 	/* Slides the page turn, easing out, and ends it on the new page. */
 	if (app->turning) {
@@ -604,6 +637,19 @@ pv_app_tick(
 			due = (int)(app->message_until - now);
 	}
 
+	/* A press held still asks for the image under it, before the count below asks for words. */
+	holding = ask_held_image(app);
+	if (holding >= 0 && (due < 0 || holding < due))
+		due = holding;
+
+	/*
+	 * What is in view is asked for before the count, which would else keep
+	 * the worker busy; its answer wakes the program.  Not while a frame is
+	 * to be drawn: its drawing asks for the pages' pixels first.
+	 */
+	if (!app->dirty)
+		(void)ask_view_needs(app);
+
 	/* The places of Find are counted a few pages a tick. */
 	counting = pv_find_tick(app);
 	if (counting >= 0 && (due < 0 || counting < due))
@@ -614,29 +660,22 @@ pv_app_tick(
 }
 
 /*
- * Rasterizes one page the view will likely show next, while nothing else
- * is to be done: first a thumbnail of the sidebar's view (or just past it)
- * that is not drawn yet, then the pages after and before the page in view
- * (and the second after in the scroll mode).
- *
- * Returns 1 when a page was drawn (more may follow), 0 when all are ready.
+ * Asks for one thing the view will likely need next, while nothing else is
+ * to be done: first what is in view and still missing (ask_view_needs), then
+ * the pages after and before the page in view (and the second after in the
+ * scroll mode).  The answer wakes the program.
  */
-int
+void
 pv_app_prefetch(
 	struct pv_app *app)
 {
 	const struct pv_page *shown;
-	const struct pv_page *candidate;
 	size_t candidates[3];
 	size_t count;
 	size_t index;
 	size_t page;
-	size_t first;
-	size_t last;
 	double scale;
-	double difference;
-	int sidebar;
-	int contents;
+	int asked;
 	int error;
 
 	/* Nothing while there is no document, or while the view moves (by the pointer or by touch) or the window is resized. */
@@ -646,26 +685,12 @@ pv_app_prefetch(
 	    app->touching ||
 	    app->zooming ||
 	    app->resizing)
-		return 0;
+		return;
 
-	/* The sidebar's thumbnails in view and just past it, one at a time (not while it shows the contents). */
-	sidebar = pv_app_sidebar_width(app);
-	contents = pv_contents_shown(app);
-	if (sidebar > 0 && !contents && !app->thumbnail_pressed) {
-		pv_thumbnail_range(app, &first, &last);
-		last += VIEW_THUMBNAIL_AHEAD;
-		if (last >= app->document.count)
-			last = app->document.count - 1;
-		for (index = first; index <= last; index++) {
-			if (app->document.pages[index].thumbnail != NULL)
-				continue;
-			error = pv_document_thumbnail(&app->document, index, &shown);
-			if (error != 0)
-				return 0;
-			app->dirty = 1;
-			return 1;
-		}
-	}
+	/* What is in view comes first. */
+	asked = ask_view_needs(app);
+	if (asked)
+		return;
 
 	/* The pages to have ready: after, then before, the page in view. */
 	page = current_page(app);
@@ -687,25 +712,13 @@ pv_app_prefetch(
 		count++;
 	}
 
-	/* Draws the first one without a raster at its scale. */
+	/* Asks for the first one without a raster at its scale; one the cache has no room for, or that cannot be drawn, is passed. */
 	for (index = 0; index < count; index++) {
 		scale = pv_app_scale(app, candidates[index]);
-		candidate = &app->document.pages[candidates[index]];
-		if (candidate->raster != NULL) {
-			difference = candidate->raster_scale - scale;
-			if (difference < 1e-6 && difference > -1e-6)
-				continue;
-		}
-
-		/* Draws it; one that cannot be drawn ends the prefetch. */
-		error = pv_document_raster(&app->document, candidates[index], scale, &shown);
-		if (error != 0)
-			return 0;
-		return 1;
+		error = pv_document_raster(&app->document, candidates[index], scale, 1, &shown);
+		if (error == EAGAIN)
+			return;
 	}
-
-	/* Every page near the view is ready. */
-	return 0;
 }
 
 /*
@@ -1819,10 +1832,15 @@ handle_button(
 		app->last_x = event->x;
 		app->last_y = event->y;
 		app->last_time = event->time;
-		app->press_time = event->time;
 		app->velocity_x = 0.0;
 		app->press_scroll_x = app->scroll_x;
 		app->press_scroll_y = app->scroll_y;
+
+		/* The press is timed by the view's clock, and the image under it is to be asked anew. */
+		app->press_now = app->now;
+		app->press_mark++;
+		app->image_asked = 0;
+		drop_drag_pixels(app);
 		return;
 	}
 
@@ -1830,6 +1848,7 @@ handle_button(
 	if (!app->pressed)
 		return;
 	app->pressed = 0;
+	drop_drag_pixels(app);
 	if (app->mode == PV_MODE_PAGE && app->dragging == 1)
 		pv_app_swipe_end(app, app->velocity_x, 1);
 
@@ -1851,7 +1870,6 @@ handle_motion(
 	int moved_y;
 	int distance_x;
 	int distance_y;
-	int found;
 	uint64_t elapsed;
 
 	/* Only a press drags. */
@@ -1871,14 +1889,12 @@ handle_motion(
 		if (distance_x < VIEW_DRAG_START && distance_y < VIEW_DRAG_START)
 			return;
 
-		/* A press held still on an image first drags the image out of the window, not the view. */
-		if (event->time - app->press_time >= PV_DRAG_HOLD_MS) {
-			found = image_at(app, app->press_x, app->press_y);
-			if (found) {
-				app->pressed = 0;
-				app->drag_request = PV_DRAG_IMAGE;
-				return;
-			}
+		/* A press held still on an image, whose pixels have come, drags the image out of the window, not the view. */
+		if (app->drag_pixels != NULL) {
+			app->pressed = 0;
+			app->drag_request = PV_DRAG_IMAGE;
+			pv_log("DND image page=%lu size=%dx%d", (unsigned long)app->drag_page, app->drag_width, app->drag_height);
+			return;
 		}
 
 		/* The view's drag. */
@@ -2010,7 +2026,7 @@ reason_of(
 {
 	const char *words;
 
-	/* The reasons libpdf and the system give. */
+	/* The reasons the reader and the system give. */
 	if (error == ENOTSUP)
 		return "it uses PDF features this version does not read yet";
 	if (error == PDF_EFORMAT)
@@ -2025,6 +2041,8 @@ reason_of(
 		return "the file is too large";
 	if (error == EINVAL)
 		return "the document has no pages";
+	if (error == ECHILD)
+		return "the PDF reader could not be started";
 
 	/* Anything else, by the system's words. */
 	words = strerror(error);
@@ -2032,58 +2050,81 @@ reason_of(
 }
 
 /*
- * Opens a document with a password (NULL: none) in place of the one shown.
- * A file that cannot be opened leaves a message and the document shown
- * before; an encrypted one the password does not open shows the password
- * card, saying so when a password was tried.
+ * Starts opening a document with a password (NULL: none) in a worker of its
+ * own, in place of one still being opened; the document shown stays until
+ * finish_open has the new one.  A worker that cannot be started leaves a
+ * message.
  *
  * Returns 0, or an errno value.
  */
 static int
-open_document(
+begin_open(
 	struct pv_app *app,
 	const char *path,
 	const char *password)
 {
-	char message[sizeof(app->message)];
-	struct pv_document opened;
-	const char *name;
-	const char *reason;
-	int encrypted;
-	int checked;
 	int error;
 
-	/* Opens the new one, the one shown staying until it is open. */
-	error = pv_document_open(&opened, path, password);
+	/* An opening still under way is given up. */
+	pv_worker_close(app->opening);
+	app->opening = NULL;
+
+	/* Keeps what the answer will be about. */
+	snprintf(app->opening_path, sizeof(app->opening_path), "%s", path);
+	app->opening_tried = 0;
+	if (password != NULL)
+		app->opening_tried = 1;
+
+	/* Starts the worker, which opens the document on its own thread. */
+	error = pv_worker_start(path, password, app->wake, app->wake_context, &app->opening);
 	if (error != 0) {
-		name = strrchr(path, '/');
-		if (name == NULL) {
-			name = path;
-		} else {
-			name++;
-		}
-
-		/* An encrypted document refused with EACCES needs a (another) password: the card asks for it. */
-		encrypted = 0;
-		if (error == PDF_EPASSWORD) {
-			checked = pdf_document_encrypted(path, &encrypted);
-			if (checked != 0)
-				encrypted = 0;
-		}
-
-		/* The card asks for it. */
-		if (encrypted) {
-			pv_log("OPEN failed path=%s error=%d", path, error);
-			ask_password(app, path, password != NULL);
-			return error;
-		}
-
-		/* Anything else is told in words, and logged for the tests. */
-		reason = reason_of(error);
-		(void)kl_tr_format(message, sizeof(message), kl_tr("Cannot open {1}: {2}."), name, kl_tr(reason), (const char *)NULL);
-		pv_app_message(app, message, VIEW_MESSAGE_MS * 2U);
-		pv_log("OPEN failed path=%s error=%d", path, error);
+		refuse_open(app, path, error);
 		return error;
+	}
+
+	/* Succeeded: its first answer says how the opening went. */
+	return 0;
+}
+
+/*
+ * Takes the answer of the document being opened: it takes the place of the
+ * one shown, or an encrypted one the password does not open shows the
+ * password card (saying so when a password was tried), or a message says why
+ * not.
+ */
+static void
+finish_open(
+	struct pv_app *app,
+	struct pv_answer *answer)
+{
+	struct pv_document opened;
+	struct pv_worker *worker;
+	int error;
+
+	/* The worker is no longer the opening one: it goes to the document, or goes. */
+	worker = app->opening;
+	app->opening = NULL;
+
+	/* An encrypted document needs a (another) password: the card asks for it. */
+	error = answer->error;
+	if (error != 0 && answer->locked) {
+		pv_log("OPEN failed path=%s error=%d", app->opening_path, error);
+		pv_worker_close(worker);
+		ask_password(app, app->opening_path, app->opening_tried);
+		return;
+	}
+
+	/* Makes the document of what the worker read, the one shown staying until then. */
+	if (error == 0)
+		error = pv_document_adopt(&opened, app->opening_path, worker, answer);
+
+	/* Anything else is told in words, over the card when a password was tried. */
+	if (error != 0) {
+		pv_worker_close(worker);
+		if (app->opening_tried)
+			app->asking_password = 0;
+		refuse_open(app, app->opening_path, error);
+		return;
 	}
 
 	/* The document shown before goes, and the new one takes its place. */
@@ -2113,9 +2154,90 @@ open_document(
 	clamp_view(app);
 	app->dirty = 1;
 
+	/* The password card, if one was shown, is done with. */
+	forget_password(app);
+	app->asking_password = 0;
+	app->password_wrong = 0;
+
 	/* Succeeded: the document is shown. */
-	pv_log("OPEN path=%s pages=%lu", path, (unsigned long)app->document.count);
-	return 0;
+	pv_log("OPEN path=%s pages=%lu", app->opening_path, (unsigned long)app->document.count);
+	if (app->opening_tried)
+		pv_log("PASSWORD accepted path=%s", app->opening_path);
+}
+
+/* Says why a document could not be opened, in a message and in the log. */
+static void
+refuse_open(
+	struct pv_app *app,
+	const char *path,
+	int error)
+{
+	char message[sizeof(app->message)];
+	const char *name;
+	const char *reason;
+
+	/* The file's name without its folder. */
+	name = strrchr(path, '/');
+	if (name == NULL) {
+		name = path;
+	} else {
+		name++;
+	}
+
+	/* Told in words, and logged for the tests. */
+	reason = reason_of(error);
+	(void)kl_tr_format(message, sizeof(message), kl_tr("Cannot open {1}: {2}."), name, kl_tr(reason), (const char *)NULL);
+	pv_app_message(app, message, VIEW_MESSAGE_MS * 2U);
+	pv_log("OPEN failed path=%s error=%d", path, error);
+}
+
+/*
+ * Takes the answers that have come: that of a document being opened, then the
+ * drawings and words of the one shown, which ask for a new frame when they are
+ * in view.
+ */
+static void
+take_answers(
+	struct pv_app *app)
+{
+	struct pv_answer answer;
+	const struct pv_page *page;
+	int taken;
+
+	/* The document being opened. */
+	if (app->opening != NULL) {
+		taken = pv_worker_take(app->opening, &answer);
+		if (taken != 0) {
+			finish_open(app, &answer);
+			pv_answer_release(&answer);
+		}
+	}
+
+	/* What the document shown has been answered. */
+	while (app->has_document) {
+		taken = pv_document_collect(&app->document, &answer);
+		if (taken == 0)
+			break;
+
+		/* An answer that is no drawing and no words is an image, which the press that asked may keep. */
+		if (taken == 2) {
+			if (answer.ask.kind == PV_ASK_IMAGE)
+				keep_image(app, &answer);
+			pv_answer_release(&answer);
+
+			/* A page in view that found the worker busy is asked for again by a new frame. */
+			if (app->document.wanted)
+				app->dirty = 1;
+			continue;
+		}
+
+		/* A frame shows a thumbnail, a page in view, or asks again for one still wanted. */
+		page = &app->document.pages[answer.ask.page];
+		if (answer.ask.thumbnail ||
+		    app->document.wanted ||
+		    page->used > app->document.frame)
+			app->dirty = 1;
+	}
 }
 
 /* Lays the pages out again beside the sidebar (or without it), keeping the page in view. */
@@ -2519,23 +2641,21 @@ submit_password(
 {
 	char path[PV_PATH_MAX];
 	char password[PV_PASSWORD_MAX + 1];
-	int error;
 
-	/* The document and the password, taken from the card, which the try may show again. */
+	/* A try still under way is waited for. */
+	if (app->opening != NULL)
+		return;
+
+	/* The document and the password, taken from the card, which stays until the answer. */
 	snprintf(path, sizeof(path), "%s", app->password_path);
 	memcpy(password, app->password, sizeof(password));
 	forget_password(app);
-	app->asking_password = 0;
+	app->dirty = 1;
 	pv_log("PASSWORD try path=%s", path);
 
-	/* Opens it with the password; a refusal shows the card again, saying so. */
-	error = open_document(app, path, password);
+	/* Starts opening it with the password; a refusal shows the card again, saying so. */
+	(void)begin_open(app, path, password);
 	explicit_bzero(password, sizeof(password));
-	if (error != 0)
-		return;
-
-	/* Succeeded: the document is shown and the card is gone. */
-	pv_log("PASSWORD accepted path=%s", path);
 }
 
 /* Closes the password card without opening its document. */
@@ -2543,6 +2663,10 @@ static void
 cancel_password(
 	struct pv_app *app)
 {
+	/* A try under way is given up. */
+	pv_worker_close(app->opening);
+	app->opening = NULL;
+
 	/* Nothing typed is kept. */
 	forget_password(app);
 	app->asking_password = 0;
@@ -2609,49 +2733,154 @@ page_mode_top(
 }
 
 /*
- * Finds the image of the page under a point of the pages' view: 1 with its
- * page and corners kept for the drag (app->drag_page and drag_quad, page
- * points from the top left), 0 when no image is there.
+ * Asks the worker for the image under a press held still PV_DRAG_HOLD_MS; a
+ * busy worker is asked again on the next tick, which its answer brings.
+ * Returns how many milliseconds until the press has been held that long
+ * (-1: nothing to wait for).
  */
 static int
-image_at(
-	struct pv_app *app,
-	int x,
-	int y)
+ask_held_image(
+	struct pv_app *app)
 {
-	struct pdf_page_editor *editor;
-	struct pdf_edit_object object;
 	struct pv_place place;
-	size_t index;
+	struct pv_ask ask;
+	uint64_t held_at;
 	int error;
 
-	/* The page and its point. */
-	pv_app_place_at(app, (double)x, (double)y, &place);
-	if (place.page >= app->document.count)
-		return 0;
+	/* Only a press still in place, whose image has not been asked for. */
+	if (!app->pressed || app->dragging != 0 || app->image_asked)
+		return -1;
 
-	/* The point as libpdf knows the page, before the turns. */
+	/* Not held long enough yet: that time is due. */
+	held_at = app->press_now + PV_DRAG_HOLD_MS;
+	if (app->now < held_at)
+		return (int)(held_at - app->now);
+
+	/* The page and the point pressed, as the reader knows the page, before the turns. */
+	pv_app_place_at(app, (double)app->press_x, (double)app->press_y, &place);
 	pv_document_unturn_point(&app->document, place.page, &place.x, &place.y);
 
-	/* The page's objects, and the one at the point. */
-	error = pdf_page_editor_open(app->document.document, place.page, &editor);
-	if (error != 0)
+	/* The question, marked with this press. */
+	memset(&ask, 0, sizeof(ask));
+	ask.kind = PV_ASK_IMAGE;
+	ask.page = place.page;
+	ask.x = place.x;
+	ask.y = place.y;
+	ask.mark = app->press_mark;
+	error = pv_worker_ask(app->document.worker, &ask);
+
+	/* A busy worker is asked again; anything else is the one question of this press. */
+	if (error != EBUSY)
+		app->image_asked = 1;
+
+	/* Nothing more to wait for: the answer wakes the program. */
+	return -1;
+}
+
+/*
+ * Asks the worker for one thing the view shows and does not have yet: first
+ * the words of a page in view, then a thumbnail of the sidebar's view (or just
+ * past it).  Nothing is asked while there is no document, or while the view
+ * moves or the window is resized.
+ *
+ * Returns 1 when a question is on its way (put now or before, or a page's
+ * pixels waited for), 0 when everything in view is there or nothing is asked
+ * now.
+ */
+static int
+ask_view_needs(
+	struct pv_app *app)
+{
+	const struct pv_page *shown;
+	const struct pdf_page_text *text;
+	size_t index;
+	size_t first;
+	size_t last;
+	int sidebar;
+	int contents;
+	int busy;
+	int error;
+
+	/* Nothing while there is no document, or while the view moves (by the pointer or by touch) or the window is resized. */
+	if (!app->has_document ||
+	    app->turning ||
+	    app->pressed ||
+	    app->touching ||
+	    app->zooming ||
+	    app->resizing)
 		return 0;
-	error = pdf_page_editor_hit(editor, place.x, place.y, &index);
-	if (error == 0) {
-		memset(&object, 0, sizeof(object));
-		object.size = sizeof(object);
-		error = pdf_page_editor_object(editor, index, &object);
+
+	/* A page in view still waiting comes first. */
+	if (app->document.wanted)
+		return 1;
+
+	/* A question on its way comes first too. */
+	busy = pv_worker_busy(app->document.worker);
+	if (busy)
+		return 1;
+
+	/* The words of the pages in view, from the current one on, so that a press on them selects: one at a time. */
+	for (index = current_page(app); index < app->document.count; index++) {
+		shown = &app->document.pages[index];
+		if (shown->used <= app->document.frame)
+			break;
+		if (shown->text_read)
+			continue;
+		error = pv_document_text(&app->document, index, &text);
+		if (error == EAGAIN)
+			return 1;
 	}
 
-	/* The editor is done with; only an image is dragged. */
-	pdf_page_editor_close(editor);
-	if (error != 0 || object.kind != PDF_EDIT_IMAGE)
-		return 0;
+	/* The sidebar's thumbnails in view and just past it, one at a time (not while it shows the contents). */
+	sidebar = pv_app_sidebar_width(app);
+	contents = pv_contents_shown(app);
+	if (sidebar > 0 && !contents && !app->thumbnail_pressed) {
+		pv_thumbnail_range(app, &first, &last);
+		last += VIEW_THUMBNAIL_AHEAD;
+		if (last >= app->document.count)
+			last = app->document.count - 1;
+		for (index = first; index <= last; index++) {
+			pv_document_thumbnail(&app->document, index);
+			busy = pv_worker_busy(app->document.worker);
+			if (busy)
+				return 1;
+		}
+	}
 
-	/* Succeeded: the image's page and corners. */
-	app->drag_page = place.page;
-	memcpy(app->drag_quad, object.quad, sizeof(app->drag_quad));
-	pv_log("DND image page=%lu object=%lu", (unsigned long)place.page, (unsigned long)index);
-	return 1;
+	/* Everything in view is there. */
+	return 0;
+}
+
+/* Keeps an image's pixels for the press that asked, while it is still held in place. */
+static void
+keep_image(
+	struct pv_app *app,
+	struct pv_answer *answer)
+{
+	/* No image was at the point. */
+	if (!answer->found)
+		return;
+
+	/* The image of a press let go, moved on or followed by another is dropped. */
+	if (answer->ask.mark != app->press_mark ||
+	    !app->pressed ||
+	    app->dragging != 0)
+		return;
+
+	/* The pixels are the view's from here on. */
+	app->drag_page = answer->ask.page;
+	app->drag_pixels = answer->pixels;
+	app->drag_width = answer->width;
+	app->drag_height = answer->height;
+	answer->pixels = NULL;
+}
+
+/* Frees the pixels of an image that is not to be dragged any more. */
+static void
+drop_drag_pixels(
+	struct pv_app *app)
+{
+	/* No pixels are left behind for a later press. */
+	free(app->drag_pixels);
+	app->drag_pixels = NULL;
 }

@@ -123,13 +123,13 @@ se_cloud_dialog_add(
 	if (app->cloud.handle == NULL)
 		return;
 
-	/* A new account: every use its service has. */
+	/* A new account: every use its service has (the mail of an Apple account is added in Mail). */
 	popup_open(app);
 	popup = &app->cloud.popup;
 	popup->service = service;
 	popup->uses = KL_ONLINE_USE_MAIL | KL_ONLINE_USE_CALENDAR | KL_ONLINE_USE_STORAGE;
 	if (service == KL_ONLINE_SERVICE_APPLE)
-		popup->uses = KL_ONLINE_USE_MAIL | KL_ONLINE_USE_CALENDAR;
+		popup->uses = KL_ONLINE_USE_CALENDAR;
 	uses_step(app);
 }
 
@@ -497,22 +497,24 @@ uses_step(
 {
 	struct se_cloud_popup *popup;
 	const char *note;
-	const char *primary;
 
-	/* The service's name over what the page asks. */
+	/* An Apple account: the calendar, and where its mail is added. */
 	popup = &app->cloud.popup;
 	popup->step = SE_CLOUD_STEP_USES;
-	primary = kl_tr("Sign in with a browser");
-	if (popup->service == KL_ONLINE_SERVICE_APPLE)
-		primary = kl_tr("Next");
+	if (popup->service == KL_ONLINE_SERVICE_APPLE) {
+		se_dialog_step(app, se_cloud_service_name(popup->service), 0U, 0U,
+		    kl_tr("Choose what to use on this computer. To use iCloud Mail, add it in Mail with Other (IMAP)."), kl_tr("Next"), 0);
+		se_dialog_switch(app, kl_tr("Calendar"), NULL, (popup->uses & KL_ONLINE_USE_CALENDAR) != 0U);
+		return;
+	}
+
+	/* The service's name over what the page asks. */
 	se_dialog_step(app, se_cloud_service_name(popup->service), 0U, 0U,
-	    kl_tr("Choose what to use on this computer. Only the permissions for the chosen things are asked for."), primary, 0);
+	    kl_tr("Choose what to use on this computer. Only the permissions for the chosen things are asked for."), kl_tr("Sign in with a browser"), 0);
 
 	/* A switch for each use the service has. */
 	se_dialog_switch(app, kl_tr("Mail"), NULL, (popup->uses & KL_ONLINE_USE_MAIL) != 0U);
 	se_dialog_switch(app, kl_tr("Calendar"), NULL, (popup->uses & KL_ONLINE_USE_CALENDAR) != 0U);
-	if (popup->service == KL_ONLINE_SERVICE_APPLE)
-		return;
 
 	/* The storage, with the service's name for it. */
 	note = "Google Drive";
@@ -534,16 +536,20 @@ uses_primary(
 		KL_ONLINE_USE_STORAGE
 	};
 	struct se_cloud_popup *popup;
+	unsigned first;
 	unsigned index;
 	int on;
 
-	/* The switches that are on. */
+	/* The switches that are on; an Apple account's only one is the calendar's. */
 	popup = &app->cloud.popup;
 	popup->uses = 0U;
-	for (index = 0U; index < SE_DIALOG_SWITCHES; index++) {
+	first = 0U;
+	if (popup->service == KL_ONLINE_SERVICE_APPLE)
+		first = 1U;
+	for (index = 0U; index + first < SE_DIALOG_SWITCHES; index++) {
 		on = se_dialog_switched(app, index);
 		if (on != 0)
-			popup->uses |= uses[index];
+			popup->uses |= uses[index + first];
 	}
 
 	/* The browser or the password. */

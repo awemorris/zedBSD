@@ -25,13 +25,10 @@
 #include <stdio.h>
 #include <string.h>
 
-/* The deepest nesting of expressions and statements parsed (deeper is an error, not a crash). */
-#define PARSER_DEPTH_MAX	1000U
-
 /* How many stack checks (about one for each operand) a parse that may be stopped goes on between two times it asks. */
 #define PARSER_STOP_STEPS	2048U
 
-/* The block size of a program's arena. */
+/* The size of the first blocks of a program's arena; those of a large tree grow. */
 #define PARSER_ARENA_BLOCK	(64U * 1024U)
 
 static struct js_node *parser_program(struct js_parser *parser);
@@ -87,6 +84,9 @@ js_parse_at(
 	wb_stats_add(WB_STAT_JS_PARSE_US, wb_stats_now_us() - started);
 	wb_stats_add(WB_STAT_JS_PARSE_BYTES, (int64_t)length * 2);
 
+	/* The tree, until the program is released (a failed parse left none). */
+	js_program_count(program);
+
 	/* Succeeded or not: the parse's own result. */
 	return status;
 }
@@ -116,6 +116,9 @@ js_parse_until(
 	wb_stats_add(WB_STAT_JS_PARSE_US, wb_stats_now_us() - started);
 	wb_stats_add(WB_STAT_JS_PARSE_BYTES, (int64_t)length * 2);
 
+	/* The tree, until the program is released (a failed parse left none). */
+	js_program_count(program);
+
 	/* Succeeded or not: the parse's own result. */
 	return status;
 }
@@ -143,7 +146,7 @@ parser_run(
 	/* An empty tree and no error yet. */
 	memset(program, 0, sizeof(*program));
 	memset(error, 0, sizeof(*error));
-	wb_arena_init(&program->arena, PARSER_ARENA_BLOCK);
+	wb_arena_init_growing(&program->arena, PARSER_ARENA_BLOCK);
 
 	/* The parser lives in the arena too (its jump buffer must outlive setjmp's frame). */
 	parser = wb_arena_zalloc(&program->arena, sizeof(*parser));
@@ -261,6 +264,9 @@ js_parse_lazy(
 	wb_stats_add(WB_STAT_JS_REPARSE_US, wb_stats_now_us() - started);
 	wb_stats_add(WB_STAT_JS_REPARSE_BYTES, (int64_t)length * 2);
 
+	/* The tree, until the program is released (a failed parse left none). */
+	js_program_count(program);
+
 	/* Succeeded or not: the parse's own result. */
 	return status;
 }
@@ -284,7 +290,7 @@ js_parse_function_expression(
 	/* An empty tree and no error yet. */
 	memset(program, 0, sizeof(*program));
 	memset(error, 0, sizeof(*error));
-	wb_arena_init(&program->arena, PARSER_ARENA_BLOCK);
+	wb_arena_init_growing(&program->arena, PARSER_ARENA_BLOCK);
 
 	/* The parser lives in the arena so its jump buffer outlives setjmp's frame. */
 	parser = wb_arena_zalloc(&program->arena, sizeof(*parser));
@@ -386,7 +392,7 @@ parser_run_lazy(
 	/* An empty tree and no error yet. */
 	memset(program, 0, sizeof(*program));
 	memset(error, 0, sizeof(*error));
-	wb_arena_init(&program->arena, PARSER_ARENA_BLOCK);
+	wb_arena_init_growing(&program->arena, PARSER_ARENA_BLOCK);
 
 	/* The parser lives in the arena too. */
 	parser = wb_arena_zalloc(&program->arena, sizeof(*parser));
@@ -524,6 +530,22 @@ js_context_restore(
 }
 
 /*
+ * Counts the bytes a program's arena holds now among the memory of the
+ * process, in place of those counted for it before.
+ */
+void
+js_program_count(
+	struct js_program *program)
+{
+	size_t bytes;
+
+	/* The difference to what was counted last. */
+	bytes = wb_arena_bytes(&program->arena);
+	wb_stats_memory_add(WB_MEMORY_SCRIPT, (int64_t)bytes - (int64_t)program->counted);
+	program->counted = bytes;
+}
+
+/*
  * Frees a program's tree.
  */
 void
@@ -532,6 +554,7 @@ js_program_release(
 {
 	/* Every node and string is in the arena. */
 	wb_arena_release(&program->arena);
+	js_program_count(program);
 	memset(program, 0, sizeof(*program));
 }
 
@@ -852,25 +875,8 @@ js_text_equal(
 }
 
 /*
- * Counts one more level of nesting; too deep a source is an error, not a
- * stack overflow.
- */
-void
-js_enter(
-	struct js_parser *parser)
-{
-	/* The limit by count. */
-	parser->depth++;
-	if (parser->depth > PARSER_DEPTH_MAX)
-		parser_fail_deep(parser);
-
-	/* The limit by the stack used, which a level may take much of. */
-	js_check_stack(parser);
-}
-
-/*
- * Fails the parse when it has used the C stack it may use: for the
- * recursions that are not counted as nesting (a row of prefix operators).
+ * Fails the parse when it has used the C stack it may use: a source that
+ * nests too deeply is an error, not a stack overflow.
  * Every statement and every operand of an expression passes here, so a parse
  * that may be stopped is asked about here too.
  */
@@ -909,17 +915,6 @@ parser_check_stop(
 	/* The entry tells a parse that was stopped from one that failed. */
 	parser->stopped = 1;
 	longjmp(parser->failure, 1);
-}
-
-/*
- * Counts one level of nesting less.
- */
-void
-js_leave(
-	struct js_parser *parser)
-{
-	/* One level out. */
-	parser->depth--;
 }
 
 /*

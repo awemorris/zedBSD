@@ -1314,16 +1314,16 @@ view_list(
 		(void)snprintf(unread_number, sizeof(unread_number), "%zu", unread);
 		(void)kl_tr_format(counts, sizeof(counts), kl_tr("{1} \xc2\xb7 {2}, {3} unread"), accounts[view->account].name, total, unread_number, (const char *)NULL);
 	} else if (online != NULL && waiting) {
-		(void)snprintf(counts, sizeof(counts), "%s", online->name);
+		(void)snprintf(counts, sizeof(counts), "%s", kl_tr(online->name));
 	} else if (online != NULL) {
 		unread = 0;
 		if (place != NULL && place->unread > 0)
 			unread = (size_t)place->unread;
 		(void)snprintf(unread_number, sizeof(unread_number), "%zu", unread);
-		(void)kl_tr_format(counts, sizeof(counts), kl_tr("{1} \xc2\xb7 {2}, {3} unread"), online->name, total, unread_number, (const char *)NULL);
+		(void)kl_tr_format(counts, sizeof(counts), kl_tr("{1} \xc2\xb7 {2}, {3} unread"), kl_tr(online->name), total, unread_number, (const char *)NULL);
 		differs = strcmp(view->stream, MR_OUTBOX);
 		if (differs == 0)
-			(void)kl_tr_format(counts, sizeof(counts), kl_tr("{1} \xc2\xb7 {2} to send"), online->name, number, (const char *)NULL);
+			(void)kl_tr_format(counts, sizeof(counts), kl_tr("{1} \xc2\xb7 {2} to send"), kl_tr(online->name), number, (const char *)NULL);
 	}
 
 	/* Under the folder's name. */
@@ -3034,7 +3034,8 @@ view_no_account(
 
 /*
  * Gives the line under the form's title: for a new account whose address is
- * of a service the page offers, the row to choose; else what the form is for.
+ * of a service the page offers, the row to choose; for another of iCloud's,
+ * the password it takes; else what the form is for.
  */
 static const char *
 view_setup_hint(
@@ -3045,12 +3046,12 @@ view_setup_hint(
 		unsigned service;
 		const char *words;
 	} domains[] = {
-		{ "outlook.com", KL_ONLINE_SERVICE_MICROSOFT_PERSONAL, "For this address, go back and choose Outlook.com." },
-		{ "hotmail.com", KL_ONLINE_SERVICE_MICROSOFT_PERSONAL, "For this address, go back and choose Outlook.com." },
-		{ "live.com", KL_ONLINE_SERVICE_MICROSOFT_PERSONAL, "For this address, go back and choose Outlook.com." },
-		{ "msn.com", KL_ONLINE_SERVICE_MICROSOFT_PERSONAL, "For this address, go back and choose Outlook.com." },
-		{ "gmail.com", KL_ONLINE_SERVICE_GOOGLE, "For this address, go back and choose Google." },
-		{ "googlemail.com", KL_ONLINE_SERVICE_GOOGLE, "For this address, go back and choose Google." },
+		{ "outlook.com", KL_ONLINE_SERVICE_MICROSOFT_PERSONAL, "For this address, go back and choose Microsoft Account." },
+		{ "hotmail.com", KL_ONLINE_SERVICE_MICROSOFT_PERSONAL, "For this address, go back and choose Microsoft Account." },
+		{ "live.com", KL_ONLINE_SERVICE_MICROSOFT_PERSONAL, "For this address, go back and choose Microsoft Account." },
+		{ "msn.com", KL_ONLINE_SERVICE_MICROSOFT_PERSONAL, "For this address, go back and choose Microsoft Account." },
+		{ "gmail.com", KL_ONLINE_SERVICE_GOOGLE, "For this address, go back and choose Google Account." },
+		{ "googlemail.com", KL_ONLINE_SERVICE_GOOGLE, "For this address, go back and choose Google Account." },
 		{ "icloud.com", KL_ONLINE_SERVICE_APPLE, "For this address, go back and choose Apple Account." },
 		{ "me.com", KL_ONLINE_SERVICE_APPLE, "For this address, go back and choose Apple Account." },
 		{ "mac.com", KL_ONLINE_SERVICE_APPLE, "For this address, go back and choose Apple Account." }
@@ -3074,6 +3075,8 @@ view_setup_hint(
 			offered = ml_services_has(view, domains[index].service);
 			if (offered)
 				return domains[index].words;
+			if (domains[index].service == KL_ONLINE_SERVICE_APPLE)
+				return "With iCloud, use an app-specific password made at account.apple.com.";
 		}
 	}
 
@@ -3473,7 +3476,7 @@ view_online_places(
 
 	/* The account's name, and its address under it. */
 	account = ml_online(index);
-	y = kl_sidebar_section(style, area->x + 8, y, area->width - 16, account->name);
+	y = kl_sidebar_section(style, area->x + 8, y, area->width - 16, kl_tr(account->name));
 	(void)kl_text_draw_fit(style->text, style->canvas, area->x + 16, y + 4, account->address, 11U, 0, area->width - 32, style->theme->text_faint);
 	y += 14;
 

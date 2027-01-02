@@ -144,6 +144,12 @@ kwl_half_place(
 	int crosses;
 	int fits;
 
+	/* One window at a time, always docked (--single): none goes into a half. */
+	if (server->single) {
+		printf("KWL HALF none surface=%u why=single\n", surface->id);
+		return 0;
+	}
+
 	/* The frame of the half in the work area of that output. */
 	fits = half_frame_of(server, surface, side, slot, &frame, &title);
 	if (!fits) {

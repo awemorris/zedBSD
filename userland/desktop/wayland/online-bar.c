@@ -36,12 +36,29 @@
 #define ONLINE_BUSY_DELAY_MS	2000ULL
 #define ONLINE_BUSY_LINGER_MS	1000ULL
 
+/*
+ * What the icon and the status panel's row show: kept from one tick to the
+ * next, so the frame is drawn again only when one of them changes.
+ */
+struct online_bar_view {
+	unsigned icon;
+	unsigned pale;
+	unsigned usable;
+	unsigned on;
+	unsigned alert;
+	char text[160];
+};
+
 /* Module-wide Cloud Storage status icon and switch state. */
 static struct {
 	const char *program;
 	struct kl_backend_online_status_watch *watch;
 	unsigned watch_tried;
 	struct kl_backend_online_status status;
+	/* The last status with something busy: the row's words say this work, also for the moment after it ends. */
+	struct kl_backend_online_status shown;
+	/* What was shown at the last tick. */
+	struct online_bar_view drawn;
 	unsigned switch_pending;
 	unsigned switch_wanted;
 	uint64_t switch_until;
@@ -52,7 +69,6 @@ static struct {
 	uint64_t busy_linger_until;
 	struct kwl_plane_places icons;
 	int32_t icon_width;
-	int32_t icon_height;
 	int last_shown;
 	struct kwl_timer wake_timer;
 	unsigned timer_armed;
@@ -62,9 +78,13 @@ static const char *online_bar_program(void);
 static int online_bar_has_program(void);
 static unsigned online_bar_actual_on(const struct kl_backend_online_status *status);
 static unsigned online_bar_switch_on(uint64_t now);
-static void online_bar_activate(struct kwl_server *server, unsigned slot);
 static void online_bar_step_busy(uint64_t now, int *dirty);
 static void online_bar_arm_timer(struct kwl_server *server);
+static unsigned online_bar_icon(unsigned switch_on, unsigned *pale);
+static void online_bar_view(struct online_bar_view *view);
+static void online_bar_words(unsigned brief, unsigned *alert, char *text, size_t size);
+static int online_bar_trouble_words(unsigned *alert, char *text, size_t size);
+static void online_bar_work_words(unsigned brief, char *text, size_t size);
 
 /*
  * Overrides the cloudsync executable path checked by the bar indicator,
@@ -115,10 +135,12 @@ void
 kwl_online_bar_tick(
 	struct kwl_server *server)
 {
+	struct online_bar_view view;
 	uint64_t now;
 	unsigned changed;
 	int dirty;
 	int shown;
+	int compared;
 	int pause_error;
 	int error;
 
@@ -149,8 +171,6 @@ kwl_online_bar_tick(
 				online_bar_state.switch_pending = 0U;
 				online_bar_state.switch_until = 0ULL;
 			}
-
-			dirty = 1;
 		}
 
 		/* The popup takes the lists and the answers. */
@@ -178,6 +198,10 @@ kwl_online_bar_tick(
 		dirty = 1;
 	}
 
+	/* Keeps the work to say: while something is busy it is the latest, and it stays once it ends. */
+	if (online_bar_state.status.busy != 0U)
+		online_bar_state.shown = online_bar_state.status;
+
 	online_bar_step_busy(now, &dirty);
 	online_bar_arm_timer(server);
 
@@ -187,13 +211,21 @@ kwl_online_bar_tick(
 		dirty = 1;
 	}
 
+	/* A STATUS that leaves the icon and the row as they were draws nothing. */
+	online_bar_view(&view);
+	compared = memcmp(&view, &online_bar_state.drawn, sizeof(view));
+	if (compared != 0) {
+		online_bar_state.drawn = view;
+		dirty = 1;
+	}
+
 	if (dirty != 0)
 		server->dirty = 1;
 }
 
 /*
  * Draws the Cloud Storage icon in its 20-pixel square at x on the active
- * output's bar and records its hit box for pointer activation.
+ * output's bar and records its place, which the popup lines up under.
  */
 void
 kwl_online_bar_draw_icon(
@@ -207,6 +239,7 @@ kwl_online_bar_draw_icon(
 	float accent[4];
 	int32_t middle;
 	unsigned icon;
+	unsigned pale;
 	unsigned switch_on;
 	int shown;
 
@@ -216,61 +249,23 @@ kwl_online_bar_draw_icon(
 
 	kwl_plane_place(&online_bar_state.icons, server->view_output, x - 5, top);
 	online_bar_state.icon_width = 30;
-	online_bar_state.icon_height = KWL_GLASS_BAR - 6;
 
 	middle = top + KWL_GLASS_BAR_MIDDLE;
 	memcpy(colour, ink, sizeof(colour));
 
-	/* While the popup is open, a pale back of the accent behind the icon it opened from. */
+	/* While the popup is open, a pale back of the accent behind the icon it hangs from. */
 	if (kwl_cloud_open_output() == server->view_output) {
 		kwl_accent_colour(server, server->dark, KWL_ACCENT_FILL, 0.28f, accent);
 		glass_draw_solid(server, command, (float)(x - 5), (float)(middle - 14), (float)online_bar_state.icon_width, 28.0f, 7.0f, accent);
 	}
 
+	/* The cloud that tells the state, faded when nothing can be synced. */
 	switch_on = online_bar_switch_on(kwl_milliseconds());
-	if (switch_on == 0U || online_bar_state.status.running == 0U) {
-		icon = GLASS_ICON_CLOUD;
+	icon = online_bar_icon(switch_on, &pale);
+	if (pale != 0U)
 		colour[3] *= 0.35f;
-	} else if (online_bar_state.status.blocked > 0U ||
-	           online_bar_state.status.attention > 0U) {
-		icon = GLASS_ICON_CLOUD_ALERT;
-	} else if (online_bar_state.shown_busy != 0U) {
-		icon = GLASS_ICON_CLOUD_SYNC;
-	} else if (online_bar_state.status.accounts > 0U &&
-	           online_bar_state.status.offline >= online_bar_state.status.accounts) {
-		icon = GLASS_ICON_CLOUD;
-		colour[3] *= 0.35f;
-	} else {
-		icon = GLASS_ICON_CLOUD;
-	}
 
 	glass_draw_icon(server, command, icon, x, middle - 10, 20U, colour);
-}
-
-/*
- * Handles a left press directly on the Cloud Storage icon when no Alt
- * modifier is held.  Returns 1 if the press belonged to the cloud icon.
- */
-int
-kwl_online_bar_button(
-	struct kwl_server *server,
-	uint32_t button,
-	uint32_t state)
-{
-	int inside;
-
-	if (server == NULL || state == 0U || button != KWL_BUTTON_LEFT)
-		return 0;
-
-	inside = kwl_online_bar_in_icon(server, server->pointer_output, server->pointer_x, server->pointer_y);
-	if (inside == 0)
-		return 0;
-
-	if (kwl_input_alt_held(server) != 0)
-		return 0;
-
-	online_bar_activate(server, server->pointer_output);
-	return 1;
 }
 
 /*
@@ -287,79 +282,51 @@ kwl_online_bar_panel_state(
 	size_t size)
 {
 	const struct kl_backend_online_status *status;
-	char number[32];
 	unsigned switch_on;
 
 	status = &online_bar_state.status;
 	switch_on = online_bar_switch_on(kwl_milliseconds());
 
+	/* The switch works once the daemon runs and has an account. */
 	if (usable != NULL) {
 		*usable = 0U;
 		if (status->running != 0U && status->accounts > 0U)
 			*usable = 1U;
 	}
+
 	if (on != NULL)
 		*on = switch_on;
 	if (alert != NULL)
 		*alert = 0U;
+
+	/* A caller may want the switch alone. */
 	if (text == NULL || size == 0U)
 		return;
 
-	if (status->running == 0U) {
-		(void)snprintf(text, size, "%s", kl_tr("Sync is not running"));
+	/* Writes the row's words, and marks them when they are a warning. */
+	online_bar_words(0U, alert, text, size);
+}
+
+/* Gives the row's shorter words for a narrow row, empty when the words it says now have none. */
+void
+kwl_online_bar_panel_brief(
+	char *text,
+	size_t size)
+{
+	/* A buffer of no length takes nothing. */
+	if (text == NULL || size == 0U)
 		return;
-	}
 
-	if (switch_on == 0U) {
-		if (status->pending > 0U) {
-			(void)snprintf(number, sizeof(number), "%u", status->pending);
-			(void)kl_tr_format(text, size, kl_tr("Off - {1} changes waiting"), number, (const char *)NULL);
-		} else {
-			(void)snprintf(text, size, "%s", kl_tr("Off"));
-		}
+	online_bar_words(1U, NULL, text, size);
+}
 
-		return;
-	}
-
-	if (status->blocked > 0U) {
-		if (alert != NULL)
-			*alert = 1U;
-		(void)snprintf(number, sizeof(number), "%u", status->blocked);
-		(void)kl_tr_format(text, size, kl_tr("{1} items could not be synced"), number, (const char *)NULL);
-		return;
-	}
-
-	if (status->attention > 0U) {
-		if (alert != NULL)
-			*alert = 1U;
-		if (status->sign_in > 0U) {
-			(void)snprintf(text, size, "%s", kl_tr("Sign in again"));
-		} else if (status->full > 0U) {
-			(void)snprintf(text, size, "%s", kl_tr("The cloud storage is full"));
-		} else {
-			(void)snprintf(text, size, "%s", kl_tr("Needs your attention"));
-		}
-
-		return;
-	}
-
-	if (status->accounts > 0U && status->offline >= status->accounts) {
-		(void)snprintf(text, size, "%s", kl_tr("Offline"));
-		return;
-	}
-
-	if (status->busy != 0U) {
-		if (status->items > 0U) {
-			(void)snprintf(number, sizeof(number), "%u", status->items);
-			(void)kl_tr_format(text, size, kl_tr("Syncing {1} items"), number, (const char *)NULL);
-		} else {
-			(void)snprintf(text, size, "%s", kl_tr("Syncing..."));
-		}
-
-		return;
-	}
-
-	(void)snprintf(text, size, "%s", kl_tr("Up to date"));
+/* Tells whether the sync has gone on long enough to be shown (1) or not (0). */
+unsigned
+kwl_online_bar_shown_busy(
+	void)
+{
+	/* The same 2 seconds of patience and 1 second of rest as the icon's. */
+	return online_bar_state.shown_busy;
 }
 
 /*
@@ -453,35 +420,6 @@ kwl_online_bar_icon_place(
 	return 1;
 }
 
-/* Tests whether a pointer position hits the recorded cloud icon rectangle. */
-int
-kwl_online_bar_in_icon(
-	struct kwl_server *server,
-	unsigned slot,
-	int32_t x,
-	int32_t y)
-{
-	int32_t icon_x;
-	int32_t top;
-	int placed;
-	int shown;
-
-	shown = kwl_online_bar_width(server);
-	if (shown == 0)
-		return 0;
-
-	placed = kwl_plane_placed(&online_bar_state.icons, slot, &icon_x, &top);
-	if (placed == 0)
-		return 0;
-
-	if (x < icon_x || x >= icon_x + online_bar_state.icon_width)
-		return 0;
-	if (y < top + 3 || y >= top + 3 + online_bar_state.icon_height)
-		return 0;
-
-	return 1;
-}
-
 /* Returns the configured cloudsync executable path. */
 static const char *
 online_bar_program(
@@ -535,13 +473,220 @@ online_bar_switch_on(
 	return actual;
 }
 
-/* Single activation entry point for clicking the bar cloud icon. */
-static void
-online_bar_activate(
-	struct kwl_server *server,
-	unsigned slot)
+/* Chooses the bar's cloud, and whether it is faded. */
+static unsigned
+online_bar_icon(
+	unsigned switch_on,
+	unsigned *pale)
 {
-	kwl_cloud_open(server, slot);
+	const struct kl_backend_online_status *status;
+
+	status = &online_bar_state.status;
+	*pale = 0U;
+
+	/* Off, or no daemon: a faded cloud. */
+	if (switch_on == 0U || status->running == 0U) {
+		*pale = 1U;
+		return GLASS_ICON_CLOUD;
+	}
+
+	/* What the user can mend comes before any progress. */
+	if (status->blocked > 0U || status->attention > 0U)
+		return GLASS_ICON_CLOUD_ALERT;
+
+	/* With every account offline nothing moves. */
+	if (status->accounts > 0U && status->offline >= status->accounts) {
+		*pale = 1U;
+		return GLASS_ICON_CLOUD;
+	}
+
+	/* A sync that has gone on long enough. */
+	if (online_bar_state.shown_busy != 0U)
+		return GLASS_ICON_CLOUD_SYNC;
+
+	/* Succeeded: the plain cloud. */
+	return GLASS_ICON_CLOUD;
+}
+
+/* Gathers what the icon and the row show now. */
+static void
+online_bar_view(
+	struct online_bar_view *view)
+{
+	unsigned switch_on;
+
+	/* Cleared as a whole, so two views compare byte for byte. */
+	memset(view, 0, sizeof(*view));
+
+	/* The icon and its shade. */
+	switch_on = online_bar_switch_on(kwl_milliseconds());
+	view->icon = online_bar_icon(switch_on, &view->pale);
+
+	/* The row's switch, colour and words. */
+	kwl_online_bar_panel_state(&view->usable, &view->on, &view->alert, view->text, sizeof(view->text));
+}
+
+/*
+ * Writes the row's words, the first of these that holds: a trouble, the work
+ * under way once it has gone on long enough, no answer of the service, an
+ * account that prepares, and that all is synced.  brief asks for the shorter
+ * form, which only the work under way has; text is left empty for the rest.
+ */
+static void
+online_bar_words(
+	unsigned brief,
+	unsigned *alert,
+	char *text,
+	size_t size)
+{
+	const struct kl_backend_online_status *status;
+	int said;
+
+	status = &online_bar_state.status;
+
+	/* A trouble, or a sync that cannot run, is said before any progress. */
+	said = online_bar_trouble_words(alert, text, size);
+	if (said != 0) {
+		if (brief != 0U)
+			text[0] = '\0';
+		return;
+	}
+
+	/* The work under way, not before it has gone on for the 2 seconds. */
+	if (online_bar_state.shown_busy != 0U) {
+		online_bar_work_words(brief, text, size);
+		return;
+	}
+
+	/* The rest has no shorter form. */
+	text[0] = '\0';
+	if (brief != 0U)
+		return;
+
+	/* The service gave some account no answer. */
+	if (status->retrying > 0U) {
+		(void)snprintf(text, size, "%s", kl_tr("Trying again"));
+		return;
+	}
+
+	/* An account has not finished its first round. */
+	if (status->preparing > 0U) {
+		(void)snprintf(text, size, "%s", kl_tr("Getting ready"));
+		return;
+	}
+
+	(void)snprintf(text, size, "%s", kl_tr("Up to date"));
+}
+
+/*
+ * Writes the words of a sync that does not run, is off, has something the
+ * user can mend, or is offline.  Returns 0 and writes nothing otherwise.
+ */
+static int
+online_bar_trouble_words(
+	unsigned *alert,
+	char *text,
+	size_t size)
+{
+	const struct kl_backend_online_status *status;
+	char number[32];
+	unsigned switch_on;
+
+	status = &online_bar_state.status;
+	switch_on = online_bar_switch_on(kwl_milliseconds());
+
+	/* No daemon to sync. */
+	if (status->running == 0U) {
+		(void)snprintf(text, size, "%s", kl_tr("Sync is not running"));
+		return 1;
+	}
+
+	/* The user's switch is off; what waits for it is counted. */
+	if (switch_on == 0U) {
+		if (status->pending > 0U) {
+			(void)snprintf(number, sizeof(number), "%u", status->pending);
+			(void)kl_tr_format(text, size, kl_tr("Off - {1} changes waiting"), number, (const char *)NULL);
+		} else {
+			(void)snprintf(text, size, "%s", kl_tr("Off"));
+		}
+
+		return 1;
+	}
+
+	/* Changes that cannot be synced, in the warning colour. */
+	if (status->blocked > 0U) {
+		if (alert != NULL)
+			*alert = 1U;
+		(void)snprintf(number, sizeof(number), "%u", status->blocked);
+		(void)kl_tr_format(text, size, kl_tr("{1} items could not be synced"), number, (const char *)NULL);
+		return 1;
+	}
+
+	/* An account that waits for the user, in the warning colour. */
+	if (status->attention > 0U) {
+		if (alert != NULL)
+			*alert = 1U;
+		if (status->sign_in > 0U) {
+			(void)snprintf(text, size, "%s", kl_tr("Sign in again"));
+		} else if (status->full > 0U) {
+			(void)snprintf(text, size, "%s", kl_tr("The cloud storage is full"));
+		} else {
+			(void)snprintf(text, size, "%s", kl_tr("Needs your attention"));
+		}
+
+		return 1;
+	}
+
+	/* Every account is offline. */
+	if (status->accounts > 0U && status->offline >= status->accounts) {
+		(void)snprintf(text, size, "%s", kl_tr("Offline"));
+		return 1;
+	}
+
+	/* Succeeded: nothing of that kind is to be said. */
+	return 0;
+}
+
+/* Writes the words of the work under way: a list first, then the files sent and fetched, else a check. */
+static void
+online_bar_work_words(
+	unsigned brief,
+	char *text,
+	size_t size)
+{
+	const struct kl_backend_online_work *work;
+	unsigned way;
+
+	work = &online_bar_state.shown.work;
+
+	/* A list of the service, with or without files moving beside it. */
+	if (work->listing != 0U) {
+		if (brief != 0U) {
+			(void)snprintf(text, size, "%s", kl_tr("Listing items"));
+		} else {
+			kwl_cloud_list_words(work, 1U, text, size);
+		}
+
+		return;
+	}
+
+	/* A check that moves no file has only the one form. */
+	if (work->up_all <= 0 && work->down_all <= 0) {
+		text[0] = '\0';
+		if (brief == 0U)
+			(void)snprintf(text, size, "%s", kl_tr("Syncing..."));
+		return;
+	}
+
+	/* Files sent, fetched, or both. */
+	way = KWL_CLOUD_WAY_BOTH;
+	if (work->down_all <= 0) {
+		way = KWL_CLOUD_WAY_UP;
+	} else if (work->up_all <= 0) {
+		way = KWL_CLOUD_WAY_DOWN;
+	}
+
+	kwl_cloud_way_words(work, way, brief, text, size);
 }
 
 /* Applies 2-second start and 1-second linger hysteresis to the busy icon state. */

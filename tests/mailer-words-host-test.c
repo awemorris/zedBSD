@@ -89,7 +89,7 @@ static int words_look_buttons;
  * and keys, and the name the form shows for an example.
  */
 static const char *const words_names[] = {
-	"Microsoft 365", "Outlook.com", "Google", "Gmail", "Apple Account", "iCloud Mail", "Cc", "OK", "Alex Example"
+	"Entra ID (Azure AD)", "Entra ID", "Outlook.com, Hotmail", "Google", "Gmail", "Apple Account", "iCloud Mail", "Cc", "OK", "Alex Example"
 };
 
 /* The dates the tests write, newest first: today, yesterday, this week, this year and last year. */
@@ -726,6 +726,9 @@ words_screens(
 	words_scene(mailer, "services");
 	mailer->view.choosing = 0;
 	words_scene(mailer, "form");
+	kl_field_set(&mailer->view.setup_address, "taro@icloud.com");
+	words_scene(mailer, "form-icloud");
+	kl_field_set(&mailer->view.setup_address, "");
 	ml_view_action(&mailer->view, ML_ACTION_CANCEL, test_now_us);
 
 	/* The form of an account there is, with Remove Account. */

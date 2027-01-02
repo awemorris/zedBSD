@@ -485,11 +485,11 @@ main_loop(
 		if (main_app.dirty)
 			timeout = 0;
 
-		/* With time to spare, a neighbouring image is decoded ahead, one a round. */
+		/* With time to spare, a neighbouring image is read ahead, and looked at soon without keeping the loop from waiting. */
 		if (timeout > 0) {
 			prefetched = iv_app_prefetch(&main_app);
-			if (prefetched)
-				timeout = 0;
+			if (prefetched && timeout > IV_LOAD_LOOK_MS)
+				timeout = IV_LOAD_LOOK_MS;
 		}
 
 		/* Waits (a key held repeats within, after its release if that came); a lost connection ends the run. */
@@ -524,13 +524,17 @@ main_loop(
 		main_undo();
 		main_copy();
 
-		/* An image opened: its title and the recent files; the full screen asked for or given. */
-		main_opened();
+		/* The full screen asked for or given. */
 		main_fullscreen();
 
-		/* Time passes for the viewer and the fingers; the menus and the titlebar show its state. */
+		/* Time passes for the viewer and the fingers. */
 		(void)iv_app_tick(&main_app, now);
 		(void)iv_touch_tick(&main_touch, &main_app, kl_clock_us());
+
+		/* An image opened (this round's, or read by now): its title and the recent files. */
+		main_opened();
+
+		/* The menus and the titlebar show the viewer's state. */
 		main_state(&state);
 		iv_menu_refresh(&main_menu, &state);
 		iv_titlebar_refresh(&main_titlebar, &state);

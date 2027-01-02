@@ -285,7 +285,7 @@ page_bubble_place(
 	/* A fixed header's control keeps its bubble with it. */
 	bubble->pin = 0;
 	if (tree == &page->layout)
-		bubble->pin = layout_pin_of(tree, box);
+		bubble->pin = layout_pin_tree_of(tree, box);
 	bubble->placed = 1;
 }
 

@@ -1,0 +1,17 @@
+g-clip 50 40 d1
+g-clip 150 40 s1
+own-clip 50 140 d2
+own-clip 150 140 s2
+mask 50 240 d3
+mask 150 240 d3
+front 50 340 d4
+front 150 340 r4
+moved-clip 10 440 s5
+moved-clip 50 440 d5
+moved-clip 110 440 d5
+moved-clip 150 440 s5
+opacity0 50 540 d6
+circle 350 40 d8
+circle 325 15 s8
+circle 450 40 s8
+scaled d7 s7

@@ -2030,9 +2030,15 @@ struct kwl_server {
 	unsigned glass;
 	/*
 	 * The glass look is the solid look (no blur, no wallpaper, no see-through
-	 * panels): --solid and then desktop.look decide, at the start only.
+	 * panels): --simple or --solid, and then desktop.look unless the command
+	 * line's look is fixed, decide, at the start only.
 	 */
 	unsigned glass_solid;
+	/*
+	 * Nonzero when the command line's look holds against desktop.look
+	 * (role.c, kwl_look_resolve): the setting is read but does not change it.
+	 */
+	unsigned look_fixed;
 	const char *font_path;
 	const char *fallback_font_path;
 	const char *wallpaper_path;
@@ -2373,6 +2379,11 @@ struct kwl_server {
 	 * under its own bar.
 	 */
 	unsigned layout_mode[KWL_PLANE_SLOTS];
+	/*
+	 * Nonzero when one window at a time is shown, always docked (--single):
+	 * every output starts in the docked mode and no window leaves it.
+	 */
+	unsigned single;
 	/*
 	 * Each desktop's docked owner in the docked mode of each output (WS181,
 	 * shell.c's layout_follow; the output's slot, ws113-p015): the docked
@@ -3248,6 +3259,7 @@ void kwl_accent_colour(const struct kwl_server *server, int dark_ground, unsigne
 unsigned kwl_accent_as_is(struct kwl_server *server);
 void kwl_accent_done(struct kwl_server *server, unsigned previous);
 int kwl_glass_open_docked(struct kwl_server *server, struct kwl_object *surface);
+void kwl_glass_single_begin(struct kwl_server *server);
 unsigned kwl_glass_covers(struct kwl_server *server);
 void kwl_glass_open_wiseview(struct kwl_server *server, const char *via);
 
@@ -3303,6 +3315,9 @@ int kwl_settings_home(char *home, size_t size);
 int kwl_system_bind(struct kwl_object *manager);
 int kwl_system_request(struct kwl_object *object, uint32_t opcode, const unsigned char *bytes, size_t size);
 void kwl_system_tick(struct kwl_server *server);
+
+/* Whether a thread changes an account, waiting for the tool it started: the loop collects no child then. */
+int kwl_system_account_running(void);
 
 /* The sound's playback streams (audio-stream.c, WS191). */
 int kwl_audio_offered(void);
@@ -3780,14 +3795,25 @@ void kwl_online_bar_set_program(const char *path);
 int kwl_online_bar_width(struct kwl_server *server);
 void kwl_online_bar_tick(struct kwl_server *server);
 void kwl_online_bar_draw_icon(struct kwl_server *server, struct kwl_list *command, int32_t x, int32_t top, const float *ink);
-int kwl_online_bar_button(struct kwl_server *server, uint32_t button, uint32_t state);
 void kwl_online_bar_panel_state(unsigned *usable, unsigned *on, unsigned *alert, char *text, size_t size);
 void kwl_online_bar_panel_switch(struct kwl_server *server);
 void kwl_online_bar_panel_open(struct kwl_server *server, unsigned slot);
 void kwl_online_bar_close(void);
 struct kl_backend_online_status_watch *kwl_online_bar_watch(void);
 int kwl_online_bar_icon_place(unsigned slot, int32_t *x, int32_t *top, int32_t *width);
-int kwl_online_bar_in_icon(struct kwl_server *server, unsigned slot, int32_t x, int32_t y);
+unsigned kwl_online_bar_shown_busy(void);	/* 1: the sync has gone on long enough to be shown */
+void kwl_online_bar_panel_brief(char *text, size_t size);	/* the row's shorter text, empty when it has none */
+
+/* The words of the cloud work under way (cloud-words.c), as the row and the popup say it. */
+struct kl_backend_online_work;
+enum kwl_cloud_way {
+	KWL_CLOUD_WAY_UP,
+	KWL_CLOUD_WAY_DOWN,
+	KWL_CLOUD_WAY_BOTH
+};
+void kwl_cloud_number(int64_t number, char *text, size_t size);	/* a comma between each three digits */
+void kwl_cloud_way_words(const struct kl_backend_online_work *work, unsigned way, unsigned brief, char *text, size_t size);
+void kwl_cloud_list_words(const struct kl_backend_online_work *work, unsigned brief, char *text, size_t size);	/* brief: as the status panel's row says it */
 
 /*
  * The second level of Cloud Storage (cloud-bar.c): what a place of its popup

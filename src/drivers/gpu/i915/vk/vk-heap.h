@@ -32,14 +32,14 @@
  *           same way
  *   0x3000  scratch for the post-sync writes
  *
- * The kernel object is a row of instruction windows, each the instruction
- * heap of the operations that run one set of kernels: the vertex kernel at
- * 0, the geometry kernel after it and the pixel kernel after that, each at
- * the next kernel alignment, and threads that only end themselves
- * everywhere else.  The kernels share the window by their sizes, so one
- * large kernel fits beside small ones.  A pipeline's kernels, and the
- * rectangle kernels, are placed in a window once and found there by every
- * later operation.
+ * The kernel object is filled from its start with instruction windows, each
+ * the instruction heap of the operations that run one set of kernels: the
+ * vertex kernel at 0, the geometry kernel after it and the pixel kernel
+ * after that, each at the next kernel alignment, and threads that only end
+ * themselves everywhere else.  A window is as large as its kernels need, so
+ * large pipelines and many small ones share the object.  A pipeline's
+ * kernels, and the rectangle kernels, are placed in a window once and found
+ * there by every later operation.
  */
 
 #ifndef DRIVERS_GPU_I915_VK_VK_HEAP_H
@@ -135,30 +135,32 @@
 #define I915_GFX_SCRATCH		0x3000U
 
 /*
- * The size of an instruction window, and the alignment of a kernel in it:
- * a kernel start pointer (3DSTATE_VS, _GS and _PS dword 1) drops the low
- * six bits.  128 KiB holds a vertex kernel of about 60 KiB (a WebGL map
- * renderer's) beside its pixel kernel; the instruction buffer size of
- * STATE_BASE_ADDRESS is programmed as large as it goes, so a window of any
- * size is addressable.  A compute kernel, or a blit's, has a window to
- * itself.
+ * The most one set of kernels takes in an instruction window, and the
+ * alignment of a kernel in it: a kernel start pointer (3DSTATE_VS, _GS and
+ * _PS dword 1) drops the low six bits.  2 MiB is half of the kernel object,
+ * so other sets stay in place beside one of the largest size; a kernel of
+ * a physically based material with shadows is about 200 KiB.  The
+ * instruction buffer size of STATE_BASE_ADDRESS is programmed as large as
+ * it goes, so a window of any size is addressable.  A compute kernel, or a
+ * blit's, has a window to itself.
  *
  * Values referenced: Mesa 25.0.7 src/intel/genxml/gen120.xml (3DSTATE_VS
  * Kernel Start Pointer, bits 63:6).
  */
-#define I915_GFX_INSTRUCTION_BYTES	0x20000U
+#define I915_GFX_INSTRUCTION_BYTES	0x200000U
 #define I915_GFX_KERNEL_ALIGN		64U
 
 /*
  * Where one set of kernels sits in its instruction window: the offset of
- * the vertex, the geometry and the pixel kernel from the window's start.
- * A stage without a kernel takes no room (its offset is where the next
- * kernel starts), so its stage must be off.
+ * the vertex, the geometry and the pixel kernel from the window's start,
+ * and where the last of them ends.  A stage without a kernel takes no room
+ * (its offset is where the next kernel starts), so its stage must be off.
  */
 struct i915_gfx_kernel_layout {
 	uint32_t vs_offset;
 	uint32_t gs_offset;
 	uint32_t ps_offset;
+	uint32_t bytes;
 };
 
 /*
@@ -196,15 +198,35 @@ i915_gfx_kernel_layout(
 	layout->ps_offset = (end + I915_GFX_KERNEL_ALIGN - 1U) & ~(I915_GFX_KERNEL_ALIGN - 1U);
 	end = layout->ps_offset + ps_bytes;
 
-	/* The three fit when the pixel kernel ends inside the window. */
+	/* The set ends where the pixel kernel does. */
+	layout->bytes = end;
+
+	/* The three fit when they take no more than one set may. */
 	return end <= I915_GFX_INSTRUCTION_BYTES;
 }
 
-/* How many instruction windows the kernel object has. */
-#define I915_GFX_KERNEL_WINDOWS		32U
-
 /* The size of the kernel object. */
-#define I915_GFX_KERNEL_BYTES		(I915_GFX_KERNEL_WINDOWS * I915_GFX_INSTRUCTION_BYTES)
+#define I915_GFX_KERNEL_BYTES		0x400000U
+
+/*
+ * The alignment of a window in the kernel object, which is that of the
+ * instruction base address a dispatch makes of it, and the room left after
+ * a window's last kernel, which instruction fetch may read ahead into.
+ */
+#define I915_GFX_WINDOW_ALIGN		4096U
+#define I915_GFX_WINDOW_GUARD		1024U
+
+/* Returns how much of the kernel object the window of a laid out set of kernels takes. */
+static inline uint32_t
+i915_gfx_window_bytes(
+	const struct i915_gfx_kernel_layout *layout)
+{
+	uint32_t end;
+
+	/* The kernels and the room after them, up to where the next window may start. */
+	end = layout->bytes + I915_GFX_WINDOW_GUARD;
+	return (end + I915_GFX_WINDOW_ALIGN - 1U) & ~(I915_GFX_WINDOW_ALIGN - 1U);
+}
 
 /*
  * The size of the batch object the operations of a submission are written

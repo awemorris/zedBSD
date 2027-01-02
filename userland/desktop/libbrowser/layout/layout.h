@@ -309,6 +309,15 @@ struct layout_margin_collapse {
  */
 #define LAYOUT_KEPT_NARROW	3
 
+/* The natural size of an <svg>, in the coordinates its box is laid out in: each side where there is one, and the width over the height (0 for no ratio). */
+struct layout_natural {
+	layout_unit width;
+	layout_unit height;
+	int has_width;
+	int has_height;
+	float ratio;
+};
+
 /*
  * A min-content width a box was measured to have, with what it was measured
  * under: the box's own sizes that the measurement keeps, its box-sizing and
@@ -324,6 +333,8 @@ struct layout_kept_narrow {
 	layout_unit containing;
 	int definite;
 	int indefinite;
+	/* What is around the box (layout_given_around). */
+	uint64_t around;
 	layout_unit box;
 };
 
@@ -1079,6 +1090,8 @@ struct layout_box {
 	/* How far a sticky box is moved from where the flow put it (sticky.c). */
 	layout_unit sticky_dx;
 	layout_unit sticky_dy;
+	/* How far down the content of a scroller stood scrolled when it was moved last (scroll.c); only one layout_scroll_offset gives an offset for has it. */
+	layout_unit scrolled_y;
 	/*
 	 * What the box and all inside it cover, from its own corner, and the size of its border box then, while nothing in it
 	 * was laid out or moved since (cover_known; scroll.c).
@@ -1263,11 +1276,14 @@ struct layout_rect {
  * What the painting lays on a part of a text node's glyphs: a ground over
  * that part of one of its lines, and the glyphs drawn on it again in another
  * colour (the text an input method composes in an editing host, or the
- * character a kana input's caret covers there, which caret says).
+ * character a kana input's caret covers there, which caret says; middle is
+ * then the middle of that character across the page, as the caret may be
+ * wider than it).
  */
 struct layout_mark {
 	const struct dom_node *node;
 	struct layout_rect rect;
+	layout_unit middle;
 	uint32_t ground;
 	uint32_t ink;
 	int caret;
@@ -1400,6 +1416,9 @@ struct layout_transition {
 #define LAYOUT_PIN_NONE		0
 #define LAYOUT_PIN_FIXED	1
 #define LAYOUT_PIN_STICKY	2
+/* The pins of the scroller the drawing may move the content of (roll.c): its content, and a box that sticks to it. */
+#define LAYOUT_PIN_ROLL		3
+#define LAYOUT_PIN_ROLL_STICKY	4
 
 /*
  * A pin: how far the page's sticky pass moves a box down at a scroll of
@@ -1411,6 +1430,11 @@ struct layout_transition {
  * height less its bottom offset less the bottom of that box (has_trail),
  * low and high the limits its containing block's content box less its
  * margins gives.
+ * The content of the rolled scroller (LAYOUT_PIN_ROLL) moves up as the
+ * scroller scrolls on from rolled.  A box that sticks to that scroller
+ * (LAYOUT_PIN_ROLL_STICKY) moves so too, less how far it sticks: lead and
+ * trail are as a sticky box's, against the scroller's scroll in place of
+ * the page's.
  */
 struct layout_pin {
 	int kind;
@@ -1421,6 +1445,11 @@ struct layout_pin {
 	layout_unit low;
 	layout_unit high;
 	layout_unit baked;
+	/* For the two kinds of a rolled scroller: the tree's pin that moves the scroller itself (0: none), and the place of its scroll its content was laid out at. */
+	uint32_t outer;
+	layout_unit rolled;
+	/* Set for a LAYOUT_PIN_ROLL_STICKY pin whose box is limited by the scroller itself: that content box does not move with the content, so low and high are the rooms at rolled before they are cut at 0, and are moved and cut as the scroller scrolls. */
+	int port_block;
 };
 
 /*
@@ -1447,6 +1476,15 @@ struct layout_sticky_limits {
 #define LAYOUT_PIN_NESTED	0x1U	/* a sticky box moved inside another moving box, or held by a scrollport another box moves the box against */
 #define LAYOUT_PIN_FOLLOW	0x2U	/* a box an anchor inside a sticky box places (it follows the sticky box from outside it) */
 #define LAYOUT_PIN_ODD		0x4U	/* a fixed or sticky box the painting does not paint as a layer of its own (not a block) inside a moving box */
+
+/* Why the drawing may not move the content of the rolled scroller (layout_tree.roll_flags, paint_list.roll_flags). */
+#define LAYOUT_ROLL_GROUP	0x1U	/* the scroller is painted scaled, or in a group that turns, filters or blends it */
+#define LAYOUT_ROLL_NESTED	0x2U	/* a box that sticks to the scroller is inside another or a scaled one, or a group of the content holds items of several pins */
+#define LAYOUT_ROLL_ANCHOR	0x4U	/* an anchor places a box that does not move as the anchor does */
+#define LAYOUT_ROLL_BACKGROUND	0x8U	/* a background of the scroller or its content is placed against another box */
+#define LAYOUT_ROLL_PAGE	0x10U	/* the page does not move the scroller by the person's distance alone (page.c) */
+#define LAYOUT_ROLL_TRANSITION	0x20U	/* a view transition is shown */
+#define LAYOUT_ROLL_PINS	0x40U	/* the list's own pins may not move its items (paint_list.pin_flags) */
 
 struct layout_tree;
 struct layout_ahead;
@@ -1782,6 +1820,22 @@ struct layout_tree {
 	uint32_t pin_count;
 	int32_t *pin_up;
 	unsigned pin_flags;
+	/*
+	 * The scroller the drawing may move the content of (roll.c; NULL: none) and its pins: roll_pins[0] its content, the
+	 * others the boxes that stick to it.  Their numbers follow those of pins (layout_roll_base).  roll_of gives, for the
+	 * pin of a box of sticky inside the scroller, the one that stands for it.  roll_flags tells why the drawing may not
+	 * move the content (LAYOUT_ROLL_*).
+	 */
+	const struct layout_box *roll_box;
+	struct layout_pin *roll_pins;
+	uint32_t roll_count;
+	uint32_t *roll_of;
+	unsigned roll_flags;
+	/* The box the anchors were last looked at for (NULL: none), and whether one ties a box it moves to one it does not. */
+	const struct layout_box *roll_anchor_box;
+	int roll_anchored;
+	/* How far above and below its clip the content of the rolled scroller is painted (0: as of any scroller). */
+	layout_unit roll_room[2];
 	/* The scroll of the viewport the tree is built for (fixed boxes are placed in the viewport at that scroll); sticky.c moves them from it. */
 	layout_unit scroll_x;
 	layout_unit scroll_y;
@@ -1998,7 +2052,12 @@ void layout_box_model(struct layout_box *box, layout_unit containing_width);
 void layout_auto_margins(struct layout_box *box, layout_unit containing_width);
 int layout_replaced_is_canvas(const struct layout_box *box);
 int layout_replaced_compressible(const struct layout_box *box);
+/* Tells whether a percentage of a replaced box's style makes its narrowest width nothing. */
+int layout_replaced_compressed(const struct layout_box *box);
+/* Finds the width the percentages of a replaced box's widths are of: a control in the no room of a narrowest measurement has none. */
+layout_unit layout_replaced_basis(const struct layout_tree *tree, const struct layout_box *box, layout_unit containing_width);
 int layout_replaced_ratio(const struct layout_box *box, float *ratio);
+int layout_svg_natural(const struct layout_box *box, struct layout_natural *natural);
 int layout_replaced_sideways(const struct layout_box *box);
 int layout_replaced_fills(const struct layout_box *box);
 /* Builds the box of one element under a box, and of what is inside it (as the build of the children does): the boxes foreign.c makes of an svg's foreignObject elements. */
@@ -2521,6 +2580,8 @@ void layout_anchor_frame_note(struct dom_document *document, const struct layout
 int layout_scroll_offset(const struct layout_box *box, double *x, double *y);
 void layout_scroll_flow(const struct layout_box *box, layout_unit *left, layout_unit *top, layout_unit *right, layout_unit *bottom);
 void layout_scroll_measure(const struct layout_box *box, layout_unit moved_x, layout_unit moved_y, struct layout_scroll_extent *extent);
+/* What a box and what is inside it cover (left, top, right, bottom) where they stand, as what a container scrolls over counts it (nothing: left is past right). */
+void layout_scroll_cover(const struct layout_box *box, layout_unit bounds[4]);
 const struct layout_box *layout_containing_box(const struct layout_box *box);
 /* Tells which ends of the axes a style's scrolling starts at (flow runs from the right or the bottom). */
 void layout_scroll_flows(const struct css_style *style, int *flip_x, int *flip_y);
@@ -2585,6 +2646,7 @@ int layout_try_remembers(void);
 int layout_sticky_build(struct layout_tree *tree);
 int layout_sticky_apply(struct layout_tree *tree, layout_unit scroll_x, layout_unit scroll_y);
 int layout_sticky_limits(const struct layout_box *box, int horizontal, struct layout_sticky_limits *limits);
+int layout_sticky_port_rooms(const struct layout_box *box, const struct layout_sticky_limits *limits, layout_unit *back, layout_unit *on);
 layout_unit layout_pin_shift(const struct layout_pin *pin, layout_unit scroll_y);
 layout_unit layout_whole_scroll(layout_unit scroll_y);
 int layout_pins_follow(const struct layout_pin *painted, const struct layout_pin *now, uint32_t count, layout_unit scroll_y);
@@ -2592,6 +2654,15 @@ int layout_sticky_scaled(const struct layout_tree *tree);
 void layout_pin_sticky(struct layout_pin *pin, layout_unit start, layout_unit end, layout_unit viewport_height,
     int has_lead, layout_unit lead_inset, int has_trail, layout_unit trail_inset, layout_unit limit_start, layout_unit limit_end);
 uint32_t layout_pin_of(const struct layout_tree *tree, const struct layout_box *box);
+/* The number of the first pin of the rolled scroller in a tree's list: after the tree's own (pins[0], none, is always there). */
+uint32_t layout_roll_base(const struct layout_tree *tree);
+int layout_roll_apply(struct layout_tree *tree, const struct layout_box *box, unsigned flags);
+int layout_roll_holds(const struct layout_tree *tree, const struct layout_box *box);
+uint32_t layout_roll_pin(const struct layout_tree *tree, const struct layout_box *box, uint32_t pin);
+uint32_t layout_pin_outer(const struct layout_tree *tree, uint32_t pin);
+uint32_t layout_pin_tree_of(const struct layout_tree *tree, const struct layout_box *box);
+layout_unit layout_pin_moved(const struct layout_pin *pins, uint32_t count, uint32_t pin, layout_unit scroll_y);
+layout_unit layout_pin_rolled(const struct layout_pin *pin, layout_unit roll_y);
 
 /* Reports a block container's align-content (a cell's vertical-align too) as a vertical-align, or -1 for none (block.c). */
 int layout_content_valign(const struct layout_box *box);
@@ -2680,6 +2751,7 @@ void layout_cuts_release(struct layout_tree *tree);
 int layout_max_content(struct layout_tree *tree, struct layout_box *box, layout_unit *width);
 int layout_content_widths(struct layout_tree *tree, struct layout_box *box, layout_unit *most, layout_unit *least);
 int layout_carried_width(const struct layout_tree *tree, const struct layout_box *box, layout_unit *width);
+layout_unit layout_carried_limits(const struct layout_box *box, layout_unit basis, layout_unit width);
 int layout_ratio_floors(const struct layout_box *box);
 int layout_ratio_floor(struct layout_tree *tree, struct layout_box *box, layout_unit *width);
 int layout_length_keyword(const struct css_length *length);
@@ -2745,6 +2817,8 @@ layout_unit layout_measured_width(const struct layout_box *box, int narrow);
 int layout_grid_item(struct layout_tree *tree, struct layout_box *child, layout_unit width);
 int layout_block_kept(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width);
 void layout_flex_memo_check(const struct layout_box *box);
+/* Makes a number of what a layout of a box reads of its surroundings besides its room and its containing block's height (given.c). */
+uint64_t layout_given_around(const struct layout_tree *tree, const struct layout_box *box);
 /* Whether the layouts left out of a flex container are made all the same and compared (BROWSER_LAYOUT_MEMO_VERIFY). */
 int layout_memo_verifying(void);
 void layout_multicol_uncut(struct layout_box *box, int depth);

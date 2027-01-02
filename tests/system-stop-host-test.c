@@ -23,6 +23,11 @@
  * once, also in a thermal emergency, where the machine is halted after it;
  * and a caller that is not init is refused without touching anything.
  *
+ * It also runs the system sleep (system_sleep()) against the end of init: a
+ * sleep goes to the platform while init runs, a second one during it is
+ * refused, and once init ended every sleep is refused without touching a
+ * device, leaving no mark that a sleep is under way.
+ *
  * Build and run from the top of the tree with tests/system-stop-host-test.sh.
  * The last line is "system-stop-host-test: PASS".
  */
@@ -78,6 +83,17 @@ static bool thermal_emergency;
 static struct process caller_process;
 static struct thread caller_thread;
 
+/* Whether init ended, the request a sleep copies, and the sleeps made. */
+static bool init_over;
+static struct system_sleep_request sleep_ask;
+static struct system_sleep_request sleep_answer;
+static unsigned sleep_calls;
+
+/* Whether the sleep asks for a second one, and what that one answered. */
+static bool sleep_twice;
+static int second_result;
+static bool active_during_sleep;
+
 /* Where a halt or reboot returns to. */
 static void *stop_jump[5];
 
@@ -94,6 +110,9 @@ static void test_preparation_succeeds(void);
 static void test_power_off_fails(void);
 static void test_emergency_power_off_fails(void);
 static void test_not_init(void);
+static void test_sleep_while_init_runs(void);
+static void test_sleep_twice(void);
+static void test_sleep_after_init_ended(void);
 
 /* Runs every case. */
 int
@@ -106,6 +125,9 @@ main(
 	test_power_off_fails();
 	test_emergency_power_off_fails();
 	test_not_init();
+	test_sleep_while_init_runs();
+	test_sleep_twice();
+	test_sleep_after_init_ended();
 
 	printf("system-stop-host-test: PASS\n");
 
@@ -119,6 +141,87 @@ thread_current(
 	void)
 {
 	return &caller_thread;
+}
+
+/* The caller is root. */
+struct ucred *
+cred_current_ref(
+	void)
+{
+	return (struct ucred *)&caller_process;
+}
+
+/* Root may ask for a sleep. */
+int
+cred_is_superuser(
+	const struct ucred *cred)
+{
+	CHECK(cred == (const struct ucred *)&caller_process);
+	return 1;
+}
+
+/* The reference is given back. */
+void
+cred_release(
+	struct ucred *cred)
+{
+	CHECK(cred == (struct ucred *)&caller_process);
+}
+
+/* The request of the sleep is the case's, and the answer is kept. */
+int
+copyin(
+	uintptr_t source,
+	void *destination,
+	size_t size)
+{
+	CHECK(source == (uintptr_t)&sleep_ask);
+	CHECK(size == sizeof(sleep_ask));
+	kern_memcpy(destination, &sleep_ask, size);
+	return 0;
+}
+
+/* The answer of the sleep goes back to where the request came from. */
+int
+copyout(
+	const void *source,
+	uintptr_t destination,
+	size_t size)
+{
+	CHECK(destination == (uintptr_t)&sleep_ask);
+	CHECK(size == sizeof(sleep_answer));
+	kern_memcpy(&sleep_answer, source, size);
+	return 0;
+}
+
+/* The platform can sleep to idle. */
+int
+kern_sleep_supported(
+	void)
+{
+	return 1;
+}
+
+/* A sleep is counted; the case may ask for a second one while it runs. */
+void
+kern_sleep_s0idle(
+	struct kern_sleep_outcome *outcome)
+{
+	sleep_calls++;
+	kern_memset(outcome, 0, sizeof(*outcome));
+	active_during_sleep = system_sleep_active();
+	if (sleep_twice) {
+		sleep_twice = false;
+		second_result = system_sleep((uintptr_t)&sleep_ask);
+	}
+}
+
+/* init ended when the case says so. */
+bool
+kern_init_has_ended(
+	void)
+{
+	return init_over;
 }
 
 /* The thermal guard does not hold the way of stopping. */
@@ -219,6 +322,13 @@ world_init(
 	prepare_error = 0;
 	poweroff_error = 0;
 	thermal_emergency = false;
+	init_over = false;
+	sleep_calls = 0;
+	sleep_twice = false;
+	second_result = 0;
+	active_during_sleep = false;
+	kern_memset(&sleep_ask, 0, sizeof(sleep_ask));
+	sleep_ask.mode = KERN_SYSTEM_SLEEP_S0IDLE;
 	caller_process.pid = pid;
 	caller_thread.proc = &caller_process;
 }
@@ -402,4 +512,60 @@ test_not_init(
 
 	CHECK(result == EPERM);
 	CHECK(event_count == 0);
+}
+
+/* While init runs a sleep goes to the platform, and leaves no mark behind. */
+static void
+test_sleep_while_init_runs(
+	void)
+{
+	int result;
+
+	case_name = "sleep";
+	world_init(1);
+	result = system_sleep((uintptr_t)&sleep_ask);
+
+	CHECK(result == 0);
+	CHECK(sleep_calls == 1);
+	CHECK(active_during_sleep);
+	CHECK(!system_sleep_active());
+}
+
+/* A second sleep while one is under way is refused, and the first goes on. */
+static void
+test_sleep_twice(
+	void)
+{
+	int result;
+
+	case_name = "sleep twice";
+	world_init(1);
+	sleep_twice = true;
+	result = system_sleep((uintptr_t)&sleep_ask);
+
+	CHECK(result == 0);
+	CHECK(second_result == EBUSY);
+	CHECK(sleep_calls == 1);
+	CHECK(!system_sleep_active());
+}
+
+/* Once init ended every sleep is refused, and no device is touched. */
+static void
+test_sleep_after_init_ended(
+	void)
+{
+	int result;
+
+	case_name = "sleep after init ended";
+	world_init(1);
+	init_over = true;
+
+	result = system_sleep((uintptr_t)&sleep_ask);
+	CHECK(result == EBUSY);
+	CHECK(!system_sleep_active());
+
+	result = system_sleep((uintptr_t)&sleep_ask);
+	CHECK(result == EBUSY);
+	CHECK(!system_sleep_active());
+	CHECK(sleep_calls == 0);
 }

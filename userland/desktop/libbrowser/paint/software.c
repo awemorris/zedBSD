@@ -5518,7 +5518,7 @@ software_image(
 	for (y = first_y; y < last_y; y++) {
 		coverage_y = software_overlap(top, bottom, y);
 		software_clip_plain(clip, y, &plain_from, &plain_to);
-		v = (int)floorf(((float)y + 0.5f - origin_y) * scale_y);
+		v = (int)floorf(((float)y + 0.5f - origin_y) * scale_y - PAINT_NEAREST_TIE);
 		if (v < 0)
 			v = 0;
 		if (v > texel_height - 1)
@@ -5558,7 +5558,7 @@ software_image(
 			}
 			coverage_x = software_overlap(left, right, x);
 			if (direct || item->nearest) {
-				u = (int)floorf(((float)x + 0.5f - origin_x) * scale_x);
+				u = (int)floorf(((float)x + 0.5f - origin_x) * scale_x - PAINT_NEAREST_TIE);
 				if (u < 0)
 					u = 0;
 				if (u > texel_width - 1)

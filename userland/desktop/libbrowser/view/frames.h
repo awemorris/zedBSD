@@ -29,6 +29,7 @@
 #include <stddef.h>
 
 struct view_frames;
+struct bind_move;
 struct page;
 struct page_frame_calls;
 
@@ -89,5 +90,8 @@ uint64_t view_focus_settle(struct browser_view *view);
 
 /* Tells the view when the program handed over the input that is about to run on its own thread, on wb_stats_now_us's clock (0: it did not wait; view.c). */
 void view_set_input_time(struct browser_view *view, int64_t input_us);
+
+/* Tells the view the movements the move of the pointer that is about to run on its own thread merged (NULL, 0: none; view.c); the caller keeps them until the move ran. */
+void view_set_moves(struct browser_view *view, const struct bind_move *moves, size_t move_count);
 
 #endif

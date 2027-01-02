@@ -114,8 +114,10 @@
  * with BY, the gesture's scroller is then moved BY pixels down and the answer
  * written again as "ZRUN scroll-place N kind=... y=... high=...");
  * touch:C,X,Y,K (the finger C, K is down, move, up or cancel; a down's answer
- * is written as "ZRUN touch-action C actions=0x.."); tap:C,X,Y; and key:K (a
- * word of --key).
+ * is written as "ZRUN touch-action C actions=0x.."); tap:C,X,Y; show:B (B is 0
+ * when the view's user cannot see it from then on, or 1); wait:MS (the view
+ * goes on for so many milliseconds of the real time, at most 10000); and key:K
+ * (a word of --key).
  *
  * --output=OUT.ppm (--run) draws the view as it is after the input, with the
  * CPU, and writes it as a PPM file.
@@ -344,7 +346,7 @@ static int main_steps(struct main_page *page, const char *list);
 static int main_step(struct main_page *page, const char *step, uint32_t number);
 static int main_step_numbers(const char **at, double *values, unsigned wanted);
 static int main_gesture(struct main_page *page, const char *text, int kind, uint32_t number);
-static void main_pause(struct main_page *page);
+static void main_pause(struct main_page *page, unsigned milliseconds);
 static int main_gpu_first(struct main_page *page);
 static int main_open(const struct main_options *options, const void *stack_base, unsigned flags, struct main_page *page);
 static int main_settle(struct main_page *page, unsigned flags);
@@ -883,7 +885,7 @@ main_keys(
 			/* Pressed (and repeated while held) and let go at the focused element, then the page settles. */
 			(void)browser_view_key(page->view, key, code, text, 1, 0, modifiers);
 			for (repeat = 0U; held && repeat < MAIN_KEY_REPEATS; repeat++) {
-				main_pause(page);
+				main_pause(page, MAIN_GESTURE_STEP_MS);
 				(void)browser_view_key(page->view, key, code, text, 1, 1, modifiers);
 			}
 			(void)browser_view_key(page->view, key, code, text, 0, 0, modifiers);
@@ -1051,6 +1053,18 @@ main_step(
 		if (page == NULL)
 			return 0;
 		(void)browser_view_touch_tap(page->view, (uint32_t)values[0], (float)values[1], (float)values[2], BROWSER_BUTTON_PRIMARY, 0U);
+	} else if (strncmp(step, "show:", 5U) == 0) {
+		if (!main_step_numbers(&at, values, 1U) || *at != '\0' || (values[0] != 0.0 && values[0] != 1.0))
+			goto bad;
+		if (page == NULL)
+			return 0;
+		browser_view_set_visible(page->view, values[0] != 0.0);
+	} else if (strncmp(step, "wait:", 5U) == 0) {
+		if (!main_step_numbers(&at, values, 1U) || *at != '\0' || values[0] < 0.0 || values[0] > 10000.0)
+			goto bad;
+		if (page == NULL)
+			return 0;
+		main_pause(page, (unsigned)values[0]);
 	} else if (strncmp(step, "touch:", 6U) == 0) {
 		if (!main_step_numbers(&at, values, 3U) || *at != ',' || values[0] < 1.0)
 			goto bad;
@@ -1185,7 +1199,7 @@ main_gesture(
 		if (kind == MAIN_GESTURE_PAD && index == first) {
 			/* A touch pad's moves wait for the view's answer, as the window's do. */
 			(void)browser_view_scroll_begin_pad(page->view, number, (float)x, (float)y, 0.0f, (float)value);
-			main_pause(page);
+			main_pause(page, MAIN_GESTURE_STEP_MS);
 		} else if (gesture && index == first) {
 			(void)browser_view_scroll_begin(page->view, number, (float)x, (float)y, 0.0f, (float)value);
 		}
@@ -1195,7 +1209,7 @@ main_gesture(
 			(void)browser_view_scroll_by(page->view, number, 0.0f, (float)value);
 		else
 			(void)browser_view_wheel(page->view, (float)x, (float)y, 0.0f, (float)value, 0U);
-		main_pause(page);
+		main_pause(page, MAIN_GESTURE_STEP_MS);
 	}
 
 	/* The finger is let go. */
@@ -1210,10 +1224,11 @@ main_gesture(
 	return 0;
 }
 
-/* Waits the time between two steps of a wheel or a drag, doing the view's work meanwhile. */
+/* Waits a time, such as that between two steps of a wheel or a drag, doing the view's work meanwhile. */
 static void
 main_pause(
-	struct main_page *page)
+	struct main_page *page,
+	unsigned milliseconds)
 {
 	uint64_t begin;
 	uint64_t now;
@@ -1225,7 +1240,7 @@ main_pause(
 		browser_view_process(page->view);
 		now = kl_clock_us();
 		passed = (now - begin) / 1000U;
-	} while (passed < MAIN_GESTURE_STEP_MS);
+	} while (passed < milliseconds);
 }
 
 /*

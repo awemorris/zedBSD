@@ -16,7 +16,7 @@
  *   pdfviewer-contents-host-test PDF
  */
 
-#include "viewer.h"
+#include "pdfviewer-support.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -329,7 +329,7 @@ test_document(
 	char got[8];
 
 	memset(&app, 0, sizeof(app));
-	error = pv_document_open(&app.document, path, NULL);
+	error = support_open(&app.document, path);
 	CHECK(error == 0, "open %d", error);
 	if (error != 0)
 		return;
@@ -367,7 +367,7 @@ test_start(
 
 	/* The sidebar closed: the document opens it, and the next one closes it. */
 	memset(&app, 0, sizeof(app));
-	error = pv_document_open(&app.document, path, NULL);
+	error = support_open(&app.document, path);
 	CHECK(error == 0, "open %d", error);
 	if (error != 0)
 		return;

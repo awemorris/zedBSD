@@ -68,6 +68,7 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/vm/number.c \
 	$(LIBBROWSER_DIR)/vm/bigint.c \
 	$(LIBBROWSER_DIR)/vm/operation.c \
+	$(LIBBROWSER_DIR)/vm/position.c \
 	$(LIBBROWSER_DIR)/vm/access.c \
 	$(LIBBROWSER_DIR)/vm/spread.c \
 	$(LIBBROWSER_DIR)/vm/class.c \
@@ -537,6 +538,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/storage/indexed-name.c \
 	$(LIBBROWSER_DIR)/storage/indexed-back.c \
 	$(LIBBROWSER_DIR)/storage/indexed-bytes.c \
+	$(LIBBROWSER_DIR)/page/over.c \
 	$(LIBBROWSER_DIR)/page/page.c \
 	$(LIBBROWSER_DIR)/page/transition.c \
 	$(LIBBROWSER_DIR)/page/link.c \
@@ -626,6 +628,9 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/image/png.c \
 	$(LIBBROWSER_DIR)/image/gif.c \
 	$(LIBBROWSER_DIR)/image/webp.c \
+	$(LIBBROWSER_DIR)/image/anim.c \
+	$(LIBBROWSER_DIR)/image/anim-gif.c \
+	$(LIBBROWSER_DIR)/image/anim-png.c \
 	$(LIBBROWSER_DIR)/text/font.c \
 	$(LIBBROWSER_DIR)/text/local.c \
 	$(LIBBROWSER_DIR)/text/linebreak.c \
@@ -675,6 +680,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/layout/snap.c \
 	$(LIBBROWSER_DIR)/layout/sticky.c \
 	$(LIBBROWSER_DIR)/layout/pin.c \
+	$(LIBBROWSER_DIR)/layout/roll.c \
 	$(LIBBROWSER_DIR)/layout/replaced.c \
 	$(LIBBROWSER_DIR)/layout/foreign.c \
 	$(LIBBROWSER_DIR)/layout/control.c \
@@ -683,6 +689,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/layout/ahead.c \
 	$(LIBBROWSER_DIR)/layout/parallel.c \
 	$(LIBBROWSER_DIR)/layout/fork.c \
+	$(LIBBROWSER_DIR)/layout/given.c \
 	$(LIBBROWSER_DIR)/layout/hit.c \
 	$(LIBBROWSER_DIR)/layout/bounds.c \
 	$(LIBBROWSER_DIR)/layout/line-index.c \

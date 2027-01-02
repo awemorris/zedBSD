@@ -21,11 +21,14 @@
 
 /*
  * One process of the snapshot: what the kernel gives, and its command line
- * (empty when the kernel gives none; the command stands for it then).
+ * (empty when the kernel gives none; the command stands for it then).  The
+ * memory is asked for only when a column shows it; the bits of its valid
+ * say what is known, and none is set until then.
  */
 struct ps_process {
 	struct process_info info;
 	char arguments[KERN_SYSTEM_PROCESS_ARGUMENTS_MAX];
+	struct system_process_memory memory;
 };
 
 /*

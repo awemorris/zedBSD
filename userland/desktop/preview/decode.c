@@ -18,6 +18,7 @@
  */
 
 #include "preview.h"
+#include "gif.h"
 
 #include "userland/desktop/picture/picture.h"
 
@@ -27,14 +28,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* The kinds told by the first bytes. */
-#define DECODE_NONE		0
-#define DECODE_PNG		1
-#define DECODE_JPEG		2
-#define DECODE_GIF		3
-#define DECODE_PNM		4
-#define DECODE_PDF		5
-
 /* A GIF's bytes being read by libgif: the bytes, their count and how far it has read. */
 struct decode_gif_source {
 	const unsigned char *data;
@@ -42,7 +35,6 @@ struct decode_gif_source {
 	size_t at;
 };
 
-static int decode_kind(const unsigned char *data, size_t size);
 static int decode_png(const unsigned char *data, size_t size, struct preview_image *image);
 static int decode_jpeg(const unsigned char *data, size_t size, const struct preview_request *request, struct preview_image *image);
 static int decode_gif(const unsigned char *data, size_t size, struct preview_image *image);
@@ -69,21 +61,21 @@ preview_decode(
 
 	/* The kind, and its decoder. */
 	memset(image, 0, sizeof(*image));
-	kind = decode_kind(data, size);
+	kind = preview_kind(data, size);
 	switch (kind) {
-	case DECODE_PNG:
+	case PREVIEW_KIND_PNG:
 		error = decode_png(data, size, image);
 		break;
-	case DECODE_JPEG:
+	case PREVIEW_KIND_JPEG:
 		error = decode_jpeg(data, size, request, image);
 		break;
-	case DECODE_GIF:
+	case PREVIEW_KIND_GIF:
 		error = decode_gif(data, size, image);
 		break;
-	case DECODE_PNM:
+	case PREVIEW_KIND_PNM:
 		error = decode_pnm(data, size, image);
 		break;
-	case DECODE_PDF:
+	case PREVIEW_KIND_PDF:
 		error = decode_pdf(data, size, request, image);
 		break;
 	default:
@@ -94,9 +86,11 @@ preview_decode(
 	return decode_status(error);
 }
 
-/* Tells the kind of the input by its first bytes (DECODE_*). */
-static int
-decode_kind(
+/*
+ * Tells the kind of an input by its first bytes (PREVIEW_KIND_*).
+ */
+int
+preview_kind(
 	const unsigned char *data,
 	size_t size)
 {
@@ -106,33 +100,88 @@ decode_kind(
 	if (size >= 8U) {
 		same = memcmp(data, "\x89PNG\r\n\x1a\n", 8U);
 		if (same == 0)
-			return DECODE_PNG;
+			return PREVIEW_KIND_PNG;
 	}
 
 	/* JPEG: FF D8 FF. */
 	if (size >= 3U && data[0] == 0xffU && data[1] == 0xd8U && data[2] == 0xffU)
-		return DECODE_JPEG;
+		return PREVIEW_KIND_JPEG;
 
 	/* GIF87a or GIF89a. */
 	if (size >= 6U) {
 		same = memcmp(data, "GIF8", 4U);
 		if (same == 0 && (data[4] == '7' || data[4] == '9') && data[5] == 'a')
-			return DECODE_GIF;
+			return PREVIEW_KIND_GIF;
 	}
 
 	/* A binary PPM or PGM. */
 	if (size >= 3U && data[0] == 'P' && (data[1] == '5' || data[1] == '6'))
-		return DECODE_PNM;
+		return PREVIEW_KIND_PNM;
 
 	/* "%PDF-". */
 	if (size >= 5U) {
 		same = memcmp(data, "%PDF-", 5U);
 		if (same == 0)
-			return DECODE_PDF;
+			return PREVIEW_KIND_PDF;
 	}
 
 	/* Not one of them. */
-	return DECODE_NONE;
+	return PREVIEW_KIND_NONE;
+}
+
+/*
+ * Reads a GIF's records from its bytes (gif.h).
+ *
+ * Returns 0 with the GIF, EINVAL for a damaged one, or ENOMEM, with the
+ * images read before it ran out in *gif when it got that far (NULL
+ * otherwise).  The bytes are not used after the return.
+ */
+int
+preview_gif_open(
+	const unsigned char *data,
+	size_t size,
+	GifFileType **gif)
+{
+	struct decode_gif_source source;
+	GifFileType *opened;
+	int status;
+	int error;
+
+	/* Nothing read yet. */
+	*gif = NULL;
+
+	/* Opens the GIF, its bytes given by the source here. */
+	source.data = data;
+	source.size = size;
+	source.at = 0;
+	error = 0;
+	opened = DGifOpen(&source, decode_gif_read, &error);
+	if (opened == NULL) {
+		/* Memory running out is told apart from a file that is no GIF. */
+		if (error == D_GIF_ERR_NOT_ENOUGH_MEM)
+			return ENOMEM;
+		return EINVAL;
+	}
+
+	/* Reads every record; nothing reads the bytes after this, so the source goes. */
+	status = DGifSlurp(opened);
+	opened->UserData = NULL;
+
+	/* A GIF cut off by memory running out keeps what was read of it. */
+	if (status != GIF_OK && opened->Error == D_GIF_ERR_NOT_ENOUGH_MEM) {
+		*gif = opened;
+		return ENOMEM;
+	}
+
+	/* A GIF that cannot be read is closed. */
+	if (status != GIF_OK) {
+		(void)DGifCloseFile(opened, &error);
+		return EINVAL;
+	}
+
+	/* Succeeded: the caller has every record. */
+	*gif = opened;
+	return 0;
 }
 
 /* Decodes a PNG into premultiplied pixels; 0 or an errno value (EFBIG over the limits). */
@@ -248,23 +297,17 @@ decode_gif(
 	size_t size,
 	struct preview_image *image)
 {
-	struct decode_gif_source source;
 	struct kl_picture picture;
 	GifFileType *gif;
 	int status;
 	int error;
 
-	/* The records, read from the bytes. */
-	source.data = data;
-	source.size = size;
-	source.at = 0;
-	error = 0;
-	gif = DGifOpen(&source, decode_gif_read, &error);
-	if (gif == NULL)
-		return EINVAL;
-	status = DGifSlurp(gif);
-	if (status != GIF_OK) {
-		(void)DGifCloseFile(gif, &error);
+	/* The records, read from the bytes; a GIF not read whole, for whatever reason, is damaged. */
+	error = preview_gif_open(data, size, &gif);
+	if (error != 0) {
+		/* What was read before memory ran out is freed. */
+		if (gif != NULL)
+			(void)DGifCloseFile(gif, &status);
 		return EINVAL;
 	}
 

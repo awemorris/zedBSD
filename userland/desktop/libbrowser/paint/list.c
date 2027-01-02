@@ -680,6 +680,8 @@ static int paint_build_items(struct paint_list *list, const struct layout_tree *
 static void list_turn_paint(struct list_walk *walk, const struct layout_stack_entry *turn);
 static struct paint_cuts *list_cuts_new(struct paint_list *list, const struct layout_tree *tree, const struct layout_box *canvas_box, size_t count);
 static void list_cut_note(const struct list_walk *walk, struct paint_cut *cut);
+static void list_cuts_grow(struct paint_cuts *cuts, size_t at, size_t added);
+static void list_cut_grow(struct paint_cut *cut, size_t at, size_t added);
 static int list_holds_layers(const struct paint_list *list);
 static int list_region_runs(const struct paint_list *list, const struct layout_tree *tree, const struct layout_box *const *boxes, size_t count,
     const struct layout_stack_entry **order, struct wb_vector *runs);
@@ -687,6 +689,9 @@ static int list_region_lends_border(const struct layout_box *box);
 static const struct layout_box *list_region_cut_line(const struct layout_box *context);
 static int list_region_run_of(const struct paint_cuts *cuts, const struct layout_stack_entry *order, size_t flow_index, const struct layout_box *box,
     struct list_region_run *run);
+static int list_region_fill_outside(const struct layout_box *box);
+static int list_region_holds_turn(const struct layout_box *box);
+static int list_region_scattered(const struct layout_stack_entry *order, size_t count, size_t first, size_t end, const struct layout_box *box);
 static int list_region_inside(const struct layout_box *box, const struct layout_box *context);
 static int list_region_run_compare(const void *first, const void *second);
 static int list_region_paint(const struct paint_list *list, const struct layout_tree *tree, const struct layout_stack_entry *order,
@@ -703,6 +708,7 @@ static void list_layer_turn(struct list_walk *walk, const struct layout_stack_en
 static void list_replaced_turn(struct list_walk *walk, const struct layout_box *box);
 static void list_inline_turn(struct list_walk *walk, const struct layout_box *box);
 static void list_shown_enter(struct list_walk *walk, const struct layout_box *box);
+static void list_roll_shown(struct list_walk *walk, const struct layout_box *box);
 static void list_shown_measure(const struct layout_box *box);
 static int list_shown_past(const struct list_walk *walk, const struct layout_box *box);
 static int list_turn_past(struct list_walk *walk, const struct layout_box *box);
@@ -881,6 +887,7 @@ static void list_fragment_marks(struct list_walk *walk, const struct layout_frag
 static int list_mark_vertical(const struct layout_mark *mark, const struct paint_item *item, int vertical, struct list_area *area);
 static void list_mark_draw(struct list_walk *walk, const struct layout_mark *mark, const struct paint_item *item, const struct list_area *area, float opacity, int hidden);
 static uint32_t list_glyphs_draw(struct list_walk *walk, const struct layout_fragment *fragment, const struct paint_item *item, const struct paint_item *marks, int hidden, float opacity);
+static uint32_t list_caret_clear(uint32_t color);
 static uint32_t list_faded_color(uint32_t color, float opacity);
 static size_t list_highlight_spans(const struct list_walk *walk, const struct layout_fragment *fragment, const struct layout_highlight_span **spans);
 static int list_highlight_measure(struct list_walk *walk, const struct layout_fragment *fragment, struct list_reach *reach);
@@ -988,6 +995,7 @@ static const struct layout_highlight_style *list_control_highlight(const struct 
 static void list_control_selected(const struct dom_control *control, size_t length, const struct layout_shown *shown, size_t *start, size_t *end);
 static void list_control_line(struct list_walk *walk, const struct layout_units_line *line, const struct layout_highlight_style *selection, size_t start, size_t end, layout_unit text_x, layout_unit baseline, layout_unit pitch, uint32_t color);
 static void list_compose_caret(struct dom_control *control, uint32_t color);
+static size_t list_compose_place(const struct dom_control *control, int composing);
 static int list_caret_blocks(const struct list_walk *walk, const struct layout_box *box, const struct dom_element *element);
 static void list_caret_cell(struct list_walk *walk, const struct layout_units_line *line, const struct text_font *font, size_t unit, layout_unit caret, layout_unit *left, layout_unit *right);
 static void list_caret_block(struct list_walk *walk, const struct layout_box *box, const struct layout_units_line *line, const struct text_font *font, layout_unit text_x, layout_unit baseline, layout_unit left, layout_unit right, const struct list_area *clip);
@@ -1045,7 +1053,7 @@ static int list_frame_canvas(const struct paint_frame *frame, layout_unit width,
 static void list_frame_item(const struct paint_frame *frame, const struct paint_frame_slot *slot, size_t index, struct paint_item *item);
 static void list_frame_slots_check(struct paint_list *list);
 static int list_text_large(const struct paint_item *item);
-static int list_large_text(struct list_walk *walk, size_t *made);
+static int list_large_text(struct list_walk *walk, struct paint_cuts *cuts);
 static int list_large_text_push(struct list_walk *walk, const struct paint_item *text);
 static void list_clip_item(const struct layout_box *box, struct paint_item *item);
 static void list_clip(struct list_walk *walk, const struct layout_box *box);
@@ -1058,6 +1066,7 @@ static void list_pin_box(struct list_walk *walk, const struct layout_box *box);
 static void list_pin_finish(struct list_walk *walk, uint32_t before);
 static int list_pin_moving(const struct layout_tree *tree, uint32_t pin);
 static int list_pins_apart(const struct paint_list *list, const struct layout_tree *tree);
+static unsigned list_roll_apart(const struct paint_list *list, const struct layout_tree *tree);
 static int list_pin_moved(const struct paint_list *list, const struct layout_tree *tree, uint32_t pin, layout_unit *moved);
 static void list_color(struct wb_buffer *out, uint32_t color);
 
@@ -1112,10 +1121,12 @@ paint_build_items(
 {
 	struct list_walk walk;
 	struct layout_pin *pins;
+	uint32_t count;
+	uint32_t base;
+	int rolled;
 	const struct layout_stack_entry *order;
 	struct paint_cuts *cuts;
 	size_t order_count;
-	size_t large;
 	struct wb_vector order_vt;
 	const struct layout_stack_entry *turn;
 	const struct layout_box *layer;
@@ -1141,17 +1152,35 @@ paint_build_items(
 	if (tree->transition != NULL && tree->transition->show)
 		list->pin_flags |= PAINT_PIN_TRANSITION;
 
-	/* The pins of the boxes that stay with the viewport, which the drawing reads. */
-	if (tree->pin_count != 0) {
-		pins = wb_arena_alloc(&list->arena, tree->pin_count * sizeof(struct layout_pin));
+	/* The rolled scroller's pins follow the tree's, unless a view transition is shown. */
+	count = tree->pin_count;
+	base = layout_roll_base(tree);
+	rolled = 0;
+	if (tree->roll_box != NULL && (list->pin_flags & PAINT_PIN_TRANSITION) == 0U)
+		rolled = 1;
+	if (rolled)
+		count = base + tree->roll_count;
+
+	/* The pins of the boxes that stay with the viewport, which the drawing reads (the pin 0 moves nothing). */
+	if (count != 0) {
+		pins = wb_arena_alloc(&list->arena, count * sizeof(struct layout_pin));
 		if (pins == NULL) {
 			paint_release(list);
 			return ENOMEM;
 		}
-		memcpy(pins, tree->pins, tree->pin_count * sizeof(struct layout_pin));
+		memset(pins, 0, count * sizeof(struct layout_pin));
+		if (tree->pin_count != 0)
+			memcpy(pins, tree->pins, tree->pin_count * sizeof(struct layout_pin));
+		if (rolled)
+			memcpy(pins + base, tree->roll_pins, tree->roll_count * sizeof(struct layout_pin));
 		list->pins = pins;
-		list->pin_count = tree->pin_count;
+		list->pin_count = count;
 	}
+	if (rolled)
+		list->roll = base;
+	list->roll_flags = tree->roll_flags;
+	if (tree->roll_box != NULL && tree->pin_flags != 0U)
+		list->roll_flags |= LAYOUT_ROLL_PINS;
 
 	/* The canvas takes the root's background, or the body's. */
 	memset(&walk, 0, sizeof(walk));
@@ -1258,12 +1287,14 @@ paint_build_items(
 	}
 
 	/*
-	 * The places the list may be cut at, so that the turns of a stacking context may be painted again alone: not while
-	 * a view transition is shown, nor when a box blends with what is under it.
+	 * The places the list may be cut at, so that the turns of a box may be painted again alone: not while a view
+	 * transition is shown.
 	 */
 	cuts = NULL;
-	if (walk.pinning && walk.blends == 0)
+	if (walk.pinning)
 		cuts = list_cuts_new(list, tree, walk.canvas_box, order_count);
+	if (cuts != NULL)
+		cuts->blends = walk.blends;
 
 	/* The turns end where they begin when there are none: nothing is added to a pointer to no array. */
 	walk.turns_end = order;
@@ -1319,15 +1350,18 @@ paint_build_items(
 	if (apart)
 		list->pins_apart = 1;
 
-	/* Text larger than the rasterizer draws is drawn as smaller text in a group that enlarges it. */
-	error = list_large_text(&walk, &large);
+	/* And whether moving the rolled scroller's content would. */
+	list->roll_flags |= list_roll_apart(list, tree);
+
+	/* Text larger than the rasterizer draws is drawn as smaller text in a group that enlarges it (the cuts move with the items). */
+	error = list_large_text(&walk, cuts);
 	if (error != 0) {
 		paint_release(list);
 		return error;
 	}
 
-	/* The cuts are kept unless a background is cut to text (its runs are not painted alone) or the items have moved. */
-	if (cuts != NULL && walk.fills == NULL && large == 0) {
+	/* The cuts are kept with the list. */
+	if (cuts != NULL) {
 		cuts->built = list->items.count;
 		cuts->layers = list_holds_layers(list);
 		list->cuts = cuts;
@@ -1469,7 +1503,17 @@ paint_regions_make(
 	int64_t started;
 	size_t index;
 	size_t items;
+	uint32_t roll;
 	int error;
+
+	/* A list whose rolled scroller is not the tree's is painted whole. */
+	roll = 0;
+	if (tree->roll_box != NULL)
+		roll = layout_roll_base(tree);
+	if (list->roll != roll)
+		return EAGAIN;
+	if (roll != 0U && list->pin_count != roll + tree->roll_count)
+		return EAGAIN;
 
 	/* The runs of turns around the boxes. */
 	started = wb_stats_now_us();
@@ -2267,18 +2311,27 @@ paint_item_scroll(
 	const struct paint_item *item)
 {
 	const struct layout_pin *pin;
-	layout_unit shift;
+	layout_unit moved;
+	layout_unit rolled;
+	layout_unit at;
 
 	/* An item no pin holds is at the drawing's scroll. */
 	if (scroll->pins == NULL || item->pin == 0 || item->pin >= scroll->pin_count)
 		return scroll->scroll_y;
-	pin = &scroll->pins[item->pin];
-	if (pin->kind == LAYOUT_PIN_NONE)
-		return scroll->scroll_y;
 
-	/* The box's move at this scroll less the move it was painted with. */
-	shift = layout_pin_shift(pin, scroll->pin_scroll);
-	return scroll->scroll_y - (shift - pin->baked);
+	/* The box's move down at this scroll beyond the move it was painted with. */
+	moved = layout_pin_moved(scroll->pins, scroll->pin_count, item->pin, scroll->pin_scroll);
+	at = scroll->scroll_y - moved;
+
+	/* An item of the rolled scroller moves up as that scroller scrolls on. */
+	if (scroll->roll_set) {
+		pin = &scroll->pins[item->pin];
+		rolled = layout_pin_rolled(pin, scroll->roll_y);
+		at += rolled;
+	}
+
+	/* Succeeded: the scroll the item is drawn at. */
+	return at;
 }
 
 /*
@@ -4688,6 +4741,9 @@ list_box_own(
 	int shown_set;
 	layout_unit shown[4];
 	size_t clip_at;
+	int rolled;
+	uint32_t pin_outside;
+	uint32_t pin_content;
 
 	/* A hidden box paints nothing of its own, but its children may be visible. */
 	visible = 1;
@@ -4836,6 +4892,16 @@ list_box_own(
 			list_shown_measure(box);
 	}
 
+	/* The content of the rolled scroller, inside its clip, has the roll's pin, which moves as the scroller scrolls. */
+	rolled = 0;
+	pin_outside = walk->pin_now;
+	if (walk->source != NULL && box == walk->source->roll_box) {
+		rolled = 1;
+		pin_content = layout_roll_base(walk->source);
+		list_pin_set(walk, pin_content);
+		list_roll_shown(walk, box);
+	}
+
 	/* Paints an outside marker carried by a block that has no lines of its own (such as a list item wrapping a nested list or replaced block). */
 	if (box->marker_length != 0 &&
 	    box->line_count == 0 &&
@@ -4862,6 +4928,10 @@ list_box_own(
 	walk->shown_set = shown_set;
 	memcpy(walk->shown, shown, sizeof(shown));
 
+	/* The content of the rolled scroller ends: its clip ends with the pin it began with. */
+	if (rolled)
+		list_pin_set(walk, pin_outside);
+
 	/* The clip ends with the content; a phase that painted nothing inside it drops it. */
 	if (clips && walk->error == 0 && walk->list->items.count == clip_at + 1U)
 		wb_vector_pop(&walk->list->items);
@@ -4871,8 +4941,9 @@ list_box_own(
 
 /*
  * Enters the content of a box that clips it: when the box is a scroller, what stands farther out of its clip than
- * LIST_SHOWN_ROOM is left out of the list from here on.  The scroller and what its turn paints of its content move, turn
- * and scale together, and the list is painted again when the scroller scrolls.
+ * LIST_SHOWN_ROOM is left out of the list from here on (further above and below for the rolled scroller, as the tree
+ * says).  The scroller and what its turn paints of its content move, turn and scale together, and the list is painted
+ * again when the scroller scrolls.
  */
 static void
 list_shown_enter(
@@ -4881,6 +4952,8 @@ list_shown_enter(
 {
 	struct paint_item item;
 	layout_unit room;
+	layout_unit above;
+	layout_unit below;
 	layout_unit edge[4];
 	int index;
 
@@ -4894,13 +4967,23 @@ list_shown_enter(
 	if (box->style->overflow_y == CSS_OVERFLOW_VISIBLE || box->style->overflow_y == CSS_OVERFLOW_CLIP)
 		return;
 
+	/* The room above and below: more for the rolled scroller on the side the person moves it. */
+	room = LIST_SHOWN_ROOM * LAYOUT_UNIT;
+	above = room;
+	below = room;
+	if (walk->source != NULL && box == walk->source->roll_box) {
+		if (walk->source->roll_room[0] > above)
+			above = walk->source->roll_room[0];
+		if (walk->source->roll_room[1] > below)
+			below = walk->source->roll_room[1];
+	}
+
 	/* The clip, with the room around it. */
 	list_clip_item(box, &item);
-	room = LIST_SHOWN_ROOM * LAYOUT_UNIT;
 	edge[0] = list_pen_sub(item.x, room);
-	edge[1] = list_pen_sub(item.y, room);
+	edge[1] = list_pen_sub(item.y, above);
 	edge[2] = list_pen_add(list_pen_add(item.x, item.width), room);
-	edge[3] = list_pen_add(list_pen_add(item.y, item.height), room);
+	edge[3] = list_pen_add(list_pen_add(item.y, item.height), below);
 
 	/* Cut by what shows the scroller itself: the farther of the left and top edges, the nearer of the right and bottom ones. */
 	for (index = 0; index < 4; index++) {
@@ -4912,6 +4995,40 @@ list_shown_enter(
 
 	/* The content is painted for that part from here on. */
 	walk->shown_set = 1;
+}
+
+/*
+ * Notes in the list the places of the rolled scroller's scroll its content is
+ * painted for, from the box's clip and what is shown of it.
+ */
+static void
+list_roll_shown(
+	struct list_walk *walk,
+	const struct layout_box *box)
+{
+	struct paint_item item;
+	layout_unit rolled;
+	layout_unit low;
+	layout_unit high;
+	layout_unit reach;
+
+	/* Without a shown part, only where it was painted. */
+	rolled = walk->source->roll_pins[0].rolled;
+	low = rolled;
+	high = rolled;
+
+	/* Succeeded: as far back and on as the shown part reaches past the clip. */
+	if (walk->shown_set) {
+		list_clip_item(box, &item);
+		reach = list_pen_add(rolled, list_pen_sub(walk->shown[1], item.y));
+		if (reach < low)
+			low = reach;
+		reach = list_pen_add(rolled, list_pen_sub(walk->shown[3], list_pen_add(item.y, item.height)));
+		if (reach > high)
+			high = reach;
+	}
+	walk->list->roll_low = low;
+	walk->list->roll_high = high;
 }
 
 /*
@@ -9195,11 +9312,11 @@ list_fragment_marks(
 	const struct layout_tree *tree;
 	const struct layout_mark *mark;
 	struct list_area area;
-	layout_unit middle;
 	layout_unit right;
 	uint32_t ground;
 	size_t index;
 	int within;
+	int holds;
 
 	/* The tree the walk paints keeps the marks. */
 	tree = walk->source != NULL ? walk->source : walk->tree;
@@ -9221,21 +9338,19 @@ list_fragment_marks(
 		if (item->y < mark->rect.y || item->y > mark->rect.y + mark->rect.height)
 			continue;
 
-		/* A kana input's caret covers one character of the fragment its middle lies in. */
-		if (mark->caret) {
-			middle = mark->rect.x + mark->rect.width / 2;
-			if (middle < item->x || middle > item->x + item->width)
-				continue;
-		}
+		/* A kana input's caret is drawn whole by the fragment of its character, and may reach over the next one's text that shows. */
+		holds = mark->caret && mark->middle >= item->x && mark->middle <= item->x + item->width;
+		if (mark->caret && !holds && (item->color >> 24) == 0U)
+			continue;
 
-		/* Its part across the fragment starts no earlier than the fragment. */
+		/* Its part across the fragment starts no earlier than the fragment, unless it is a caret's that the text before has drawn none of. */
 		area.x = mark->rect.x;
-		if (area.x < item->x)
+		if (area.x < item->x && (!holds || walk->list->caret_blocked))
 			area.x = item->x;
 
 		/* And ends no later. */
 		right = mark->rect.x + mark->rect.width;
-		if (right > item->x + item->width)
+		if (right > item->x + item->width && !holds)
 			right = item->x + item->width;
 
 		/* A mark of this line may lie wholly beside the fragment, and a block caret must show at least a pixel. */
@@ -9251,11 +9366,9 @@ list_fragment_marks(
 		area.width = right - area.x;
 		area.height = mark->rect.height;
 
-		/* A block caret whose ground or text does not show keeps the usual line instead. */
+		/* A block caret whose ground does not show keeps the usual line instead. */
 		ground = list_faded_color(mark->ground, opacity);
-		if (mark->caret &&
-		    ((ground >> 24) == 0U ||
-		     (!hidden && (item->color >> 24) == 0U)))
+		if (mark->caret && (ground >> 24) == 0U)
 			continue;
 
 		/* The part, marked; a kana input's caret drawn so needs no line. */
@@ -9319,14 +9432,18 @@ list_mark_draw(
 {
 	struct paint_item marked;
 	uint32_t ground;
+	int clear;
 	int error;
 
-	/* The ground. */
+	/* The ground, which a caret over text that does not show lets what is under it be seen through. */
 	ground = list_faded_color(mark->ground, opacity);
+	clear = mark->caret && (item->color >> 24) == 0U;
+	if (clear)
+		ground = list_caret_clear(ground);
 	list_rect(walk, area->x, area->y, area->width, area->height, ground);
 
-	/* A fragment whose glyphs do not show yet has the ground alone. */
-	if (hidden)
+	/* A fragment whose glyphs do not show (yet) has the ground alone. */
+	if (hidden || clear)
 		return;
 
 	/* The glyphs over it. */
@@ -9340,6 +9457,15 @@ list_mark_draw(
 
 	/* The cut ends. */
 	list_unclip(walk);
+}
+
+/* Halves the alpha of a block caret's color where the text does not show, so that what the page shows in its place is read through it. */
+static uint32_t
+list_caret_clear(
+	uint32_t color)
+{
+	/* The color with half its alpha. */
+	return (color & 0x00ffffffU) | ((color >> 25) << 24);
 }
 
 /* Fades a color's alpha by an opacity. */
@@ -11609,13 +11735,13 @@ list_text_large(
 /*
  * Puts each text of a finished list that is too large for the rasterizer in a
  * group of its own that enlarges it (list_large_text_push), and moves the
- * frames' places in the list with the items put in.  Reports in made how many
- * texts were so put.  Returns 0 or ENOMEM.
+ * frames' places in the list, and the places it may be cut at (cuts, NULL:
+ * none), with the items put in.  Returns 0 or ENOMEM.
  */
 static int
 list_large_text(
 	struct list_walk *walk,
-	size_t *made)
+	struct paint_cuts *cuts)
 {
 	struct paint_list *list;
 	struct wb_vector old;
@@ -11624,19 +11750,22 @@ list_large_text(
 	size_t index;
 	size_t at;
 	size_t number;
+	size_t made;
 	int large;
 	int error;
 
 	/* From the back, each large text moves the frames after it by the two items put in, and grows the frame that holds it. */
 	list = walk->list;
-	*made = 0;
+	made = 0;
 	for (index = list->items.count; index > 0; index--) {
 		at = index - 1U;
 		have = wb_vector_at(&list->items, at);
 		large = list_text_large(have);
 		if (!large)
 			continue;
-		(*made)++;
+		made++;
+		if (cuts != NULL)
+			list_cuts_grow(cuts, at, 2U);
 		for (number = 0; number < list->slots.count; number++) {
 			slot = wb_vector_at(&list->slots, number);
 			if (slot->first > at) {
@@ -11649,13 +11778,13 @@ list_large_text(
 	}
 
 	/* Most pages have none. */
-	if (*made == 0)
+	if (made == 0)
 		return 0;
 
 	/* The items are put into a new list, each large text in its group. */
 	old = list->items;
 	wb_vector_init(&list->items, sizeof(struct paint_item));
-	error = wb_vector_reserve(&list->items, old.count + 2U * *made);
+	error = wb_vector_reserve(&list->items, old.count + 2U * made);
 	for (index = 0; error == 0 && index < old.count; index++) {
 		have = wb_vector_at(&old, index);
 		large = list_text_large(have);
@@ -13170,6 +13299,7 @@ list_control_text(
 	layout_unit icon_x;
 	layout_unit icon_y;
 	layout_unit caret;
+	layout_unit chosen;
 	layout_unit indent;
 	layout_unit left;
 	layout_unit top;
@@ -13399,6 +13529,11 @@ list_control_text(
 
 	/* The caret's place on the line (at the start while the placeholder shows). */
 	error = list_caret_offset(&ordered, element, control, &shown, &caret);
+
+	/* While a part is converted the page is told its start, which stays as its end moves from candidate to candidate. */
+	chosen = caret;
+	if (error == 0 && composing)
+		error = layout_units_line_x(&ordered, layout_shown_unit(&shown, list_compose_place(control, composing)), &chosen);
 	if (error != 0) {
 		layout_units_line_end(&ordered);
 		layout_shown_release(&shown);
@@ -13457,6 +13592,12 @@ list_control_text(
 		control->scroll_x = caret_lead + caret - content.width + room;
 	if (caret_lead + caret < control->scroll_x)
 		control->scroll_x = caret_lead + caret;
+
+	/* A converted part wider than the box shows its start rather than its end. */
+	if (caret_lead + chosen < control->scroll_x)
+		control->scroll_x = caret_lead + chosen;
+
+	/* No further than the line reaches. */
 	least = 0;
 	if (rtl && bound < 0)
 		least = bound;
@@ -13495,7 +13636,7 @@ list_control_text(
 	layout_shown_release(&shown);
 
 	/* The caret is kept a pixel inside the box's right edge, so that it shows at the right. */
-	caret_x = content.x + caret_lead + caret - control->scroll_x;
+	caret_x = content.x + caret_lead + chosen - control->scroll_x;
 	if (caret_x > content.x + content.width - LAYOUT_UNIT)
 		caret_x = content.x + content.width - LAYOUT_UNIT;
 
@@ -14059,9 +14200,9 @@ list_textarea(
 	/* A caret past the value's end comes back to it. */
 	dom_control_clamp(control, value.length);
 
-	/* The value holds what an input method composes, and the caret stands at its cursor. */
-	caret = control->caret;
+	/* The value holds what an input method composes, and the caret stands at its cursor, or at the start of the part it converts. */
 	composing = list_composing(box, control, value.length);
+	caret = list_compose_place(control, composing);
 
 	/* An empty textarea shows its placeholder, the caret staying at the start. */
 	tree = walk->source != NULL ? walk->source : walk->tree;
@@ -14946,6 +15087,24 @@ list_control_line(
 }
 
 /*
+ * Gives the offset in a control's value its caret is placed at: the start of
+ * the part an input method converts, under which its candidates open, else
+ * the caret's own.
+ */
+static size_t
+list_compose_place(
+	const struct dom_control *control,
+	int composing)
+{
+	/* No part is converted. */
+	if (!composing || control->compose_begin >= control->compose_cursor)
+		return control->caret;
+
+	/* Reports the part's start. */
+	return control->compose_start + control->compose_begin;
+}
+
+/*
  * Gives a control's caret the look composed text on grounds of a text of a
  * color has it: the ground's ink, or none while a part is chosen or the input
  * method hides its cursor.  A caret that does not show stays so.
@@ -14984,7 +15143,6 @@ list_caret_blocks(
 {
 	const struct layout_tree *tree;
 	uint32_t color;
-	uint32_t text_color;
 
 	/* The tree the walk paints says what takes a block. */
 	tree = walk->source != NULL ? walk->source : walk->tree;
@@ -15000,11 +15158,6 @@ list_caret_blocks(
 	if ((color >> 24) == 0U)
 		return 0;
 
-	/* Text that does not show keeps the usual caret rather than a block that would reveal it or hide what lies under it. */
-	text_color = list_control_color(box->style);
-	if ((text_color >> 24) == 0U)
-		return 0;
-
 	/* The control takes a block caret. */
 	return 1;
 }
@@ -15012,8 +15165,8 @@ list_caret_blocks(
 /*
  * Finds what a block caret covers on a control's line, from the line's left:
  * the first cluster from the caret's unit that shows with a width (no wider
- * than a character for a tab), else a character's width past the caret, to
- * the left of it on a right-to-left line.
+ * than a character for a tab, and no narrower than half of one), else a
+ * character's width past the caret, to the left of it on a right-to-left line.
  */
 static void
 list_caret_cell(
@@ -15078,6 +15231,14 @@ list_caret_cell(
 					*right = *left + em;
 			}
 
+			/* Half a character at least, away from the caret. */
+			if (*right - *left < em / 2) {
+				if (line->rtl || caret >= *left + (*right - *left) / 2)
+					*left = *right - em / 2;
+				else
+					*right = *left + em / 2;
+			}
+
 			/* The block covers the cluster. */
 			return;
 		}
@@ -15098,8 +15259,9 @@ list_caret_cell(
 /*
  * Draws a kana input's caret on a control's line: a block of the caret's color
  * as tall as the glyphs of the control's font, and the line's text again in
- * the ink that suits it, cut to the block.  A block that would not show within
- * the clip is left out, so that the line's caret is drawn.
+ * the ink that suits it, cut to the block; text that does not show is not
+ * drawn, and what lies under it is seen through the block.  A block that would
+ * not show within the clip is left out, so that the line's caret is drawn.
  */
 static void
 list_caret_block(
@@ -15118,6 +15280,7 @@ list_caret_block(
 	layout_unit seen_left;
 	layout_unit seen_right;
 	uint32_t ground;
+	uint32_t text_color;
 	int error;
 
 	/* The height the caret's line has. */
@@ -15145,11 +15308,16 @@ list_caret_block(
 
 	/* The block, and the text over it. */
 	ground = css_caret_color(box->style);
+	text_color = list_control_color(box->style);
+	walk->list->caret_blocked = 1;
+	if ((text_color >> 24) == 0U) {
+		list_rect(walk, area.x, area.y, area.width, area.height, list_caret_clear(ground));
+		return;
+	}
 	list_rect(walk, area.x, area.y, area.width, area.height, ground);
 	list_clip_rect(walk, &area);
 	list_units_line(walk, line, paint_contrast_ink(ground), text_x, baseline);
 	list_unclip(walk);
-	walk->list->caret_blocked = 1;
 }
 
 /* Gives the ink a character reads in on a ground of a color (0xAARRGGBB): black or white, whichever contrasts more. */
@@ -17056,12 +17224,20 @@ list_background_layer(
 		if (moving)
 			walk->list->pins_apart = 1;
 
+		/* Nor would it in the content of the rolled scroller. */
+		if (walk->source != NULL && walk->source->roll_box != NULL && walk->pin_now >= layout_roll_base(walk->source))
+			walk->list->roll_flags |= LAYOUT_ROLL_BACKGROUND;
+
 		fixed.x = 0;
 		fixed.y = 0;
 		fixed.width = walk->viewport_width;
 		fixed.height = walk->viewport_height;
 		positioning = &fixed;
 	} else if (local_scroll) {
+		/* The scroller the drawing may move paints its own local background, which is not in its content's pin. */
+		if (walk->source != NULL && box == walk->source->roll_box)
+			walk->list->roll_flags |= LAYOUT_ROLL_BACKGROUND;
+
 		/*
 		 * A local image moves with the box's scrolled contents and is positioned against its scrollable overflow area.
 		 * Reversed containers expand from the opposite edge, so the origin shifts by the overflow beyond the padding box.
@@ -21527,12 +21703,15 @@ list_pin_finish(
 	wb_vector_release(&walk->pin_runs);
 }
 
-/* Tells whether a pin of a laid out page moves its box (none, and one that holds nothing, do not). */
+/* Tells whether a pin of a laid out page moves its box (none, and one that holds nothing, do not); a roll's pin as what moves its scroller. */
 static int
 list_pin_moving(
 	const struct layout_tree *tree,
 	uint32_t pin)
 {
+	/* A pin of the rolled scroller moves with the page as the scroller does. */
+	pin = layout_pin_outer(tree, pin);
+
 	/* Only a pin of the tree's table. */
 	if (pin == 0 || pin >= tree->pin_count)
 		return 0;
@@ -21554,6 +21733,7 @@ list_pins_apart(
 	const struct paint_item *item;
 	uint32_t open[PAINT_REMAP_DEPTH];
 	uint32_t pin;
+	uint32_t held;
 	size_t depth;
 	size_t index;
 	int backdrop;
@@ -21583,11 +21763,12 @@ list_pins_apart(
 		if (item->kind == PAINT_BACKDROP)
 			backdrop = 1;
 
-		/* A pin that does not move its box is none. */
+		/* A pin that does not move its box is none; a roll's pin is its scroller's, for a scroll of the page. */
 		pin = 0;
-		moving = list_pin_moving(tree, item->pin);
+		held = layout_pin_outer(tree, item->pin);
+		moving = list_pin_moving(tree, held);
 		if (moving)
-			pin = item->pin;
+			pin = held;
 		if (depth != 0 && open[depth - 1U] != pin)
 			return 1;
 		if (item->kind != PAINT_GROUP)
@@ -21610,10 +21791,85 @@ list_pins_apart(
 }
 
 /*
+ * Tells why moving the content of the rolled scroller in a list would not
+ * draw what painting the page again draws: the scroller is held in a group
+ * that does not move with its content (LAYOUT_ROLL_GROUP), or a group of the
+ * content holds items of another pin, or a backdrop filter is over a layer
+ * (LAYOUT_ROLL_NESTED); 0 when it would, and without a rolled scroller.
+ */
+static unsigned
+list_roll_apart(
+	const struct paint_list *list,
+	const struct layout_tree *tree)
+{
+	const struct paint_item *item;
+	uint32_t open[PAINT_REMAP_DEPTH];
+	uint32_t base;
+	uint32_t pin;
+	uint32_t group;
+	size_t depth;
+	size_t index;
+	unsigned flags;
+	int backdrop;
+	int layers;
+	int rolled;
+	int held;
+
+	if (tree->roll_box == NULL)
+		return 0U;
+
+	/* Each item against the pin of the group it is in. */
+	base = layout_roll_base(tree);
+	flags = 0U;
+	depth = 0;
+	backdrop = 0;
+	for (index = 0; index < list->items.count; index++) {
+		item = wb_vector_at(&list->items, index);
+		if (item->kind == PAINT_GROUP_END) {
+			if (depth != 0)
+				depth--;
+			continue;
+		}
+		if (item->kind == PAINT_CLIP || item->kind == PAINT_UNCLIP)
+			continue;
+		if (item->kind == PAINT_BACKDROP)
+			backdrop = 1;
+
+		/* A group that stays holds content that moves, or one that moves holds items that move otherwise. */
+		pin = item->pin;
+		if (depth != 0) {
+			group = open[depth - 1U];
+			rolled = pin >= base && pin - base < tree->roll_count;
+			held = group >= base && group - base < tree->roll_count;
+			if (!held && rolled)
+				flags |= LAYOUT_ROLL_GROUP;
+			if (held && pin != group)
+				flags |= LAYOUT_ROLL_NESTED;
+		}
+		if (item->kind != PAINT_GROUP)
+			continue;
+		if (depth == PAINT_REMAP_DEPTH)
+			return flags | LAYOUT_ROLL_NESTED;
+		open[depth] = pin;
+		depth++;
+	}
+
+	/* A backdrop filter over a video's layer or a frame. */
+	if (backdrop) {
+		layers = list_holds_layers(list);
+		if (layers)
+			flags |= LAYOUT_ROLL_NESTED;
+	}
+
+	return flags;
+}
+
+/*
  * Gives what a pin moved its box down since the list was painted, to take an
  * item painted of the tree now back to where the list's items are: nothing for
  * a pin that does not move its box.  Reports 0, or EAGAIN when the list cannot
  * take it: its pins may not move it, or the move is a fraction of a pixel.
+ * A roll's pin is to be the list's, and is taken back as its scroller is.
  */
 static int
 list_pin_moved(
@@ -21622,10 +21878,29 @@ list_pin_moved(
 	uint32_t pin,
 	layout_unit *moved)
 {
+	const struct layout_pin *now;
+	const struct layout_pin *had;
+	uint32_t base;
 	int moving;
+	int differs;
 
 	/* A pin that does not move its box leaves its items where they are. */
 	*moved = 0;
+
+	/* A roll's pin is the list's in every field (both are copies of zeroed tables), or the drawing would move the items by stale numbers. */
+	base = layout_roll_base(tree);
+	if (tree->roll_box != NULL && pin >= base && pin - base < tree->roll_count) {
+		if (pin >= list->pin_count)
+			return EAGAIN;
+		now = &tree->roll_pins[pin - base];
+		had = &list->pins[pin];
+		differs = memcmp(had, now, sizeof(*now));
+		if (differs != 0)
+			return EAGAIN;
+		pin = now->outer;
+	}
+
+	/* A pin that does not move its box has nothing to take back. */
 	moving = list_pin_moving(tree, pin);
 	if (!moving)
 		return 0;
@@ -22158,9 +22433,10 @@ list_picture_keep(
 
 /*
  * Makes what a list painted for a picture points at last without the page: each canvas's frame is taken, a record
- * without pixels (a video's stand-in, a picture still waited for) is copied into the list and waits no longer, nothing
- * is live, no item names a box of the tree, and a frame of another agent is drawn by its latest scene (lookup; NULL or
- * none yet: its item goes).  An item whose canvas gives no frame goes too.  0 or ENOMEM.
+ * without pixels (a video's stand-in, a picture still waited for) is copied into the list and waits no longer, as is a
+ * moving picture's record, which moves no longer, nothing is live, no item names a box of the tree, and a frame of
+ * another agent is drawn by its latest scene (lookup; NULL or none yet: its item goes).  An item whose canvas gives no
+ * frame goes too.  0 or ENOMEM.
  */
 static int
 list_picture_settle(
@@ -22176,6 +22452,7 @@ list_picture_settle(
 	layout_unit scroll_y;
 	size_t index;
 	size_t kept;
+	int changing;
 	int error;
 
 	items = list->items.items;
@@ -22194,14 +22471,20 @@ list_picture_settle(
 				continue;
 		}
 
-		/* A record with no pixels is the page's to change: the picture keeps it as it is now. */
-		if (item.image != NULL && item.image->hold == NULL && item.image->pixels == NULL) {
+		/* A record with no pixels, or of a moving picture, is the page's to change: the picture keeps it as it is now. */
+		changing = 0;
+		if (item.image != NULL && item.image->hold == NULL && item.image->pixels == NULL)
+			changing = 1;
+		if (item.image != NULL && item.image->moving != 0)
+			changing = 1;
+		if (changing) {
 			record = wb_arena_alloc(&list->arena, sizeof(*record));
 			if (record == NULL)
 				return ENOMEM;
 			*record = *item.image;
 			record->record = NULL;
 			record->waiting = 0;
+			record->moving = 0;
 			item.image = record;
 		}
 
@@ -22520,6 +22803,35 @@ list_cut_note(
 	cut->pin = walk->pin_now;
 }
 
+/* Moves the places a list may be cut at past an item (at) by the items added around it. */
+static void
+list_cuts_grow(
+	struct paint_cuts *cuts,
+	size_t at,
+	size_t added)
+{
+	size_t index;
+
+	/* Each turn's place, and those around the flow. */
+	for (index = 0; index < cuts->count; index++)
+		list_cut_grow(&cuts->turns[index], at, added);
+	list_cut_grow(&cuts->flow, at, added);
+	list_cut_grow(&cuts->end, at, added);
+}
+
+/* Moves one place by the items added around an item before it. */
+static void
+list_cut_grow(
+	struct paint_cut *cut,
+	size_t at,
+	size_t added)
+{
+	/* No place, or one before the item. */
+	if (cut->first == PAINT_CUT_NONE || cut->first <= at)
+		return;
+	cut->first += added;
+}
+
 /* Tells whether a list has a video's layer or a frame that may show one. */
 static int
 list_holds_layers(
@@ -22698,9 +23010,10 @@ list_region_cut_line(
 }
 
 /*
- * Finds the run of turns of the nearest stacking context around a box (the
- * box itself included) whose places the list may be cut at.  Reports EAGAIN
- * when there is none, the root's being the whole list.
+ * Finds the run of turns of the nearest box around a box (the box itself
+ * included) that is painted in a turn of its own, with all that is inside
+ * it, and whose places the list may be cut at.  Reports EAGAIN when there is
+ * none, the rest being painted with the page's flow.
  */
 static int
 list_region_run_of(
@@ -22715,10 +23028,11 @@ list_region_run_of(
 	const struct layout_box *block;
 	size_t first;
 	size_t end;
-	size_t index;
-	int is_context;
 	int preserves;
+	int holds;
 	int inside;
+	int outside;
+	int scattered;
 
 	/* A 3D rendering context's planes are listed in order of depth, so its turns do not follow one another: the whole is painted. */
 	for (context = box; context != NULL; context = layout_above(context)) {
@@ -22727,41 +23041,49 @@ list_region_run_of(
 			return EAGAIN;
 	}
 
-	/* Each context from the box outwards. */
+	/* Each box with a turn from the box outwards. */
 	from = box;
 	for (;;) {
 		for (context = from; context != NULL; context = layout_above(context)) {
-			is_context = list_box_context(context);
-			if (is_context)
+			holds = list_region_holds_turn(context);
+			if (holds)
 				break;
 		}
 		if (context == NULL)
 			return EAGAIN;
 
-		/* An inline box's pieces on a line cut with an ellipsis are painted by the block: the block's context is taken. */
+		/* The next one outwards when this one's turns do not do. */
+		from = layout_above(context);
+
+		/* An inline box's pieces on a line cut with an ellipsis are painted by the block: the block's turn is taken. */
 		block = list_region_cut_line(context);
 		if (block != NULL) {
 			from = block;
 			continue;
 		}
 
-		/* Its first turn, and the turns of what is in it, which follow one another. */
+		/* Text in it that shows a background of a box outside is painted with that box. */
+		outside = list_region_fill_outside(context);
+		if (outside)
+			continue;
+
+		/* Its first turn (a context inside an effect has none, and is painted by what is around it), and the turns of what is in it that follow. */
 		for (first = 0; first < cuts->count; first++) {
 			if (order[first].box == context)
 				break;
 		}
 		if (first == cuts->count)
-			return EAGAIN;
+			continue;
 		for (end = first + 1U; end < cuts->count; end++) {
 			inside = list_region_inside(order[end].box, context);
 			if (!inside)
 				break;
 		}
-		for (index = end; index < cuts->count; index++) {
-			inside = list_region_inside(order[index].box, context);
-			if (inside)
-				return EAGAIN;
-		}
+
+		/* One that is no stacking context may have some of what is in it painted elsewhere, by its z-index. */
+		scattered = list_region_scattered(order, cuts->count, first, end, context);
+		if (scattered)
+			continue;
 
 		/* The normal flow painted among them is not part of the run. */
 		if (first < flow_index && flow_index < end)
@@ -22780,9 +23102,88 @@ list_region_run_of(
 		if (run->start.first != PAINT_CUT_NONE && run->stop.first != PAINT_CUT_NONE)
 			return 0;
 
-		/* A group around it cannot be cut through: the context outside is taken. */
-		from = layout_above(context);
+		/* A group around it cannot be cut through: the next one outwards is taken. */
 	}
+}
+
+/*
+ * Tells whether a box is painted in a turn of its own that a run may start
+ * with: a stacking context, or a block painted in its own turn without being
+ * one (a positioned one with z-index: auto).
+ */
+static int
+list_region_holds_turn(
+	const struct layout_box *box)
+{
+	int context;
+
+	/* A stacking context. */
+	context = list_box_context(box);
+	if (context)
+		return 1;
+
+	/* A block layered otherwise (an inline box's turn has only the pieces its lines give it). */
+	return box->parent != NULL && box->kind == LAYOUT_BLOCK && layout_is_layered(box);
+}
+
+/* Tells whether a turn outside a run (first to end) paints something that is inside the run's box. */
+static int
+list_region_scattered(
+	const struct layout_stack_entry *order,
+	size_t count,
+	size_t first,
+	size_t end,
+	const struct layout_box *box)
+{
+	size_t index;
+	int inside;
+
+	/* The turns before the run, then those after it. */
+	for (index = 0; index < count; index++) {
+		if (index == first)
+			index = end;
+		if (index >= count)
+			break;
+		inside = list_region_inside(order[index].box, box);
+		if (inside)
+			return 1;
+	}
+
+	/* None. */
+	return 0;
+}
+
+/*
+ * Tells whether the text in the flow of a box may show a background that a
+ * box around it cuts to text (list_fill_reaches).
+ */
+static int
+list_region_fill_outside(
+	const struct layout_box *box)
+{
+	const struct layout_box *up;
+	struct css_background_layer layer;
+	int count;
+	int index;
+
+	/* Each box around it, until one out of the flow, which the backgrounds outside do not reach into. */
+	for (up = box; up->parent != NULL; up = up->parent) {
+		if (up->out_of_flow || (up->floating != CSS_FLOAT_NONE && layout_is_layered(up)))
+			return 0;
+		if (up->parent->style->background_clip == 3)
+			return 1;
+		if (up->parent->style->background_more == NULL)
+			continue;
+		count = css_background_layer_count(up->parent->style);
+		for (index = 0; index < count; index++) {
+			css_background_layer(up->parent->style, index, &layer);
+			if (layer.clip == 3)
+				return 1;
+		}
+	}
+
+	/* None. */
+	return 0;
 }
 
 /* Tells whether a box is a context's box or inside it. */
@@ -22886,6 +23287,10 @@ list_region_paint(
 	walk.pin_now = run->start.pin;
 	walk.turns_end = order + run->end;
 
+	/* The boxes that blend, and the contexts they blend within, as the whole list's walk finds them. */
+	if (list->cuts->blends != 0)
+		list_isolators_collect(&walk, tree->root);
+
 	/* The turns, their places noted as the list's are. */
 	for (index = run->first; index < run->end; index++) {
 		turn = &order[index];
@@ -22901,6 +23306,7 @@ list_region_paint(
 	apart = list_pins_apart(&painted, tree);
 	if (apart)
 		painted.pins_apart = 1;
+	painted.roll_flags |= list_roll_apart(&painted, tree);
 	error = walk.error;
 
 	/* The boxes that stay with the viewport stand where the list has them, not where a scroll since moved them to. */
@@ -22979,7 +23385,7 @@ list_region_unmove(
 
 /*
  * Tells whether the items of a run painted again may stand in for the
- * list's: no frame, video, layer's or live or waiting picture, none where
+ * list's: no frame, video, layer's or live, waiting or moving picture, none where
  * the list has a frame's place, pins that move them only as the list's may,
  * and no backdrop in a list that may show a layer (which the whole list
  * decides).  Reports 0 or EAGAIN.
@@ -23002,6 +23408,8 @@ list_region_check(
 	/* Its pins may move it only as the list's may. */
 	if (painted->pins_apart && !list->pins_apart)
 		return EAGAIN;
+	if ((painted->roll_flags & ~list->roll_flags) != 0U)
+		return EAGAIN;
 	for (index = 0; index < painted->items.count; index++) {
 		item = wb_vector_at(&painted->items, index);
 		if (item->kind == PAINT_FRAME || item->kind == PAINT_VIDEO || item->live)
@@ -23009,7 +23417,7 @@ list_region_check(
 		large = list_text_large(item);
 		if (large)
 			return EAGAIN;
-		if (item->image != NULL && (item->image->layer != 0 || item->image->waiting))
+		if (item->image != NULL && (item->image->layer != 0 || item->image->waiting || item->image->moving != 0))
 			return EAGAIN;
 		if (item->kind == PAINT_BACKDROP && list->cuts->layers)
 			return EAGAIN;

@@ -18,8 +18,10 @@
 #include "kern/lock.h"
 #include "kern/page.h"
 #include "kern/sched.h"
+#include "kern/signal.h"
 #include "kern/swap.h"
 #include "kern/sysv-ipc.h"
+#include "kern/thread.h"
 #include "kern/ipc-logic.h"
 #include "kern/vm-commit.h"
 #include "kern/vm-lock.h"
@@ -30,6 +32,7 @@
 #include <uapi/mman.h>
 #include <kern/kcrt.h>
 #include "kern/clock.h"
+#include "reclaim-internal.h"
 #include "vmspace-internal.h"
 
 /*
@@ -39,6 +42,37 @@
  */
 #define BRK_UNMAP_BATCH_PAGES 512U
 
+/*
+ * How much of a space one hold of the locks measures, in pages, buckets of
+ * a region's index and regions; and how many times a walk starts a region
+ * again, because its index changed under it, before the walk is given up.
+ */
+#define MEASURE_BATCH		256U
+#define MEASURE_RESTARTS	64U
+
+/* A page's size is divided among its mappings with this many bits below one byte. */
+#define MEASURE_SHARE_BITS	12U
+
+/*
+ * The place a measure of a space has reached: the address the next region
+ * is looked for from, the size of that region's index and the bucket to go
+ * on at, and what the buckets before it held.  proportional is in parts of
+ * a byte (MEASURE_SHARE_BITS) until the walk ends.
+ */
+struct memory_walk {
+	uintptr_t cursor;
+	size_t index_size;
+	size_t bucket;
+	unsigned restarts;
+	unsigned looked;
+	struct vm_memory_usage region;
+	struct vm_memory_usage total;
+};
+
+static void measure_batch(struct vmspace *vm, struct memory_walk *walk, int *finished);
+static int measure_region(struct vm_region *region, struct memory_walk *walk);
+static void measure_page(const struct vm_page *page, struct memory_walk *walk);
+static void measure_add(struct vm_memory_usage *total, const struct vm_memory_usage *part);
 static void free_vm_page(struct vmspace *vm, struct vm_page *page, int unmap);
 static void detach_vm_page_for_unmap(struct vmspace *vm, struct vm_page *page);
 static int object_mapping_may_store(const struct vm_page *page);
@@ -61,6 +95,7 @@ static int vmspace_set_address_limit_locked(struct vmspace *vm, uint64_t limit);
 static int vmspace_set_stack_limit_locked(struct vmspace *vm, uint64_t limit);
 static int vmspace_set_data_limit_locked(struct vmspace *vm, uint64_t limit);
 static void vmspace_data_uncount(struct vmspace *vm, const struct vm_region *region);
+static int object_page_revoke(struct vm_object_page *object_page, int keep, uint32_t *observed_flags);
 
 /*
  * Revokes every process mapping of a BUSY shared object page and reports
@@ -81,6 +116,42 @@ static void vmspace_data_uncount(struct vmspace *vm, const struct vm_region *reg
 int
 vmspace_object_page_revoke(
 	struct vm_object_page *object_page,
+	uint32_t *observed_flags)
+{
+	int error;
+
+	/* Takes the mappings off the page. */
+	error = object_page_revoke(object_page, 0, observed_flags);
+
+	/* Reports why the page has mappings left, if it has. */
+	return error;
+}
+
+/*
+ * Takes the stores from every process mapping of a BUSY shared object page
+ * and reports the dirty state as the revoke does.  A mapping stays, marked
+ * so that its next store faults and waits for the page's write-back; one
+ * marked already cannot store, and is passed over.
+ */
+int
+vmspace_object_page_write_protect(
+	struct vm_object_page *object_page,
+	uint32_t *observed_flags)
+{
+	int error;
+
+	/* Takes only the stores from the mappings. */
+	error = object_page_revoke(object_page, 1, observed_flags);
+
+	/* Reports why a mapping may still store, if one may. */
+	return error;
+}
+
+/* Takes the mappings of a BUSY object page off it, or with keep only their stores. */
+static int
+object_page_revoke(
+	struct vm_object_page *object_page,
+	int keep,
 	uint32_t *observed_flags)
 {
 	struct vm_object *object;
@@ -121,8 +192,12 @@ vmspace_object_page_revoke(
 			return EBUSY;
 		}
 
-		/* Stops once no mapping of the page is left to revoke. */
+		/* Passes over the mappings that cannot store, when those are kept. */
 		mapping = object_page->mappings;
+		while (keep && mapping != NULL && (mapping->flags & VM_MAPPING_COW) != 0)
+			mapping = mapping->object_next;
+
+		/* Stops once no mapping of the page is left to revoke. */
 		if (mapping == NULL) {
 			spin_unlock_irqrestore(&object->lock, irq);
 			vm_metadata_leave();
@@ -232,9 +307,13 @@ vmspace_object_page_revoke(
 
 		/* Revokes the hardware mapping with no lock held. */
 		if (was_mapped) {
-			/* A mapping a store faults on has nothing to report, and a stored page nothing new. */
+			/*
+			 * A mapping a store faults on has nothing to report, and a
+			 * stored page nothing new; a mapping that stays loses its
+			 * right to store all the same.
+			 */
 			flags = 0;
-			if (stores && stored) {
+			if (stores && stored && !keep) {
 				flags = HAL_SPACE_PAGE_DIRTY;
 			} else if (stores) {
 				error = hal_space_prot_query(vm->space,
@@ -246,7 +325,8 @@ vmspace_object_page_revoke(
 					HAL_FATAL("shared VM write revoke failed");
 			}
 
-			if (hal_space_unmap(vm->space,
+			if (!keep &&
+			    hal_space_unmap(vm->space,
 					   (void *)mapping->address,
 					   PAGE_SIZE) != HAL_OK)
 				HAL_FATAL("shared VM content unmap failed");
@@ -263,13 +343,18 @@ vmspace_object_page_revoke(
 		    (mapping->flags & VM_MAPPING_BUSY) == 0)
 			HAL_FATAL("shared VM revoke reservation lost");
 
-		/* Takes the mapping off the region's list and index. */
-		vmspace_region_page_unlink(region, mapping);
+		/* Keeps the mapping, whose next store faults, or takes it off the region and the page. */
+		mapping->flags &= ~VM_MAPPING_BUSY;
+		if (keep) {
+			mapping->flags |= VM_MAPPING_COW;
+		} else {
+			vmspace_region_page_unlink(region, mapping);
+			mapping->flags &= ~VM_MAPPING_MAPPED;
+			vm_object_mapping_remove_locked(object_page, mapping);
+			mapping->object_page = NULL;
+		}
 
-		/* Retires the mapping and gives back the region hold it took. */
-		mapping->flags &= ~(VM_MAPPING_MAPPED | VM_MAPPING_BUSY);
-		vm_object_mapping_remove_locked(object_page, mapping);
-		mapping->object_page = NULL;
+		/* Gives back the region hold the reservation took. */
 		if (region->hold_count == 0)
 			HAL_FATAL("shared VM revoke region hold underflow");
 		region->hold_count--;
@@ -287,7 +372,8 @@ vmspace_object_page_revoke(
 		 * objects it maps, which waits for the pages this caller holds
 		 * BUSY, so the last reference goes to the reaper (BUG-082).
 		 */
-		vm_page_free_metadata(mapping);
+		if (!keep)
+			vm_page_free_metadata(mapping);
 		vmspace_put_deferred(vm);
 	}
 
@@ -489,6 +575,59 @@ vmspace_mincore_chunk(
 
 	rwlock_wunlock(&vm->lock);
 	vm_metadata_leave();
+	return 0;
+}
+
+/*
+ * Measures a space page by page, letting the locks go between batches.
+ *
+ * All the fields come from the one walk, so unique is never more than
+ * proportional, nor proportional than resident.  The space may change
+ * between two batches; what is given is then no single moment of it.
+ */
+int
+vmspace_memory_measure(
+	struct vmspace *vm,
+	struct vm_memory_usage *usage)
+{
+	struct memory_walk walk;
+	struct thread *thread;
+	enum signal_fatal fatal;
+	int finished;
+
+	/* The kernel's own space is not measured. */
+	if (vm == NULL || vm == &kernel_vmspace || usage == NULL)
+		return EINVAL;
+
+	/* Walks the space one batch per hold of the locks. */
+	kern_memset(&walk, 0, sizeof(walk));
+	finished = 0;
+	while (!finished) {
+		/* A thread that is ending stops between batches. */
+		thread = thread_current();
+		fatal = signal_fatal_pending(thread);
+		if (fatal != SIGNAL_FATAL_NONE)
+			return EINTR;
+
+		/* The metadata lock keeps the number of mappings of each page still. */
+		vm_metadata_enter();
+		rwlock_rlock(&vm->lock);
+
+		measure_batch(vm, &walk, &finished);
+
+		rwlock_runlock(&vm->lock);
+		vm_metadata_leave();
+
+		/* Gives up on a space that changes all the time. */
+		if (walk.restarts > MEASURE_RESTARTS)
+			return EAGAIN;
+	}
+
+	/* Gives the sums, the divided one in whole bytes. */
+	*usage = walk.total;
+	usage->proportional >>= MEASURE_SHARE_BITS;
+
+	/* Succeeded: the space is measured. */
 	return 0;
 }
 
@@ -2246,4 +2385,132 @@ vmspace_set_data_limit_locked(
 		return EINVAL;
 	vm->data_limit = limit;
 	return 0;
+}
+
+/* Measures one batch from where the walk is, or to the end of the space. */
+static void
+measure_batch(
+	struct vmspace *vm,
+	struct memory_walk *walk,
+	int *finished)
+{
+	struct vm_region *region;
+	int measured;
+
+	/* Measures regions until the batch is full or none is left. */
+	walk->looked = 0;
+	while (walk->looked < MEASURE_BATCH) {
+		region = vmspace_region_from(vm, walk->cursor);
+		if (region == NULL) {
+			*finished = 1;
+			return;
+		}
+
+		/* A device's memory is not the process's; its driver counts it. */
+		measured = 1;
+		if (region->backing != VM_BACKING_DEVICE)
+			measured = measure_region(region, walk);
+		if (!measured)
+			return;
+
+		/* Adds the region whole, and goes on after it. */
+		measure_add(&walk->total, &walk->region);
+		kern_memset(&walk->region, 0, sizeof(walk->region));
+		walk->bucket = 0;
+		walk->cursor = region->start + region->size;
+		walk->looked++;
+	}
+}
+
+/* Measures a region from the walk's bucket: 1 when it is done, 0 when the batch is full. */
+static int
+measure_region(
+	struct vm_region *region,
+	struct memory_walk *walk)
+{
+	const struct vm_page *page;
+
+	/* A region without an index has few pages, and is measured in one hold. */
+	if (region->page_index == NULL) {
+		kern_memset(&walk->region, 0, sizeof(walk->region));
+		for (page = region->pages; page != NULL; page = page->next)
+			measure_page(page, walk);
+		return 1;
+	}
+
+	/*
+	 * A region that was left half way goes on from its bucket while its
+	 * index has the same size.  After the index is made again its pages
+	 * are in other buckets, and the region is measured from its start.
+	 */
+	if (walk->bucket != 0 && walk->index_size != region->page_index_size) {
+		kern_memset(&walk->region, 0, sizeof(walk->region));
+		walk->bucket = 0;
+		walk->restarts++;
+	}
+	walk->index_size = region->page_index_size;
+
+	/* Measures whole buckets until the batch is full. */
+	while (walk->bucket < region->page_index_size) {
+		if (walk->looked >= MEASURE_BATCH)
+			return 0;
+		for (page = region->page_index[walk->bucket]; page != NULL; page = page->index_next)
+			measure_page(page, walk);
+		walk->bucket++;
+		walk->looked++;
+	}
+
+	/* Succeeded: every bucket of the region is measured. */
+	return 1;
+}
+
+/* Adds one page to the region being measured. */
+static void
+measure_page(
+	const struct vm_page *page,
+	struct memory_walk *walk)
+{
+	const struct vm_private_page *backing;
+	unsigned mappings;
+
+	walk->looked++;
+
+	/* A page of an object has its number of mappings there. */
+	mappings = 0;
+	if (page->object_link != NULL) {
+		mappings = page->object_page->mapping_count;
+		walk->region.shared += PAGE_SIZE;
+	} else if ((page->flags & VM_MAPPING_BUSY) == 0 && page->private_page != NULL) {
+		/* A private page counts once it is tracked, in memory or on swap. */
+		backing = page->private_page;
+		if ((backing->flags & VM_PAGE_TRACKED) == 0)
+			return;
+		if ((backing->flags & VM_PAGE_SWAPPED) != 0)
+			walk->region.swapped += PAGE_SIZE;
+		if ((backing->flags & VM_PAGE_RESIDENT) != 0)
+			mappings = backing->mapping_count;
+	}
+
+	/* A page that is not in memory adds nothing more. */
+	if (mappings == 0)
+		return;
+
+	/* Divides the page among its mappings. */
+	walk->region.resident += PAGE_SIZE;
+	walk->region.proportional += ((uint32_t)PAGE_SIZE << MEASURE_SHARE_BITS) / mappings;
+	if (mappings == 1)
+		walk->region.unique += PAGE_SIZE;
+}
+
+/* Adds the fields of one measure to another. */
+static void
+measure_add(
+	struct vm_memory_usage *total,
+	const struct vm_memory_usage *part)
+{
+	total->resident += part->resident;
+	total->shared += part->shared;
+	total->proportional += part->proportional;
+	total->unique += part->unique;
+	total->swapped += part->swapped;
 }

@@ -4,9 +4,10 @@
 
 A build of libkeiland and the Browser App that runs on a plain Wayland
 compositor of Linux, so that the browser can be tried on a development machine.
-It is a tool for testing and development, not a product: there is no install
-step and no package.  The host's compiler builds everything into one
-directory.
+The Makefile's build (below, "Building") is a tool for testing and development:
+it has no install step and no package, and the host's compiler builds
+everything into one directory.  To install the browser as Mikuscape, use the
+CMake build ("Installing").
 
 ## Requirements
 
@@ -47,6 +48,103 @@ Targets:
 
 The program embeds the absolute path of the output directory for its libraries,
 fonts and pages, so the directory must not be moved after the build.
+
+## Installing
+
+The CMake build (`CMakeLists.txt` of this directory) builds the same sources
+into Mikuscape and installs it.  It needs CMake 3.20 or later, GNU make (which
+prints the source lists for it), a C compiler and the Vulkan headers
+(`libvulkan-dev` on Debian).  It downloads nothing.  From the repository root:
+
+    cmake -S apps/browser/linux -B <build> -DCMAKE_INSTALL_PREFIX=<prefix>
+    cmake --build <build> -j4
+    cmake --install <build>
+    <prefix>/bin/mikuscape https://example.com/
+
+Options of the configure step:
+
+| option | meaning |
+| --- | --- |
+| `-DCMAKE_INSTALL_PREFIX=<dir>` | where it is installed (default `/usr/local`) |
+| `-DCMAKE_BUILD_TYPE=<type>` | `RelWithDebInfo` (default, `-O2 -g`) or `Release` (`-O2`) |
+| `-DMIKUSCAPE_VULKAN_INCLUDE=<dir>` | the directory holding `vulkan/vulkan_core.h` (default: the system's headers) |
+| `-DMIKUSCAPE_COMMIT=<commit>` | the commit About shows (default: git's, or `unknown`) |
+| `-DMIKUSCAPE_WERROR=OFF` | do not make warnings errors (default `ON`) |
+
+The prefix is chosen when the build is configured: the paths of the libraries,
+the fonts and the pages are compiled into the program.  The installed tree
+cannot be moved, and `cmake --install --prefix <another directory>` stops
+without installing anything; configure again instead.  `DESTDIR` works, for
+building a package.
+
+It installs `bin/mikuscape`, `bin/mikuscape-video-check` (see "Video"), the
+libraries in `<libdir>/mikuscape`, the PDF
+helper in `libexec/mikuscape` and the fonts, licenses and pages in
+`share/mikuscape`.  For the desktop it installs the entry in
+`share/applications`, the metainfo in `share/metainfo` and the icons in
+`share/icons/hicolor`.  The entry starts `mikuscape` by name, so a desktop
+finds it when `<prefix>/bin` is on its `PATH`.
+
+A distribution without `/etc/ssl/cert.pem` (Debian is one) needs
+`--ca-file=/etc/ssl/certs/ca-certificates.crt` to open an `https` page.
+
+## Flatpak
+
+`flatpak/io.noctvm.mikuscape.yml` builds Mikuscape with the CMake build, on the
+`org.freedesktop.Platform` and `org.freedesktop.Sdk` runtimes, version 25.08:
+
+    cd apps/browser/linux/flatpak
+    flatpak-builder --user --install --force-clean build-dir io.noctvm.mikuscape.yml
+    flatpak run io.noctvm.mikuscape
+
+What the sandbox is allowed to use (`finish-args`), and why:
+
+- `--socket=wayland`: Mikuscape is a Wayland program.
+- `--device=dri`: it draws and decodes video with Vulkan.
+- `--socket=pulseaudio`: it plays sound.
+- `--share=network`: it loads pages.
+- `--filesystem=xdg-download`: downloads go to the host's download folder.
+- `--persist=.config/keiland`: the settings kept under the home directory stay
+  with the application's own data.
+
+The only folder of the host the sandbox sees is the download folder, so the
+window that chooses a file shows no other file of the host.
+
+## Video
+
+The installed program `mikuscape-video-check` tells whether the GPU decodes the
+browser's H.264 video on this machine.  In the Flatpak:
+
+    flatpak run --command=mikuscape-video-check io.noctvm.mikuscape
+
+Outside it, run `<prefix>/bin/mikuscape-video-check`.  Running both on one
+machine shows whether the sandbox makes a difference.
+
+The browser decodes with the GPU through Vulkan Video only (not VA-API), and
+otherwise with the processor.  The processor decodes H.264 only: H.265 and VP9
+play with a GPU or not at all.  Outside zedBSD the browser does not offer VP9
+to pages unless it runs with `BROWSER_VP9=1`.
+
+What the check prints, and how to read it:
+
+- `Sandbox:` and `GL:`: the Flatpak's runtime and its GL extensions, which
+  carry the Vulkan drivers there.
+- `Devices:`: the render nodes, and whether they can be opened.
+- `GPU`: each device Vulkan sees, with its driver and the extensions video
+  decoding is made of.  `(software)` is a renderer on the processor.
+- `What the browser would use:`: the answer of the same library the browser
+  asks.  It is the one to go by when it differs from the extensions above.
+- `why:`: what that library logged, when the GPU does not decode H.264.
+- `Try:`: for an Intel or AMD GPU that offers no H.264 decode, the same check
+  with the variable of Mesa's driver that turns video decoding on
+  (`ANV_DEBUG=video-decode` or `RADV_EXPERIMENTAL=video_decode`).  Outside a
+  Flatpak the line expects `mikuscape-video-check` on the `PATH`.
+- `Result:`: the last line, one of three answers.
+
+It exits with 0 when the GPU decodes H.264, 1 when the processor does and 2 for
+a wrong argument.  `--verbose` adds libmedia's whole log and every extension of
+each GPU.  It writes no file, uses no network and prints no name of the machine
+or its user, so the screen can be pasted into a report.
 
 ## Running
 

@@ -76,6 +76,10 @@ mutate no-reveal-power-off 's/kern_text_reveal\(\);(\n\n#if CONFIG_KERN_THERMAL\
 mutate reveal-after-power-off 's/\t\tkern_text_reveal\(\);\n(\n#if CONFIG_KERN_THERMAL\n\t\t\/\* In the emergency.*?halting instead\\n", error\);\n)/$1\t\tkern_text_reveal();\n/s' "power-off fails"
 # The console is shown only on the way back to init: the emergency halts in the dark.
 mutate reveal-after-emergency 's/(\t\t\/\* The machine is halted next[^\n]*\n\t\tkern_text_reveal\(\);\n\n)(#if CONFIG_KERN_THERMAL\n.*?#endif\n\n)/$2$1/s' "emergency power-off fails"
+# A sleep goes on though init ended.
+mutate sleep-after-init-end 's/if \(ended\) \{/if (ended && 0) {/' "sleep after init ended"
+# A sleep refused after init ended leaves the mark that one is under way.
+mutate sleep-mark-left 's/\t\t__atomic_store_n\(&system_sleeping, 0U, __ATOMIC_RELEASE\);\n(\t\treturn EBUSY;)/$1/' "sleep after init ended"
 
 echo "$n mutations, $survived survived"
 [ "$survived" -eq 0 ]

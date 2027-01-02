@@ -427,6 +427,51 @@ page_selecting_scroll(
 	return 0;
 }
 
+/*
+ * Tells whether the press that clicks a node made a selection of text there: its document has a range selected, the
+ * press was not a plain one inside a range that was there before, and text at the node can be selected.  Returns 0 or an
+ * errno.
+ */
+int
+page_selecting_made(
+	struct page *page,
+	struct dom_node *node,
+	int *made)
+{
+	enum selecting_press what;
+	struct dom_node *start;
+	struct dom_node *end;
+	uint32_t start_offset;
+	uint32_t end_offset;
+	int backward;
+	int found;
+	int error;
+
+	/* A press inside the selection that stayed there is a plain click. */
+	*made = 0;
+	if (page->selecting.pending)
+		return 0;
+
+	/* Nor does one select where the page, a link or a control keeps text from it. */
+	error = selecting_press_on(page, node, &what);
+	if (error != 0)
+		return error;
+	if (what != SELECTING_START)
+		return 0;
+
+	/* The selection of the node's document, which the release has not ended yet. */
+	start = NULL;
+	end = NULL;
+	start_offset = 0;
+	end_offset = 0;
+	found = bind_selection_points(page_input_window(page, node), &start, &start_offset, &end, &end_offset, &backward);
+
+	/* Succeeded: a range is one with two ends. */
+	if (found && (start != end || start_offset != end_offset))
+		*made = 1;
+	return 0;
+}
+
 /* Ends the drag, keeping the selection as it is. */
 void
 page_selecting_forget(

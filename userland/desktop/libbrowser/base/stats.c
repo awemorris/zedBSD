@@ -35,6 +35,7 @@
  */
 static const char *const stats_memory_names[] = {
 	"mem.js.bytes",
+	"mem.script.bytes",
 	"mem.dom.bytes",
 	"mem.style.bytes",
 	"mem.layout.bytes",
@@ -48,6 +49,7 @@ static const char *const stats_memory_names[] = {
 /* The names of the memory kinds' most bytes, in the same order. */
 static const char *const stats_memory_peak_names[] = {
 	"mem.js.bytes.peak",
+	"mem.script.bytes.peak",
 	"mem.dom.bytes.peak",
 	"mem.style.bytes.peak",
 	"mem.layout.bytes.peak",
@@ -65,6 +67,8 @@ static const char *const stats_memory_peak_names[] = {
  */
 static const char *const stats_names[] = {
 	"js.live.bytes",
+	"js.code.bytes",
+	"js.shape.bytes",
 	"js.gc.count",
 	"js.gc.us",
 	"js.gc.max.us",
@@ -183,6 +187,7 @@ static const char *const stats_names[] = {
 	"list.items.count",
 	"image.count",
 	"image.decodes.count",
+	"image.frames.count",
 	"font.glyphs.count",
 	"font.flushes.count",
 	"intern.entries.count",
@@ -393,7 +398,8 @@ static const char *const stats_names[] = {
 	"pdf.client.max.us",
 	"media.elements",
 	"layout.scroll.cover.count",
-	"timeline.walk.count"
+	"timeline.walk.count",
+	"js.heap.mapped.bytes"
 };
 
 _Static_assert(sizeof(stats_names) / sizeof(stats_names[0]) == WB_STAT_COUNT, "every counter has a name, in the order of enum wb_stat");
@@ -435,6 +441,9 @@ static int64_t stats_mse_rate_milli;
 /* The allocator's heap in use as last read (bytes, -1 until read or when the system cannot tell), and when it was read (us, 0 for never). */
 static int64_t stats_heap_bytes = -1;
 static int64_t stats_heap_at_us;
+
+/* What that heap had from the system then (bytes), stored before stats_heap_bytes. */
+static int64_t stats_heap_mapped_bytes;
 
 /* How long the last reading took (us). */
 static int64_t stats_heap_cost_us;
@@ -562,6 +571,7 @@ wb_stats_items(
 {
 	size_t written;
 	size_t heap;
+	size_t mapped;
 	size_t index;
 	int64_t value;
 	int64_t noted;
@@ -607,20 +617,25 @@ wb_stats_items(
 	if (read_at == 0 || now - read_at >= period) {
 		if (portable_atomic_compare_exchange(&stats_heap_at_us, &read_at, now, 0, PORTABLE_ACQ_REL, PORTABLE_ACQUIRE)) {
 			heap = 0;
-			error = wb_os_heap_in_use(&heap);
+			mapped = 0;
+			error = wb_os_heap_in_use(&heap, &mapped);
 			portable_atomic_store(&stats_heap_cost_us, wb_stats_now_us() - now, PORTABLE_RELAXED);
+			portable_atomic_store(&stats_heap_mapped_bytes, (int64_t)mapped, PORTABLE_RELAXED);
 			portable_atomic_store(&stats_heap_bytes, error == 0 ? (int64_t)heap : -1, PORTABLE_RELEASE);
 		}
 	}
 
-	/* The figure, when the system's C library tells it. */
+	/* The two figures, when the system's C library tells them. */
 	value = portable_atomic_load(&stats_heap_bytes, PORTABLE_ACQUIRE);
 	if (value >= 0) {
 		/* Stops at the room's end. */
-		if (written + 1U > count)
+		if (written + 2U > count)
 			return written;
 		items[written].name = "mem.heap.bytes";
 		items[written].value = value;
+		written++;
+		items[written].name = "mem.heap.mapped.bytes";
+		items[written].value = portable_atomic_load(&stats_heap_mapped_bytes, PORTABLE_RELAXED);
 		written++;
 	}
 

@@ -336,6 +336,7 @@ static struct rcconf_model *load_rcconf_snapshot(void);
 static void set_configured_hostname(const struct rcconf_model *snapshot);
 static void run_startup_command(const char *path, char *name);
 static pid_t fork_child(void);
+static void discard_standard_output(void);
 static int load_services(const struct rcconf_model *snapshot);
 static int load_one_service(const char *name, const struct rcconf_model *snapshot);
 static void report_unknown_services(const struct rcconf_model *snapshot);
@@ -545,6 +546,9 @@ make_runtime_directories(
 
 	/* Nor is a session of the last boot: its process IDs are not this boot's. */
 	(void)unlink(KERN_SESSION_RUNNING);
+
+	/* The automatic login has its turn once in each boot. */
+	(void)unlink(KERN_AUTOLOGIN_DONE);
 }
 
 /*
@@ -692,6 +696,32 @@ fork_child(
 
 	/* The child's process id, 0 in the child, or -1 with errno set. */
 	return child;
+}
+
+/*
+ * Sends a service's standard output to /dev/null.
+ *
+ * Init's own standard streams are the console, where what a service says of
+ * its usual work would run into the lines of the boot and the login prompt.
+ * Its standard error stays there, so that a reason for a failure is seen.  A
+ * program that needs the console, such as getty, opens the device itself.
+ * Called in the child, between the fork and the exec.
+ */
+static void
+discard_standard_output(
+	void)
+{
+	int descriptor;
+
+	/* Without the null device the service keeps the console. */
+	descriptor = open("/dev/null", O_WRONLY);
+	if (descriptor < 0)
+		return;
+
+	/* Takes the place of the standard output; the spare descriptor is not the service's. */
+	(void)dup2(descriptor, STDOUT_FILENO);
+	if (descriptor != STDOUT_FILENO)
+		(void)close(descriptor);
 }
 
 /* Supports the load services operation. */
@@ -1679,6 +1709,9 @@ spawn_service(
 			if (notify_pipe[1] != 3)
 				close(notify_pipe[1]);
 		}
+
+		/* What the service says of its usual work stays off the console. */
+		discard_standard_output();
 		execv(service->command, argv);
 		fprintf(stderr, "init: exec %s: %s\n", service->command,
 			strerror(errno));

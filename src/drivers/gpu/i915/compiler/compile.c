@@ -38,6 +38,7 @@
 
 #include <uapi/errno.h>
 
+#include "../../compiler/skip.h"
 #include "../intel/eu-encoding-gen12.h"
 #include "../intel/eu-encoding-gen9.h"
 
@@ -259,23 +260,6 @@
  * guard; the ones past it run unguarded, as before.
  */
 #define COMPILE_MAX_GUARDS	256U
-
-/*
- * The most IR instructions a shader may have for its skippable regions to be
- * checked; a longer one runs every region.  The check walks the
- * rest of the shader once per region.
- */
-#define COMPILE_MAX_SKIP_CHECK	16384U
-
-/* How deep i915_compile_bool_table() follows ANDs, ORs and NOTs. */
-#define COMPILE_IMPLIES_DEPTH	16U
-
-/*
- * The Booleans a region check works out truth tables over, at most, and the
- * 64-bit words of one table (one entry per assignment of the atoms).
- */
-#define COMPILE_SKIP_ATOMS	8U
-#define COMPILE_SKIP_WORDS	4U
 
 /*
  * The IR instructions a region needs for its IF: the IF costs six EU
@@ -615,26 +599,13 @@ struct i915_compile_state {
 
 	/*
 	 * Per IR instruction: nonzero for a SKIP_BEGIN whose region is really
-	 * skipped (i915_compile_skips()).  Filled once before the attempts, in
-	 * the maps' allocation; `skip_taint` and `skip_def` are its scratch (per
-	 * value: made inside the region being checked, or from such a value; and
-	 * the instruction that defines the value, plus one).
+	 * skipped (drv_gpu_ir_skip_regions()).  Filled once before the
+	 * attempts, in the maps' allocation.
 	 */
 	uint32_t *skip_ok;
 
 	/* Per value: COMPILE_FORWARD_*, how it is read when it has no register of its own. */
 	uint32_t *forward;
-	uint32_t *skip_taint;
-	uint32_t *skip_def;
-
-	/*
-	 * The region check's truth tables: per value, the channels it may be
-	 * garbage on (COMPILE_SKIP_WORDS words each, allocated for the check
-	 * only), and the atoms the tables are over.
-	 */
-	uint64_t *skip_garbage;
-	uint32_t skip_atoms[COMPILE_SKIP_ATOMS];
-	uint32_t skip_atom_count;
 
 	/* While a skipped region is lowered: nonzero, and its IF's position. */
 	int skip_active;
@@ -677,21 +648,10 @@ struct i915_compile_state {
 	uint32_t gs_control_bits;
 };
 
-static uint32_t i915_compile_sources(const struct drv_gpu_shader_ir_inst *inst);
-static uint32_t i915_compile_operands(const struct drv_gpu_shader_ir_inst *inst);
 static void i915_compile_guarded_texture(struct i915_compile_state *state, const struct drv_gpu_shader_ir_inst *inst);
-static void i915_compile_skips(struct i915_compile_state *state);
-static int i915_compile_skip_region(struct i915_compile_state *state, uint32_t begin, uint32_t end);
-static int i915_compile_volatile_load(const struct drv_gpu_shader_ir_inst *inst);
-static int i915_compile_skip_garbage(struct i915_compile_state *state, const struct drv_gpu_shader_ir_inst *inst, uint64_t garbage[COMPILE_SKIP_WORDS]);
-static const uint64_t *i915_compile_skip_value_garbage(const struct i915_compile_state *state, uint32_t value);
-static int i915_compile_bool_table(struct i915_compile_state *state, uint32_t value, uint64_t table[COMPILE_SKIP_WORDS], uint32_t depth);
-static int i915_compile_table_within(const uint64_t table[COMPILE_SKIP_WORDS], const uint64_t within[COMPILE_SKIP_WORDS]);
 static void i915_compile_skip_begin(struct i915_compile_state *state, const struct drv_gpu_shader_ir_inst *inst);
 static uint32_t i915_compile_if_any(struct i915_compile_state *state, uint32_t predicate);
 static void i915_compile_skip_end(struct i915_compile_state *state);
-static uint32_t i915_compile_source(const struct drv_gpu_shader_ir_inst *inst, uint32_t index);
-static uint32_t i915_compile_results(const struct drv_gpu_shader_ir_inst *inst);
 static int i915_compile_attempt(struct i915_compile_state *state);
 static void i915_compile_reset(struct i915_compile_state *state);
 static int i915_compile_liveness(struct i915_compile_state *state);
@@ -933,7 +893,7 @@ drv_i915_shader_compile_gen(
 	 * The register, last-use and definition maps, the scratch slots and the
 	 * skippable regions' marks and scratch share one allocation.
 	 */
-	map_entries = 7U * (size_t)ir->value_count + (size_t)ir->instruction_count;
+	map_entries = 5U * (size_t)ir->value_count + (size_t)ir->instruction_count;
 	if (map_entries == 0U)
 		map_entries = 4U;
 
@@ -948,13 +908,11 @@ drv_i915_shader_compile_gen(
 	state.last_use = state.value_grf + ir->value_count;
 	state.def_index = state.last_use + ir->value_count;
 	state.spill_slot = state.def_index + ir->value_count;
-	state.skip_taint = state.spill_slot + ir->value_count;
-	state.skip_def = state.skip_taint + ir->value_count;
-	state.skip_ok = state.skip_def + ir->value_count;
+	state.skip_ok = state.spill_slot + ir->value_count;
 	state.forward = state.skip_ok + ir->instruction_count;
 
 	/* Decides once which skippable regions are really skipped, and which values are read without a register. */
-	i915_compile_skips(&state);
+	drv_gpu_ir_skip_regions(ir, 0U, state.skip_ok);
 	i915_compile_forwarding(&state);
 	i915_compile_products(&state);
 
@@ -1175,8 +1133,6 @@ i915_compile_reset(
 	state->late_vue = late_vue;
 	state->skip_ok = skip_ok;
 	state->forward = forward;
-	state->skip_taint = spill_slot + ir->value_count;
-	state->skip_def = state->skip_taint + ir->value_count;
 
 	/* No value has a register or a reader yet. */
 	for (value = 0U; value < ir->value_count; value++) {
@@ -1196,221 +1152,6 @@ i915_compile_reset(
 	/* No output component of a gathered VUE has been stored. */
 	for (value = 0U; value < 4U * (2U + COMPILE_MAX_VARYINGS); value++)
 		state->output_value[value] = COMPILE_NO_VALUE;
-}
-
-/*
- * Returns how many values an instruction reads: its operands, and the guard
- * of a guarded texture message after them (see i915_compile_source()).
- */
-static uint32_t
-i915_compile_sources(
-	const struct drv_gpu_shader_ir_inst *inst)
-{
-	uint32_t operands;
-
-	/* The operands the operation names. */
-	operands = i915_compile_operands(inst);
-
-	/* A guard is read last. */
-	if (inst->guard != 0U)
-		return operands + 1U;
-
-	/* Succeeded: only the operands. */
-	return operands;
-}
-
-/* Returns how many of an instruction's src[] name values. */
-static uint32_t
-i915_compile_operands(
-	const struct drv_gpu_shader_ir_inst *inst)
-{
-	/* The operation decides how many sources it reads. */
-	switch (inst->op) {
-	case DRV_GPU_IR_STORE_OUTPUT:
-	case DRV_GPU_IR_FNEG:
-	case DRV_GPU_IR_RSQ:
-	case DRV_GPU_IR_SIN:
-	case DRV_GPU_IR_COS:
-	case DRV_GPU_IR_RCP:
-	case DRV_GPU_IR_SQRT:
-	case DRV_GPU_IR_EXP2:
-	case DRV_GPU_IR_LOG2:
-	case DRV_GPU_IR_FABS:
-	case DRV_GPU_IR_FLOOR:
-	case DRV_GPU_IR_FRACT:
-	case DRV_GPU_IR_NOT:
-	case DRV_GPU_IR_KILL:
-	case DRV_GPU_IR_FTRUNC:
-	case DRV_GPU_IR_FROUND_EVEN:
-	case DRV_GPU_IR_INEG:
-	case DRV_GPU_IR_INOT:
-	case DRV_GPU_IR_I2F:
-	case DRV_GPU_IR_U2F:
-	case DRV_GPU_IR_F2I:
-	case DRV_GPU_IR_F2U:
-	case DRV_GPU_IR_MOVE:
-	case DRV_GPU_IR_LOOP_END:
-	case DRV_GPU_IR_DDX:
-	case DRV_GPU_IR_DDX_FINE:
-	case DRV_GPU_IR_DDY:
-	case DRV_GPU_IR_DDY_FINE:
-	case DRV_GPU_IR_UNPACK_HALF:
-	case DRV_GPU_IR_SKIP_BEGIN:
-	case DRV_GPU_IR_LOAD_UBO_INDIRECT:
-		return 1U;
-
-	case DRV_GPU_IR_LOAD_STORAGE:
-	case DRV_GPU_IR_LOAD_SHARED:
-		/* The offset, and the predicate of a predicated load. */
-		return 1U + inst->component;
-
-	case DRV_GPU_IR_ATOMIC:
-		/* The offset and the value, the comparator of a compare and exchange, then a predicate. */
-		if (inst->immediate == DRV_GPU_IR_ATOMIC_CMPXCHG)
-			return 3U + inst->component;
-		return 2U + inst->component;
-
-	case DRV_GPU_IR_FADD:
-	case DRV_GPU_IR_FSUB:
-	case DRV_GPU_IR_FMUL:
-	case DRV_GPU_IR_SAMPLE:
-	case DRV_GPU_IR_FMIN:
-	case DRV_GPU_IR_FMAX:
-	case DRV_GPU_IR_FLT:
-	case DRV_GPU_IR_FGE:
-	case DRV_GPU_IR_FEQ:
-	case DRV_GPU_IR_FNEU:
-	case DRV_GPU_IR_AND:
-	case DRV_GPU_IR_OR:
-	case DRV_GPU_IR_IADD:
-	case DRV_GPU_IR_ISUB:
-	case DRV_GPU_IR_IMUL:
-	case DRV_GPU_IR_UDIV:
-	case DRV_GPU_IR_UMOD:
-	case DRV_GPU_IR_IDIV:
-	case DRV_GPU_IR_IREM:
-	case DRV_GPU_IR_IAND:
-	case DRV_GPU_IR_IOR:
-	case DRV_GPU_IR_IXOR:
-	case DRV_GPU_IR_SHL:
-	case DRV_GPU_IR_SHR:
-	case DRV_GPU_IR_ASR:
-	case DRV_GPU_IR_ILT:
-	case DRV_GPU_IR_IGE:
-	case DRV_GPU_IR_ULT:
-	case DRV_GPU_IR_UGE:
-	case DRV_GPU_IR_IEQ:
-	case DRV_GPU_IR_INE:
-	case DRV_GPU_IR_PACK_HALF:
-		return 2U;
-
-	case DRV_GPU_IR_SELECT:
-	case DRV_GPU_IR_SAMPLE_BIAS:
-	case DRV_GPU_IR_SAMPLE_LOD:
-		return 3U;
-
-	case DRV_GPU_IR_TEXTURE:
-		/* A texture message reads its run of parameters. */
-		return inst->src[1];
-
-	case DRV_GPU_IR_STORE_STORAGE:
-	case DRV_GPU_IR_STORE_SHARED:
-		/* The offset and the word, and the predicate of a predicated store. */
-		return 2U + inst->component;
-
-	case DRV_GPU_IR_LOAD_RAW:
-		/* The address's two words, and the predicate of a predicated load. */
-		return 2U + inst->component;
-
-	case DRV_GPU_IR_STORE_RAW:
-		/* The address's two words and the value, and the predicate of a predicated store. */
-		return 3U + inst->component;
-
-	case DRV_GPU_IR_ATOMIC_RAW:
-		/* The address's two words and the value, the comparator of a compare and exchange, then a predicate. */
-		if (inst->immediate == DRV_GPU_IR_ATOMIC_CMPXCHG)
-			return 4U + inst->component;
-		return 3U + inst->component;
-
-	case DRV_GPU_IR_LOAD_VERTEX_INPUT:
-		/* The vertex's number when it is chosen at run time. */
-		if (inst->immediate == DRV_GPU_IR_VERTEX_DYNAMIC)
-			return 1U;
-		return 0U;
-
-	case DRV_GPU_IR_EMIT_VERTEX:
-	case DRV_GPU_IR_END_PRIMITIVE:
-		/* The predicate of an emit or an end under one. */
-		return inst->component;
-
-	default:
-		break;
-	}
-
-	/* Constants, loads, loop starts and unknown operations read no value. */
-	return 0U;
-}
-
-/*
- * Returns the value an instruction reads as its index-th source: src[index],
- * or for a texture message the index-th value of its run; the source after
- * the operands is a guard.
- */
-static uint32_t
-i915_compile_source(
-	const struct drv_gpu_shader_ir_inst *inst,
-	uint32_t index)
-{
-	uint32_t operands;
-
-	/* The source after the operands is the guard, stored plus one. */
-	operands = i915_compile_operands(inst);
-	if (inst->guard != 0U && index == operands)
-		return inst->guard - 1U;
-
-	/* A texture message's parameters are consecutive values from src[0]. */
-	if (inst->op == DRV_GPU_IR_TEXTURE)
-		return inst->src[0] + index;
-
-	/* Succeeded: any other instruction names each source. */
-	return inst->src[index];
-}
-
-/* Returns how many consecutive values an instruction defines from its dst. */
-static uint32_t
-i915_compile_results(
-	const struct drv_gpu_shader_ir_inst *inst)
-{
-	/* A sample defines four; a store, a discard, a loop mark or a no-op none; anything else one. */
-	switch (inst->op) {
-	case DRV_GPU_IR_SAMPLE:
-	case DRV_GPU_IR_SAMPLE_BIAS:
-	case DRV_GPU_IR_SAMPLE_LOD:
-	case DRV_GPU_IR_TEXTURE:
-		return 4U;
-
-	case DRV_GPU_IR_STORE_OUTPUT:
-	case DRV_GPU_IR_STORE_STORAGE:
-	case DRV_GPU_IR_STORE_SHARED:
-	case DRV_GPU_IR_STORE_RAW:
-	case DRV_GPU_IR_BARRIER:
-	case DRV_GPU_IR_FENCE:
-	case DRV_GPU_IR_KILL:
-	case DRV_GPU_IR_NOP:
-	case DRV_GPU_IR_LOOP_BEGIN:
-	case DRV_GPU_IR_LOOP_END:
-	case DRV_GPU_IR_SKIP_BEGIN:
-	case DRV_GPU_IR_SKIP_END:
-	case DRV_GPU_IR_EMIT_VERTEX:
-	case DRV_GPU_IR_END_PRIMITIVE:
-		return 0U;
-
-	default:
-		break;
-	}
-
-	/* Succeeded: one value. */
-	return 1U;
 }
 
 /*
@@ -1464,9 +1205,9 @@ i915_compile_liveness(
 		inst = &ir->instructions[index];
 
 		/* Notes this instruction as the latest reader of each value it reads. */
-		source_count = i915_compile_sources(inst);
+		source_count = drv_gpu_ir_sources(inst);
 		for (source = 0U; source < source_count; source++) {
-			value = i915_compile_source(inst, source);
+			value = drv_gpu_ir_source(inst, source);
 			if (value < ir->value_count)
 				state->last_use[value] = index;
 
@@ -1487,7 +1228,7 @@ i915_compile_liveness(
 			state->last_use[inst->dst] = index;
 
 		/* Notes the first definition of each value the instruction defines. */
-		result_count = i915_compile_results(inst);
+		result_count = drv_gpu_ir_results(inst);
 		for (result = 0U; result < result_count; result++) {
 			value = inst->dst + result;
 			if (value < ir->value_count && state->def_index[value] == COMPILE_NO_INDEX)
@@ -1741,9 +1482,9 @@ i915_compile_forwarding(
 		     inst->op == DRV_GPU_IR_FMIN || inst->op == DRV_GPU_IR_FMAX) &&
 		    inst->guard == 0U)
 			arithmetic = 1;
-		sources = i915_compile_sources(inst);
+		sources = drv_gpu_ir_sources(inst);
 		for (source = 0U; source < sources; source++) {
-			value = i915_compile_source(inst, source);
+			value = drv_gpu_ir_source(inst, source);
 			if (value >= ir->value_count)
 				continue;
 			if (!arithmetic || source > 1U) {
@@ -1809,9 +1550,9 @@ i915_compile_products(
 	reader_index = readers + ir->value_count;
 	for (index = 0U; index < ir->instruction_count; index++) {
 		inst = &ir->instructions[index];
-		sources = i915_compile_sources(inst);
+		sources = drv_gpu_ir_sources(inst);
 		for (source = 0U; source < sources; source++) {
-			value = i915_compile_source(inst, source);
+			value = drv_gpu_ir_source(inst, source);
 			if (value < ir->value_count) {
 				readers[value]++;
 				reader_index[value] = index;
@@ -2238,15 +1979,15 @@ i915_compile_involves(
 	uint32_t read;
 
 	/* One of its sources. */
-	sources = i915_compile_sources(inst);
+	sources = drv_gpu_ir_sources(inst);
 	for (source = 0U; source < sources; source++) {
-		read = i915_compile_source(inst, source);
+		read = drv_gpu_ir_source(inst, source);
 		if (read == value)
 			return 1;
 	}
 
 	/* One of the values it defines from its destination on. */
-	results = i915_compile_results(inst);
+	results = drv_gpu_ir_results(inst);
 	if (results != 0U && value >= inst->dst && value - inst->dst < results)
 		return 1;
 
@@ -2444,9 +2185,9 @@ i915_compile_release(
 	uint32_t other;
 
 	/* Frees each source whose last reader this is. */
-	sources = i915_compile_sources(inst);
+	sources = drv_gpu_ir_sources(inst);
 	for (source = 0U; source < sources; source++) {
-		value = i915_compile_source(inst, source);
+		value = drv_gpu_ir_source(inst, source);
 		if (value < state->ir->value_count &&
 		    state->last_use[value] == state->index &&
 		    state->value_grf[value] != COMPILE_NO_GRF)
@@ -2470,7 +2211,7 @@ i915_compile_release(
 	}
 
 	/* Frees each defined value that nothing reads afterwards. */
-	defined = i915_compile_results(inst);
+	defined = drv_gpu_ir_results(inst);
 	for (value = inst->dst;
 	     defined != 0U && value < state->ir->value_count;
 	     value++, defined--) {
@@ -3454,7 +3195,7 @@ i915_compile_raw(
 	}
 
 	/* Reads the address's registers, a store's value and the predicate, which is the last operand. */
-	operands = i915_compile_operands(inst);
+	operands = drv_gpu_ir_operands(inst);
 	low_grf = i915_compile_grf(state, inst->src[0]);
 	high_grf = i915_compile_grf(state, inst->src[1]);
 	data_grf = 0U;
@@ -3564,7 +3305,7 @@ i915_compile_raw_atomic(
 	int returns;
 
 	/* Reads the address's registers and the value. */
-	operands = i915_compile_operands(inst);
+	operands = drv_gpu_ir_operands(inst);
 	low_grf = i915_compile_grf(state, inst->src[0]);
 	high_grf = i915_compile_grf(state, inst->src[1]);
 	value_grf = i915_compile_grf(state, inst->src[2]);
@@ -5172,513 +4913,6 @@ i915_compile_guarded_texture(
 		state->endif_depth[state->endif_count] = state->loop_depth;
 		state->endif_count++;
 	}
-}
-
-
-/*
- * Decides which skippable regions (SKIP_BEGIN .. SKIP_END, one block of the
- * parser each) are really skipped: each is checked by
- * i915_compile_skip_region().  A shader longer than COMPILE_MAX_SKIP_CHECK
- * skips none.
- */
-static void
-i915_compile_skips(
-	struct i915_compile_state *state)
-{
-	const struct drv_gpu_shader_ir *ir;
-	const struct drv_gpu_shader_ir_inst *inst;
-	uint32_t index;
-	uint32_t end;
-	uint32_t value;
-	uint32_t results;
-	int sound;
-
-	/* The shader being compiled. */
-	ir = state->ir;
-
-	/* Nothing is skipped until proven safe. */
-	for (index = 0U; index < ir->instruction_count; index++)
-		state->skip_ok[index] = 0U;
-
-	/* A long shader is not checked. */
-	if (ir->instruction_count > COMPILE_MAX_SKIP_CHECK)
-		return;
-
-	/* The garbage tables; without them nothing is skipped. */
-	state->skip_garbage = kern_calloc((size_t)ir->value_count * COMPILE_SKIP_WORDS + 1U, sizeof(uint64_t));
-	if (state->skip_garbage == NULL)
-		return;
-
-	/* The instruction that defines each value, plus one (zero for none). */
-	for (value = 0U; value < ir->value_count; value++)
-		state->skip_def[value] = 0U;
-	for (index = 0U; index < ir->instruction_count; index++) {
-		inst = &ir->instructions[index];
-		results = i915_compile_results(inst);
-		for (value = inst->dst; results != 0U && value < ir->value_count; value++, results--) {
-			if (state->skip_def[value] == 0U)
-				state->skip_def[value] = index + 1U;
-		}
-	}
-
-	/* Checks each region: from its SKIP_BEGIN to the next SKIP_END. */
-	for (index = 0U; index < ir->instruction_count; index++) {
-		if (ir->instructions[index].op != DRV_GPU_IR_SKIP_BEGIN)
-			continue;
-
-		/* Its end; a region without one is not skipped. */
-		for (end = index + 1U; end < ir->instruction_count; end++) {
-			if (ir->instructions[end].op == DRV_GPU_IR_SKIP_END)
-				break;
-			if (ir->instructions[end].op == DRV_GPU_IR_SKIP_BEGIN)
-				break;
-		}
-
-		/* A region is a SKIP_BEGIN closed by its own SKIP_END, with nothing opened in between. */
-		if (end >= ir->instruction_count || ir->instructions[end].op != DRV_GPU_IR_SKIP_END)
-			continue;
-
-		/* Skipped only when what leaves it is proven masked. */
-		sound = i915_compile_skip_region(state, index, end);
-		if (sound)
-			state->skip_ok[index] = 1U;
-	}
-
-	/* The tables are needed no more. */
-	kern_free(state->skip_garbage);
-	state->skip_garbage = NULL;
-}
-
-/*
- * Reports whether the region from SKIP_BEGIN `begin` to SKIP_END `end` may be
- * skipped: when a thread skips it, no channel is in its predicate P, so a
- * channel where P holds does not exist, and a value the region would have
- * made may only be seen on such channels.
- *
- * Booleans are worked out as truth tables over the comparisons and other
- * Booleans they are made of (at most COMPILE_SKIP_ATOMS "atoms").  Each
- * value made in the region is garbage on every channel; each value made
- * from garbage records the table of the channels it may be garbage on (a
- * selection only where it takes the garbage, an AND only where the other
- * side is true, an OR only where it is false).  A value whose garbage is
- * confined to channels inside P is clean.  The region may not be skipped
- * when garbage outside P could reach an output, a storage, shared-memory or
- * raw store, an atomic, a raw load, a discard, a loop move, a loop end or
- * another region's predicate, or when its body has an effect that is not
- * under P (a volatile raw load is one) or a workgroup barrier or a fence
- * (every thread of the group must reach a barrier).  Returns 1 when it may be
- * skipped.
- */
-static int
-i915_compile_skip_region(
-	struct i915_compile_state *state,
-	uint32_t begin,
-	uint32_t end)
-{
-	const struct drv_gpu_shader_ir *ir;
-	const struct drv_gpu_shader_ir_inst *inst;
-	uint64_t inside[COMPILE_SKIP_WORDS];
-	uint64_t garbage[COMPILE_SKIP_WORDS];
-	uint64_t table[COMPILE_SKIP_WORDS];
-	uint32_t index;
-	uint32_t value;
-	uint32_t results;
-	uint32_t operands;
-	int volatile_load;
-	int known;
-	int clean;
-	int word;
-
-	/* The shader being compiled. */
-	ir = state->ir;
-
-	/* No atom yet, nothing garbage yet. */
-	state->skip_atom_count = 0U;
-	for (value = 0U; value < ir->value_count; value++)
-		state->skip_taint[value] = 0U;
-
-	/* The channels of P. */
-	known = i915_compile_bool_table(state, ir->instructions[begin].src[0], inside, 0U);
-	if (!known)
-		return 0;
-
-	/* The body: effects only under P, and every value it makes is garbage everywhere. */
-	for (index = begin + 1U; index < end; index++) {
-		inst = &ir->instructions[index];
-
-		/*
-		 * A loop, a loop move, an output write or a geometry shader's emit
-		 * or end inside is not skipped over; nor a workgroup barrier, which
-		 * every thread of the group must reach, nor a fence.
-		 */
-		if (inst->op == DRV_GPU_IR_LOOP_BEGIN ||
-		    inst->op == DRV_GPU_IR_LOOP_END ||
-		    inst->op == DRV_GPU_IR_MOVE ||
-		    inst->op == DRV_GPU_IR_STORE_OUTPUT ||
-		    inst->op == DRV_GPU_IR_EMIT_VERTEX ||
-		    inst->op == DRV_GPU_IR_END_PRIMITIVE ||
-		    inst->op == DRV_GPU_IR_BARRIER ||
-		    inst->op == DRV_GPU_IR_FENCE)
-			return 0;
-
-		/* A discard must be under P. */
-		if (inst->op == DRV_GPU_IR_KILL) {
-			known = i915_compile_bool_table(state, inst->src[0], table, 0U);
-			if (!known)
-				return 0;
-			clean = i915_compile_table_within(table, inside);
-			if (!clean)
-				return 0;
-		}
-
-		/* A storage or shared-memory store must be predicated on something under P. */
-		if (inst->op == DRV_GPU_IR_STORE_STORAGE || inst->op == DRV_GPU_IR_STORE_SHARED) {
-			if (inst->component == 0U)
-				return 0;
-			known = i915_compile_bool_table(state, inst->src[2], table, 0U);
-			if (!known)
-				return 0;
-			clean = i915_compile_table_within(table, inside);
-			if (!clean)
-				return 0;
-		}
-
-		/* So must a raw store or atomic, and a volatile raw load, whose predicate is its last source. */
-		volatile_load = i915_compile_volatile_load(inst);
-		if (inst->op == DRV_GPU_IR_STORE_RAW ||
-		    inst->op == DRV_GPU_IR_ATOMIC_RAW ||
-		    volatile_load != 0) {
-			if (inst->component == 0U)
-				return 0;
-			operands = i915_compile_operands(inst);
-			known = i915_compile_bool_table(state, inst->src[operands - 1U], table, 0U);
-			if (!known)
-				return 0;
-			clean = i915_compile_table_within(table, inside);
-			if (!clean)
-				return 0;
-		}
-
-		/* So must an atomic, whose predicate is its last source. */
-		if (inst->op == DRV_GPU_IR_ATOMIC) {
-			if (inst->component == 0U)
-				return 0;
-			operands = i915_compile_operands(inst);
-			known = i915_compile_bool_table(state, inst->src[operands - 1U], table, 0U);
-			if (!known)
-				return 0;
-			clean = i915_compile_table_within(table, inside);
-			if (!clean)
-				return 0;
-		}
-
-		/* Marks what it makes as garbage on every channel. */
-		results = i915_compile_results(inst);
-		for (value = inst->dst; results != 0U && value < ir->value_count; value++, results--) {
-			state->skip_taint[value] = 1U;
-			for (word = 0; word < (int)COMPILE_SKIP_WORDS; word++)
-				state->skip_garbage[(size_t)value * COMPILE_SKIP_WORDS + (size_t)word] = ~(uint64_t)0;
-		}
-	}
-
-	/* After it: follows the garbage in order. */
-	for (index = end + 1U; index < ir->instruction_count; index++) {
-		inst = &ir->instructions[index];
-
-		/* Where the instruction's results may be garbage; nothing when it reads none. */
-		known = i915_compile_skip_garbage(state, inst, garbage);
-		results = i915_compile_results(inst);
-
-		/* Garbage confined to P's channels does not exist: the results are clean. */
-		clean = 1;
-		if (known)
-			clean = i915_compile_table_within(garbage, inside);
-
-		/*
-		 * Garbage that could be seen must not reach an effect or control; a
-		 * raw load is one whatever reads its word, since its address and
-		 * predicate reach memory.
-		 */
-		if (!clean &&
-		    (inst->op == DRV_GPU_IR_LOAD_RAW ||
-		     inst->op == DRV_GPU_IR_STORE_RAW ||
-		     inst->op == DRV_GPU_IR_ATOMIC_RAW ||
-		     inst->op == DRV_GPU_IR_STORE_OUTPUT ||
-		     inst->op == DRV_GPU_IR_EMIT_VERTEX ||
-		     inst->op == DRV_GPU_IR_END_PRIMITIVE ||
-		     inst->op == DRV_GPU_IR_STORE_STORAGE ||
-		     inst->op == DRV_GPU_IR_STORE_SHARED ||
-		     inst->op == DRV_GPU_IR_ATOMIC ||
-		     inst->op == DRV_GPU_IR_KILL ||
-		     inst->op == DRV_GPU_IR_MOVE ||
-		     inst->op == DRV_GPU_IR_LOOP_END ||
-		     inst->op == DRV_GPU_IR_SKIP_BEGIN))
-			return 0;
-
-		/* Records the results' garbage (a loop move may make a value clean again). */
-		for (value = inst->dst; results != 0U && value < ir->value_count; value++, results--) {
-			state->skip_taint[value] = 0U;
-			if (clean)
-				continue;
-			state->skip_taint[value] = 1U;
-			for (word = 0; word < (int)COMPILE_SKIP_WORDS; word++)
-				state->skip_garbage[(size_t)value * COMPILE_SKIP_WORDS + (size_t)word] = garbage[word];
-		}
-	}
-
-	/* Succeeded: nothing the region makes is seen where it could exist. */
-	return 1;
-}
-
-/* Says whether an instruction is a raw load that must happen even when nothing reads it. */
-static int
-i915_compile_volatile_load(
-	const struct drv_gpu_shader_ir_inst *inst)
-{
-	/* Only a LOAD_RAW carries the mark beside its size. */
-	if (inst->op != DRV_GPU_IR_LOAD_RAW)
-		return 0;
-	if ((inst->immediate & DRV_GPU_IR_RAW_VOLATILE) == 0U)
-		return 0;
-
-	/* Succeeded: a volatile load. */
-	return 1;
-}
-
-/*
- * Works out where an instruction's results may be garbage, from the garbage
- * of what it reads.  Returns 0 when it reads no garbage (clean), 1 with the
- * table in `garbage` otherwise.
- */
-static int
-i915_compile_skip_garbage(
-	struct i915_compile_state *state,
-	const struct drv_gpu_shader_ir_inst *inst,
-	uint64_t garbage[COMPILE_SKIP_WORDS])
-{
-	uint64_t condition[COMPILE_SKIP_WORDS];
-	uint64_t other[COMPILE_SKIP_WORDS];
-	const uint64_t *first;
-	const uint64_t *second;
-	uint32_t sources;
-	uint32_t source;
-	uint32_t read;
-	int tainted;
-	int known;
-	int word;
-
-	/* Nothing garbage until a source is. */
-	tainted = 0;
-	for (word = 0; word < (int)COMPILE_SKIP_WORDS; word++)
-		garbage[word] = 0U;
-
-	/* A value outside the IR is refused where it is lowered; nothing is known of it here. */
-	if ((inst->op == DRV_GPU_IR_SELECT || inst->op == DRV_GPU_IR_AND || inst->op == DRV_GPU_IR_OR) &&
-	    (inst->src[0] >= state->ir->value_count || inst->src[1] >= state->ir->value_count)) {
-		for (word = 0; word < (int)COMPILE_SKIP_WORDS; word++)
-			garbage[word] = ~(uint64_t)0;
-		return 1;
-	}
-
-	/* A selection by a clean condition: the garbage of each side where it is taken. */
-	if (inst->op == DRV_GPU_IR_SELECT && state->skip_taint[inst->src[0]] == 0U) {
-		first = i915_compile_skip_value_garbage(state, inst->src[1]);
-		second = i915_compile_skip_value_garbage(state, inst->src[2]);
-		if (first == NULL && second == NULL)
-			return 0;
-
-		/* The condition's channels; an unknown condition takes either side anywhere. */
-		known = i915_compile_bool_table(state, inst->src[0], condition, 0U);
-		for (word = 0; word < (int)COMPILE_SKIP_WORDS; word++) {
-			if (!known)
-				condition[word] = ~(uint64_t)0;
-			if (first != NULL)
-				garbage[word] |= first[word] & condition[word];
-			if (!known)
-				condition[word] = 0U;
-			if (second != NULL)
-				garbage[word] |= second[word] & ~condition[word];
-		}
-
-		/* Garbage where the chosen side's is. */
-		return 1;
-	}
-
-	/* An AND is garbage only where the other side is true; an OR only where it is false. */
-	if ((inst->op == DRV_GPU_IR_AND || inst->op == DRV_GPU_IR_OR) &&
-	    (state->skip_taint[inst->src[0]] == 0U || state->skip_taint[inst->src[1]] == 0U)) {
-		first = i915_compile_skip_value_garbage(state, inst->src[0]);
-		read = inst->src[1];
-		if (first == NULL) {
-			first = i915_compile_skip_value_garbage(state, inst->src[1]);
-			read = inst->src[0];
-		}
-
-		/* Neither side garbage: the result is clean. */
-		if (first == NULL)
-			return 0;
-
-		/* The clean side's channels; an unknown one leaves the garbage everywhere. */
-		known = i915_compile_bool_table(state, read, other, 0U);
-		for (word = 0; word < (int)COMPILE_SKIP_WORDS; word++) {
-			if (!known) {
-				garbage[word] = first[word];
-			} else if (inst->op == DRV_GPU_IR_AND) {
-				garbage[word] = first[word] & other[word];
-			} else {
-				garbage[word] = first[word] & ~other[word];
-			}
-		}
-
-		/* Garbage where the garbage side decides. */
-		return 1;
-	}
-
-	/* Anything else is garbage wherever a source is. */
-	sources = i915_compile_sources(inst);
-	for (source = 0U; source < sources; source++) {
-		read = i915_compile_source(inst, source);
-		first = i915_compile_skip_value_garbage(state, read);
-		if (first == NULL)
-			continue;
-		tainted = 1;
-		for (word = 0; word < (int)COMPILE_SKIP_WORDS; word++)
-			garbage[word] |= first[word];
-	}
-
-	/* Reports whether it read garbage. */
-	return tainted;
-}
-
-/* Returns the garbage table of a value, or NULL for a clean one (or one outside the IR). */
-static const uint64_t *
-i915_compile_skip_value_garbage(
-	const struct i915_compile_state *state,
-	uint32_t value)
-{
-	/* A value outside the IR, or a clean one, has no garbage. */
-	if (value >= state->ir->value_count)
-		return NULL;
-	if (state->skip_taint[value] == 0U)
-		return NULL;
-
-	/* Succeeded: its table. */
-	return &state->skip_garbage[(size_t)value * COMPILE_SKIP_WORDS];
-}
-
-/*
- * Works out the truth table of a clean Boolean over the atoms of the region
- * check: an AND, OR or NOT of Booleans is combined, a constant is all true
- * or all false, and any other Boolean is an atom (a new one while there is
- * room).  Returns 0 when the table cannot be made (too many atoms, too deep,
- * or a value outside the IR).
- */
-static int
-i915_compile_bool_table(
-	struct i915_compile_state *state,
-	uint32_t value,
-	uint64_t table[COMPILE_SKIP_WORDS],
-	uint32_t depth)
-{
-	const struct drv_gpu_shader_ir_inst *inst;
-	uint64_t left[COMPILE_SKIP_WORDS];
-	uint64_t right[COMPILE_SKIP_WORDS];
-	uint32_t def;
-	uint32_t atom;
-	uint32_t entry;
-	int known;
-	int word;
-
-	/* Too deep, or a value outside the IR. */
-	if (depth >= COMPILE_IMPLIES_DEPTH || value >= state->ir->value_count)
-		return 0;
-
-	/* A Boolean made by an AND, OR, NOT or constant is combined. */
-	def = state->skip_def[value];
-	inst = NULL;
-	if (def != 0U)
-		inst = &state->ir->instructions[def - 1U];
-
-	/* A constant: all true or all false. */
-	if (inst != NULL && inst->op == DRV_GPU_IR_BOOL) {
-		for (word = 0; word < (int)COMPILE_SKIP_WORDS; word++) {
-			table[word] = 0U;
-			if (inst->immediate != 0U)
-				table[word] = ~(uint64_t)0;
-		}
-
-		/* The constant's table is known. */
-		return 1;
-	}
-
-	/* NOT, AND and OR of their operands' tables. */
-	if (inst != NULL && (inst->op == DRV_GPU_IR_NOT || inst->op == DRV_GPU_IR_AND || inst->op == DRV_GPU_IR_OR)) {
-		known = i915_compile_bool_table(state, inst->src[0], left, depth + 1U);
-		if (!known)
-			return 0;
-		if (inst->op != DRV_GPU_IR_NOT) {
-			known = i915_compile_bool_table(state, inst->src[1], right, depth + 1U);
-			if (!known)
-				return 0;
-		}
-
-		/* Combined channel by channel. */
-		for (word = 0; word < (int)COMPILE_SKIP_WORDS; word++) {
-			if (inst->op == DRV_GPU_IR_NOT) {
-				table[word] = ~left[word];
-			} else if (inst->op == DRV_GPU_IR_AND) {
-				table[word] = left[word] & right[word];
-			} else {
-				table[word] = left[word] | right[word];
-			}
-		}
-
-		/* The combination's table is known. */
-		return 1;
-	}
-
-	/* Any other Boolean is an atom: found, or added while there is room. */
-	for (atom = 0U; atom < state->skip_atom_count; atom++) {
-		if (state->skip_atoms[atom] == value)
-			break;
-	}
-
-	/* A new atom takes the next slot; more than the tables hold is unknown. */
-	if (atom == state->skip_atom_count) {
-		if (state->skip_atom_count >= COMPILE_SKIP_ATOMS)
-			return 0;
-		state->skip_atoms[atom] = value;
-		state->skip_atom_count++;
-	}
-
-	/* The atom is true on the table's entries whose bit `atom` is set. */
-	for (word = 0; word < (int)COMPILE_SKIP_WORDS; word++)
-		table[word] = 0U;
-	for (entry = 0U; entry < 64U * COMPILE_SKIP_WORDS; entry++) {
-		if (((entry >> atom) & 1U) != 0U)
-			table[entry / 64U] |= (uint64_t)1 << (entry % 64U);
-	}
-
-	/* Succeeded: the atom's table. */
-	return 1;
-}
-
-/* Reports whether every entry true in `table` is also true in `within`. */
-static int
-i915_compile_table_within(
-	const uint64_t table[COMPILE_SKIP_WORDS],
-	const uint64_t within[COMPILE_SKIP_WORDS])
-{
-	int word;
-
-	/* An entry of the table outside `within` breaks it. */
-	for (word = 0; word < (int)COMPILE_SKIP_WORDS; word++) {
-		if ((table[word] & ~within[word]) != 0U)
-			return 0;
-	}
-
-	/* Succeeded: the table is within. */
-	return 1;
 }
 
 /*

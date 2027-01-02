@@ -118,21 +118,25 @@ struct run_sender {
 	pthread_t thread;
 };
 
-/* An upload of the batch under way, for the progress the daemon shows. */
+/* A change of the batch under way, for the progress the daemon shows. */
 struct run_upload {
 	uint64_t seq;
 	uint64_t size;
 	int queued;				/* seen in this look at the queue */
 };
 
-/* The uploads under way, and what of the batch is done.  The keeper's own. */
+/* The changes under way (in seq order), and what of the batch is done.  The keeper's own. */
 struct run_batch {
 	struct run_upload *uploads;
 	size_t count;
 	size_t room;
-	uint64_t finished;			/* bytes of the uploads that left the queue done */
+	uint64_t finished;			/* bytes of the changes that left the queue done */
+	uint64_t files;				/* how many left the queue done */
+	int percent;				/* the highest percent of the batch; -1: none yet */
 	int64_t done;				/* the last told */
 	int64_t total;
+	struct ol_work work;			/* the last told */
+	int told;				/* 1 once the daemon was told */
 };
 
 /*
@@ -293,6 +297,8 @@ static void *run_keep(void *argument);
 static void run_progress(struct cl_run *run, struct run_batch *batch);
 static int run_batch_look(struct cl_run *run, struct run_batch *batch);
 static int run_batch_put(struct run_batch *batch, uint64_t seq, uint64_t size);
+static size_t run_batch_find(const struct run_batch *batch, uint64_t seq);
+static void run_batch_drop(struct run_batch *batch, uint64_t seq);
 static uint64_t run_disk_free(const char *path);
 static int64_t run_scaled(int64_t ms);
 static void *run_watch(void *argument);
@@ -1568,6 +1574,10 @@ run_open_account(
 	error = cl_account_open(&options, &run->account);
 	if (error != 0)
 		return error;
+
+	/* How far a whole list was when a daemon before stopped; only shown, so a failure stops nothing. */
+	(void)cl_engine_list_load(run->account);
+
 	error = cl_mount_new(run->account, &run->mount);
 	if (error != 0)
 		return error;
@@ -2879,6 +2889,8 @@ run_keep(
 
 	run = argument;
 	memset(&batch, 0, sizeof(batch));
+	batch.percent = -1;
+	ol_work_clear(&batch.work);
 	now = ol_clock_ms();
 	room_due = now + run_scaled(RUN_ROOM_MS);
 	grown_due = now + run_scaled(RUN_GROWN_MS);
@@ -2927,18 +2939,24 @@ run_keep(
 }
 
 /*
- * The bytes of the uploads under way and how many of them the service has,
- * told to the daemon when they change.  Both start over once none waits.
+ * The changes under way and the list of the service, as the daemon shows them:
+ * how many changes were sent of how many, how many bytes of them the service
+ * has, and how far a whole list is.  Told to the daemon when they change; the
+ * sent counts start over once no change waits.
  */
 static void
 run_progress(
 	struct cl_run *run,
 	struct run_batch *batch)
 {
+	struct cl_list_state list;
+	struct ol_work work;
 	uint64_t confirmed;
 	uint64_t done;
 	uint64_t total;
+	uint64_t percent;
 	size_t at;
+	int same;
 	int error;
 
 	/* Without memory the last told stays. */
@@ -2946,9 +2964,11 @@ run_progress(
 	if (error != 0)
 		return;
 
+	/* The bytes of the changes, and the list, as they stand together. */
 	done = batch->finished;
 	total = batch->finished;
 	cl_account_lock(run->account);
+	cl_engine_list(run->account, &list);
 	for (at = 0U; at < batch->count; at++) {
 		confirmed = cl_engine_confirmed(run->account, batch->uploads[at].seq);
 		if (confirmed > batch->uploads[at].size)
@@ -2957,21 +2977,61 @@ run_progress(
 		total += batch->uploads[at].size;
 	}
 	cl_account_unlock(run->account);
+
+	/* Once no change waits, the batch is over. */
 	if (batch->count == 0U) {
 		batch->finished = 0U;
+		batch->files = 0U;
+		batch->percent = -1;
 		done = 0U;
 		total = 0U;
 	}
-	if ((int64_t)done == batch->done && (int64_t)total == batch->total)
+
+	/* The percent of the bytes, which stays below 100 and does not go back within a batch. */
+	if (total > 0U) {
+		percent = done * 100U / total;
+		if (percent > 99U)
+			percent = 99U;
+		if ((int)percent > batch->percent)
+			batch->percent = (int)percent;
+	}
+
+	/* The changes sent of all of the batch. */
+	ol_work_clear(&work);
+	if (batch->count != 0U) {
+		work.up_files = (int64_t)batch->files;
+		work.up_all = (int64_t)(batch->files + batch->count);
+		work.up_percent = batch->percent;
+	}
+
+	/* The list, while a whole one is not through; a count past the last whole says nothing of it. */
+	if (list.open != 0) {
+		work.listing = 1;
+		work.list_done = list.done;
+		if (list.total >= 0 && list.done <= list.total)
+			work.list_total = list.total;
+		if (list.total < 0)
+			work.first = 1;
+	}
+	work.percent = work.up_percent;
+
+	/* Nothing to tell while it all says what was told. */
+	same = ol_work_equal(&work, &batch->work);
+	if (batch->told != 0 &&
+	    same != 0 &&
+	    (int64_t)done == batch->done &&
+	    (int64_t)total == batch->total)
 		return;
 	batch->done = (int64_t)done;
 	batch->total = (int64_t)total;
-	ol_worker_progress(run->worker, batch->done, batch->total);
+	batch->work = work;
+	batch->told = 1;
+	ol_worker_work(run->worker, batch->done, batch->total, &batch->work);
 }
 
 /*
- * The changes of the queue that send bytes now: one that left it is counted as
- * done, one that is blocked leaves the batch.
+ * The changes of the queue now: one that left it is counted as done, one that
+ * is blocked leaves the batch.
  */
 static int
 run_batch_look(
@@ -2982,13 +3042,13 @@ run_batch_look(
 	uint64_t after;
 	size_t kept;
 	size_t at;
-	int blocked;
 	int error;
 
+	/* The changes of the batch are to be seen again in the queue. */
 	for (at = 0U; at < batch->count; at++)
 		batch->uploads[at].queued = 0;
 
-	/* Every change with bytes, and whether it is stopped. */
+	/* Every change, with or without bytes, unless it is stopped. */
 	after = 0U;
 	for (;;) {
 		memset(&change, 0, sizeof(change));
@@ -2998,24 +3058,17 @@ run_batch_look(
 		if (error != 0)
 			return error;
 		after = change.seq;
-		blocked = change.state == OL_CHANGE_BLOCKED;
 		error = 0;
-		if (change.payload_size != 0U && blocked == 0)
+		if (change.state == OL_CHANGE_BLOCKED)
+			run_batch_drop(batch, change.seq);
+		else
 			error = run_batch_put(batch, change.seq, change.payload_size);
-		for (at = 0U; at < batch->count; at++) {
-			if (batch->uploads[at].seq != change.seq)
-				continue;
-			if (blocked != 0)
-				batch->uploads[at].size = 0U;
-			else
-				batch->uploads[at].queued = 1;
-		}
 		ol_change_clear(&change);
 		if (error != 0)
 			return error;
 	}
 
-	/* What left the queue is done; what is blocked was not sent. */
+	/* What left the queue is done. */
 	kept = 0U;
 	for (at = 0U; at < batch->count; at++) {
 		if (batch->uploads[at].queued != 0) {
@@ -3023,15 +3076,16 @@ run_batch_look(
 			kept++;
 			continue;
 		}
+		batch->files++;
 		batch->finished += batch->uploads[at].size;
 	}
 	batch->count = kept;
 
-	/* Succeeded: the batch is what sends now. */
+	/* Succeeded: the batch is what is under way now. */
 	return 0;
 }
 
-/* Adds an upload to the batch, or keeps its size up to date. */
+/* Adds a change to the batch, or keeps its size up to date, and marks it seen. */
 static int
 run_batch_put(
 	struct run_batch *batch,
@@ -3042,12 +3096,15 @@ run_batch_put(
 	size_t room;
 	size_t at;
 
-	for (at = 0U; at < batch->count; at++) {
-		if (batch->uploads[at].seq == seq) {
-			batch->uploads[at].size = size;
-			return 0;
-		}
+	/* A change already in the batch. */
+	at = run_batch_find(batch, seq);
+	if (at < batch->count && batch->uploads[at].seq == seq) {
+		batch->uploads[at].size = size;
+		batch->uploads[at].queued = 1;
+		return 0;
 	}
+
+	/* Room for one more. */
 	if (batch->count == batch->room) {
 		room = batch->room == 0U ? 16U : batch->room * 2U;
 		grown = realloc(batch->uploads, room * sizeof(*grown));
@@ -3056,13 +3113,57 @@ run_batch_put(
 		batch->uploads = grown;
 		batch->room = room;
 	}
-	batch->uploads[batch->count].seq = seq;
-	batch->uploads[batch->count].size = size;
-	batch->uploads[batch->count].queued = 1;
+
+	/* It goes in its place by seq; a stopped change taken up again returns to the middle. */
+	memmove(&batch->uploads[at + 1U], &batch->uploads[at], (batch->count - at) * sizeof(*batch->uploads));
+	batch->uploads[at].seq = seq;
+	batch->uploads[at].size = size;
+	batch->uploads[at].queued = 1;
 	batch->count++;
 
 	/* Succeeded: added. */
 	return 0;
+}
+
+/* The place of a change in the batch: the first whose seq is not below it. */
+static size_t
+run_batch_find(
+	const struct run_batch *batch,
+	uint64_t seq)
+{
+	size_t low;
+	size_t high;
+	size_t middle;
+
+	/* Halves the part of the batch that may hold it. */
+	low = 0U;
+	high = batch->count;
+	while (low < high) {
+		middle = low + (high - low) / 2U;
+		if (batch->uploads[middle].seq < seq)
+			low = middle + 1U;
+		else
+			high = middle;
+	}
+
+	return low;
+}
+
+/* Takes a stopped change out of the batch; it counts neither as done nor as waiting. */
+static void
+run_batch_drop(
+	struct run_batch *batch,
+	uint64_t seq)
+{
+	size_t at;
+
+	/* A change that was never in the batch leaves nothing to take. */
+	at = run_batch_find(batch, seq);
+	if (at == batch->count || batch->uploads[at].seq != seq)
+		return;
+
+	memmove(&batch->uploads[at], &batch->uploads[at + 1U], (batch->count - at - 1U) * sizeof(*batch->uploads));
+	batch->count--;
 }
 
 /* The free bytes of the disk a folder is (or would be) on; 0 when unknown. */

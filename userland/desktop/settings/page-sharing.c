@@ -119,8 +119,8 @@ se_sharing_draw(
 	/* Where the cloud's accounts are. */
 	top = y + SHARING_GAP;
 	y = se_card_begin(app, canvas, x, top, width, SHARING_CLOUD_CARD, kl_tr("Cloud storage"), NULL);
-	(void)kl_text_draw_fit(app->text, canvas, x + SHARING_PAD + 2, y + 18, kl_tr("The cloud accounts are under Online Accounts."), SHARING_TEXT_SMALL, 0, width - 2 * SHARING_PAD, SE_COLOR_TEXT_SECONDARY);
-	(void)se_button_draw(app, canvas, x + SHARING_PAD + 2, y + 30, kl_tr("Open Online Accounts"), 0, 1, SHARING_CLOUD);
+	(void)kl_text_draw_fit(app->text, canvas, x + SHARING_PAD + 2, y + 18, kl_tr("The cloud accounts are on the Cloud page."), SHARING_TEXT_SMALL, 0, width - 2 * SHARING_PAD, SE_COLOR_TEXT_SECONDARY);
+	(void)se_button_draw(app, canvas, x + SHARING_PAD + 2, y + 30, kl_tr("Open Cloud"), 0, 1, SHARING_CLOUD);
 
 	/* The edge below the cards. */
 	return top + SHARING_CLOUD_CARD;

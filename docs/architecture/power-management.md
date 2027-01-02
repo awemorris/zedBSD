@@ -459,6 +459,9 @@ Outside an emergency, root can signal `init` directly: `SIGUSR1` turns the
 power off, `SIGINT` restarts and `SIGTERM` halts, each through the ordinary
 shutdown with its ordinary grace periods. This path starts no program.
 
+Once init has ended, the kernel itself stops the machine: in an emergency it
+turns the power off in place of the restart.
+
 On machines whose firmware protects itself (the Latitude 5330 has no
 critical zone; the processor's own thermal throttling and the firmware
 act), the emergency stop does not act. On the Raspberry Pi 5 it acts at

@@ -1351,6 +1351,10 @@ arrange_menu_open(
 	int32_t height;
 	unsigned item;
 
+	/* One window at a time, always docked (--single): nothing to arrange, and no other popup is closed. */
+	if (server->single)
+		return;
+
 	kwl_bar_popups_dismiss(server, KWL_BAR_POPUP_ARRANGE, "other");
 
 	/* Under the pill's middle, inside the output. */
@@ -1644,6 +1648,10 @@ arrange_apply(
 	unsigned slot;
 	int misfit;
 	int recalled;
+
+	/* One window at a time, always docked (--single): no window is arranged. */
+	if (server->single)
+		return;
 
 	/* The windows to arrange, top first, up to the layout's limit. */
 	count = arrange_targets(server, output, windows, kwl_arrange_limit(layout));

@@ -48,7 +48,7 @@ zbl_uefi_wait_turn(
 
 	/* Without one, the turn takes its time. */
 	if (wait->boot->Stall != 0)
-		(void)wait->boot->Stall(ZBL_UEFI_WAIT_TURN_MICROSECONDS);
+		(void)wait->boot->Stall(ZBL_UEFI_WAIT_TURN_MS * 1000U);
 	wait->turns++;
 
 	/* Says when the turns made a second. */
@@ -60,17 +60,17 @@ zbl_uefi_wait_turn(
 }
 
 /*
- * Waits the seconds for a key.
+ * Waits the milliseconds for a key.
  *
  * Any key read ends the wait, with or without a modifier; a modifier alone is
  * no key, as the keyboard does not give one.  Space with a modifier held is
  * read and waited past: it only carries the modifier as a boot key.  Without
- * another key the wait lasts the seconds, in whole turns of 20 ms.
+ * another key the wait lasts the time, in whole turns of 20 ms.
  */
 enum zbl_uefi_start_end
 zbl_uefi_start_wait(
 	struct zbl_uefi_wait *wait,
-	unsigned seconds)
+	unsigned milliseconds)
 {
 	struct zbl_menu_key key;
 	enum zbl_uefi_wait_event event;
@@ -78,7 +78,7 @@ zbl_uefi_start_wait(
 	unsigned done;
 	int tap;
 
-	whole = seconds * ZBL_UEFI_WAIT_TURNS_PER_SECOND;
+	whole = milliseconds / ZBL_UEFI_WAIT_TURN_MS;
 	done = 0U;
 	wait->turns = 0U;
 

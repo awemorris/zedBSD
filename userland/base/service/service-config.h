@@ -40,6 +40,14 @@
  */
 #define KERN_SESSION_RUNNING "/run/session-running"
 
+/*
+ * The mark that this boot's automatic login has had its turn, whether or not
+ * an account was logged in by itself.  sessiond makes it before the login, so
+ * that a sessiond started again in the same boot shows the login screen.
+ * init removes it at each boot.
+ */
+#define KERN_AUTOLOGIN_DONE "/run/autologin-done"
+
 int assignment_get(const char *, const char *, char *, size_t);
 int service_name_valid(const char *);
 

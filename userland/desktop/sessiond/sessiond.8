@@ -2,11 +2,13 @@
 .SH NAME
 sessiond \- session manager of the graphical login
 .SH SYNOPSIS
-\fB/sbin/sessiond\fR [\fB\-\-graphical\fR | \fB\-\-console\fR] [\fB\-\-greeter=\fR\fIpath\fR] [\fB\-\-session=\fR\fIpath\fR]
+\fB/usr/sbin/sessiond\fR [\fB\-\-graphical\fR | \fB\-\-console\fR] [\fB\-\-greeter=\fR\fIpath\fR] [\fB\-\-session=\fR\fIpath\fR]
 .SH DESCRIPTION
 \fBsessiond\fR is started by \fBinit\fR as the service \fBgreeter\fR, in place of the getty of the console. It runs as root. It gives the display and the input devices to the user of the seat, starts the greeter (the compositor \fBwayland\fR with \fB\-\-greeter\fR, as the unprivileged \fB_greeter\fR account), checks the passwords that the greeter sends it (through \fBpasskey\fR), starts the session of the user (\fB/etc/keiland/session\fR) as the user, and starts the greeter again when the session ends. It draws nothing itself. It logs to \fB/var/log/sessiond.log\fR and, for logins, to the system log.
 .PP
 It keeps to the console login (it exits with 0, and \fBinit\fR starts the getty) when the boot parameters do not ask for the graphical login (\fBlogin=graphical\fR), when there is no greeter or no display (\fB/dev/gpu0\fR), and when the graphical login fails to start: after six failures in a row (the waits between tries growing from 1 to 16 seconds), or when failures have kept the screen for a minute and a half. Before it does, it gives the screen back to the text console through \fB/dev/system\fR. While the kernel reports a GPU still attaching, it waits for the display up to two minutes.
+.PP
+Before the first login screen or desktop of a boot it writes the line that names the system (\fBkern.banner\fR, see \fBsysctl\fR(7)) on the text console and leaves it there for one second. Ctrl\-C typed on the console in that second keeps the console login for this boot: no desktop starts, and \fBinit\fR starts the getty. \fBservice start greeter\fR starts the desktop later. Ctrl\-C typed before the line is there has no effect. \fBsessiond\fR does not do so again after a log out or when it is started again, nor in a boot with \fBkmsg=quiet\fR, which keeps the text console off the screen.
 .PP
 A session that crashes is started again at once without the login screen, with the lock screen if it was shown; the third crash within two minutes brings the login screen.
 .SH OPTIONS
@@ -28,7 +30,7 @@ The program of the session (default \fB/etc/keiland/session\fR).
 The session script started as the user. It makes the usual folders, and runs the compositor with \fB\-\-session\fR.
 .TP
 /etc/keiland/autologin
-If it exists, it names the account that is logged in by itself at boot; without it the greeter is shown.
+If it exists, it names the account that is logged in by itself, once in each boot; without it the greeter is shown. After a log out, or when \fBsessiond\fR is started again in the same boot, the greeter is shown.
 .TP
 /var/log/sessiond.log
 The log.
@@ -38,6 +40,9 @@ The runtime directory of a user (\fBXDG_RUNTIME_DIR\fR), mode 0700. If it cannot
 .TP
 /run/desktop\-shown
 The mark that a desktop has taken the display; the late services of \fBinit\fR wait for it.
+.TP
+/run/autologin\-done
+The mark that the automatic login of this boot has had its turn. \fBsessiond\fR makes it before the login, and also when no account is named; if it cannot be made, the greeter is shown. \fBinit\fR removes it at each boot.
 .TP
 /run/login\-shown
 An empty file that is there only while the login screen or a desktop is on the display: \fBsessiond\fR makes it when one takes the display and removes it when none is left there.

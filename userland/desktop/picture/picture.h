@@ -31,6 +31,9 @@ struct kl_picture {
 	int width;
 	int height;
 	int has_alpha;
+	/* The JPEG's own size before the scaled decoding, as stored; 0 from the other readers. */
+	int file_width;
+	int file_height;
 };
 
 uint32_t kl_picture_premultiply(unsigned red, unsigned green, unsigned blue, unsigned alpha);

@@ -449,6 +449,10 @@ paint_scene_renew(
 	scene->list.pins_apart = old->list.pins_apart;
 	scene->list.pins = old->list.pins;
 	scene->list.pin_count = old->list.pin_count;
+	scene->list.roll = old->list.roll;
+	scene->list.roll_flags = old->list.roll_flags;
+	scene->list.roll_low = old->list.roll_low;
+	scene->list.roll_high = old->list.roll_high;
 	/* Where the frames are in the items, the same as old's (the scene shared holds the frames). */
 	for (index = 0; index < old->list.slots.count; index++) {
 		if (wb_vector_push(&scene->list.slots, wb_vector_at(&old->list.slots, index)) != 0) {
@@ -1000,6 +1004,10 @@ paint_scene_reframe(
 	scene->list.pins_apart = old->list.pins_apart;
 	scene->list.pins = old->list.pins;
 	scene->list.pin_count = old->list.pin_count;
+	scene->list.roll = old->list.roll;
+	scene->list.roll_flags = old->list.roll_flags;
+	scene->list.roll_low = old->list.roll_low;
+	scene->list.roll_high = old->list.roll_high;
 	for (face = 0; face < TEXT_FACES; face++) {
 		scene->faces[face] = text_face_bytes(text, face);
 		text_face_adjust(text, face, &scene->adjust[face]);
@@ -1390,7 +1398,6 @@ scene_item_placed(
 	struct paint_item *item,
 	layout_unit scroll_y)
 {
-	const struct layout_pin *pin;
 	layout_unit shift;
 
 	/* The end of a clip or a group has no place. */
@@ -1398,12 +1405,9 @@ scene_item_placed(
 		return;
 
 	/* An item no pin moves stands where it was painted. */
-	if (item->pin == 0 || item->pin >= list->pin_count)
+	shift = layout_pin_moved(list->pins, list->pin_count, item->pin, scroll_y);
+	if (shift == 0)
 		return;
-	pin = &list->pins[item->pin];
-	if (pin->kind == LAYOUT_PIN_NONE)
-		return;
-	shift = layout_pin_shift(pin, scroll_y) - pin->baked;
 	item->y += shift;
 	if (item->transformed)
 		item->map_y += shift;
@@ -2171,7 +2175,8 @@ scene_items_apart(
  * of an arena (a gradient's) already lives as long as the list.  grouped
  * tells that the items from first on are in a group begun before them (the
  * slot of a frame inside one): what changes of their live pictures shows
- * beyond their rectangles too.
+ * beyond their rectangles too.  An item of a moving picture is made live,
+ * as a canvas's is.
  */
 static int
 scene_images(
@@ -2223,6 +2228,10 @@ scene_images(
 		}
 		if (item->kind == PAINT_VIDEO || item->image == NULL)
 			continue;
+
+		/* A moving picture takes its frames in the same record, which a renewed scene reads again (a video's hole is the layer's). */
+		if (item->image->moving != 0 && item->image->layer == 0)
+			item->live = 1;
 
 		/* A layer's hole is not drawn in part. */
 		if (item->image->layer != 0)

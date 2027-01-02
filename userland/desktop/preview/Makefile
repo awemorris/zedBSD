@@ -8,6 +8,9 @@ include $(dir $(lastword $(MAKEFILE_LIST)))../package.mk
 KEILAND_PREVIEW_SOURCES := \
 	userland/desktop/preview/main.c \
 	userland/desktop/preview/make.c \
+	userland/desktop/preview/view.c \
+	userland/desktop/preview/view-make.c \
+	userland/desktop/preview/view-gif.c \
 	userland/desktop/preview/decode.c \
 	userland/desktop/preview/scale.c \
 	userland/desktop/preview/fonts.c \

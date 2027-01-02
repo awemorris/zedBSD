@@ -1,0 +1,17 @@
+mousedown la d1 sel=None active=BODY
+click la d1 sel=Range active=BODY
+mousedown la d1 sel=Range active=BODY
+click la d1 sel=Caret active=BODY
+click ca d1 sel=Caret active=ca
+change ca d0 sel=Caret active=ca
+mousedown lb d1 sel=Caret active=ca
+click lb d1 sel=Range active=BODY
+mousedown lb d1 sel=Range active=BODY
+click lb d1 sel=Caret active=BODY
+click cb d1 sel=Caret active=cb
+change cb d0 sel=Caret active=cb
+mousedown ln d1 sel=Caret active=cb
+click ln d1 sel=Caret active=BODY
+click cn d1 sel=Caret active=cn
+change cn d0 sel=Caret active=cn
+mousedown A d1 sel=Caret active=cn

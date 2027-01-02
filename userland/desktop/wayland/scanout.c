@@ -57,6 +57,12 @@
  * are let go when it is destroyed, or when their client goes.  The input
  * goes to the compositor all along.
  *
+ * The output's scale does not matter: the window fills the logical output
+ * (its size, a viewport's destination or its buffer scale), and its image
+ * has the output's pixels, which the display shows as they are.  The input
+ * stays in the window's units.  An image of another size, of the logical
+ * size at a scale among them, is composed.
+ *
  * A game that fills the output shows no cursor on any platform, whether
  * it is shown straight or composed (kwl_scanout_cursor_hidden), so its
  * pointer moving does not leave the game mode.  A pointer on another
@@ -129,6 +135,7 @@ static void scanout_release(struct kwl_server *server, struct kwl_game_chain *ch
 static void scanout_released(struct kwl_server *server, int error, void *context);
 static void scanout_claimed(struct kwl_server *server, int error, void *context);
 static void scanout_facts(struct kwl_server *server, struct kwl_object *top, struct kwl_scanout_facts *facts);
+static void scanout_tag_passed(struct kwl_object *buffer, uint32_t serial, uint32_t index);
 static VkFormat scanout_lendable(struct kwl_server *server, struct kwl_object *top);
 static int scanout_overlay(struct kwl_server *server, struct kwl_object *top);
 static int scanout_heads(const struct kwl_server *server);
@@ -431,8 +438,10 @@ kwl_scanout_surface_gone(
  * The buffer is the image's from now: when the present thread has the
  * image (the client's to draw into) the buffer goes back to the client at
  * once; otherwise the game mode holds it until the display gives the image
- * back.  A tag of another lend, of an image tagged already, or of a buffer
- * of another size is passed over.
+ * back.  A buffer whose tag is not taken (the lend ended while the client
+ * made its buffers, the image was tagged already, or the sizes differ) goes
+ * back to the client at once as an ordinary buffer: the client draws into
+ * none of a lend's buffers before its release, and would wait for ever.
  */
 void
 kwl_scanout_tag(
@@ -448,15 +457,20 @@ kwl_scanout_tag(
 
 	/* The lend now, of the window shown, and an image of it not tagged before. */
 	chain = server->scanout;
-	if (chain == NULL || serial != chain->serial || game->surface != server->scanout_surface)
+	if (chain == NULL || serial != chain->serial || game->surface != server->scanout_surface) {
+		scanout_tag_passed(buffer, serial, index);
 		return;
-	if (index >= chain->output.image_count || chain->buffers[index] != NULL || buffer->lend_chain != NULL)
+	}
+	if (index >= chain->output.image_count || chain->buffers[index] != NULL || buffer->lend_chain != NULL) {
+		scanout_tag_passed(buffer, serial, index);
 		return;
+	}
 
 	/* A buffer of the image's size. */
 	kwl_buffer_size(buffer, &width, &height);
 	if (width != chain->output.width || height != chain->output.height) {
 		printf("KWL SCANOUT tag refused buffer=%ux%u image=%ux%u\n", width, height, chain->output.width, chain->output.height);
+		scanout_tag_passed(buffer, serial, index);
 		return;
 	}
 
@@ -607,20 +621,19 @@ scanout_facts(
 		facts->turn_rotation = server->compose->turn_rotation;
 	}
 
-	/* Its image: a client's GPU buffer (not shared memory) of the output's size, shown whole. */
+	/* Its image: a client's GPU buffer (not shared memory). */
 	if (top->current != NULL && top->current->shm == NULL)
 		facts->gpu_buffer = 1U;
-	kwl_surface_size(top, &width, &height);
-	if (server->scale120 == 0U || server->scale120 == KWL_SCALE_ONE) {
-		/* At 100 %: the buffer itself the output's size, without a viewport. */
-		if (width == server->width && height == server->height && top->source[2] <= 0 && top->destination[0] <= 0)
-			facts->size_matches = 1U;
-	} else if (top->current != NULL) {
-		/*
-		 * At another scale: a buffer of the output's pixels shown a texel a
-		 * pixel, its viewport's destination the whole logical output and its
-		 * source the whole buffer.
-		 */
+
+	/*
+	 * Of the output's size, at any scale: the window fills the logical
+	 * output, and its whole image (no viewport source) has the output's
+	 * pixels, so that composing would copy it a texel to a pixel.  The
+	 * viewport's destination or the buffer scale may make the one of the
+	 * other.
+	 */
+	if (top->current != NULL) {
+		kwl_surface_size(top, &width, &height);
 		kwl_buffer_size(top->current, &buffer_width, &buffer_height);
 		if (width == server->width &&
 		    height == server->height &&
@@ -682,9 +695,6 @@ scanout_lendable(
 		why = "display";
 	} else if (game->game_count == 0U || game->game_count + 2U > KWL_GAME_IMAGES) {
 		why = "count";
-	} else if (server->scale120 != 0U && server->scale120 != KWL_SCALE_ONE) {
-		/* The game's chain does not know the output's scale: the compositor draws it scaled. */
-		why = "scale";
 	} else if (game->game_width != server->compose->mode_width || game->game_height != server->compose->mode_height) {
 		why = "size";
 	} else if ((game->game_usage & ~(uint32_t)SCANOUT_USAGE) != 0U) {
@@ -713,6 +723,28 @@ scanout_lendable(
 
 	/* Succeeded: the game chain's format. */
 	return format;
+}
+
+/*
+ * Gives a buffer whose tag was not taken back to its client, which waits
+ * for its release before it draws into it.  One the game mode holds already
+ * (tagged twice) comes back when the display lets go of its image.
+ */
+static void
+scanout_tag_passed(
+	struct kwl_object *buffer,
+	uint32_t serial,
+	uint32_t index)
+{
+	/* Held for an image of a chain: its own release comes. */
+	if (buffer->lend_chain != NULL)
+		return;
+
+	/* It counts as committed, so that dropping the last use releases it. */
+	printf("KWL SCANOUT tag passed over serial=%u index=%u buffer=%u\n", serial, index, buffer->id);
+	buffer->busy = 1;
+	kwl_buffer_get(buffer);
+	kwl_buffer_put(buffer);
 }
 
 /*

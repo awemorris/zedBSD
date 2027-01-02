@@ -46,7 +46,7 @@ The fonts in share/fonts:
       Gothic A1, (C) Copyright HanYang I&C Co.,Ltd. (GothicA1-OFL.txt,
       SIL Open Font License 1.1)
   keiland-emoji.ttf
-      Noto Color Emoji 2.047, Copyright 2022 Google Inc.
+      Noto Color Emoji 2.051, Copyright 2022 Google Inc.
       (NotoColorEmoji-OFL-1.1.txt, SIL Open Font License 1.1)
   unifont.ttf
       GNU Unifont 15.0.06 (unifont_jp-15.0.06.ttf), Copyright (C)

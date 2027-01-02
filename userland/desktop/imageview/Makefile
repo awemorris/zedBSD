@@ -14,6 +14,7 @@ IMAGEVIEW_SOURCES := \
 	userland/desktop/imageview/view.c \
 	userland/desktop/imageview/draw.c \
 	userland/desktop/imageview/image.c \
+	userland/desktop/imageview/load.c \
 	userland/desktop/imageview/folder.c \
 	userland/desktop/imageview/canvas.c \
 	userland/desktop/imageview/touch.c \
@@ -24,8 +25,11 @@ IMAGEVIEW_SOURCES := \
 	userland/desktop/open-with/open-with.c \
 	userland/desktop/files/mounts.c \
 	userland/desktop/artwork/mark.c \
-	userland/desktop/picture/picture.c \
 	userland/desktop/picture/png-write.c \
-	userland/desktop/drop-path/drop-path.c
+	userland/desktop/drop-path/drop-path.c \
+	userland/desktop/preview/client.c \
+	userland/desktop/preview/view.c \
+	userland/desktop/preview/view-read.c \
+	userland/desktop/preview/zedbsd/spawn.c
 
-$(eval $(call USERLAND_PACKAGE,imageview,imageview - Image Viewer,x86_64,y,basic,$(IMAGEVIEW_SOURCES),y,desktop,desktop/imageview,desktop/libvulkan desktop/libwayland desktop/libkeiland desktop/libtruetype base/libz desktop/libpng desktop/libjpeg desktop/libgif,0755,program,,,usr/bin))
+$(eval $(call USERLAND_PACKAGE,imageview,imageview - Image Viewer,x86_64,y,basic,$(IMAGEVIEW_SOURCES),y,desktop,desktop/imageview,desktop/libvulkan desktop/libwayland desktop/libkeiland desktop/libtruetype base/libz desktop/preview,0755,program,,,usr/bin))

@@ -13,7 +13,7 @@ under the Zlib license), the `qs40` model to `/usr/share/mview/qs40/`, and its
 lightweight reduction to `/usr/share/mview/qs40-lite/`.
 
 ```
-/usr/bin/wayland --socket=/tmp/wayland-0 --width=640 --height=480 &
+/usr/bin/wayland --plain --socket=/tmp/wayland-0 --width=640 --height=480 &
 /bin/mview --display=/tmp/wayland-0
 /bin/mview --display=/tmp/wayland-0 --animate=walk
 /bin/mview --display=/tmp/wayland-0 --model=/usr/share/mview/qs40 --animate=walk

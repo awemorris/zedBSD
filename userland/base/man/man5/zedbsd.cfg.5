@@ -133,7 +133,7 @@ kernel gets the parameters.
 .TP
 .BI menu.wait= seconds
 How long the first screen waits for a key before the system starts, 0 to 30
-seconds; 5 when the line is absent.
+seconds; 1.5 when the line is absent.
 Return ends the wait, and Control\-C opens the loader's command line.
 With 0 there is no first screen, and the command line opens only when Control\-C
 is typed while the loader runs.
@@ -332,6 +332,9 @@ prints the report and leaves the machine stopped.
 A platform that has no reset for a panic halts whichever is given.
 See
 .BR kern_fatal (9).
+It also applies when init ends more than a minute after its start;
+see
+.BR boot (7).
 .TP
 .BI panic.wait= seconds
 How long the report stays on the screen before the machine resets, of one

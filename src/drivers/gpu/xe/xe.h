@@ -153,6 +153,13 @@ struct xe_ppgtt {
 	struct xe_page_table *root;
 	struct xe_object scratch[XE_PT_LEVELS_MAX];
 	uint64_t empty_entry[XE_PT_LEVELS_MAX];
+
+	/*
+	 * Where the session's memory is counted: its objects and these
+	 * tables.  NULL before the framework gave the account and from the
+	 * session's close on.
+	 */
+	struct drv_gpu_memory_account *account;
 };
 
 /*

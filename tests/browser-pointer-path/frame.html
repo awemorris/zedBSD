@@ -1,0 +1,15 @@
+<!DOCTYPE html><meta charset=utf-8><title>frame gone</title>
+<style>body{margin:0} iframe{position:absolute;left:0;border:0;width:300px;height:100px}</style>
+<iframe id=f1 style="top:0"></iframe><iframe id=f2 style="top:150px"></iframe>
+<script>
+function log(w){ console.log('TT '+w) }
+window.log=log;
+var body='<!DOCTYPE html><body style="margin:0"><input id=r type=range min=0 max=100 value=0 style="position:absolute;left:0;top:20px;width:200px;margin:0"><script>for(const t of ["input","change","pointerup","pointercancel","mouseup","lostpointercapture","click"])document.addEventListener(t,e=>parent.log(NAME+" "+t+" "+(e.target.id||e.target.nodeName)),true);<\/script>';
+f1.srcdoc=body.replace('NAME','"f1"'); f2.srcdoc=body.replace('NAME','"f2"');
+var moves=0;
+window.addEventListener('message',()=>{});
+window.cut=function(n){ if(n==='f1'){ log('remove f1'); f1.remove(); } else { log('navigate f2'); f2.srcdoc='<!DOCTYPE html>other'; } };
+var x=0;
+addEventListener('load',()=>{ for (const f of [f1,f2]) f.contentDocument.addEventListener('pointermove',e=>{ if(e.buttons && e.clientX>=100) cut(f.id); }); });
+for(const t of ['pointerup','mouseup','click','pointercancel']) document.addEventListener(t,e=>log('top '+t+' '+(e.target.id||e.target.nodeName)),true);
+</script>

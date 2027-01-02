@@ -216,6 +216,13 @@ static kern_gpu_stages_read_t gpu_stages_read;
 static kern_gpu_pool_read_t gpu_pool_read;
 
 /*
+ * The function that counts a process's GPU memory, or NULL before a GPU
+ * registers.  Stored with release order and read with acquire order, since
+ * a GPU may register while user space runs.
+ */
+static kern_gpu_memory_read_t gpu_memory_read;
+
+/*
  * The HW_USB_TRACE_ bits of hw.usb.trace: which USB transfers the drivers
  * describe in the kernel log.  0 from boot; only the superuser changes it,
  * through the sysctl, and the drivers read it at each transfer.
@@ -501,6 +508,43 @@ kern_gpu_pool_set(
 {
 	/* Publishes the driver's function for every later sysctl call. */
 	__atomic_store_n(&gpu_pool_read, read, __ATOMIC_RELEASE);
+}
+
+/*
+ * Installs the function that counts a process's GPU memory.
+ */
+void
+kern_gpu_memory_set(
+	kern_gpu_memory_read_t read)
+{
+	/* Publishes the framework's function for every later question. */
+	__atomic_store_n(&gpu_memory_read, read, __ATOMIC_RELEASE);
+}
+
+/*
+ * Counts a process's GPU memory.
+ */
+int
+kern_gpu_memory_read(
+	int32_t pid,
+	struct kern_gpu_memory *memory)
+{
+	kern_gpu_memory_read_t read;
+	int known;
+
+	/* Without a GPU nothing is known. */
+	kern_memset(memory, 0, sizeof(*memory));
+	read = __atomic_load_n(&gpu_memory_read, __ATOMIC_ACQUIRE);
+	if (read == NULL)
+		return 0;
+
+	/* Asks the framework; an answer that is not whole is not given. */
+	known = read(pid, memory);
+	if (!known)
+		kern_memset(memory, 0, sizeof(*memory));
+
+	/* 1 when every GPU the process uses told. */
+	return known;
 }
 
 /*

@@ -8,9 +8,10 @@
 /*
  * The conversation of the PDF helper (protocol.h): one document, opened
  * once from the bytes that follow the first request, then the sizes of its
- * pages, tiles of them, and their links and text.  The process holds nothing of the program that
- * started it and computes only: every request is checked, and a request
- * that is not as the protocol says ends it.
+ * pages, tiles of them, their links and text, the document's outline and
+ * the picture at a point of a page.  The process holds nothing of the
+ * program that started it and computes only: every request is checked, and
+ * a request that is not as the protocol says ends it.
  *
  * The bytes of the document are read straight into one allocation of
  * their length, which libpdf takes over.  The display lists of the last
@@ -86,7 +87,12 @@ static int serve_links(struct serve *serve, const struct pdfp_message *request);
 static int serve_links_payload(const struct serve *serve, const struct pdf_page_links *links, unsigned char **payload, uint32_t *count, uint32_t *uris_length);
 static int serve_text(struct serve *serve, const struct pdfp_message *request);
 static int serve_text_payload(const struct pdf_page_text *text, unsigned char **payload, uint32_t *count);
+static int serve_outline(struct serve *serve, const struct pdfp_message *request);
+static int serve_outline_payload(const struct serve *serve, const struct pdf_document_outline *outline, unsigned char **payload, uint32_t *count, uint32_t *titles_length);
+static size_t serve_title_length(const char *title);
+static int serve_image(struct serve *serve, const struct pdfp_message *request);
 static float serve_coordinate(double coordinate);
+static float serve_place(double place);
 static int serve_page_list(struct serve *serve, uint32_t page, struct pdf_display_list **list);
 static struct serve_page *serve_oldest(struct serve *serve, const struct serve_page *except);
 static void serve_trim(struct serve *serve, const struct serve_page *keep);
@@ -292,6 +298,12 @@ serve_request(
 		break;
 	case PDFP_TEXT:
 		status = serve_text(serve, &request);
+		break;
+	case PDFP_OUTLINE:
+		status = serve_outline(serve, &request);
+		break;
+	case PDFP_IMAGE:
+		status = serve_image(serve, &request);
 		break;
 	default:
 		status = PDFP_EXIT_BAD_REQUEST;
@@ -744,6 +756,222 @@ serve_text_payload(
 	return 0;
 }
 
+/* Answers the document's outline and how it asks to be shown. */
+static int
+serve_outline(
+	struct serve *serve,
+	const struct pdfp_message *request)
+{
+	struct pdfp_message reply;
+	struct pdf_document_outline *outline;
+	unsigned char *payload;
+	unsigned index;
+	unsigned mode;
+	int error;
+
+	/* Reads the outline; with no memory, every page's list is let go and it is tried once more. */
+	outline = NULL;
+	error = pdf_document_outline_open(serve->document, &outline);
+	if (error == ENOMEM) {
+		for (index = 0; index < SERVE_PAGES_MAX; index++)
+			serve_drop(&serve->pages[index]);
+		error = pdf_document_outline_open(serve->document, &outline);
+	}
+
+	/* The rows and titles, without any for an outline that could not be read. */
+	memset(&reply, 0, sizeof(reply));
+	payload = NULL;
+	if (error == 0)
+		error = serve_outline_payload(serve, outline, &payload, &reply.count, &reply.titles_length);
+
+	/* How the document asks to be shown; a way the protocol has no number for is none. */
+	mode = pdf_document_page_mode(serve->document);
+	if (mode > PDFP_PAGE_MODE_MAX)
+		mode = 0U;
+
+	/* The answer. */
+	reply.kind = PDFP_OUTLINE_REPLY;
+	reply.sequence = request->sequence;
+	reply.mode = mode;
+	reply.status = serve_status(error);
+	error = serve_answer(serve, &reply, payload);
+	free(payload);
+	pdf_document_outline_close(outline);
+	if (error != 0)
+		return PDFP_EXIT_IO;
+
+	/* Succeeded: the next request may come. */
+	return SERVE_GO_ON;
+}
+
+/*
+ * Makes an OUTLINE answer's payload: the entries, then the titles.  From the
+ * first row whose title no longer fits one answer, every row is left out, so
+ * that no row is missing from the middle of the tree.  0 or ENOMEM; count and
+ * titles_length are 0 on a failure.
+ */
+static int
+serve_outline_payload(
+	const struct serve *serve,
+	const struct pdf_document_outline *outline,
+	unsigned char **payload,
+	uint32_t *count,
+	uint32_t *titles_length)
+{
+	const struct pdf_outline_row *row;
+	struct pdfp_row entry;
+	unsigned char *bytes;
+	size_t total;
+	size_t wanted;
+	size_t length;
+	size_t titles;
+	size_t made;
+	size_t used;
+	size_t at;
+
+	/* Nothing yet, and a document without an outline has no payload. */
+	*payload = NULL;
+	*count = 0U;
+	*titles_length = 0U;
+	if (outline == NULL)
+		return 0;
+	total = outline->count;
+	if (total > PDFP_ROWS_MAX)
+		total = PDFP_ROWS_MAX;
+
+	/* Counts the rows whose titles fit, and the bytes of their titles. */
+	wanted = 0U;
+	for (made = 0U; made < total; made++) {
+		length = serve_title_length(outline->rows[made].title);
+		if (length > PDFP_TITLES_MAX - wanted)
+			break;
+		wanted += length;
+	}
+
+	/* An outline without rows has no payload. */
+	if (made == 0U)
+		return 0;
+	titles = made * PDFP_ROW_ENTRY;
+	bytes = malloc(titles + wanted);
+	if (bytes == NULL)
+		return ENOMEM;
+
+	/* Writes each row's entry, and its title after those of the rows before. */
+	used = 0U;
+	for (at = 0U; at < made; at++) {
+		row = &outline->rows[at];
+		length = serve_title_length(row->title);
+		memset(&entry, 0, sizeof(entry));
+		entry.title = (uint32_t)used;
+		entry.title_length = (uint32_t)length;
+
+		/* A page of the document and a place on it when said, or no page and no place. */
+		entry.page = PDFP_NO_PAGE;
+		entry.top = -1.0f;
+		if (row->page != PDF_OUTLINE_NO_PAGE && row->page < (size_t)serve->page_count) {
+			entry.page = (uint32_t)row->page;
+			if (row->top >= 0.0)
+				entry.top = serve_coordinate(row->top);
+		}
+
+		/* How the row sits in the tree; the depth stays under the protocol's. */
+		entry.depth = row->depth;
+		if (entry.depth >= PDFP_DEPTH_MAX)
+			entry.depth = PDFP_DEPTH_MAX - 1U;
+		if ((row->flags & PDF_OUTLINE_CLOSED) != 0U)
+			entry.flags = PDFP_ROW_CLOSED;
+
+		/* Puts the title and the entry in their places. */
+		memcpy(bytes + titles + used, row->title, length);
+		used += length;
+		pdfp_row_encode(bytes + at * PDFP_ROW_ENTRY, &entry);
+	}
+
+	/* Succeeded: the payload is the caller's to free. */
+	*payload = bytes;
+	*count = (uint32_t)made;
+	*titles_length = (uint32_t)used;
+	return 0;
+}
+
+/* The bytes of a title that are sent: all of it, or cut between two characters at PDFP_TITLE_MAX or before. */
+static size_t
+serve_title_length(
+	const char *title)
+{
+	size_t length;
+
+	/* A title that fits is sent whole. */
+	length = strlen(title);
+	if (length <= PDFP_TITLE_MAX)
+		return length;
+
+	/* Steps back while the first byte left out continues a character of UTF-8. */
+	length = PDFP_TITLE_MAX;
+	while (length > 0U && ((unsigned char)title[length] & 0xc0U) == 0x80U)
+		length--;
+
+	/* Reports where the title is cut. */
+	return length;
+}
+
+/* Answers whether a picture is at a point of a page, and its corners. */
+static int
+serve_image(
+	struct serve *serve,
+	const struct pdfp_message *request)
+{
+	struct pdfp_message reply;
+	struct pdf_page_editor *editor;
+	struct pdf_edit_object object;
+	unsigned char payload[PDFP_QUAD_BYTES];
+	float quad[8];
+	size_t index;
+	size_t corner;
+	int error;
+	int missed;
+
+	/* The page is the document's. */
+	if (request->page >= serve->page_count)
+		return PDFP_EXIT_BAD_REQUEST;
+
+	/* The page's objects; only a page that cannot be read makes the status an error. */
+	memset(&reply, 0, sizeof(reply));
+	editor = NULL;
+	error = pdf_page_editor_open(serve->document, (size_t)request->page, &editor);
+	if (error == 0) {
+		/* The object at the point; nothing there is an answer, not a failure. */
+		memset(&object, 0, sizeof(object));
+		object.size = sizeof(object);
+		missed = pdf_page_editor_hit(editor, (double)request->place_x, (double)request->place_y, &index);
+		if (missed == 0)
+			missed = pdf_page_editor_object(editor, index, &object);
+
+		/* Only a picture is answered, with its corners. */
+		if (missed == 0 && object.kind == PDF_EDIT_IMAGE) {
+			for (corner = 0U; corner < 8U; corner++)
+				quad[corner] = serve_place(object.quad[corner]);
+			pdfp_quad_encode(payload, quad);
+			reply.found = 1U;
+		}
+
+		/* The editor is done with. */
+		pdf_page_editor_close(editor);
+	}
+
+	/* The answer. */
+	reply.kind = PDFP_IMAGE_REPLY;
+	reply.sequence = request->sequence;
+	reply.page = request->page;
+	reply.status = serve_status(error);
+	error = serve_answer(serve, &reply, payload);
+	if (error != 0)
+		return PDFP_EXIT_IO;
+
+	/* Succeeded: the next request may come. */
+	return SERVE_GO_ON;
+}
+
 /* A place on the shown page as a float within a page's largest size; 0 for one that is not a finite number. */
 static float
 serve_coordinate(
@@ -755,6 +983,23 @@ serve_coordinate(
 	if (coordinate > (double)PDFP_SIDE_MAX)
 		return PDFP_SIDE_MAX;
 	return (float)coordinate;
+}
+
+/* A corner of an image as a float within the protocol's places, which may be outside the page; 0 for one that is not a finite number. */
+static float
+serve_place(
+	double place)
+{
+	/* Not a number has no place. */
+	if (!isfinite(place))
+		return 0.0f;
+
+	/* An image far outside the page is brought to the protocol's edge. */
+	if (place < -(double)PDFP_PLACE_MAX)
+		return -PDFP_PLACE_MAX;
+	if (place > (double)PDFP_PLACE_MAX)
+		return PDFP_PLACE_MAX;
+	return (float)place;
 }
 
 /* Finds a page's display list, reading the page when it is not kept; 0 or an errno value. */

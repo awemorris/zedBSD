@@ -132,6 +132,7 @@ KEILAND_SOURCES := \
 	userland/desktop/wayland/glyph-worker.c \
 	userland/desktop/wayland/threads.c \
 	userland/desktop/wayland/lane.c \
+	userland/desktop/wayland/line-order.c \
 	userland/desktop/wayland/io.c \
 	userland/desktop/wayland/batch.c \
 	userland/desktop/wayland/damage.c \
@@ -147,6 +148,7 @@ KEILAND_SOURCES := \
 	userland/desktop/wayland/accounts.c \
 	userland/desktop/wayland/online-daemons.c \
 	userland/desktop/wayland/online-bar.c \
+	userland/desktop/wayland/cloud-words.c \
 	userland/desktop/wayland/recording-bar.c \
 	userland/desktop/wayland/cloud-bar.c \
 	userland/desktop/wayland/media-library.c \

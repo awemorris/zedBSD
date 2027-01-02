@@ -15,7 +15,8 @@
  *
  * During the thermal emergency the machine's power goes off whatever init
  * asks: a halt or a reboot is taken as a power-off, and a system sleep is
- * refused.
+ * refused.  A system sleep is also refused once init ended, as the kernel
+ * then writes the volumes out.
  *
  * An open that subscribes to classes of the system's events
  * (KERN_SYSTEM_EVENT_SUBSCRIBE) reads them and polls for them
@@ -25,6 +26,7 @@
 
 #include "kern/vm-object.h"
 #include "kern/system-device.h"
+#include "kern/init.h"
 #include "kern/sleep.h"
 #include "kern/system-swap-device.h"
 #include "kern/cdev.h"
@@ -50,6 +52,7 @@
 #include "kern/vmspace.h"
 #include "kern/mount.h"
 #include "kern/poll.h"
+#include "kern/sysctl.h"
 #include "kern/tty.h"
 #include <uapi/system.h>
 #include <uapi/process.h>
@@ -100,6 +103,8 @@ static int system_stop(unsigned long request);
 static int system_get_resources(uintptr_t argument);
 static int system_get_process(uintptr_t argument);
 static int system_get_process_arguments(uintptr_t argument);
+static int system_get_process_memory(uintptr_t argument);
+static int process_same_user(struct process *process);
 static int system_get_file_usage(uintptr_t argument);
 int system_get_process_file(uintptr_t argument);
 int system_get_process_lock(uintptr_t argument);
@@ -160,7 +165,8 @@ extern int drv_firmware_variable_next(char *space, size_t space_size, char *name
 
 /*
  * Whether a sleep is under way: set by the KERN_SYSTEM_SLEEP that runs and
- * cleared when it returns, so that a second one is refused with EBUSY.
+ * cleared when it returns, so that a second one is refused with EBUSY.  The
+ * end of init reads it through system_sleep_active() and waits for it.
  */
 static volatile unsigned system_sleeping;
 
@@ -204,6 +210,24 @@ system_device_register(
 
 	/* Succeeded. */
 	return 0;
+}
+
+/*
+ * Tells whether a system sleep is under way.
+ */
+bool
+system_sleep_active(
+	void)
+{
+	unsigned sleeping;
+
+	/* Reads the mark in one order with the mark of init's end. */
+	sleeping = __atomic_load_n(&system_sleeping, __ATOMIC_SEQ_CST);
+	if (sleeping != 0U)
+		return true;
+
+	/* Succeeded: no sleep is under way. */
+	return false;
 }
 
 /*
@@ -578,6 +602,7 @@ system_sleep(
 	struct kern_sleep_outcome outcome;
 	struct ucred *credential;
 	unsigned busy;
+	bool ended;
 	int superuser;
 	int empty;
 	int supported;
@@ -623,10 +648,22 @@ system_sleep(
 		return EBUSY;
 #endif
 
-	/* Refuses a sleep while another is under way. */
-	busy = __atomic_exchange_n(&system_sleeping, 1U, __ATOMIC_ACQ_REL);
+	/*
+	 * Refuses a sleep while another is under way.  This marks the sleep
+	 * before the end of init is looked at below, and kern_init_ended()
+	 * marks the end before it looks for a sleep; all four accesses are
+	 * sequentially consistent, so the two cannot both miss each other.
+	 */
+	busy = __atomic_exchange_n(&system_sleeping, 1U, __ATOMIC_SEQ_CST);
 	if (busy != 0)
 		return EBUSY;
+
+	/* Refuses a sleep once init ended: the volumes are about to be written out. */
+	ended = kern_init_has_ended();
+	if (ended) {
+		__atomic_store_n(&system_sleeping, 0U, __ATOMIC_RELEASE);
+		return EBUSY;
+	}
 
 	/* The attempt in the mode asked for. */
 	if (request.mode == KERN_SYSTEM_SLEEP_S0IDLE) {
@@ -811,6 +848,9 @@ system_ioctl(
 		break;
 	case KERN_SYSTEM_GET_PROCESS_ARGUMENTS:
 		error = system_get_process_arguments(argument);
+		break;
+	case KERN_SYSTEM_GET_PROCESS_MEMORY:
+		error = system_get_process_memory(argument);
 		break;
 	case KERN_SYSTEM_GET_FILE_USAGE:
 		error = system_get_file_usage(argument);
@@ -1762,6 +1802,116 @@ system_get_process_arguments(
 
 	/* Succeeded: the caller has the process's command line. */
 	return 0;
+}
+
+/* Gives the memory one process uses. */
+static int
+system_get_process_memory(
+	uintptr_t argument)
+{
+	struct system_process_memory query;
+	struct system_process_memory output;
+	struct vm_memory_usage usage;
+	struct kern_gpu_memory gpu;
+	struct process *process;
+	struct vmspace *vmspace;
+	uint32_t valid;
+	int detail;
+	int known;
+	int error;
+
+	/* Reads and validates the query. */
+	error = copyin(argument, &query, sizeof(query));
+	if (error != 0)
+		return error;
+	if (query.version != KERN_SYSTEM_PROCESS_MEMORY_VERSION ||
+	    query.struct_size != sizeof(query) ||
+	    (query.flags & ~KERN_SYSTEM_PROCESS_MEMORY_DETAIL) != 0)
+		return EINVAL;
+
+	/* Finds the process. */
+	process = process_find_ref(query.pid);
+	if (process == NULL)
+		return ENOENT;
+
+	/* The walk of the pages is for root and for the process's own user. */
+	detail = 0;
+	if ((query.flags & KERN_SYSTEM_PROCESS_MEMORY_DETAIL) != 0)
+		detail = process_same_user(process);
+
+	/* Measures its address space, or reads the counts it keeps; one without a space has none. */
+	error = 0;
+	kern_memset(&usage, 0, sizeof(usage));
+	vmspace = process_vmspace_ref(process);
+	if (vmspace != NULL) {
+		if (detail)
+			error = vmspace_memory_measure(vmspace, &usage);
+		else
+			vmspace_memory_counts(vmspace, &usage);
+		vmspace_put(vmspace);
+	}
+	process_release(process);
+	if (error != 0)
+		return error;
+
+	/* Tells which fields the answer has. */
+	valid = KERN_SYSTEM_PROCESS_MEMORY_HAS_RESIDENT;
+	if (detail)
+		valid |= KERN_SYSTEM_PROCESS_MEMORY_HAS_DETAIL;
+
+	/* Adds what the GPUs hold for the process, when their drivers tell. */
+	known = kern_gpu_memory_read(query.pid, &gpu);
+	if (known)
+		valid |= KERN_SYSTEM_PROCESS_MEMORY_HAS_GPU;
+
+	/* Fills the answer. */
+	kern_memset(&output, 0, sizeof(output));
+	output.pid = query.pid;
+	output.version = KERN_SYSTEM_PROCESS_MEMORY_VERSION;
+	output.struct_size = sizeof(output);
+	output.valid = valid;
+	output.resident = usage.resident;
+	output.shared = usage.shared;
+	output.proportional = usage.proportional;
+	output.unique = usage.unique;
+	output.swapped = usage.swapped;
+	output.gpu_system = gpu.system_bytes;
+	output.gpu_local = gpu.local_bytes;
+	output.gpu_imported = gpu.imported_bytes;
+
+	/* Gives the caller the answer. */
+	error = copyout(&output, argument, sizeof(output));
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the caller has the process's memory. */
+	return 0;
+}
+
+/* Tells whether the caller is root or has the user of a process. */
+static int
+process_same_user(
+	struct process *process)
+{
+	struct ucred *caller;
+	struct ucred *target;
+	int same;
+
+	/* Compares the two users; a process without one is no one's. */
+	caller = cred_process_ref(curthread->proc);
+	target = cred_process_ref(process);
+	same = 0;
+	if (caller != NULL && target != NULL) {
+		if (caller->euid == 0 || caller->euid == target->euid)
+			same = 1;
+	}
+
+	/* Gives both back. */
+	cred_release(target);
+	cred_release(caller);
+
+	/* 1 for root and for the same user. */
+	return same;
 }
 
 /* Finds the next process that uses a path or a mount. */

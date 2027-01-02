@@ -85,14 +85,37 @@
 /* The most ancestors looked at for an SVG element above an element that has no box (more: it is taken to have one). */
 #define CASCADE_BOXLESS_DEPTH	512U
 
-/* How many :has() the engine traces one by one (more are one change of all), how many elements of a subtree that came in or went out it looks at for the names a :has() mentions, and how many words of a class attribute it tells apart. */
-#define CASCADE_HAS_ENTRIES_MAX	1024U
+/* How many :has() the engine traces one by one (more, which a number of has_refs could not name, are one change of all), how many elements of a subtree that came in or went out it looks at for the names a :has() mentions, and how many words of a class attribute it tells apart. */
+#define CASCADE_HAS_ENTRIES_MAX	65536U
 #define CASCADE_HAS_VISITS	4096U
 #define CASCADE_HAS_WORDS	24U
 #define CASCADE_HAS_RUN	32U
 /* How many children of a parent that gained or lost one a :has() looks at one by one before the parent is marked instead (marking it restyles everything below it). */
 #define CASCADE_HAS_CHILD_RUN	1024U
-#define CASCADE_HAS_BUDGET	16384U
+/* What one change may spend on looking for the elements a :has() is asked of: one for each element passed, and CASCADE_HAS_COST more for each one a :has() was asked of. */
+#define CASCADE_HAS_BUDGET	131072U
+#define CASCADE_HAS_COST	8U
+
+/* How many times an element of a subtree that came in or went out is looked at for what the :has() it may reach look for. */
+#define CASCADE_HAS_BROUGHT	16384U
+
+/* The :has() a subtree that comes in or goes out may reach by more than what is in it: the places and the states of other elements, and whether its parent is empty (css_has_entry's flags). */
+#define CASCADE_HAS_AROUND	(CSS_HAS_SIBLING | CSS_HAS_SIBLING_LEAD | CSS_HAS_OUTER_SIBLING | CSS_HAS_STRUCT | CSS_HAS_TEXT | CSS_HAS_COUNTED | \
+    CSS_HAS_STATE | CSS_HAS_ANYATTR | CSS_HAS_PEERS | CSS_HAS_DIR)
+
+/* The marks of an answer a :has() gave (cascade_has_known), below its number: it was yes, it is known, and a change since may have altered it. */
+#define CASCADE_HAS_YES		0x1U
+#define CASCADE_HAS_TOLD	0x2U
+#define CASCADE_HAS_DOUBT	0x4U
+#define CASCADE_HAS_SHIFT	3U
+
+/* The most answers kept, those a style made (the rest are left to the changes), and how many elements one pass looks at to ask again those in doubt (what is left is taken to have changed). */
+#define CASCADE_HAS_KNOWN_MAX	131072U
+#define CASCADE_HAS_KNOWN_STYLE	98304U
+#define CASCADE_HAS_LOOKS	262144U
+
+/* How many answers in doubt are asked again inside one another, an element's before that of one it is in. */
+#define CASCADE_HAS_NEST	256U
 
 /* The most declarations one pending declaration expands into (a shorthand's longhands). */
 #define CASCADE_EXPANSION_MAX	24U
@@ -479,6 +502,26 @@ struct cascade_custom_base {
  * itself), and pseudo_seen collects, while an element is styled, the bits
  * of the pseudo-elements some rule gives it.
  */
+/*
+ * The answers of the :has() asked of an element that a change reached once: each is the number of the :has() in has_entries
+ * shifted by CASCADE_HAS_SHIFT, with CASCADE_HAS_* below.  While an answer is told and not in doubt, every style kept that
+ * hangs on it was computed with it, so that a change which leaves it as it was restyles nothing.  count is 0 for an element
+ * that left (the address only keeps the probes of the others).
+ */
+struct cascade_has_known {
+	struct dom_element *element;
+	uint32_t *answers;
+	uint32_t count;
+	uint32_t capacity;
+};
+
+/* One pass that asks the answers in doubt again: where the count of elements looked at stops it, whether a style was computed since the first doubt, and how many answers are being asked inside one another. */
+struct cascade_has_pass {
+	size_t limit;
+	int mixed;
+	unsigned nested;
+};
+
 /* A name some :has() mentions, with the run of has_refs that lists them. */
 struct cascade_has_slot {
 	const struct vm_string *name;
@@ -497,7 +540,7 @@ struct cascade_has_slot {
 #define CASCADE_MERGE_RUNS 16
 
 /* The counters of the ancestor filter: 2 to the CASCADE_FILTER_BITS, each found by CASCADE_FILTER_BITS bits of a name's hash. */
-#define CASCADE_FILTER_BITS 12
+#define CASCADE_FILTER_BITS 14
 #define CASCADE_FILTER_SIZE (1U << CASCADE_FILTER_BITS)
 
 /* An ancestor the filter holds: the element, and where the run of filter_hashes its names added starts (the run ends where the next ancestor's starts). */
@@ -722,6 +765,8 @@ struct cascade_work {
 	/* Whether the element being styled has a vertical writing mode (for cqi/cqb and vi/vb). */
 	int vertical;
 	struct wb_vector class_keys;
+	/* The names of the attributes of the element cascade_element_keys was last asked about. */
+	struct wb_vector attribute_keys;
 	struct wb_vector candidates;
 	/* The candidates in rule order (cascade_merge_runs). */
 	struct wb_vector merged;
@@ -816,6 +861,8 @@ struct cascade_work {
 	int optimistic_skip;
 	/* Set while a script's query is matched: no style is made from it, so nothing is recorded. */
 	int children_quiet;
+	/* How many elements the :has() asked so far looked at. */
+	size_t has_looks;
 	const struct dom_element *scope_bypass;
 	/* The shadow tree the declaration being applied came from (NULL: the document's). */
 	const struct dom_node *apply_tree;
@@ -1150,10 +1197,31 @@ struct css_engine {
 	/* The :has() of the sheets that can be traced (css_has_entry), found with the features. */
 	const struct css_has_entry **has_entries;
 	size_t has_entry_count;
+
+	/* Room for the :has() one change reaches (cascade_has_invalidate) and, after it, for those its neighbours reach (cascade_has_near): a byte for each of has_entries, twice. */
+	unsigned char *has_hits;
+	/* The numbers of has_entries plus one, by the :has() each is of (cascade_has_number; twice as many places, a power of two). */
+	uint32_t *has_numbers;
+	size_t has_number_capacity;
+
+	/*
+	 * The answers of the :has() of the sheets, by element: an open table of has_known_capacity places (a power of two), of
+	 * which has_known_used hold an address, has_known_count answers in all, and has_doubts of those in doubt.  has_computed is
+	 * stat_computed when the first of these came to be: a style computed since may have been given either answer.
+	 */
+	struct cascade_has_known *has_known;
+	size_t has_known_capacity;
+	size_t has_known_used;
+	size_t has_known_count;
+	size_t has_doubts;
+	uint64_t has_computed;
+
 	/* The states of the user's doings (DOM_USER_*) the sheets' selectors name, those named inside a :has() and those named in the S of an :nth-child(of S), found with the features. */
 	unsigned user_states;
 	unsigned has_user_states;
 	unsigned nth_user_states;
+	/* What else the S of an :nth-child(of S) of them reads (css_sheet.nth_reads). */
+	uint64_t nth_reads;
 	/* What the :has() mention, by name: a table of slots, each with the run of has_refs (numbers in has_entries) of the :has() that mention it, and which kinds of name there are at all (1 << CSS_HAS_*). */
 	struct cascade_has_slot *has_slots;
 	size_t has_slot_capacity;
@@ -1668,11 +1736,16 @@ static int cascade_hint_equal(const struct vm_string *value, const char *keyword
 static int cascade_hint_keywords(struct wb_units *units, const struct vm_string *value, const struct cascade_hint_keyword *keywords);
 static int cascade_hint_list_letter(struct wb_units *units, const struct vm_string *value, const struct cascade_hint_keyword *keywords);
 static int cascade_element_keys(struct css_engine *engine, struct dom_element *element, struct vm_string **id, struct vm_string **type);
+static int cascade_attribute_keys(struct css_engine *engine, const struct dom_element *element);
+static int cascade_attribute_key(struct css_engine *engine, struct vm_string **name);
+static int cascade_is_root(const struct dom_element *element);
 static int cascade_name_atoms(struct css_engine *engine, struct dom_element *element, struct vm_string **id, struct vm_string **type);
 static void cascade_filter_sync(struct css_engine *engine, struct dom_element *element);
 static struct dom_element *cascade_filter_parent(const struct dom_element *element);
 static int cascade_filter_push(struct css_engine *engine, struct dom_element *element);
 static int cascade_filter_add(struct css_engine *engine, const struct vm_string *name);
+static int cascade_filter_count(struct css_engine *engine, uint32_t hash);
+static int cascade_filter_has(const struct css_engine *engine, uint32_t hash);
 static void cascade_filter_pop(struct css_engine *engine, size_t count);
 static int cascade_filter_passes(const struct css_engine *engine, const struct css_index_entry *entry);
 static int cascade_merge_runs(struct css_engine *engine, const struct css_index_entry **list, size_t *count);
@@ -1682,6 +1755,7 @@ static int cascade_collect_sheet(struct css_engine *engine, struct dom_element *
 static int cascade_entry_compare(const void *left, const void *right);
 static int cascade_add_declarations(struct wb_vector *matches, const struct css_declaration *declarations, size_t count, int origin, uint32_t specificity, uint32_t proximity, int layer, uint64_t order, const struct dom_node *tree, uint32_t context);
 static struct dom_element *cascade_scope_parent(const struct css_engine *engine, struct dom_element *element);
+static int cascade_scope_above(const struct css_engine *engine, const struct css_scope *scope);
 static int cascade_scoped_matches(struct css_engine *engine, struct dom_element *element, const struct css_scope *scope, const struct css_selector *selector, uint32_t *proximity);
 static int cascade_scope_root(struct css_engine *engine, struct dom_element *root, const struct css_scope *scope);
 static int cascade_scope_root_compute(struct css_engine *engine, struct dom_element *root, const struct css_scope *scope);
@@ -1813,7 +1887,7 @@ static void cascade_held_take(struct css_engine *engine, struct css_sheet *sheet
 static void cascade_held_drop(struct css_engine *engine, const struct css_sheet *sheet);
 static unsigned cascade_sheet_asks(const struct cascade_sheet *entry);
 static int cascade_sheet_same(const struct cascade_sheet *left, const struct cascade_sheet *right);
-static int cascade_sheets_keyed(const struct css_engine *engine, const struct cascade_sheet *sheets, size_t count, const struct vm_string *id, const struct vm_string *type);
+static int cascade_sheets_keyed(const struct css_engine *engine, const struct dom_element *element, const struct cascade_sheet *sheets, size_t count, const struct vm_string *id, const struct vm_string *type);
 static void cascade_sheets_retire(struct css_engine *engine, const struct cascade_sheet *had, size_t had_count, const struct cascade_sheet *has, size_t has_count, unsigned asks, size_t *retired);
 static void cascade_numbers_move(struct css_engine *engine, size_t from, size_t to);
 static size_t cascade_held_place(const struct cascade_held *held, size_t capacity, const struct css_sheet *sheet);
@@ -1836,7 +1910,7 @@ static double cascade_math_measure(void *context, int unit, double number);
 static int cascade_sets_font(int property);
 static float cascade_zoom_factor(struct css_engine *engine, const struct css_style *style, const struct css_style *parent, const struct cascade_match *matches, size_t count, int *has_pending);
 static void cascade_zoom_scale_inherited(struct css_style *style, float factor);
-static int cascade_svg_sides(struct css_engine *engine, struct css_style *style, const struct cascade_match *matches, size_t count, struct wb_arena *scratch);
+static void cascade_svg_natural(struct css_style *style, const struct cascade_match *matches, size_t count);
 static int cascade_scheme_tokens(const struct css_style *style, const struct css_declaration *declaration, struct wb_arena *texts, struct wb_vector *tokens);
 static int cascade_color_scheme_early(struct css_engine *engine, struct css_style *style, const struct css_style *parent, const struct cascade_match *matches, size_t count, struct wb_arena *scratch);
 static int cascade_color_early(struct css_engine *engine, struct css_style *style, const struct css_style *parent, const struct cascade_match *matches, size_t count, struct wb_arena *scratch);
@@ -1886,6 +1960,7 @@ static unsigned cascade_user_change(struct css_engine *engine, struct dom_elemen
 static unsigned cascade_user_scope(struct css_engine *engine, struct dom_element *element, unsigned features);
 static void cascade_user_run(struct css_engine *engine, struct dom_element *element, const struct css_name_positions *positions, size_t start, size_t count, int deep, unsigned *bits, struct cascade_name_subjects *below, struct cascade_name_subjects *after);
 static int cascade_counted_mark(struct dom_element *element, unsigned features);
+static int cascade_counted_reads(struct css_engine *engine, int kind, const struct vm_string *attribute);
 static void cascade_form_mark(struct css_engine *engine, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
 static void cascade_form_ids(struct css_engine *engine, struct cascade_validity_pass *validity, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
 static int cascade_form_id_below(struct dom_node *root, const struct vm_string *id);
@@ -1908,8 +1983,25 @@ static int cascade_has_index_build(struct css_engine *engine);
 struct cascade_has_word;
 static int cascade_name_may_match(struct css_engine *engine, const struct dom_element *element, const struct css_compound *compound, int is_class, const struct cascade_has_word *changed, size_t changed_count);
 static int cascade_has_user_may(struct css_engine *engine, const struct dom_element *element, const struct css_selector *selectors, size_t count, const struct css_compound *outer, unsigned states);
-static int cascade_has_mark_subtree(struct css_engine *engine, const struct css_has_entry *entry, struct dom_node *root, unsigned bits, size_t *budget);
-static int cascade_has_mark(struct css_engine *engine, const struct css_has_entry *entry, struct dom_element *start, int children, struct dom_node *child, unsigned bits, size_t *budget);
+static int cascade_has_mark_subtree(struct css_engine *engine, size_t number, struct dom_node *root, unsigned bits, size_t *budget);
+static void cascade_has_brought(struct css_engine *engine, const struct dom_node *top, unsigned char *hit);
+static int cascade_has_last_may_match(struct css_engine *engine, const struct dom_element *element, const struct css_simple *simple, unsigned lost);
+static int cascade_has_anchor_may_match(struct css_engine *engine, const struct dom_element *element, const struct css_compound *compound);
+static void cascade_has_mark_children(struct css_engine *engine, size_t number, struct dom_node *parent, unsigned bits);
+static int cascade_has_mark(struct css_engine *engine, size_t number, struct dom_element *start, int children, struct dom_node *child, unsigned bits, size_t *budget);
+static unsigned cascade_has_bits(const struct css_engine *engine, size_t number, unsigned bits);
+static void cascade_has_doubt(struct css_engine *engine, size_t number, struct dom_element *element, unsigned bits);
+static uint32_t *cascade_has_answer(struct css_engine *engine, size_t number, struct dom_element *element, int make);
+static struct cascade_has_known *cascade_has_place_of(struct css_engine *engine, const struct dom_element *element);
+static int cascade_has_known_grow(struct css_engine *engine);
+static void cascade_has_forget_one(struct css_engine *engine, size_t number, struct dom_element *element);
+static void cascade_has_forget(struct css_engine *engine, const struct dom_element *element);
+static void cascade_has_forget_tree(struct css_engine *engine, struct dom_node *top);
+static void cascade_has_forget_all(struct css_engine *engine, int mark);
+static void cascade_has_settle(struct css_engine *engine);
+static void cascade_has_settle_one(struct css_engine *engine, struct cascade_has_pass *pass, struct dom_element *element, uint32_t *answer);
+static int cascade_has_alone(const struct css_simple *simple);
+static int cascade_has_below_told(struct css_engine *engine, struct cascade_has_pass *pass, size_t number, struct dom_element *anchor);
 static int cascade_has_dir_changes(const struct css_engine *engine, int kind, const struct vm_string *attribute);
 static int cascade_has_invalidate(struct css_engine *engine, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
 static int cascade_children_mark(struct dom_element *element, struct dom_node *child, unsigned features);
@@ -1928,6 +2020,11 @@ static int cascade_vt_type_matches(const struct css_engine *engine, const struct
 static int cascade_any_matches(struct css_engine *engine, struct dom_element *element, const struct css_simple *simple);
 static int cascade_has(struct css_engine *engine, struct dom_element *element, const struct css_simple *simple);
 static int cascade_has_look(struct css_engine *engine, struct dom_element *element, const struct css_simple *simple);
+static void cascade_has_numbers_build(struct css_engine *engine);
+static size_t cascade_has_number_home(const struct css_engine *engine, const struct css_simple *simple);
+static int cascade_has_number(struct css_engine *engine, const struct dom_element *element, const struct css_simple *simple, size_t *number);
+static int cascade_has_told(struct css_engine *engine, const struct dom_element *element, size_t number, int *matches);
+static void cascade_has_keep(struct css_engine *engine, struct dom_element *element, size_t number, int matches);
 static int cascade_has_levels(const struct css_simple *simple);
 static int cascade_has_below(struct css_engine *engine, struct dom_node *node, const struct css_simple *simple, struct dom_element *anchor, int depth, int reach);
 static int cascade_any_relative(struct css_engine *engine, struct dom_element *element, const struct css_simple *simple, struct dom_element *anchor);
@@ -2058,7 +2155,6 @@ static int cascade_host_matches(struct css_engine *engine, struct dom_element *e
 static struct dom_element *cascade_previous_element(struct dom_element *element);
 static struct dom_element *cascade_next_element(struct dom_element *element);
 static void cascade_apply(struct css_engine *engine, struct css_style *style, const struct css_style *parent, const struct css_declaration *declaration);
-static void cascade_svg_side_taken(struct css_style *style, int property);
 static int cascade_margin_property(int property, int writing_mode, int direction, int sideways);
 static void cascade_inherit(struct css_engine *engine, struct css_style *style, const struct css_style *parent, int property);
 static const struct css_spaced_color *cascade_spaced_find(const struct css_spaced_color *list, int slot);
@@ -2280,6 +2376,7 @@ cascade_work_init(
 
 	/* Makes the buffers and lists ready to grow. */
 	wb_vector_init(&work->class_keys, sizeof(struct vm_string *));
+	wb_vector_init(&work->attribute_keys, sizeof(struct vm_string *));
 	wb_vector_init(&work->candidates, sizeof(struct css_index_entry));
 	wb_vector_init(&work->merged, sizeof(struct css_index_entry));
 	wb_units_init(&work->word);
@@ -2298,6 +2395,7 @@ cascade_work_release(
 {
 	/* Frees the buffers and lists. */
 	wb_vector_release(&work->class_keys);
+	wb_vector_release(&work->attribute_keys);
 	wb_vector_release(&work->candidates);
 	wb_vector_release(&work->merged);
 	wb_units_release(&work->word);
@@ -2808,7 +2906,15 @@ css_engine_destroy(
 	cascade_hints_release(&engine->home->hints[CASCADE_HINT_STYLE_QUIRKS]);
 	wb_units_release(&engine->home->hint_pending);
 	wb_vector_release(&engine->home->hint_pending_texts);
+	cascade_has_forget_all(engine, 0);
+	for (index = 0; index < engine->has_known_capacity; index++)
+		free(engine->has_known[index].answers);
+	free(engine->has_known);
+	engine->has_known = NULL;
+	engine->has_known_capacity = 0;
 	free(engine->has_entries);
+	free(engine->has_hits);
+	free(engine->has_numbers);
 	free(engine->has_slots);
 	free(engine->has_refs);
 	free(engine->share_table);
@@ -3519,10 +3625,11 @@ cascade_sheet_same(
 	return 1;
 }
 
-/* Tells whether one of a run of sheets has a rule looked up by a key of an element (its id, its type or one of its classes). */
+/* Tells whether one of a run of sheets has a rule looked up by a key of an element (its id, its type, a class or an attribute of it, or its being the root). */
 static int
 cascade_sheets_keyed(
 	const struct css_engine *engine,
+	const struct dom_element *element,
 	const struct cascade_sheet *sheets,
 	size_t count,
 	const struct vm_string *id,
@@ -3531,11 +3638,15 @@ cascade_sheets_keyed(
 	const struct css_rule_index *rules;
 	const struct css_index_bucket *bucket;
 	struct vm_string *const *classes;
+	struct vm_string *const *names;
 	size_t index;
 	size_t word;
+	int root;
 
-	/* The classes are those cascade_element_keys left of the element. */
+	/* The classes and the names of the attributes are those cascade_element_keys left of the element. */
 	classes = engine->work.class_keys.items;
+	names = engine->work.attribute_keys.items;
+	root = cascade_is_root(element);
 	for (index = 0; index < count; index++) {
 		rules = &sheets[index].sheet->index;
 
@@ -3555,6 +3666,17 @@ cascade_sheets_keyed(
 			if (bucket != NULL)
 				return 1;
 		}
+
+		/* A rule for one of its attributes. */
+		for (word = 0; word < engine->work.attribute_keys.count; word++) {
+			bucket = css_index_find(&rules->attributes, names[word]);
+			if (bucket != NULL)
+				return 1;
+		}
+
+		/* A rule for the root. */
+		if (root && rules->root_count != 0)
+			return 1;
 	}
 
 	/* Succeeded: no rule of the run is looked up by the element's keys. */
@@ -3605,7 +3727,7 @@ cascade_sheets_retire(
 		if (kept->element == NULL || kept->stale)
 			continue;
 
-		/* The element's id, type and classes; one that cannot be read may be reached by anything. */
+		/* The element's id, type, classes and attributes; one that cannot be read may be reached by anything. */
 		error = cascade_element_keys(engine, kept->element, &id, &type);
 		if (error != 0) {
 			every = 1;
@@ -3622,9 +3744,9 @@ cascade_sheets_retire(
 
 		/* A rule that was there or is there now is looked up by one of its keys. */
 		if (!keyed)
-			keyed = cascade_sheets_keyed(engine, had, had_count, id, type);
+			keyed = cascade_sheets_keyed(engine, kept->element, had, had_count, id, type);
 		if (!keyed)
-			keyed = cascade_sheets_keyed(engine, has, has_count, id, type);
+			keyed = cascade_sheets_keyed(engine, kept->element, has, has_count, id, type);
 		if (keyed) {
 			cascade_style_retire(engine, kept->element, 0, 0);
 			chosen++;
@@ -9844,8 +9966,7 @@ cascade_compute(
 		error = cascade_color_scheme_early(engine, style, parent, matches, list.count, &scratch);
 	if (error == 0)
 		error = cascade_color_early(engine, style, parent, matches, list.count, &scratch);
-	if (error == 0)
-		error = cascade_svg_sides(engine, style, matches, list.count, &scratch);
+	cascade_svg_natural(style, matches, list.count);
 	if (error == 0)
 		error = cascade_resolve_pending(engine, style, parent != NULL ? parent->color : 0xff000000U, 0, &list, &scratch);
 	if (engine->work.times != NULL) {
@@ -10157,13 +10278,11 @@ cascade_compute(
 		cascade_apply(engine, style, parent, applied->declaration);
 		engine->work.apply_tree = NULL;
 
-		/* A presentational hint that gives the width or the height a length holds that side until a later value takes it. */
-		if (applied->context == 0U && applied->declaration->value.kind == CSS_VALUE_LENGTH) {
-			if (applied->declaration->property == CSS_PROP_WIDTH)
-				style->svg_side_hinted |= 1;
-			if (applied->declaration->property == CSS_PROP_HEIGHT)
-				style->svg_side_hinted |= 2;
-		}
+		/* A length that a presentational hint gives the width or the height is an <svg>'s natural size too, whatever takes the side later. */
+		if (applied->context == 0U && applied->declaration->property == CSS_PROP_WIDTH && style->width.unit == CSS_UNIT_PX)
+			style->svg_natural[0] = style->width;
+		if (applied->context == 0U && applied->declaration->property == CSS_PROP_HEIGHT && style->height.unit == CSS_UNIT_PX)
+			style->svg_natural[1] = style->height;
 
 		/* View transition names and classes belong to the tree they are declared in: a shadow tree's are not the document's. */
 		if (applied->tree != NULL && applied->declaration->property == CSS_PROP_VIEW_TRANSITION_NAME)
@@ -15267,6 +15386,7 @@ cascade_hint_svg_length(
 	size_t last;
 	size_t index;
 	uint16_t unit;
+	int sized;
 	int error;
 
 	/* Trims the ASCII whitespace around the value. */
@@ -15288,6 +15408,18 @@ cascade_hint_svg_length(
 	/* An empty value is not a hint. */
 	if (first == last)
 		return 0;
+
+	/* A width or a height below zero is nothing (a percentage below zero is no hint). */
+	sized = strcmp(property, "width") == 0 || strcmp(property, "height") == 0;
+	if (sized && last - first > 1U && vm_string_at(value, first) == '-' && vm_string_at(value, last - 1U) != '%') {
+		unit = vm_string_at(value, first + 1U);
+		if ((unit >= '0' && unit <= '9') || unit == '.') {
+			error = cascade_hint_ascii(units, property);
+			if (error == 0)
+				error = cascade_hint_ascii(units, ":0px;");
+			return error;
+		}
+	}
 
 	/* A value with a unit, a percent sign or a keyword is given to the CSS parser as it is. */
 	for (index = first; index < last; index++) {
@@ -15528,9 +15660,9 @@ cascade_hint_list_letter(
  * Finds the atoms an element is looked up by in the rule indexes: its id
  * (NULL when it has none, or when no sheet names it), its type (the name
  * folded to lower case where type selectors match without case; NULL when
- * no sheet names it), and its classes in the engine's class_keys (the ones
- * no sheet names are left out: no atom exists for them, so no selector can
- * name them).
+ * no sheet names it), and its classes and the names of its attributes in the
+ * engine's class_keys and attribute_keys (the ones no sheet names are left
+ * out: no atom exists for them, so no selector can name them).
  */
 static int
 cascade_element_keys(
@@ -15549,6 +15681,11 @@ cascade_element_keys(
 	/* The id's and the type's atoms. */
 	wb_vector_clear(&engine->work.class_keys);
 	error = cascade_name_atoms(engine, element, id, type);
+	if (error != 0)
+		return error;
+
+	/* The names of its attributes. */
+	error = cascade_attribute_keys(engine, element);
 	if (error != 0)
 		return error;
 
@@ -15572,6 +15709,96 @@ cascade_element_keys(
 
 	/* Succeeded: the element's keys are found. */
 	return 0;
+}
+
+/*
+ * Finds the names of an element's attributes, of any namespace, as the rule
+ * indexes file them (the selectors' names folded to lower case), in the
+ * engine's attribute_keys: each once, and without those no sheet names.
+ */
+static int
+cascade_attribute_keys(
+	struct css_engine *engine,
+	const struct dom_element *element)
+{
+	struct vm_string *const *keys;
+	struct vm_string *name;
+	size_t index;
+	size_t at;
+	int folds;
+	int error;
+
+	/* The names of an HTML element in an HTML document are compared as they are, and so are the selectors' folded ones. */
+	wb_vector_clear(&engine->work.attribute_keys);
+	folds = cascade_type_folds(element) || cascade_names_exact(element);
+	for (index = 0; index < element->attribute_count; index++) {
+		name = element->attributes[index].name;
+		if (name == NULL)
+			continue;
+
+		/* Elsewhere a name in another case may be meant: its lower case form, found without making one. */
+		if (folds) {
+			error = cascade_attribute_key(engine, &name);
+			if (error != 0)
+				return ENOMEM;
+			if (name == NULL)
+				continue;
+		}
+
+		/* Two attributes have one name only in two namespaces or two cases. */
+		keys = engine->work.attribute_keys.items;
+		at = engine->work.attribute_keys.count;
+		if (folds || element->attributes[index].ns != DOM_NS_NONE) {
+			for (at = 0; at < engine->work.attribute_keys.count; at++) {
+				if (keys[at] == name)
+					break;
+			}
+		}
+		if (at < engine->work.attribute_keys.count)
+			continue;
+
+		/* A key. */
+		error = wb_vector_push(&engine->work.attribute_keys, &name);
+		if (error != 0)
+			return ENOMEM;
+	}
+
+	/* Succeeded: the names are found. */
+	return 0;
+}
+
+/* Turns an attribute's name into its lower case form, found among the atoms without making one (NULL: no sheet names it). */
+static int
+cascade_attribute_key(
+	struct css_engine *engine,
+	struct vm_string **name)
+{
+	size_t position;
+	uint16_t unit;
+	int error;
+
+	/* The characters, folded. */
+	wb_units_clear(&engine->work.word);
+	for (position = 0; position < (*name)->length; position++) {
+		unit = vm_string_at(*name, position);
+		if (unit >= 'A' && unit <= 'Z')
+			unit = (uint16_t)(unit + 0x20U);
+		error = wb_units_append(&engine->work.word, &unit, 1);
+		if (error != 0)
+			return ENOMEM;
+	}
+
+	/* Succeeded: the atom, or NULL. */
+	*name = css_atom_find_units(engine->heap, engine->work.word.data, engine->work.word.length);
+	return 0;
+}
+
+/* Tells whether an element is the root element of its document, as :root asks. */
+static int
+cascade_is_root(
+	const struct dom_element *element)
+{
+	return element->node.parent != NULL && element->node.parent->type == DOM_DOCUMENT;
 }
 
 /*
@@ -15630,7 +15857,7 @@ cascade_name_atoms(
 }
 
 /*
- * Makes the ancestor filter hold the ids, classes and types of the
+ * Makes the ancestor filter hold the ids, classes, types and names of attributes of the
  * ancestors of an element about to be styled (cascade_filter_parent's, a
  * superset of those the selectors walk through), so that a selector whose
  * ancestor compounds ask for a name none of them has is not matched: it
@@ -15723,7 +15950,7 @@ cascade_filter_parent(
 	return dom_shadow_host(parent);
 }
 
-/* Adds an ancestor's id, type and classes to the filter, on top of the ones it holds. */
+/* Adds an ancestor's id, type, classes and names of attributes to the filter, on top of the ones it holds. */
 static int
 cascade_filter_push(
 	struct css_engine *engine,
@@ -15735,8 +15962,10 @@ cascade_filter_push(
 	struct vm_string *value;
 	struct vm_string *id;
 	struct vm_string *type;
+	struct vm_string *name;
 	size_t count;
 	size_t position;
+	int folds;
 	int error;
 
 	/* The ancestor goes on top first: the names it adds are taken out with it, even after a failure. */
@@ -15762,26 +15991,48 @@ cascade_filter_push(
 			error = cascade_filter_add(engine, atoms[position]);
 	}
 
+	/* The names of its attributes, as the index files them, each alone and with its value. */
+	folds = cascade_type_folds(element) || cascade_names_exact(element);
+	for (position = 0; error == 0 && position < element->attribute_count; position++) {
+		attribute = &element->attributes[position];
+		name = attribute->name;
+		if (folds && name != NULL)
+			error = cascade_attribute_key(engine, &name);
+		if (error != 0 || name == NULL)
+			continue;
+		error = cascade_filter_add(engine, name);
+		if (error == 0 && attribute->value != NULL)
+			error = cascade_filter_count(engine, css_index_value_hash(name, attribute->value));
+	}
+
 	/* Succeeded, or failed with the names added so far in the filter. */
 	return error;
 }
 
-/* Adds a name (NULL: none) to the filter's counters, which stop at their largest value. */
+/* Adds a name (NULL: none) to the filter. */
 static int
 cascade_filter_add(
 	struct css_engine *engine,
 	const struct vm_string *name)
 {
-	uint32_t hash;
-	uint8_t *low;
-	uint8_t *high;
-
 	/* No name, nothing to add. */
 	if (name == NULL)
 		return 0;
+	return cascade_filter_count(engine, css_index_name_hash(name));
+}
+
+/* Adds a hash (0: none) to the filter's counters, which stop at their largest value. */
+static int
+cascade_filter_count(
+	struct css_engine *engine,
+	uint32_t hash)
+{
+	uint8_t *low;
+	uint8_t *high;
 
 	/* The hash, kept to be taken out again. */
-	hash = css_index_name_hash(name);
+	if (hash == 0U)
+		return 0;
 	if (wb_vector_push(&engine->work.filter_hashes, &hash) != 0)
 		return ENOMEM;
 	low = &engine->work.filter[hash & (CASCADE_FILTER_SIZE - 1U)];
@@ -15838,12 +16089,22 @@ cascade_filter_passes(
 		hash = entry->ancestors[position];
 		if (hash == 0)
 			break;
-		if (engine->work.filter[hash & (CASCADE_FILTER_SIZE - 1U)] == 0 || engine->work.filter[(hash >> CASCADE_FILTER_BITS) & (CASCADE_FILTER_SIZE - 1U)] == 0)
+		if (!cascade_filter_has(engine, hash))
 			return 0;
 	}
 
 	/* Every name may be there. */
 	return 1;
+}
+
+/* Tells whether the filter may hold a hash: its two counters are taken. */
+static int
+cascade_filter_has(
+	const struct css_engine *engine,
+	uint32_t hash)
+{
+	return engine->work.filter[hash & (CASCADE_FILTER_SIZE - 1U)] != 0U &&
+	    engine->work.filter[(hash >> CASCADE_FILTER_BITS) & (CASCADE_FILTER_SIZE - 1U)] != 0U;
 }
 
 /* Appends the index entries of a bucket (NULL: none) to the engine's candidates. */
@@ -15875,8 +16136,8 @@ cascade_add_bucket(
 
 /*
  * Gathers the declarations of one sheet's rules that match an element:
- * the selectors its index files under the element's id, classes and type
- * and the universal ones, tried in rule order, each rule once with the
+ * the selectors its index files under the element's id, classes, type and
+ * attributes, the root's and the universal ones, tried in rule order, each rule once with the
  * most specific of its selectors that match.  ranks are those of the
  * sheet's layers (cascade_layer_ranks).
  */
@@ -15898,6 +16159,7 @@ cascade_collect_sheet(
 	const struct css_selector *selector;
 	struct css_index_bucket universal;
 	struct vm_string **class_keys;
+	struct vm_string **attribute_keys;
 	uint32_t best;
 	uint32_t proximity;
 	uint32_t scoped;
@@ -15918,7 +16180,7 @@ cascade_collect_sheet(
 	int layer;
 	int error;
 
-	/* The candidates: the runs of the id, each class, the type, and the universal run. */
+	/* The candidates: the runs of the id, each class, the type, each attribute, the root's and the universal run. */
 	mark = cascade_clock(engine);
 	index = &sheet->index;
 	wb_vector_clear(&engine->work.candidates);
@@ -15934,6 +16196,21 @@ cascade_collect_sheet(
 	if (error == 0) {
 		bucket = css_index_find(&index->tags, type);
 		error = cascade_add_bucket(engine, index, bucket);
+	}
+
+	/* The run of each attribute's name. */
+	attribute_keys = engine->work.attribute_keys.items;
+	for (position = 0; position < engine->work.attribute_keys.count && error == 0; position++) {
+		bucket = css_index_find(&index->attributes, attribute_keys[position]);
+		error = cascade_add_bucket(engine, index, bucket);
+	}
+
+	/* The root's run. */
+	if (error == 0 && index->root_count != 0 && cascade_is_root(element)) {
+		universal.key = NULL;
+		universal.start = index->root_start;
+		universal.count = index->root_count;
+		error = cascade_add_bucket(engine, index, &universal);
 	}
 
 	/* The universal run. */
@@ -16098,10 +16375,55 @@ cascade_scoped_matches(
 				}
 			}
 		}
+
+		/* The elements above are looked through only when one of them may be a root. */
+		if (root == element && !cascade_scope_above(engine, scope))
+			return 0;
 		generations++;
 	}
 
 	/* No root of the scope gives a match. */
+	return 0;
+}
+
+/* Tells whether an ancestor of the element being styled may be a root of a scope, by the names the last compound of each root selector asks for. */
+static int
+cascade_scope_above(
+	const struct css_engine *engine,
+	const struct css_scope *scope)
+{
+	const struct css_compound *compound;
+	const struct css_simple *simple;
+	uint32_t hash;
+	size_t index;
+	size_t position;
+
+	/* Not known without the filter, nor for a scope whose root no selector tells. */
+	if (!engine->work.filter_on || scope->roots == NULL)
+		return 1;
+
+	/* A selector whose every name some ancestor may have. */
+	for (index = 0; index < scope->root_count; index++) {
+		if (scope->roots[index].count == 0)
+			continue;
+		compound = &scope->roots[index].compounds[scope->roots[index].count - 1U];
+		for (position = 0; position < compound->count; position++) {
+			simple = &compound->simples[position];
+			if (simple->kind != CSS_SIMPLE_ID && simple->kind != CSS_SIMPLE_CLASS && simple->kind != CSS_SIMPLE_TYPE && simple->kind != CSS_SIMPLE_ATTRIBUTE)
+				continue;
+			hash = 0U;
+			if (simple->kind == CSS_SIMPLE_ATTRIBUTE && simple->match == CSS_MATCH_EQUAL)
+				hash = css_index_value_hash(simple->name, simple->value);
+			if (hash == 0U)
+				hash = css_index_name_hash(simple->name);
+			if (!cascade_filter_has(engine, hash))
+				break;
+		}
+		if (position == compound->count)
+			return 1;
+	}
+
+	/* No ancestor has the names of any. */
 	return 0;
 }
 
@@ -20643,121 +20965,34 @@ cascade_scheme_tokens(
 	return 0;
 }
 
-/*
- * Keeps the pixels an element's width and height attribute hints give through var(), from a unitless number or a length in
- * px: for an <svg> they are its natural size, whatever the CSS widths say.  A side whose var() gives anything else is marked.
- */
-static int
-cascade_svg_sides(
-	struct css_engine *engine,
+/* Starts an element's natural size (css_style.svg_natural): none, and nothing on a side whose presentational hint waits for var(), until the hint gives a length. */
+static void
+cascade_svg_natural(
 	struct css_style *style,
 	const struct cascade_match *matches,
-	size_t count,
-	struct wb_arena *scratch)
+	size_t count)
 {
-	struct css_declaration expanded[CASCADE_EXPANSION_MAX];
 	const struct css_declaration *declaration;
-	struct css_parse parse;
-	struct wb_vector tokens;
-	struct cascade_subst_ctx ctx;
 	size_t index;
-	size_t made;
 	int side;
-	int error;
-	float pixels;
 
-	/* No side waits for var() until a hint says so. */
-	style->svg_side[0] = 0.0f;
-	style->svg_side[1] = 0.0f;
-	style->svg_side_hinted = 0;
-
-	/* The value parser's context: the heap's names, calculations in the scratch arena. */
-	parse.heap = engine->heap;
-	parse.arena = scratch;
-	parse.quirks = 0;
-
-	/* Reads each width and height hint that waits for var(), in cascade order, so the later one of a side wins. */
-	wb_vector_init(&tokens, sizeof(struct css_token));
-	error = cascade_subst_start(&ctx, scratch);
-	if (error != 0)
-		return error;
-	for (index = 0; index < count; index++) {
-		/* Only a presentational hint. */
-		if (matches[index].context != 0U)
-			continue;
-		declaration = matches[index].declaration;
-		if (declaration->property != CSS_PROP_PENDING)
-			continue;
-
-		/* Only of a width or a height. */
-		if (declaration->pending_property == CSS_PROP_WIDTH)
-			side = 0;
-		else if (declaration->pending_property == CSS_PROP_HEIGHT)
-			side = 1;
-		else
-			continue;
-
-		/* A side that waits for var() has nothing until its value turns out to be a number or a length. */
-		style->svg_side[side] = -1.0f;
-
-		/* The value with the element's custom properties, read as a number that is not negative (a calc() of numbers too). */
-		cascade_subst_reset(&ctx);
-		wb_vector_clear(&tokens);
-		made = 0;
-		error = cascade_substitute(engine, style->custom, style->custom, declaration->raw, declaration->raw_count, 0, scratch, &ctx, &tokens);
-		if (error == ENOMEM)
-			break;
-
-		/* A reference that cannot be substituted gives the side nothing. */
-		if (error != 0) {
-			error = 0;
-			continue;
-		}
-		error = css_parse_property(&parse, CSS_PROP_FLEX_GROW, tokens.items, tokens.count, expanded, &made);
-		if (error == ENOMEM)
-			break;
-
-		/* A number is the pixels. */
-		pixels = 0.0f;
-		if (error == 0 && made == 1U && expanded[0].value.kind == CSS_VALUE_NUMBER) {
-			pixels = expanded[0].value.number;
-		} else {
-			/* A value that is no number is read as a length, of which one in pixels counts. */
-			made = 0;
-			error = css_parse_property(&parse, CSS_PROP_WIDTH, tokens.items, tokens.count, expanded, &made);
-			if (error == ENOMEM)
-				break;
-			if (error == 0 && made == 1U && expanded[0].value.kind == CSS_VALUE_LENGTH && expanded[0].value.unit == CSS_DUNIT_PX)
-				pixels = expanded[0].value.number;
-		}
-
-		/* Anything else, and a size that is not above nothing, leaves the side marked as given nothing. */
-		if (pixels > 0.0f)
-			style->svg_side[side] = pixels;
-		error = 0;
+	/* No side has a length yet. */
+	for (side = 0; side < 2; side++) {
+		style->svg_natural[side].unit = CSS_UNIT_AUTO;
+		style->svg_natural[side].value = 0;
+		style->svg_natural[side].offset = 0;
 	}
 
-	/* The substituted tokens are no longer needed. */
-	wb_vector_release(&tokens);
-
-	/* Reports that there was no memory. */
-	if (error != 0)
-		return error;
-
-	/* Succeeded: the sides hold the pixels the hints gave. */
-	return 0;
-}
-
-/* Takes the width or the height (a physical property) from the presentational hint that held it: a later value sets it. */
-static void
-cascade_svg_side_taken(
-	struct css_style *style,
-	int property)
-{
-	if (property == CSS_PROP_WIDTH)
-		style->svg_side_hinted &= ~1;
-	if (property == CSS_PROP_HEIGHT)
-		style->svg_side_hinted &= ~2;
+	/* The hints of a width or a height that wait for var(). */
+	for (index = 0; index < count; index++) {
+		declaration = matches[index].declaration;
+		if (matches[index].context != 0U || declaration->property != CSS_PROP_PENDING)
+			continue;
+		if (declaration->pending_property == CSS_PROP_WIDTH)
+			style->svg_natural[0].unit = CSS_UNIT_PX;
+		if (declaration->pending_property == CSS_PROP_HEIGHT)
+			style->svg_natural[1].unit = CSS_UNIT_PX;
+	}
 }
 
 /*
@@ -23332,7 +23567,8 @@ cascade_pseudo_class(
 	/* The pseudo-class. */
 	switch (simple->pseudo) {
 	case CSS_PSEUDO_ROOT:
-		return element->node.parent != NULL && element->node.parent->type == DOM_DOCUMENT;
+		matches = cascade_is_root(element);
+		return matches;
 	case CSS_PSEUDO_ACTIVE_VT:
 		return engine->vt_active && element->node.parent != NULL && element->node.parent->type == DOM_DOCUMENT;
 	case CSS_PSEUDO_ACTIVE_VT_TYPE:
@@ -23769,7 +24005,11 @@ cascade_has(
 	struct dom_element *element,
 	const struct css_simple *simple)
 {
+	size_t number;
+	int followed;
 	int matches;
+	int looked;
+	int told;
 
 	/* What is below an element is not in the key. */
 	engine->work.share_touch++;
@@ -23777,11 +24017,163 @@ cascade_has(
 	/* The element is one a style may hang on the answer of (cascade_has_try looks for it). */
 	cascade_children_note(engine, element, DOM_NODE_HAS_ASKED);
 
+	/* The answer told before, of one whose changes are followed. */
+	followed = cascade_has_number(engine, element, simple, &number);
+	if (followed) {
+		told = cascade_has_told(engine, element, number, &matches);
+		if (told)
+			return matches;
+	}
+
 	/* What the elements it looks at ask of their places does not style them (a change among them is traced by cascade_has_invalidate). */
+	looked = engine->work.visited_looked;
+	engine->work.visited_looked = 0;
 	engine->work.children_quiet++;
 	matches = cascade_has_look(engine, element, simple);
 	engine->work.children_quiet--;
+
+	/* Kept for the next style that asks, unless it read a link's history. */
+	if (followed && !engine->work.visited_looked && !engine->work.visited_pass)
+		cascade_has_keep(engine, element, number, matches);
+	if (looked)
+		engine->work.visited_looked = looked;
 	return matches;
+}
+
+/* Lists the numbers of the :has() of the sheets by the :has() (without room for it, no answer is kept for the styles). */
+static void
+cascade_has_numbers_build(
+	struct css_engine *engine)
+{
+	size_t capacity;
+	size_t number;
+	size_t place;
+
+	/* Room for twice as many. */
+	capacity = 16;
+	while (capacity < engine->has_entry_count * 2U)
+		capacity *= 2U;
+	engine->has_numbers = calloc(capacity, sizeof(*engine->has_numbers));
+	if (engine->has_numbers == NULL)
+		return;
+	engine->has_number_capacity = capacity;
+
+	/* Each of them at the first free place from its own. */
+	for (number = 0; number < engine->has_entry_count; number++) {
+		place = cascade_has_number_home(engine, engine->has_entries[number]->has);
+		while (engine->has_numbers[place] != 0U)
+			place = (place + 1U) & (capacity - 1U);
+		engine->has_numbers[place] = (uint32_t)(number + 1U);
+	}
+}
+
+/* Gives the place a :has() is looked for from in has_numbers. */
+static size_t
+cascade_has_number_home(
+	const struct css_engine *engine,
+	const struct css_simple *simple)
+{
+	return (size_t)((((uint64_t)(uintptr_t)simple >> 4) * 0x9E3779B97F4A7C15ULL) >> 32) & (engine->has_number_capacity - 1U);
+}
+
+/*
+ * Finds the number (in has_entries) of a :has() a style asks of an element, when every change that can give another answer is
+ * told to the engine (cascade_has_invalidate), so that the answer may be kept.  Returns 1 with the number, or 0: for a script's
+ * query, a style made as if every place were the wanted one, a copy, an element of a shadow tree, a document whose changes are
+ * not told or whose every style is to be computed again, and a :has() that reads more than names, places and the user's doings.
+ */
+static int
+cascade_has_number(
+	struct css_engine *engine,
+	const struct dom_element *element,
+	const struct css_simple *simple,
+	size_t *number)
+{
+	const struct css_has_entry *entry;
+	const struct dom_document *document;
+	size_t place;
+
+	/* What is matched is no style of the document as it is. */
+	if (!engine->features_valid || engine->has_numbers == NULL)
+		return 0;
+	if (engine->work.children_quiet || engine->work.optimistic || engine->work.copy_root != NULL)
+		return 0;
+
+	/* The changes of the element's tree are not all told. */
+	document = element->node.document;
+	if (document->change_scope == NULL || document->change_full_style != 0U)
+		return 0;
+	if (engine->shadow_scopes && cascade_tree_scope(element) != NULL)
+		return 0;
+
+	/* Looks for the :has(). */
+	place = cascade_has_number_home(engine, simple);
+	while (engine->has_numbers[place] != 0U) {
+		entry = engine->has_entries[engine->has_numbers[place] - 1U];
+		if (entry->has == simple) {
+			*number = engine->has_numbers[place] - 1U;
+			return (entry->flags & (CSS_HAS_STATE | CSS_HAS_ANYATTR | CSS_HAS_PEERS | CSS_HAS_DIR)) == 0U;
+		}
+		place = (place + 1U) & (engine->has_number_capacity - 1U);
+	}
+
+	/* One that no sheet lists. */
+	return 0;
+}
+
+/* Gives the answer told before of a :has() on an element (1, with the answer), or 0: none is, or a change put it in doubt. */
+static int
+cascade_has_told(
+	struct css_engine *engine,
+	const struct dom_element *element,
+	size_t number,
+	int *matches)
+{
+	const struct cascade_has_known *known;
+	uint32_t index;
+
+	/* The engine's own table, for a lane too: nothing writes it while a lane is open. */
+	engine = engine->home;
+	if (engine->has_known_capacity == 0)
+		return 0;
+	known = cascade_has_place_of(engine, element);
+	for (index = 0; known->element != NULL && index < known->count; index++) {
+		if ((size_t)(known->answers[index] >> CASCADE_HAS_SHIFT) != number)
+			continue;
+		if ((known->answers[index] & (CASCADE_HAS_TOLD | CASCADE_HAS_DOUBT)) != CASCADE_HAS_TOLD)
+			return 0;
+		*matches = (known->answers[index] & CASCADE_HAS_YES) != 0U;
+		return 1;
+	}
+
+	/* None was told. */
+	return 0;
+}
+
+/* Keeps the answer a :has() gave a style, until a change puts it in doubt. */
+static void
+cascade_has_keep(
+	struct css_engine *engine,
+	struct dom_element *element,
+	size_t number,
+	int matches)
+{
+	uint32_t *answer;
+
+	/* A lane writes nothing of the engine's, nor is the table written while one may read it; some places are left for the answers the changes ask of. */
+	if (engine->work.ahead || engine->lanes_open != 0U)
+		return;
+	if (engine->has_known_count >= CASCADE_HAS_KNOWN_STYLE || !dom_is_connected(&element->node))
+		return;
+	answer = cascade_has_answer(engine, number, element, 1);
+	if (answer == NULL || (*answer & CASCADE_HAS_DOUBT) != 0U)
+		return;
+
+	/* A change is followed only to the elements marked as asked. */
+	element->node.flags |= DOM_NODE_HAS_ASKED;
+	*answer = (uint32_t)(number << CASCADE_HAS_SHIFT) | CASCADE_HAS_TOLD;
+	if (matches)
+		*answer |= CASCADE_HAS_YES;
 }
 
 /* Looks for what a :has() argument asks for (cascade_has). */
@@ -23894,6 +24286,7 @@ cascade_has_below(
 	for (child = node->first_child; child != NULL; child = child->next) {
 		if (child->type != DOM_ELEMENT)
 			continue;
+		engine->work.has_looks++;
 		matches = cascade_any_relative(engine, (struct dom_element *)child, simple, anchor);
 		if (matches)
 			return 1;
@@ -24653,6 +25046,7 @@ cascade_style_retire(
 	if (drop) {
 		cascade_style_drop(engine, element);
 		cascade_before_drop(engine, element);
+		cascade_has_forget(engine, element);
 		return;
 	}
 
@@ -24938,9 +25332,15 @@ cascade_features(
 	if (engine->features_valid)
 		return engine->features;
 
-	/* The :has() of the sheets are found again. */
+	/* The :has() of the sheets are found again, with other numbers: what the styles hung on is no longer told. */
+	cascade_has_forget_all(engine, 1);
 	free(engine->has_entries);
+	free(engine->has_hits);
+	free(engine->has_numbers);
 	engine->has_entries = NULL;
+	engine->has_hits = NULL;
+	engine->has_numbers = NULL;
+	engine->has_number_capacity = 0;
 	engine->has_entry_count = 0;
 	free(engine->has_slots);
 	free(engine->has_refs);
@@ -24951,6 +25351,7 @@ cascade_features(
 	engine->user_states = 0U;
 	engine->has_user_states = 0U;
 	engine->nth_user_states = 0U;
+	engine->nth_reads = 0U;
 	total = 0;
 
 	/* The sheets looked at, each pair of sheet and reach once (every sheet when there is no room for the tables). */
@@ -24978,6 +25379,7 @@ cascade_features(
 		engine->user_states |= entry->sheet->user_states;
 		engine->has_user_states |= entry->sheet->has_user_states;
 		engine->nth_user_states |= entry->sheet->nth_user_states;
+		engine->nth_reads |= entry->sheet->nth_reads;
 	}
 
 	/* Too many to trace one by one, or no room to list them: any change is a change of every :has(). */
@@ -24985,7 +25387,8 @@ cascade_features(
 		features |= CASCADE_FEATURE_HAS_NESTED;
 	} else if (total != 0) {
 		engine->has_entries = malloc(total * sizeof(*engine->has_entries));
-		if (engine->has_entries == NULL) {
+		engine->has_hits = malloc(total * 2U);
+		if (engine->has_entries == NULL || engine->has_hits == NULL) {
 			features |= CASCADE_FEATURE_HAS_NESTED;
 		} else {
 			/* Lists the :has() of each sheet. */
@@ -25000,6 +25403,7 @@ cascade_features(
 			/* The names they mention, looked up by name (without room for it, they are not traced). */
 			if (cascade_has_index_build(engine) != 0)
 				features |= CASCADE_FEATURE_HAS_NESTED;
+			cascade_has_numbers_build(engine);
 		}
 	}
 
@@ -25025,6 +25429,12 @@ css_engine_take_changes(
 
 	/* Read before the walk, which clears it. */
 	everything = document->change_full_style != 0U;
+
+	/* The :has() the changes put in doubt are asked again, and mark what hangs on those that changed (all of it is computed again anyway when everything is). */
+	if (everything)
+		cascade_has_forget_all(engine, 0);
+	else
+		cascade_has_settle(engine);
 
 	/* Each changed node's reach. */
 	pass.engine = engine;
@@ -25165,7 +25575,8 @@ cascade_change_scope(
 		return CSS_RESTYLE_ALL;
 
 	/* The siblings of the element, when they were counted by a selector (:nth-child(of S)). */
-	(void)cascade_counted_mark(element, features);
+	if (cascade_counted_reads(engine, kind, attribute))
+		(void)cascade_counted_mark(element, features);
 
 	/* What the controls of a form tell of each other (the default button, a group of radio buttons) is looked at from the elements in it. */
 	if ((features & CASCADE_FEATURE_FORM) != 0U) {
@@ -25292,6 +25703,42 @@ cascade_counted_mark(
 	/* Succeeded: the siblings are marked through their parent. */
 	dom_changes_mark_style(parent, DOM_CHANGED_STYLE_SUBTREE);
 	return 1;
+}
+
+/* Tells whether a change of an element can change whether the S of an :nth-child(of S) matches it: one of an attribute by what the sheets' read, any other when one reads what no name tells. */
+static int
+cascade_counted_reads(
+	struct css_engine *engine,
+	int kind,
+	const struct vm_string *attribute)
+{
+	struct vm_string *name;
+	uint64_t reads;
+	uint64_t bits;
+
+	/* What no name tells. */
+	reads = CASCADE_NTH_OTHER;
+	if (kind == DOM_CHANGE_ATTRIBUTE) {
+		/* An attribute that is not known can be any. */
+		if (attribute == NULL || cascade_folded_atom(engine, attribute, &name) != 0)
+			return 1;
+
+		/* A class or an id. */
+		if (name == engine->atom_class)
+			reads |= CASCADE_NTH_CLASS;
+		if (name == engine->atom_id)
+			reads |= CASCADE_NTH_ID;
+
+		/* Its name as the selectors have it (none: no selector names it): it is read only when both of its bits are there. */
+		if (name != NULL) {
+			bits = css_index_nth_name(name);
+			if ((engine->nth_reads & bits) == bits)
+				return 1;
+		}
+	}
+
+	/* Any one of the other marks is enough. */
+	return (engine->nth_reads & reads) != 0U;
 }
 
 /*
@@ -25679,7 +26126,7 @@ cascade_form_restyle(
 		bits = DOM_CHANGED_STYLE_SUBTREE;
 		if ((entry->flags & CSS_HAS_ANCHOR_ALONE) == 0U)
 			bits |= DOM_CHANGED_STYLE_SIBLINGS;
-		if (cascade_has_mark(engine, entry, element, 0, NULL, bits, &budget) != 0) {
+		if (cascade_has_mark(engine, index, element, 0, NULL, bits, &budget) != 0) {
 			element->node.document->change_full_style = 1U;
 			break;
 		}
@@ -26680,6 +27127,103 @@ cascade_has_subtree(
 }
 
 /*
+ * Leaves out, of the :has() a subtree that came in or went out may reach (hit), those that no element in it can be looked for
+ * by: where no place, state or sibling counts, what an argument matches otherwise now has its last element in the subtree.
+ */
+static void
+cascade_has_brought(
+	struct css_engine *engine,
+	const struct dom_node *top,
+	unsigned char *hit)
+{
+	const struct css_has_entry *entry;
+	const struct dom_node *node;
+	unsigned lost;
+	size_t visits;
+	size_t index;
+	int may;
+
+	/* What went out with a state of the user's doings has lost them all by now: any of it may have had any. */
+	lost = top->parent == NULL && top->document->user_left != 0U ? ~0U : 0U;
+
+	/* Each of them that looks at nothing else, while there are looks left (the others stay reached). */
+	visits = 0;
+	for (index = 0; index < engine->has_entry_count; index++) {
+		entry = engine->has_entries[index];
+		if (!hit[index] || (entry->flags & CASCADE_HAS_AROUND) != 0U)
+			continue;
+		may = 0;
+
+		/* Each element of the subtree, in tree order. */
+		for (node = top; node != NULL && !may;) {
+			if (node->type == DOM_ELEMENT) {
+				visits++;
+				if (visits > CASCADE_HAS_BROUGHT)
+					return;
+				may = cascade_has_last_may_match(engine, (const struct dom_element *)node, entry->has, lost);
+			}
+			if (node->first_child != NULL) {
+				node = node->first_child;
+				continue;
+			}
+
+			/* Climbs out of a subtree that was walked to its end. */
+			while (node != top && node->next == NULL)
+				node = node->parent;
+			node = node != top ? node->next : NULL;
+		}
+		if (!may)
+			hit[index] = 0;
+	}
+}
+
+/*
+ * Tells whether an element can be the last one of an argument of a :has() or an :is(): by its tag, id, classes, attributes and the
+ * states of the user's doings it has or may have lost (lost); what else is asked is taken to hold.
+ */
+static int
+cascade_has_last_may_match(
+	struct css_engine *engine,
+	const struct dom_element *element,
+	const struct css_simple *simple,
+	unsigned lost)
+{
+	const struct css_selector *selector;
+	const struct css_compound *compound;
+	const struct css_simple *inner;
+	unsigned state;
+	size_t index;
+	size_t at;
+	int may;
+
+	/* Each argument, by its last compound. */
+	for (index = 0; index < simple->argument_count; index++) {
+		selector = &simple->arguments[index];
+		if (selector->count == 0)
+			continue;
+		compound = &selector->compounds[selector->count - 1U];
+		may = cascade_has_anchor_may_match(engine, element, compound);
+
+		/* The states of the user's doings, and what an :is() asks of the element. */
+		for (at = 0; may && at < compound->count; at++) {
+			inner = &compound->simples[at];
+			if (inner->kind != CSS_SIMPLE_PSEUDO_CLASS)
+				continue;
+			state = css_index_user_state(inner->pseudo);
+			if (state != 0U && ((element->user_state | lost) & state) == 0U)
+				may = 0;
+			if (inner->pseudo == CSS_PSEUDO_IS && !cascade_has_last_may_match(engine, element, inner, lost))
+				may = 0;
+		}
+		if (may)
+			return 1;
+	}
+
+	/* It is the last one of none. */
+	return 0;
+}
+
+/*
  * Finds which of the :has() that join siblings (+ or ~) and are not yet reached (hit) the neighbours of an element that
  * came in or went out can make match or stop matching: a + is broken between the element siblings either side of the
  * place, or made between them when the child leaves.  The element siblings either side of the child's place are looked
@@ -26693,7 +27237,7 @@ cascade_has_near(
 	const struct dom_node *child,
 	unsigned char *hit)
 {
-	unsigned char reached[CASCADE_HAS_ENTRIES_MAX];
+	unsigned char *reached;
 	const struct dom_document *document;
 	const struct dom_node *previous;
 	const struct dom_node *next;
@@ -26702,7 +27246,8 @@ cascade_has_near(
 	size_t index;
 	int all;
 
-	/* What is left to find: the :has() that join siblings and are not reached. */
+	/* What is left to find: the :has() that join siblings and are not reached (reached is the second half of the room hit is in). */
+	reached = engine->has_hits + engine->has_entry_count;
 	unresolved = 0;
 	for (index = 0; index < engine->has_entry_count; index++) {
 		reached[index] = hit[index] || (engine->has_entries[index]->flags & CSS_HAS_SIBLING) == 0U;
@@ -26829,27 +27374,506 @@ cascade_has_anchor_may_match(
 }
 
 /*
- * Marks an element for a new style when a :has() was asked of it for a style (DOM_NODE_HAS_ASKED) and it can match the
- * compound the :has() is asked of; the budget of the change shrinks, and ENOSPC says it is spent.  An element no :has()
- * was asked of styles nothing by the answer: what may come to ask one there (a new subject below it, a class that makes
- * a compound match) restyles those that ask, which ask it again then.
+ * Puts in doubt the answer of a :has() (its number in has_entries) that was asked of an element for a style
+ * (DOM_NODE_HAS_ASKED), when the element can match the compound the :has() is asked of; the budget of the change shrinks,
+ * and ENOSPC says it is spent.  An element no :has() was asked of styles nothing by the answer: what may come to ask one
+ * there (a new subject below it, a class that makes a compound match) restyles those that ask, which ask it again then.
  */
 static int
 cascade_has_try(
 	struct css_engine *engine,
-	const struct css_has_entry *entry,
+	size_t number,
 	struct dom_node *node,
 	unsigned bits,
 	size_t *budget)
 {
-	if (*budget == 0)
+	const struct css_has_entry *entry;
+	struct dom_element *element;
+	int may;
+
+	/* An element passed costs little, one a :has() was asked of more. */
+	if (*budget <= CASCADE_HAS_COST)
 		return ENOSPC;
 	(*budget)--;
-	if ((node->flags & DOM_NODE_HAS_ASKED) == 0U)
+	if ((node->flags & DOM_NODE_HAS_ASKED) == 0U || node->type != DOM_ELEMENT)
 		return 0;
-	if (node->type == DOM_ELEMENT && cascade_has_anchor_may_match(engine, (const struct dom_element *)node, entry->anchor) &&
-	    (entry->outer == NULL || cascade_has_anchor_may_match(engine, (const struct dom_element *)node, entry->outer)))
-		dom_changes_mark_style(node, bits);
+	*budget -= CASCADE_HAS_COST;
+
+	/* The compounds the element must match for the :has() to be asked of it. */
+	entry = engine->has_entries[number];
+	element = (struct dom_element *)node;
+	may = cascade_has_anchor_may_match(engine, element, entry->anchor);
+	if (may && entry->outer != NULL)
+		may = cascade_has_anchor_may_match(engine, element, entry->outer);
+
+	/* One that cannot match is not asked now: what it answered before is not followed any more. */
+	if (may)
+		cascade_has_doubt(engine, number, element, bits);
+	else
+		cascade_has_forget_one(engine, number, element);
+	return 0;
+}
+
+/*
+ * Puts the answer of a :has() on an element in doubt: it is asked again when the changes are taken (cascade_has_settle), and
+ * only what hangs on one that changed is styled again (bits says what that is, DOM_CHANGED_STYLE_*).  An answer that was not
+ * told before, or that cannot be kept, marks it at once.
+ */
+static void
+cascade_has_doubt(
+	struct css_engine *engine,
+	size_t number,
+	struct dom_element *element,
+	unsigned bits)
+{
+	uint32_t *answer;
+
+	/* A change of a shadow tree is not always told of by the element it happened to: no answer is kept there. */
+	answer = NULL;
+	if (!engine->shadow_scopes || cascade_tree_scope(element) == NULL)
+		answer = cascade_has_answer(engine, number, element, 1);
+	bits = cascade_has_bits(engine, number, bits);
+	if (answer == NULL) {
+		dom_changes_mark_style(&element->node, bits);
+		return;
+	}
+
+	/* In doubt already. */
+	if ((*answer & CASCADE_HAS_DOUBT) != 0U)
+		return;
+
+	/* The styles computed from now on, until it is asked again, may be given another answer. */
+	if (engine->has_doubts == 0)
+		engine->has_computed = engine->stat_computed;
+	engine->has_doubts++;
+	*answer |= CASCADE_HAS_DOUBT;
+
+	/* One that was told is only to be asked again; of one that was not, nothing says whether it changed. */
+	if ((*answer & CASCADE_HAS_TOLD) != 0U)
+		dom_changes_mark_style(&element->node, DOM_CHANGED_STYLE_DOUBT);
+	else
+		dom_changes_mark_style(&element->node, bits);
+}
+
+/* Gives what hangs on the answer of a :has() (DOM_CHANGED_STYLE_*) of what may hang on any: the anchor's own style alone when its rule styles the anchor (what is inherited from it follows by itself). */
+static unsigned
+cascade_has_bits(
+	const struct css_engine *engine,
+	size_t number,
+	unsigned bits)
+{
+	/* A rule that styles another element than the anchor. */
+	if ((engine->has_entries[number]->flags & CSS_HAS_SUBJECT) == 0U)
+		return bits;
+
+	/* The anchor. */
+	return DOM_CHANGED_STYLE;
+}
+
+/* Finds the answer of a :has() on an element, or makes one that is not told when make is set (NULL: none, or no room). */
+static uint32_t *
+cascade_has_answer(
+	struct css_engine *engine,
+	size_t number,
+	struct dom_element *element,
+	int make)
+{
+	struct cascade_has_known *known;
+	uint32_t *answers;
+	uint32_t capacity;
+	uint32_t index;
+	int error;
+
+	/* The element's place, once the table has one free for it. */
+	if (make && (engine->has_known_used + 1U) * 2U > engine->has_known_capacity) {
+		error = cascade_has_known_grow(engine);
+		if (error != 0)
+			return NULL;
+	}
+	if (engine->has_known_capacity == 0)
+		return NULL;
+	known = cascade_has_place_of(engine, element);
+
+	/* Looks for the number among the element's answers. */
+	for (index = 0; known->element != NULL && index < known->count; index++) {
+		if ((size_t)(known->answers[index] >> CASCADE_HAS_SHIFT) == number)
+			return &known->answers[index];
+	}
+	if (!make || engine->has_known_count >= CASCADE_HAS_KNOWN_MAX)
+		return NULL;
+
+	/* Room for one more. */
+	if (known->count == known->capacity) {
+		capacity = known->capacity == 0U ? 4U : known->capacity * 2U;
+		answers = realloc(known->answers, capacity * sizeof(*answers));
+		if (answers == NULL)
+			return NULL;
+		known->answers = answers;
+		known->capacity = capacity;
+	}
+	if (known->element == NULL) {
+		known->element = element;
+		engine->has_known_used++;
+	}
+
+	/* Succeeded: an answer that is not told. */
+	known->answers[known->count] = (uint32_t)(number << CASCADE_HAS_SHIFT);
+	known->count++;
+	engine->has_known_count++;
+	return &known->answers[known->count - 1U];
+}
+
+/* Finds the place of an element in the table of answers: the one that holds it, or the empty one where it goes (the table has places). */
+static struct cascade_has_known *
+cascade_has_place_of(
+	struct css_engine *engine,
+	const struct dom_element *element)
+{
+	struct cascade_has_known *known;
+	size_t index;
+
+	/* Probes linearly from the element's address. */
+	index = cascade_style_home_in(engine->has_known_capacity, element);
+	for (;;) {
+		known = &engine->has_known[index];
+		if (known->element == NULL || known->element == element)
+			return known;
+
+		/* The next place of the probe. */
+		index = (index + 1U) & (engine->has_known_capacity - 1U);
+	}
+}
+
+/* Makes the table of answers anew with room for more elements, without those that left; ENOMEM leaves it as it was. */
+static int
+cascade_has_known_grow(
+	struct css_engine *engine)
+{
+	struct cascade_has_known *old;
+	struct cascade_has_known *known;
+	size_t old_capacity;
+	size_t capacity;
+	size_t index;
+	size_t live;
+
+	/* How many elements have answers: four places for each. */
+	live = 0;
+	for (index = 0; index < engine->has_known_capacity; index++) {
+		if (engine->has_known[index].count != 0U)
+			live++;
+	}
+	capacity = 64;
+	while (capacity < (live + 1U) * 4U)
+		capacity *= 2U;
+	known = calloc(capacity, sizeof(*known));
+	if (known == NULL)
+		return ENOMEM;
+
+	/* Moves those that have answers. */
+	old = engine->has_known;
+	old_capacity = engine->has_known_capacity;
+	engine->has_known = known;
+	engine->has_known_capacity = capacity;
+	engine->has_known_used = live;
+	for (index = 0; index < old_capacity; index++) {
+		if (old[index].count != 0U)
+			*cascade_has_place_of(engine, old[index].element) = old[index];
+		else
+			free(old[index].answers);
+	}
+	free(old);
+
+	/* Succeeded: the table has room. */
+	return 0;
+}
+
+/* Forgets the answer of one :has() on an element, which a style may still hang on; what hangs on one in doubt is styled again. */
+static void
+cascade_has_forget_one(
+	struct css_engine *engine,
+	size_t number,
+	struct dom_element *element)
+{
+	uint32_t *answer;
+
+	/* Nothing is told of it. */
+	answer = cascade_has_answer(engine, number, element, 0);
+	if (answer == NULL)
+		return;
+
+	/* One in doubt may have changed. */
+	if ((*answer & CASCADE_HAS_DOUBT) != 0U) {
+		engine->has_doubts--;
+		dom_changes_mark_style(&element->node, DOM_CHANGED_STYLE_SUBTREE | DOM_CHANGED_STYLE_SIBLINGS);
+	}
+	*answer = (uint32_t)(number << CASCADE_HAS_SHIFT);
+}
+
+/* Forgets the answers of every :has() on an element, whose style and all that is below it is computed again, or that left. */
+static void
+cascade_has_forget(
+	struct css_engine *engine,
+	const struct dom_element *element)
+{
+	struct cascade_has_known *known;
+	uint32_t index;
+
+	/* None was asked of it, or none is kept. */
+	if (engine->has_known_count == 0)
+		return;
+	known = cascade_has_place_of(engine, element);
+	if (known->element == NULL)
+		return;
+
+	/* Those in doubt are no longer to be asked. */
+	for (index = 0; index < known->count; index++) {
+		if ((known->answers[index] & CASCADE_HAS_DOUBT) != 0U)
+			engine->has_doubts--;
+	}
+	engine->has_known_count -= known->count;
+	known->count = 0U;
+}
+
+/* Forgets the answers of every :has() on the elements of a tree that came in, went out or moved: its place, which changed, is not told of by the changes that follow. */
+static void
+cascade_has_forget_tree(
+	struct css_engine *engine,
+	struct dom_node *top)
+{
+	struct dom_node *node;
+
+	/* None is kept. */
+	if (engine->has_known_count == 0)
+		return;
+
+	/* Each element of the tree, in tree order. */
+	node = top;
+	for (;;) {
+		if (node->type == DOM_ELEMENT && (node->flags & DOM_NODE_HAS_ASKED) != 0U)
+			cascade_has_forget(engine, (const struct dom_element *)node);
+		if (node->first_child != NULL) {
+			node = node->first_child;
+			continue;
+		}
+
+		/* Climbs out of a subtree that was walked to its end. */
+		while (node != top && node->next == NULL)
+			node = node->parent;
+		if (node == top)
+			return;
+		node = node->next;
+	}
+}
+
+/* Forgets every answer; with mark, what hangs on those in doubt is styled again. */
+static void
+cascade_has_forget_all(
+	struct css_engine *engine,
+	int mark)
+{
+	struct cascade_has_known *known;
+	size_t place;
+	uint32_t index;
+
+	/* Empties the places (the table stays). */
+	for (place = 0; engine->has_known_used != 0 && place < engine->has_known_capacity; place++) {
+		known = &engine->has_known[place];
+
+		/* One in doubt may have changed. */
+		for (index = 0; mark && index < known->count; index++) {
+			if ((known->answers[index] & CASCADE_HAS_DOUBT) != 0U)
+				dom_changes_mark_style(&known->element->node, DOM_CHANGED_STYLE_SUBTREE | DOM_CHANGED_STYLE_SIBLINGS);
+		}
+		known->element = NULL;
+		known->count = 0U;
+	}
+
+	/* No answer is kept. */
+	engine->has_known_used = 0;
+	engine->has_known_count = 0;
+	engine->has_doubts = 0;
+}
+
+/*
+ * Asks again each :has() a change put in doubt, now that the document stands still, and marks for a new style what hangs on
+ * those whose answer changed (cascade_has_settle_one).
+ */
+static void
+cascade_has_settle(
+	struct css_engine *engine)
+{
+	struct cascade_has_pass pass;
+	struct cascade_has_known *known;
+	size_t place;
+	uint32_t index;
+	int looked;
+
+	/* The numbers are those of the sheets there are now (the answers of others are forgotten here). */
+	(void)cascade_features(engine);
+	if (engine->has_doubts == 0)
+		return;
+	pass.limit = engine->work.has_looks + CASCADE_HAS_LOOKS;
+	pass.mixed = engine->stat_computed != engine->has_computed;
+	pass.nested = 0;
+	looked = engine->work.visited_looked;
+
+	/* Asks each one in doubt; what the elements looked at ask of their places makes no style. */
+	engine->work.children_quiet++;
+	for (place = 0; engine->has_doubts != 0 && place < engine->has_known_capacity; place++) {
+		known = &engine->has_known[place];
+		for (index = 0; index < known->count; index++) {
+			if ((known->answers[index] & CASCADE_HAS_DOUBT) != 0U)
+				cascade_has_settle_one(engine, &pass, known->element, &known->answers[index]);
+		}
+	}
+	engine->work.children_quiet--;
+	engine->work.visited_looked = looked;
+}
+
+/*
+ * Asks a :has() in doubt of an element again, and marks for a new style what hangs on the answer when it changed: the element
+ * with all below it, and its following siblings when a + or ~ follows the :has() (as cascade_has_invalidate would).  One that
+ * reads the history of a link gives the page's own colors another answer than the one asked here, so it is always taken to have
+ * changed, and is not kept; so are all of them when a style was computed since the first was put in doubt (it may have been
+ * given either answer), and those left when too many elements were looked at.
+ */
+static void
+cascade_has_settle_one(
+	struct css_engine *engine,
+	struct cascade_has_pass *pass,
+	struct dom_element *element,
+	uint32_t *answer)
+{
+	const struct css_has_entry *entry;
+	size_t number;
+	uint32_t before;
+	uint32_t after;
+	unsigned bits;
+	int looked;
+	int matches;
+
+	/* No longer in doubt, and not told until it is asked. */
+	before = *answer;
+	number = before >> CASCADE_HAS_SHIFT;
+	entry = engine->has_entries[number];
+	after = (uint32_t)(number << CASCADE_HAS_SHIFT);
+	*answer = after;
+	engine->has_doubts--;
+
+	/* The answer now, when it may be kept; whether a link's history was read counts for the one this is asked for too. */
+	if (engine->work.has_looks < pass->limit) {
+		looked = engine->work.visited_looked;
+		engine->work.visited_looked = 0;
+		if (cascade_has_alone(entry->has))
+			matches = cascade_has_below_told(engine, pass, number, element);
+		else
+			matches = cascade_has_look(engine, element, entry->has);
+		if (!engine->work.visited_looked && (matches || engine->work.has_looks < pass->limit))
+			after |= CASCADE_HAS_TOLD;
+		if (matches)
+			after |= CASCADE_HAS_YES;
+		if (looked)
+			engine->work.visited_looked = looked;
+		*answer = after;
+	}
+
+	/* One not told before marked what hangs on it already, and one that is as it was reaches nothing. */
+	if ((before & CASCADE_HAS_TOLD) == 0U)
+		return;
+	if (!pass->mixed && after == (before & ~(uint32_t)CASCADE_HAS_DOUBT))
+		return;
+
+	/* What hangs on it. */
+	bits = DOM_CHANGED_STYLE_SUBTREE;
+	if ((engine->features & CASCADE_FEATURE_SIBLING) != 0U && (entry->flags & CSS_HAS_ANCHOR_ALONE) == 0U)
+		bits |= DOM_CHANGED_STYLE_SIBLINGS;
+	bits = cascade_has_bits(engine, number, bits);
+	dom_changes_mark_style(&element->node, bits);
+}
+
+/* Tells whether every argument of a :has() is one compound anywhere below the anchor: what matches it below an element does for each element above that one too. */
+static int
+cascade_has_alone(
+	const struct css_simple *simple)
+{
+	size_t index;
+
+	/* Each argument. */
+	for (index = 0; index < simple->argument_count; index++) {
+		if (simple->arguments[index].count != 1U)
+			return 0;
+		if (simple->arguments[index].compounds[0].combinator != CSS_COMBINATOR_DESCENDANT)
+			return 0;
+	}
+
+	/* None says more of where the element is. */
+	return 1;
+}
+
+/*
+ * Tells whether a :has() whose arguments are single compounds (cascade_has_alone) matches an element, by the answers told of
+ * the elements below it, those in doubt asked first: what is below one of them is not looked at again.  One pass so looks at an
+ * element once for such a :has(), however many of those above it are in doubt.
+ */
+static int
+cascade_has_below_told(
+	struct css_engine *engine,
+	struct cascade_has_pass *pass,
+	size_t number,
+	struct dom_element *anchor)
+{
+	const struct css_simple *has;
+	struct dom_element *element;
+	struct dom_node *node;
+	uint32_t *answer;
+	int matches;
+	int told;
+
+	/* Each element below the anchor, in tree order. */
+	has = engine->has_entries[number]->has;
+	node = &anchor->node;
+	told = 0;
+	while (engine->work.has_looks < pass->limit) {
+		/* The next node: what is below one that was told is passed over. */
+		if (!told && node->first_child != NULL) {
+			node = node->first_child;
+		} else {
+			while (node != &anchor->node && node->next == NULL)
+				node = node->parent;
+			if (node == &anchor->node)
+				return 0;
+			node = node->next;
+		}
+		told = 0;
+		if (node->type != DOM_ELEMENT)
+			continue;
+
+		/* The element itself. */
+		engine->work.has_looks++;
+		element = (struct dom_element *)node;
+		matches = cascade_any_relative(engine, element, has, anchor);
+		if (matches)
+			return 1;
+
+		/* What is below it, when the :has() was asked of it. */
+		if ((node->flags & DOM_NODE_HAS_ASKED) == 0U)
+			continue;
+		answer = cascade_has_answer(engine, number, element, 0);
+		if (answer == NULL)
+			continue;
+		if ((*answer & CASCADE_HAS_DOUBT) != 0U && pass->nested < CASCADE_HAS_NEST) {
+			pass->nested++;
+			cascade_has_settle_one(engine, pass, element, answer);
+			pass->nested--;
+		}
+		if ((*answer & (CASCADE_HAS_TOLD | CASCADE_HAS_DOUBT)) != CASCADE_HAS_TOLD)
+			continue;
+		if ((*answer & CASCADE_HAS_YES) != 0U)
+			return 1;
+		told = 1;
+	}
+
+	/* Too many were looked at: the answer is not kept. */
 	return 0;
 }
 
@@ -26907,7 +27931,7 @@ cascade_has_lead_may_match(
 static int
 cascade_has_mark_subtree(
 	struct css_engine *engine,
-	const struct css_has_entry *entry,
+	size_t number,
 	struct dom_node *root,
 	unsigned bits,
 	size_t *budget)
@@ -26918,7 +27942,7 @@ cascade_has_mark_subtree(
 	walk = root;
 	while (walk != NULL) {
 		if (walk->type == DOM_ELEMENT) {
-			error = cascade_has_try(engine, entry, walk, bits, budget);
+			error = cascade_has_try(engine, number, walk, bits, budget);
 			if (error != 0)
 				return error;
 		}
@@ -26933,6 +27957,24 @@ cascade_has_mark_subtree(
 		walk = walk->next;
 	}
 	return 0;
+}
+
+/* Marks for a new style a parent with all below it, in place of its children one by one, whose answers of a :has() are followed no more. */
+static void
+cascade_has_mark_children(
+	struct css_engine *engine,
+	size_t number,
+	struct dom_node *parent,
+	unsigned bits)
+{
+	struct dom_node *child;
+
+	/* Each of them may answer another thing now. */
+	for (child = parent->first_child; child != NULL; child = child->next) {
+		if (child->type == DOM_ELEMENT && (child->flags & DOM_NODE_HAS_ASKED) != 0U)
+			cascade_has_forget_one(engine, number, (struct dom_element *)child);
+	}
+	dom_changes_mark_style(parent, bits);
 }
 
 /*
@@ -26956,13 +27998,14 @@ cascade_has_mark_subtree(
 static int
 cascade_has_mark(
 	struct css_engine *engine,
-	const struct css_has_entry *entry,
+	size_t number,
 	struct dom_element *start,
 	int children,
 	struct dom_node *child,
 	unsigned bits,
 	size_t *budget)
 {
+	const struct css_has_entry *entry;
 	struct dom_node *node;
 	struct dom_node *below;
 	struct dom_node *path;
@@ -26971,7 +28014,10 @@ cascade_has_mark(
 	size_t lowest;
 	size_t highest;
 	size_t run;
+	size_t passed;
 	int error;
+
+	entry = engine->has_entries[number];
 
 	/* The anchors lie from this far to this far above the start (a :empty makes the parent the element that matches, one level further). */
 	lowest = children ? 0 : 1;
@@ -26998,7 +28044,7 @@ cascade_has_mark(
 			if (distance == 1 && (entry->flags & CSS_HAS_COUNTED) != 0U && (entry->flags & CSS_HAS_TEXT) != 0U)
 				path = NULL;
 			if (cascade_has_lead_may_match(engine, entry, path)) {
-				error = cascade_has_try(engine, entry, node, bits, budget);
+				error = cascade_has_try(engine, number, node, bits, budget);
 				if (error != 0)
 					return error;
 			}
@@ -27020,16 +28066,20 @@ cascade_has_mark(
 		/* An element an "of S" counts moves the places of its siblings: any of them, and itself, can be before the one the + or ~ reaches. */
 		if (!children && distance == 0 && (entry->flags & CSS_HAS_COUNTED) != 0U && node->parent != NULL)
 			sibling = node->parent->last_child;
-		for (; sibling != NULL; sibling = sibling->previous) {
+		for (passed = 0; sibling != NULL; sibling = sibling->previous) {
+			/* One no :has() was asked of hangs on none. */
+			passed++;
+			if ((sibling->flags & DOM_NODE_HAS_ASKED) == 0U && passed <= CASCADE_HAS_CHILD_RUN)
+				continue;
 			run++;
-			if (run > CASCADE_HAS_RUN) {
+			if (run > CASCADE_HAS_RUN || passed > CASCADE_HAS_CHILD_RUN) {
 				/* A long run: their parent is marked instead, which restyles them all (it must be an element to be marked). */
 				if (node->parent == NULL || node->parent->type != DOM_ELEMENT)
 					return ENOSPC;
-				dom_changes_mark_style(node->parent, bits);
+				cascade_has_mark_children(engine, number, node->parent, bits);
 				break;
 			}
-			error = cascade_has_try(engine, entry, sibling, bits, budget);
+			error = cascade_has_try(engine, number, sibling, bits, budget);
 			if (error != 0)
 				return error;
 		}
@@ -27042,10 +28092,10 @@ cascade_has_mark(
 			for (sibling = node->first_child; sibling != NULL; sibling = sibling->next) {
 				run++;
 				if (run > CASCADE_HAS_CHILD_RUN) {
-					dom_changes_mark_style(node, bits);
+					cascade_has_mark_children(engine, number, node, bits);
 					break;
 				}
-				error = cascade_has_try(engine, entry, sibling, bits, budget);
+				error = cascade_has_try(engine, number, sibling, bits, budget);
 				if (error != 0)
 					return error;
 			}
@@ -27055,9 +28105,12 @@ cascade_has_mark(
 	/*
 	 * When an inner :is(), :where(), :not() or :nth-child(of) inside :has() has a complex selector, the anchor
 	 * can lie on or below start, or (when that complex selector uses + or ~) in or below a following sibling of start.
+	 * Not when a subtree came in or went out and the :has() looks only at what is in it: the elements above the others
+	 * are those they were.
 	 */
-	if ((entry->flags & CSS_HAS_OUTER) != 0U) {
-		error = cascade_has_mark_subtree(engine, entry, &start->node, bits, budget);
+	if ((entry->flags & CSS_HAS_OUTER) != 0U &&
+	    (!children || child == NULL || child->type != DOM_ELEMENT || (entry->flags & CASCADE_HAS_AROUND) != 0U)) {
+		error = cascade_has_mark_subtree(engine, number, &start->node, bits, budget);
 		if (error != 0)
 			return error;
 	}
@@ -27065,7 +28118,7 @@ cascade_has_mark(
 		for (sibling = start->node.next; sibling != NULL; sibling = sibling->next) {
 			if (sibling->type != DOM_ELEMENT)
 				continue;
-			error = cascade_has_mark_subtree(engine, entry, sibling, bits, budget);
+			error = cascade_has_mark_subtree(engine, number, sibling, bits, budget);
 			if (error != 0)
 				return error;
 		}
@@ -27112,7 +28165,7 @@ cascade_has_invalidate(
 {
 	struct cascade_has_word old_words[CASCADE_HAS_WORDS];
 	struct cascade_has_word new_words[CASCADE_HAS_WORDS];
-	unsigned char hit[CASCADE_HAS_ENTRIES_MAX];
+	unsigned char *hit;
 	struct cascade_has_change change;
 	const struct css_has_entry *entry;
 	const struct dom_attribute *record;
@@ -27130,6 +28183,7 @@ cascade_has_invalidate(
 	int child_known;
 	int child_type;
 	int may;
+	int decides;
 	int error;
 
 	/* Every style is to be computed again already: no mark means more. */
@@ -27183,7 +28237,17 @@ cascade_has_invalidate(
 	child_known = children && child != NULL && (child->parent == &element->node || child->parent == NULL);
 	child_type = child_known ? (int)child->type : 0;
 
+	/* What is in the tree that moved stands beside others now, and what came or went is not known without it. */
+	if (child_known)
+		cascade_has_forget_tree(engine, child);
+	else if (children)
+		cascade_has_forget_all(engine, 1);
+
+	/* Whether an attribute is one a pseudo-class reads (one that is not known can be any): a style, a class or a data-* is not. */
+	decides = attribute == NULL || cascade_attribute_reaches(element, attribute) || cascade_attribute_pseudos(attribute) != 0U;
+
 	/* Which :has() the change reaches, by what each looks at. */
+	hit = engine->has_hits;
 	subtree = 0;
 	siblings = 0;
 	for (index = 0; index < engine->has_entry_count; index++) {
@@ -27223,8 +28287,8 @@ cascade_has_invalidate(
 			hit[index] = (entry->flags & CSS_HAS_STATE) != 0U;
 			break;
 		case DOM_CHANGE_ATTRIBUTE:
-			/* The pseudo-classes of it read attributes that cannot be listed. */
-			hit[index] = (entry->flags & CSS_HAS_ANYATTR) != 0U;
+			/* The pseudo-classes of it read attributes that are not listed with its names. */
+			hit[index] = (unsigned char)(decides && (entry->flags & CSS_HAS_ANYATTR) != 0U);
 			break;
 		case DOM_CHANGE_USER:
 			/* One whose arguments read a state that came or went of an element the one that changed can be. */
@@ -27251,6 +28315,10 @@ cascade_has_invalidate(
 	/* A + or ~ that is not reached yet: the elements either side of the child's place. */
 	if (siblings)
 		cascade_has_near(engine, element, child, hit);
+
+	/* Of those, the ones that look only at what is in the subtree are left out when nothing in it can be what they look for. */
+	if (children && child_known && child_type == DOM_ELEMENT)
+		cascade_has_brought(engine, child, hit);
 
 	/* An attribute that changed: the :has() that mention it, its class words or its ids. */
 	if (kind == DOM_CHANGE_ATTRIBUTE) {
@@ -27284,7 +28352,7 @@ cascade_has_invalidate(
 		if (!hit[index])
 			continue;
 		entry = engine->has_entries[index];
-		error = cascade_has_mark(engine, entry, element, children, child_known ? child : NULL,
+		error = cascade_has_mark(engine, index, element, children, child_known ? child : NULL,
 		    (entry->flags & CSS_HAS_ANCHOR_ALONE) != 0U ? bits & ~DOM_CHANGED_STYLE_SIBLINGS : bits, &budget);
 		if (error != 0)
 			return error;
@@ -27495,6 +28563,9 @@ cascade_style_forget(
 	/* The environment the media queries are tested in may be another, and with it the layers that are named and the registrations that hold. */
 	engine->layers_valid = 0;
 	engine->registered_valid = 0;
+
+	/* No style kept hangs on an answer of a :has(). */
+	cascade_has_forget_all(engine, 0);
 
 	/* Nothing is kept for any element: the walk that brings styles current visits them all. */
 	engine->restyle_whole = 1;
@@ -29330,7 +30401,6 @@ cascade_apply(
 	/* The CSS-wide keywords. */
 	value = &declaration->value;
 	property = cascade_margin_property(declaration->property, style->writing_mode, style->direction, style->writing_sideways);
-	cascade_svg_side_taken(style, property);
 
 	/* An outline-style the declarations set, other than a revert or a revert-layer that nothing below answers, replaces the focus ring. */
 	if (property == CSS_PROP_OUTLINE_STYLE && !(value->kind == CSS_VALUE_UNSET && value->keyword != 0))
@@ -36190,7 +37260,6 @@ cascade_animation_others(
 			if (mixed) {
 				cascade_svg_target(style, NULL, group);
 				cascade_text_target(style, NULL, group);
-				cascade_svg_side_taken(style, cascade_margin_property(group, style->writing_mode, style->direction, style->writing_sideways));
 				continue;
 			}
 
@@ -44187,15 +45256,19 @@ cascade_change_visit(
 	pass = context;
 	if (node->type == DOM_DOCUMENT) {
 		css_engine_invalidate(pass->engine, NULL, CSS_RESTYLE_ALL);
+		cascade_has_forget_all(pass->engine, 0);
 		pass->covered = node;
 		pass->under = NULL;
 		pass->siblings = 0;
 		return 0;
 	}
 
-	/* Only elements have styles, and the ones reached already are retired. */
-	if (node->type != DOM_ELEMENT)
+	/* Only elements have styles; one of which a :has() was only put in doubt has been asked it again (cascade_has_settle). */
+	bits &= ~DOM_CHANGED_STYLE_DOUBT;
+	if (node->type != DOM_ELEMENT || bits == 0U)
 		return 0;
+
+	/* The ones reached already are retired. */
 	covered = cascade_change_covered(pass, node);
 	if (covered) {
 		pass->under = node;

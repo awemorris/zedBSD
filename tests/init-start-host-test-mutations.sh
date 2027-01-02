@@ -154,6 +154,12 @@ mutate M46 's/service->failures >= SERVICE_QUICK_ENDS_MAX/0/'
 mutate M47 's/ &&\n\t    lived < SERVICE_UNRUNNABLE_MS//'
 # M48: the longer pause goes on after a system action was asked for.
 mutate M48 's/pause_left > 0 && action_requested == 0/pause_left > 0/'
+# M49: a service keeps the console as its standard output.
+mutate M49 's/\t\tdiscard_standard_output\(\);\n//; s/static void\ndiscard_standard/static __attribute__((unused)) void\ndiscard_standard/'
+# M50: the standard error goes with the standard output.
+mutate M50 's/\(void\)dup2\(descriptor, STDOUT_FILENO\);/(void)dup2(descriptor, STDOUT_FILENO);\n\t(void)dup2(descriptor, STDERR_FILENO);/'
+# M51: a system without the null device does not start its services.
+mutate M51 's/(descriptor = open\("\/dev\/null", O_WRONLY\);\n\tif \(descriptor < 0\)\n\t\t)return;/$1_exit(126);/'
 
 # G1: kill reaches the real call.
 gate_mutate G1 's/#define kill test_kill\n/#define kill(pid, number) ((void)test_kill, kill(pid, number))\n/'

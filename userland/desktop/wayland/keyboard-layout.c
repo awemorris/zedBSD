@@ -415,7 +415,7 @@ static const char layout_us_shifted[] =
  * The emoji face's emoji (ws102-p022), category by category: each a single
  * code point that is shown as an emoji by default (no variation selector,
  * no joined sequence), and each has a colour glyph in Noto Color Emoji
- * 2.047 (the host's test checks both).
+ * 2.051 (the host's test checks both).
  */
 static const char *const layout_emoji[KWL_EMOJI_CATEGORIES][KWL_EMOJI_PER_CATEGORY] = {
 	{

@@ -10,8 +10,9 @@
  * glass.c): how a session comes to draw it, and how it draws.
  *
  * S1 checks the choice: the command line's --solid is desktop.look's default,
- * the file's value comes over it, the plain look and the login screen never
- * draw it, and a change after the start leaves the look as it is.
+ * the file's value comes over it unless the command line's look is fixed, the
+ * plain look and the login screen never draw it, and a change after the start
+ * leaves the look as it is.
  *
  * S2 checks the drawing's rules: the shapes the glass is drawn as (an opaque
  * grey the glass's alpha tints, the dark glass a dark grey drawn light, no
@@ -227,8 +228,10 @@ free_server(
  *
  * No option and no file: glass (0).  The option alone: solid (1).  The file's
  * value over the option, either way.  The plain look (no glass) and the login
- * screen never solid, whatever the option and the file say.  A change made
- * after the start (starting 0) does not move the look in use.  The key is a
+ * screen never solid, whatever the option and the file say.  A look the
+ * command line fixed (--simple, --glass) holds against the file, either way,
+ * and the solid one still makes the windows opaque.  A change made after the
+ * start (starting 0) does not move the look in use.  The key is a
  * number of 0 to 1, kept in the file, and the store has room for the table.
  */
 static void
@@ -269,6 +272,23 @@ case_choice(void)
 
 	server = make_server(1U, 1U, 1U, "desktop.look=1\n");
 	check_int(server->glass_solid, 0, "S1 login screen, option and file: never solid");
+	free_server(server);
+
+	/* A fixed solid look holds against a file that says glass, and its windows are opaque. */
+	server = make_server(1U, 0U, 1U, "desktop.look=0\n");
+	server->look_fixed = 1U;
+	server->glass_solid = 1U;
+	settings_apply(server, "desktop.look", 1);
+	check_int(server->glass_solid, 1, "S1 fixed solid, file 0: solid");
+	check_float(server->window_opacity, 1.0f, "S1 fixed solid: opaque windows");
+	free_server(server);
+
+	/* A fixed glass look holds against a file that says solid. */
+	server = make_server(1U, 0U, 0U, "desktop.look=1\n");
+	server->look_fixed = 1U;
+	server->glass_solid = 0U;
+	settings_apply(server, "desktop.look", 1);
+	check_int(server->glass_solid, 0, "S1 fixed glass, file 1: glass");
 	free_server(server);
 
 	/* A change after the start is the next login's: the look in use stays. */

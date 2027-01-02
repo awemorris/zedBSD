@@ -117,6 +117,9 @@ struct paint_glyph {
 	layout_unit x;
 };
 
+/* How far before a pixel's centre, in texels, a picture shown by its nearest texels is read, so that a centre on the edge of two texels reads the first of them in both renderers. */
+#define PAINT_NEAREST_TIE	(1.0f / 1024.0f)
+
 /*
  * One display item.
  *
@@ -394,7 +397,7 @@ struct paint_cut {
 
 /*
  * Where a list may be cut between the turns of its tree's painting order,
- * so that the turns of one stacking context can be painted again alone
+ * so that the turns of one box can be painted again alone
  * (paint_regions_make).  In the list's arena; read and written only by the
  * thread that paints the page.
  */
@@ -410,6 +413,8 @@ struct paint_cuts {
 	size_t built;
 	/* The box that gave the canvas its background (NULL: none). */
 	const struct layout_box *canvas_box;
+	/* How many boxes of the tree blend with what is under them. */
+	int blends;
 	/* Whether the list has a video's layer or a frame that may show one. */
 	int layers;
 	/* Whether the list has items after those built (paint_scene_make sets it: the scene's items may be gone when it is asked). */
@@ -417,7 +422,7 @@ struct paint_cuts {
 };
 
 /*
- * A run of a list painted again alone, the turns of one stacking context
+ * A run of a list painted again alone, the turns of one box
  * (paint_regions_make).  Kept by the scenes whose items point into it
  * (refs, changed atomically: a scene is let go on the drawing thread too).
  */
@@ -502,6 +507,12 @@ struct paint_list {
 	/* How far the boxes that stay with the viewport move for another scroll, by the items' pin (in the arena; pins[0] is none; a drawing's resolved list has none: the scene's list is the one to read). */
 	const struct layout_pin *pins;
 	uint32_t pin_count;
+	/* The pin of the content of the scroller the drawing may move (a LAYOUT_PIN_ROLL of pins; 0: none), and why it may not (LAYOUT_ROLL_*; 0: it may). */
+	uint32_t roll;
+	unsigned roll_flags;
+	/* The places of the rolled scroller's scroll its content is in the list for. */
+	layout_unit roll_low;
+	layout_unit roll_high;
 	/* The runs its items fall in, in order (in the arena, made with its scene or, for a drawing's resolved list, with the drawing; NULL: none, every item is walked). */
 	const struct paint_span *spans;
 	size_t span_count;
@@ -843,13 +854,17 @@ struct paint_picture {
  * The scroll a list is drawn at: every item moved up by scroll_y and, with
  * pins, an item that has one moved back by how far its pin moves its box at
  * pin_scroll beyond what the list was painted with.  pins NULL: every item
- * at scroll_y.
+ * at scroll_y.  With roll_set, the items of the scroller the list's roll
+ * names move also as that scroller scrolls to roll_y.
  */
 struct paint_scroll {
 	layout_unit scroll_y;
 	layout_unit pin_scroll;
 	const struct layout_pin *pins;
 	uint32_t pin_count;
+	/* Where the scroller the list's roll names is drawn scrolled to (roll_set 0: where it was painted). */
+	layout_unit roll_y;
+	int roll_set;
 };
 
 /* The most boxes a box's drawing over a list is opened in (paint_around_begin): its clipping boxes, its own, and the boxes that transform it. */
@@ -1051,7 +1066,9 @@ const char *paint_heads_differ(const struct paint_list *first, const struct pain
 /* Whether an item draws nothing and opens nothing (a rectangle or a picture of no size): a region is filled up with them. */
 int paint_item_empty(const struct paint_item *item);
 int paint_scene_damage(const struct paint_scene *drawn, const struct paint_scene *scene, const struct paint_scroll *scroll, int width, int height, struct paint_clip *damage);
-int paint_scene_alike(const struct paint_scene *left, const struct paint_scene *right, layout_unit scroll_y, layout_unit pin_scroll, unsigned width, unsigned height);
+/* left_roll, right_roll: where each list's rolled scroller is drawn scrolled to. */
+int paint_scene_alike(const struct paint_scene *left, const struct paint_scene *right, layout_unit scroll_y, layout_unit pin_scroll,
+    layout_unit left_roll, layout_unit right_roll, unsigned width, unsigned height);
 void paint_scene_retain(struct paint_scene *scene);
 void paint_scene_release(struct paint_scene *scene);
 void paint_drawing_init(struct paint_drawing *drawing);

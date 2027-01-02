@@ -48,6 +48,9 @@
 #define TABLE_COLUMN_FIXED	1
 #define TABLE_COLUMN_PERCENT	2
 
+/* The widest a table's columns make it, in pixels: what it wants where its percentages leave nothing to a column that has content. */
+#define TABLE_WIDEST		1000000.0f
+
 /* The most rows a cell spans, as HTML has it; a rowspan of 0 is read as this, for the row group's end cuts it. */
 #define TABLE_ROW_SPAN_MAX	65534
 
@@ -114,6 +117,7 @@ struct table_sizes {
 	struct css_length min_height;
 	struct css_length max_height;
 	struct css_length margin[4];
+	struct css_length padding[4];
 };
 
 static int table_collect(struct layout_box *box, struct table_state *state);
@@ -123,9 +127,10 @@ static int table_group_pass(const struct layout_box *group);
 static int table_slot_taken(const struct table_state *state, size_t row, int column);
 static int table_cover(struct table_state *state, size_t row, int column, int span, int row_span);
 static int table_span(const struct layout_box *cell, const char *name, int zero, int most);
-static int table_measure(struct layout_tree *tree, struct layout_box *box, struct table_state *state);
-static int table_cell_widths(struct layout_tree *tree, struct layout_box *cell, layout_unit containing, layout_unit *least, layout_unit *most, int *fixed, float *percent);
+static int table_measure(struct layout_tree *tree, struct table_state *state);
+static int table_cell_widths(struct layout_tree *tree, struct layout_box *cell, layout_unit *least, layout_unit *most, int *fixed, float *percent);
 static layout_unit table_wanted(const struct table_state *state, layout_unit spacing, layout_unit sum_most);
+static layout_unit table_share_width(layout_unit part, float share);
 static int table_compare_spans(const void *left, const void *right);
 static void table_spread_percent(struct table_state *state, int first, int span, float percent);
 static void table_spread_min(struct table_state *state, int first, int span, layout_unit wanted);
@@ -140,10 +145,10 @@ static void table_fixed_columns(struct table_state *state, layout_unit room);
 static int table_lay_rows(struct layout_tree *tree, struct table_state *state, layout_unit used, layout_unit *cursor, layout_unit total);
 static void table_place_groups(struct layout_box *box, layout_unit edge, layout_unit used, layout_unit cursor);
 static void table_collapse(struct table_state *state);
-static int table_lay_cell(struct layout_tree *tree, struct layout_box *cell, layout_unit width, layout_unit height, layout_unit *wanted);
+static int table_lay_cell(struct layout_tree *tree, struct layout_box *cell, layout_unit table_width, layout_unit width, layout_unit height, layout_unit *wanted);
 static int table_cell_across(const struct layout_tree *tree, const struct layout_box *cell);
 static layout_unit table_height_across(const struct layout_tree *tree, const struct layout_box *cell);
-static int table_settle_across(struct layout_tree *tree, struct layout_box *cell, layout_unit height);
+static int table_settle_across(struct layout_tree *tree, struct layout_box *cell, layout_unit table_width, layout_unit height);
 static int table_cell_aligns(const struct layout_box *cell);
 static void table_row_baselines(struct table_state *state, layout_unit *baselines, layout_unit *heights);
 static void table_shift_across(struct layout_box *box, layout_unit offset, int all);
@@ -228,7 +233,7 @@ layout_table(
 	/* The columns' narrowest and widest (the fixed layout reads no cell's content); the column elements' widths first. */
 	if (error == 0 && !fixed) {
 		table_auto_widths(box, &state);
-		error = table_measure(tree, box, &state);
+		error = table_measure(tree, &state);
 	}
 	if (error != 0) {
 		table_release(&state);
@@ -754,7 +759,6 @@ table_span(
 static int
 table_measure(
 	struct layout_tree *tree,
-	struct layout_box *box,
 	struct table_state *state)
 {
 	struct table_cell *cell;
@@ -781,7 +785,7 @@ table_measure(
 		}
 
 		/* Measures the one-column cell's min-content, max-content, fixed and percentage widths. */
-		error = table_cell_widths(tree, cell->box, box->width, &narrow, &wide, &fixed, &percent);
+		error = table_cell_widths(tree, cell->box, &narrow, &wide, &fixed, &percent);
 		if (error != 0)
 			return error;
 
@@ -829,7 +833,7 @@ table_measure(
 	/* Distributes each spanning cell's percentage, min-content and max-content widths across its columns. */
 	for (index = 0; index < span_count; index++) {
 		cell = spans[index];
-		error = table_cell_widths(tree, cell->box, box->width, &narrow, &wide, &fixed, &percent);
+		error = table_cell_widths(tree, cell->box, &narrow, &wide, &fixed, &percent);
 		if (error != 0) {
 			free(spans);
 			return error;
@@ -865,7 +869,6 @@ static int
 table_cell_widths(
 	struct layout_tree *tree,
 	struct layout_box *cell,
-	layout_unit containing,
 	layout_unit *least,
 	layout_unit *most,
 	int *fixed,
@@ -897,8 +900,8 @@ table_cell_widths(
 		return error;
 	}
 
-	/* Its borders and paddings count too. */
-	layout_box_model(cell, containing);
+	/* Its borders and paddings count too, their percentages of nothing. */
+	layout_box_model(cell, 0);
 	frame = table_frame(cell);
 	*most = content + frame;
 
@@ -1382,6 +1385,7 @@ table_wanted(
 	layout_unit rest;
 	layout_unit width;
 	float shares;
+	float share;
 	int column;
 
 	/* Each percentage column's widest is its share of the columns' room. */
@@ -1394,22 +1398,44 @@ table_wanted(
 			continue;
 		}
 
-		/* A percentage column. */
-		shares += state->percent[column];
-		width = (layout_unit)((float)state->most[column] / state->percent[column]) + spacing;
+		/* A percentage column: the shares come to the whole at most, and one that is left none is a column like the others. */
+		share = state->percent[column];
+		if (share > 1.0f - shares)
+			share = 1.0f - shares;
+		if (share <= 0.0f) {
+			rest += state->most[column];
+			continue;
+		}
+		shares += share;
+		width = table_share_width(state->most[column], share) + spacing;
 		if (width > wanted)
 			wanted = width;
 	}
 
-	/* The other columns take what the percentages leave. */
-	if (shares > 0.0f && shares < 1.0f && rest > 0) {
-		width = (layout_unit)((float)rest / (1.0f - shares)) + spacing;
+	/* The other columns take what the percentages leave; where that is nothing, no width is enough. */
+	if (shares > 0.0f && rest > 0) {
+		width = table_share_width(rest, 1.0f - shares) + spacing;
 		if (width > wanted)
 			wanted = width;
 	}
 
 	/* The width. */
 	return wanted;
+}
+
+/* Finds the width of which a part is the given share (the widest a table gets, where the share is next to nothing). */
+static layout_unit
+table_share_width(
+	layout_unit part,
+	float share)
+{
+	layout_unit widest;
+
+	/* No share makes more than the widest. */
+	widest = layout_from_px(TABLE_WIDEST);
+	if ((float)part >= share * (float)widest)
+		return widest;
+	return (layout_unit)((float)part / share);
 }
 
 /*
@@ -1629,7 +1655,7 @@ table_fixed_widths(
 		cell = wb_vector_at(&state->cells, index);
 		if (cell->row != 0)
 			break;
-		layout_box_model(cell->box, box->width);
+		layout_box_model(cell->box, 0);
 		frame = 0;
 		if (cell->box->style->box_sizing != CSS_BOX_SIZING_BORDER)
 			frame = table_frame(cell->box);
@@ -1909,7 +1935,7 @@ table_lay_rows(
 		    column < cell->column + cell->span && column < state->columns;
 		    column++)
 			width += state->widths[column];
-		error = table_lay_cell(tree, cell->box, width, table_height_across(tree, cell->box), &wanted);
+		error = table_lay_cell(tree, cell->box, used, width, table_height_across(tree, cell->box), &wanted);
 		if (error != 0) {
 			free(row_baselines);
 			free(heights);
@@ -2066,7 +2092,7 @@ table_lay_rows(
 		/* A cell whose lines run down is laid out again in the height it has now, and aligned across. */
 		across = table_cell_across(tree, cell->box);
 		if (across) {
-			error = table_settle_across(tree, cell->box, target);
+			error = table_settle_across(tree, cell->box, used, target);
 			if (error != 0) {
 				free(row_baselines);
 				free(heights);
@@ -2469,6 +2495,7 @@ static int
 table_lay_cell(
 	struct layout_tree *tree,
 	struct layout_box *cell,
+	layout_unit table_width,
 	layout_unit width,
 	layout_unit height,
 	layout_unit *wanted)
@@ -2491,12 +2518,18 @@ table_lay_cell(
 	saved.min_height = style->min_height;
 	saved.max_height = style->max_height;
 	memcpy(saved.margin, style->margin, sizeof(saved.margin));
+	memcpy(saved.padding, style->padding, sizeof(saved.padding));
 
 	/* The content width the border box leaves; a cell has no margins, and its content's height (the row's is set later). */
-	layout_box_model(cell, width);
+	layout_box_model(cell, table_width);
 	content = width - table_frame(cell);
-	if (content < 0)
+	if (content < 0) {
+		/* Paddings wider than the column leave no content, and the cell is as wide as the column. */
+		cell->padding[CSS_RIGHT] += content;
+		if (cell->padding[CSS_RIGHT] < 0)
+			cell->padding[CSS_RIGHT] = 0;
 		content = 0;
+	}
 	style->box_sizing = CSS_BOX_SIZING_CONTENT;
 	style->width.unit = CSS_UNIT_PX;
 	style->width.value = layout_to_px(content);
@@ -2517,6 +2550,11 @@ table_lay_cell(
 		style->margin[side].unit = CSS_UNIT_PX;
 		style->margin[side].value = 0;
 		style->margin[side].offset = 0;
+
+		/* A percentage of a padding is of the table, not of the column. */
+		style->padding[side].unit = CSS_UNIT_PX;
+		style->padding[side].value = layout_to_px(cell->padding[side]);
+		style->padding[side].offset = 0;
 	}
 
 	/* The layout in the column. */
@@ -2531,6 +2569,7 @@ table_lay_cell(
 	style->min_height = saved.min_height;
 	style->max_height = saved.max_height;
 	memcpy(style->margin, saved.margin, sizeof(saved.margin));
+	memcpy(style->padding, saved.padding, sizeof(saved.padding));
 
 	/* Reports a cell that could not be laid out. */
 	if (error != 0)
@@ -2648,6 +2687,7 @@ static int
 table_settle_across(
 	struct layout_tree *tree,
 	struct layout_box *cell,
+	layout_unit table_width,
 	layout_unit height)
 {
 	struct layout_box *child;
@@ -2662,7 +2702,7 @@ table_settle_across(
 
 	/* The place in the row holds while the cell is laid out. */
 	x = cell->x;
-	error = table_lay_cell(tree, cell, cell->width + table_frame(cell), height, &wanted);
+	error = table_lay_cell(tree, cell, table_width, cell->width + table_frame(cell), height, &wanted);
 	if (error != 0)
 		return error;
 	cell->x = x;

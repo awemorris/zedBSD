@@ -12,7 +12,7 @@
  * details; renaming and discarding ask in a popup.  Also the card of the
  * Cloud page that leads here.
  *
- *   ‹ Online Accounts
+ *   ‹ Cloud
  *   N items                                          Try all again
  *   Needs your attention
  *   [O] name  OneDrive / folder · 48 MB       [Try Again]  ›
@@ -181,7 +181,7 @@ se_cloud_files_back(
 		return top;
 
 	/* The link. */
-	(void)snprintf(words, sizeof(words), "\xe2\x80\xb9 %s", kl_tr("Online Accounts"));
+	(void)snprintf(words, sizeof(words), "\xe2\x80\xb9 %s", kl_tr("Cloud"));
 	rect.x = x;
 	rect.y = top;
 	rect.width = kl_text_width(app->text, words, strlen(words), FILES_TEXT_NAME, 0);

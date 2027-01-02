@@ -331,6 +331,7 @@ static void run_cow_to_write_only_small(void);
 static void run_cow_to_write_only_large(void);
 static void run_revoke_cow(void);
 static void run_revoke_write_only(void);
+static void run_write_protect(void);
 static void run_fork_write_only(void);
 static void reclaim_prepare(struct vmspace *vm);
 static void run_reclaim_clean(void);
@@ -402,6 +403,7 @@ static const struct test_case cases[] = {
 	{ "cow-to-write-only-large", run_cow_to_write_only_large },
 	{ "revoke-cow", run_revoke_cow },
 	{ "revoke-write-only", run_revoke_write_only },
+	{ "write-protect", run_write_protect },
 	{ "fork-write-only", run_fork_write_only },
 	{ "reclaim-clean", run_reclaim_clean },
 	{ "reclaim-dirty", run_reclaim_dirty },
@@ -1589,6 +1591,7 @@ vm_object_mapping_add(
 	object_page->mappings = mapping;
 	object_page->mapping_count++;
 	object_page->hold_count--;
+	(void)atomic_fetch_add_relaxed(&mapping->vm->resident_object, 1U);
 }
 
 void
@@ -1608,6 +1611,7 @@ vm_object_mapping_remove_locked(
 	mapping->object_link = NULL;
 	CHECK(object_page->mapping_count > 0);
 	object_page->mapping_count--;
+	(void)atomic_fetch_add_relaxed(&mapping->vm->resident_object, (unsigned)-1);
 }
 
 void
@@ -1959,6 +1963,73 @@ run_revoke_write_only(
 	CHECK(error == 0);
 	CHECK((observed & HAL_SPACE_PAGE_DIRTY) == 0);
 	CHECK(zero_refused == 0);
+}
+
+/*
+ * Taking the stores from a page two spaces map leaves both mappings, reports
+ * what the one that could store did, and the next store faults.
+ */
+static void
+run_write_protect(
+	void)
+{
+	struct vmspace *writer;
+	struct vmspace *reader;
+	struct vm_object_page *object_page;
+	struct vm_page *stored;
+	struct vm_page *marked;
+	struct fake_pte *pte;
+	struct vm_region *region;
+	uint32_t observed;
+	uint32_t prot;
+	unsigned index;
+	int error;
+
+	/* One mapping that stored, and one that a store faults on. */
+	writer = space_new();
+	reader = space_new();
+	(void)map_shared(writer, BASE, 1, HAL_SPACE_READ | HAL_SPACE_WRITE);
+	(void)map_shared(reader, BASE, 1, HAL_SPACE_READ | HAL_SPACE_WRITE);
+	object_page = object_page_new();
+	stored = shared_page(writer, BASE, object_page, HAL_SPACE_READ | HAL_SPACE_WRITE, VM_MAPPING_MAPPED);
+	marked = shared_page(reader, BASE, object_page, HAL_SPACE_READ, VM_MAPPING_MAPPED | VM_MAPPING_COW);
+	pte = pte_find(writer->space, BASE);
+	pte->flags = HAL_SPACE_PAGE_DIRTY;
+
+	/* The store is reported, and no mapping goes, also for a page already known to be stored into. */
+	object_page->flags = VM_OBJECT_PAGE_BUSY | VM_OBJECT_PAGE_STORED;
+	log_start();
+	observed = 0;
+	error = vmspace_object_page_write_protect(object_page, &observed);
+	CHECK(error == 0);
+	CHECK((observed & HAL_SPACE_PAGE_DIRTY) != 0);
+	for (index = 0; index < call_count; index++)
+		CHECK(calls[index].call != CALL_UNMAP);
+	CHECK(object_page->mapping_count == 2);
+	CHECK(page_of(writer, BASE) == stored);
+	CHECK(page_of(reader, BASE) == marked);
+	CHECK(stored->flags == (VM_MAPPING_MAPPED | VM_MAPPING_COW));
+	CHECK(marked->flags == (VM_MAPPING_MAPPED | VM_MAPPING_COW));
+	prot = pte_prot(writer, BASE);
+	CHECK(prot == HAL_SPACE_READ);
+	region = region_of(writer, BASE);
+	CHECK(region->hold_count == 0);
+
+	/* A second time there is nothing to take, nor to ask. */
+	log_start();
+	observed = 0;
+	error = vmspace_object_page_write_protect(object_page, &observed);
+	CHECK(error == 0);
+	CHECK(observed == 0);
+	CHECK(call_count == 0);
+
+	/* A store after the write-back goes through the fault. */
+	object_page->flags = 0;
+	error = vmspace_fault(writer, BASE, HAL_SPACE_WRITE);
+	CHECK(error == 0);
+	CHECK((stored->flags & VM_MAPPING_COW) == 0);
+	prot = pte_prot(writer, BASE);
+	CHECK(prot == (HAL_SPACE_READ | HAL_SPACE_WRITE));
 }
 
 /*

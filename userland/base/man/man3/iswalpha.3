@@ -37,24 +37,24 @@ Standard C Library (libc)
 Each function tests whether the wide character
 .I wc
 belongs to a class.
-The classification is a simple approximation that does not use character
-tables and does not depend on the locale, except that the wider sets
-described below apply only when
+The wider sets described below apply only when
 .B MB_CUR_MAX
 is greater than 1, that is, in a UTF-8 locale.
 .TP
 .B iswalpha
-True for the ASCII letters and, in a UTF-8 locale, for the Latin-1
-letters (see
+True for the ASCII letters and, in a UTF-8 locale, for the letters
+that have a case (see
 .B iswupper
 and
 .BR iswlower )
-and for every value from U+0100 upward that is not a space, a control
-character or one of six ranges of combining characters
+and for every other value from U+00A0 upward that is not a space, a control
+character, the soft hyphen, punctuation, a symbol, a number that is no
+decimal digit (by the properties of the Unicode Character Database) or in
+one of six ranges of combining characters
 (U+0300\-U+036F, U+1AB0\-U+1AFF, U+1DC0\-U+1DFF, U+20D0\-U+20FF,
 U+FE00\-U+FE0F and U+FE20\-U+FE2F).
-Thus punctuation, symbols, emoji and CJK characters above U+00FF are
-reported as letters.
+Thus kana and CJK ideographs are letters, and so are unassigned code points
+and the decimal digits of other scripts.
 In the C locale only the ASCII letters qualify.
 .TP
 .B iswdigit
@@ -77,12 +77,17 @@ or
 is true.
 .TP
 .B iswlower
-True for \fBa\fP\-\fBz\fP and, in a UTF-8 locale, for U+00DF\-U+00FF except U+00F7.
-Lower-case letters of other scripts are not recognized.
+True for \fBa\fP\-\fBz\fP and, in a UTF-8 locale, for the
+letters of every script that
+.BR towupper (3)
+converts, and for the sharp s (U+00DF).
 .TP
 .B iswupper
-True for \fBA\fP\-\fBZ\fP and, in a UTF-8 locale, for U+00C0\-U+00DE except U+00D7.
-Upper-case letters of other scripts are not recognized.
+True for \fBA\fP\-\fBZ\fP and, in a UTF-8 locale, for the
+letters of every script that
+.BR towlower (3)
+converts.
+A title-case letter, such as U+01C5, is of both cases.
 .TP
 .B iswspace
 True for the space and for 0x09\-0x0d.
@@ -121,12 +126,8 @@ True if
 is true and
 .B iswalnum
 is false.
-Because
-.B iswalpha
-is true for most characters above U+00FF, in a UTF-8 locale
-.B iswpunct
-is false for them, including CJK punctuation; it is true for the ASCII and
-Latin-1 symbols and for the combining characters.
+In a UTF-8 locale it is thus true for the punctuation and the symbols of
+every script, emoji among them, and for the combining characters.
 In the C locale it is true for every printable value above U+00FF, since
 none of them is a letter there.
 .PP

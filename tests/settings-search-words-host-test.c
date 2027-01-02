@@ -8,7 +8,8 @@
 /*
  * Host test that the search of Settings speaks the user's language: the line
  * under "Search Results" for none, one and more results, and the name of
- * every page and setting it lists, in each language's catalog.
+ * every page and setting it lists, in each language's catalog; and that the
+ * page of the cloud accounts is found by its name and by its former one.
  *
  * Run by tests/settings-search-words-host-test.sh from the top of the tree,
  * which has the page header's drawing go through this file.
@@ -46,6 +47,24 @@ static const struct test_line test_lines[] = {
 	{ "zh", "没有与“zzzz”匹配的结果。", "“netmask”的搜索结果：1 项", "“acceleration”的搜索结果：4 项" }
 };
 
+/* A query in a language that must find the page of the cloud accounts. */
+struct test_cloud {
+	const char *language;
+	const char *query;
+};
+
+/* The page's name and the former name of it, in each language. */
+static const struct test_cloud test_clouds[] = {
+	{ "en", "cloud" },
+	{ "en", "online accounts" },
+	{ "ja", "クラウド" },
+	{ "ja", "外部アカウント" },
+	{ "de", "online-accounts" },
+	{ "fr", "comptes en ligne" },
+	{ "es", "cuentas en línea" },
+	{ "zh", "在线账户" }
+};
+
 /* Application state, its font, the window's pixels, the last header's line, and check counters. */
 static struct se_app test_app;
 static struct kl_text test_text;
@@ -59,6 +78,7 @@ int __wrap_kl_header(const struct kl_style *style, int x, int y, int width, cons
 static void check(int passed, const char *what);
 static void case_line(const char *language, const char *query, unsigned count, const char *line);
 static void case_names(const char *language);
+static void case_cloud(const char *language);
 
 /*
  * Runs the checks of the search's words.
@@ -68,6 +88,7 @@ main(void)
 {
 	size_t index;
 	int error;
+	int other;
 
 	/* The font and Settings' state, without a display server. */
 	error = kl_text_open(&test_text, "userland/desktop/fonts/mahora/Mahora-Regular.ttf", NULL);
@@ -75,6 +96,10 @@ main(void)
 	if (error != 0)
 		return 1;
 	se_ui_init(&test_app, &test_text, SE_PAGE_HOME);
+
+	/* The page of the cloud accounts has its short name. */
+	other = strcmp(se_pages[SE_PAGE_CLOUD].name, "Cloud");
+	check(other == 0, "the page is named Cloud");
 
 	/* Each language: the line of none, one and more results, and the names listed. */
 	for (index = 0; index < sizeof(test_lines) / sizeof(test_lines[0]); index++) {
@@ -85,6 +110,7 @@ main(void)
 		case_line(test_lines[index].language, "acceleration", 4U, test_lines[index].more);
 		if (index != 0U)
 			case_names(test_lines[index].language);
+		case_cloud(test_lines[index].language);
 		kl_tr_close();
 	}
 
@@ -188,4 +214,35 @@ case_names(
 		}
 	}
 	se_search_end(&test_app);
+}
+
+/* Searches for each query of a language and checks the cloud accounts' page is among the results. */
+static void
+case_cloud(
+	const char *language)
+{
+	size_t index;
+	unsigned result;
+	int found;
+	int other;
+	char what[256];
+
+	/* Each query of the language. */
+	for (index = 0; index < sizeof(test_clouds) / sizeof(test_clouds[0]); index++) {
+		other = strcmp(test_clouds[index].language, language);
+		if (other != 0)
+			continue;
+		se_search_set(&test_app, test_clouds[index].query);
+
+		/* The page itself, not one of its settings. */
+		found = 0;
+		for (result = 0U; result < test_app.search.count; result++) {
+			if (test_app.search.results[result].page == SE_PAGE_CLOUD &&
+			    test_app.search.results[result].setting == NULL)
+				found = 1;
+		}
+		(void)snprintf(what, sizeof(what), "%s: \"%s\" finds the cloud page", language, test_clouds[index].query);
+		check(found, what);
+		se_search_end(&test_app);
+	}
 }

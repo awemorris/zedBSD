@@ -16,9 +16,12 @@
  * domain.  The display list keeps drawing only fills, images and
  * clips; the region is clipped by whatever clip is in force (and a
  * pattern fill by its path).  The functions read are the exponential
- * (type 2), stitching (type 3) and sampled (type 0) ones, on
- * DeviceGray, DeviceRGB, DeviceCMYK and the spaces built on them.
- * Other shadings and functions report ENOTSUP.
+ * (type 2), stitching (type 3), sampled (type 0) and PostScript
+ * calculator (type 4) ones.  The shading's colour space is read and its
+ * colours made RGB by space.c: the device spaces and those built on
+ * them, Lab, and Separation and DeviceN, of no more components than a
+ * function here gives.  Other shadings, spaces and functions report
+ * ENOTSUP.  The functions of colour spaces are evaluated here too.
  */
 
 #include <errno.h>
@@ -41,9 +44,6 @@
 #define SHADING_COMPONENTS_MAX 4
 #define SHADING_FUNCTION_DEPTH 8
 
-/* The most samples a sampled function may have. */
-#define SHADING_SAMPLED_MAX ((size_t)65536)
-
 /*
  * One smooth shading being drawn: its type, colour space, geometry and
  * the colours sampled along its parameter.
@@ -54,25 +54,21 @@
  */
 struct shading {
 	int type;
-	int components;
+	struct pdf_color_space space;
 	double coords[6];
 	double domain[2];
 	int extend[2];
 	double colors[SHADING_SAMPLES][3];
 };
 
-static int read_shading(struct pdf_document *document, struct pdf_object *object, struct shading *shading);
-static int read_space(struct pdf_document *document, struct pdf_object *space, int *components);
-static int read_numbers(struct pdf_document *document, struct pdf_object *array, double *numbers, size_t count);
-static int sample_colors(struct pdf_document *document, struct pdf_object *function, struct shading *shading);
-static int evaluate(struct pdf_document *document, struct pdf_object *function, double input, double *output, int outputs, int depth);
+static int read_shading(struct pdf_document *document, struct pdf_object *object, struct shading *shading, unsigned *flags);
+static int sample_colors(struct pdf_document *document, struct pdf_object *function, struct shading *shading, unsigned *flags);
+static int evaluate(struct pdf_document *document, struct pdf_object *function, const double *inputs, int input_count, double *output, int outputs, int depth);
+static int evaluate_program(struct pdf_document *document, struct pdf_object *function, const double *inputs, int input_count, double *output, int outputs);
 static int evaluate_exponential(struct pdf_document *document, struct pdf_object *function, double input, double *output, int outputs);
 static int evaluate_stitching(struct pdf_document *document, struct pdf_object *function, double input, double *output, int outputs, int depth);
-static int evaluate_sampled(struct pdf_document *document, struct pdf_object *function, double input, double *output, int outputs);
-static void to_rgb(const double *values, int components, double rgb[3]);
 static int parameter(const struct shading *shading, double x, double y, double *t);
 static int invert(const double matrix[6], double inverse[6]);
-static double clamp_unit(double value);
 
 /*
  * Draws a shading into an image over a region of the page.
@@ -81,7 +77,8 @@ static double clamp_unit(double value);
  * the region (left, top, right, bottom) in the page's shown space.  The
  * image (RGBA, malloc'd, transparent where the shading does not reach)
  * and its placement, the matrix from the unit square to the page, are
- * returned for a display list's image item.
+ * returned for a display list's image item.  flags gets
+ * PDF_DISPLAY_SKIPPED when a colour is only approximated.
  */
 int
 pdf_shading_image(
@@ -92,7 +89,8 @@ pdf_shading_image(
 	unsigned char **pixels,
 	size_t *width,
 	size_t *height,
-	double placement[6])
+	double placement[6],
+	unsigned *flags)
 {
 	struct shading *shading;
 	unsigned char *image;
@@ -124,7 +122,7 @@ pdf_shading_image(
 	shading = malloc(sizeof(*shading));
 	if (shading == NULL)
 		return ENOMEM;
-	error = read_shading(document, object, shading);
+	error = read_shading(document, object, shading, flags);
 	if (error != 0) {
 		free(shading);
 		return error;
@@ -198,182 +196,53 @@ pdf_shading_image(
 }
 
 /*
- * Reads an axial or radial shading dictionary (or stream) and samples its
- * function's colours across its domain.
+ * Evaluates a function at its inputs, as a colour space's tint function
+ * is: outputs values, each one a number a colour may have.
+ *
+ * Reports ENOTSUP once the page's computing is spent.
  */
-static int
-read_shading(
+int
+pdf_function_evaluate(
 	struct pdf_document *document,
-	struct pdf_object *object,
-	struct shading *shading)
+	struct pdf_object *function,
+	const double *inputs,
+	int input_count,
+	double *output,
+	int outputs)
 {
-	struct pdf_object *type;
-	struct pdf_object *space;
-	struct pdf_object *coords;
-	struct pdf_object *domain;
-	struct pdf_object *extend;
-	struct pdf_object *function;
+	int index;
 	int error;
 
-	/* Only a dictionary or a stream is a shading. */
-	if (object->type != PDF_OBJECT_DICTIONARY && object->type != PDF_OBJECT_STREAM)
-		return PDF_EFORMAT;
-	memset(shading, 0, sizeof(*shading));
+	/* A function here has at least one output and at most as many as a colour's. */
+	if (outputs < 1 || outputs > SHADING_COMPONENTS_MAX)
+		return EINVAL;
 
-	/* The type: axial and radial are read, the others are left for later stages. */
-	error = pdf_reader_resolve_key(document, object, "ShadingType", &type);
-	if (error != 0)
-		return error;
-	if (type->type != PDF_OBJECT_INTEGER)
-		return PDF_EFORMAT;
-	if (type->integer != 2 && type->integer != 3)
-		return ENOTSUP;
-	shading->type = (int)type->integer;
-
-	/* The colour space. */
-	error = pdf_reader_resolve_key(document, object, "ColorSpace", &space);
-	if (error != 0)
-		return error;
-	error = read_space(document, space, &shading->components);
+	/* Counts the evaluation; nothing is read once the page's computing is spent. */
+	error = pdf_function_spend(document, 1);
 	if (error != 0)
 		return error;
 
-	/* The geometry: four numbers for an axial shading, six for a radial one. */
-	error = pdf_reader_resolve_key(document, object, "Coords", &coords);
-	if (error != 0)
-		return error;
-	if (shading->type == 2) {
-		error = read_numbers(document, coords, shading->coords, 4);
-	} else {
-		error = read_numbers(document, coords, shading->coords, 6);
-	}
-
-	/* Refuses coordinates that are not numbers. */
+	/* Evaluates it from the top of its nesting. */
+	error = evaluate(document, function, inputs, input_count, output, outputs, 0);
 	if (error != 0)
 		return error;
 
-	/* The domain, 0 to 1 by default. */
-	shading->domain[0] = 0.0;
-	shading->domain[1] = 1.0;
-	error = pdf_reader_resolve_key(document, object, "Domain", &domain);
-	if (error != 0)
-		return error;
-	if (domain->type == PDF_OBJECT_ARRAY) {
-		error = read_numbers(document, domain, shading->domain, 2);
-		if (error != 0)
-			return error;
-	}
-
-	/* An empty domain (or one that is not a number) has no colours. */
-	if (!(shading->domain[1] != shading->domain[0]))
-		return PDF_EFORMAT;
-
-	/* Whether each end is extended, neither by default. */
-	error = pdf_reader_resolve_key(document, object, "Extend", &extend);
-	if (error != 0)
-		return error;
-	if (extend->type == PDF_OBJECT_ARRAY && extend->count == 2) {
-		error = pdf_reader_resolve(document, extend->values[0], &type);
-		if (error == 0 && type->type == PDF_OBJECT_BOOLEAN)
-			shading->extend[0] = type->boolean;
-		error = pdf_reader_resolve(document, extend->values[1], &type);
-		if (error == 0 && type->type == PDF_OBJECT_BOOLEAN)
-			shading->extend[1] = type->boolean;
-	}
-
-	/* Samples the function's colours across the domain. */
-	error = pdf_reader_resolve_key(document, object, "Function", &function);
-	if (error != 0)
-		return error;
-	error = sample_colors(document, function, shading);
-	if (error != 0)
-		return error;
-
-	/* Succeeded: the shading can be drawn. */
-	return 0;
-}
-
-/* Tells how many components a shading's colour space has (a device space or one built on it). */
-static int
-read_space(
-	struct pdf_document *document,
-	struct pdf_object *space,
-	int *components)
-{
-	struct pdf_object *family;
-	struct pdf_object *profile;
-	struct pdf_object *count;
-	int is_name;
-	int error;
-
-	/* A name, or an array whose first element names the family. */
-	family = space;
-	if (space->type == PDF_OBJECT_ARRAY) {
-		if (space->count == 0)
+	/* Refuses values no colour has: NaN, the infinities and the enormous. */
+	for (index = 0; index < outputs; index++) {
+		if (!(output[index] > -1e9 && output[index] < 1e9))
 			return PDF_EFORMAT;
-		error = pdf_reader_resolve(document, space->values[0], &family);
-		if (error != 0)
-			return error;
 	}
 
-	/* The gray spaces. */
-	is_name = pdf_object_is_name(family, "DeviceGray");
-	if (!is_name)
-		is_name = pdf_object_is_name(family, "CalGray");
-	if (!is_name)
-		is_name = pdf_object_is_name(family, "G");
-	if (is_name) {
-		*components = 1;
-		return 0;
-	}
-
-	/* The RGB spaces. */
-	is_name = pdf_object_is_name(family, "DeviceRGB");
-	if (!is_name)
-		is_name = pdf_object_is_name(family, "CalRGB");
-	if (!is_name)
-		is_name = pdf_object_is_name(family, "RGB");
-	if (is_name) {
-		*components = 3;
-		return 0;
-	}
-
-	/* CMYK. */
-	is_name = pdf_object_is_name(family, "DeviceCMYK");
-	if (!is_name)
-		is_name = pdf_object_is_name(family, "CMYK");
-	if (is_name) {
-		*components = 4;
-		return 0;
-	}
-
-	/* An ICC-based space by its profile's count; anything else is left for later stages. */
-	is_name = pdf_object_is_name(family, "ICCBased");
-	if (!is_name)
-		return ENOTSUP;
-	if (space->type != PDF_OBJECT_ARRAY || space->count < 2)
-		return ENOTSUP;
-	error = pdf_reader_resolve(document, space->values[1], &profile);
-	if (error != 0)
-		return error;
-	error = pdf_reader_resolve_key(document, profile, "N", &count);
-	if (error != 0)
-		return error;
-	if (count->type != PDF_OBJECT_INTEGER)
-		return PDF_EFORMAT;
-	if (count->integer != 1 &&
-	    count->integer != 3 &&
-	    count->integer != 4)
-		return ENOTSUP;
-
-	/* Succeeded: the profile's component count. */
-	*components = (int)count->integer;
+	/* Succeeded: output holds the values. */
 	return 0;
 }
 
-/* Reads count finite numbers from an array. */
-static int
-read_numbers(
+/*
+ * Reads count finite numbers from an array, for the shadings and the
+ * functions.  Reports PDF_EFORMAT for anything but an array that holds them.
+ */
+int
+pdf_function_numbers(
 	struct pdf_document *document,
 	struct pdf_object *array,
 	double *numbers,
@@ -404,6 +273,107 @@ read_numbers(
 }
 
 /*
+ * Reads an axial or radial shading dictionary (or stream) and samples its
+ * function's colours across its domain.
+ */
+static int
+read_shading(
+	struct pdf_document *document,
+	struct pdf_object *object,
+	struct shading *shading,
+	unsigned *flags)
+{
+	struct pdf_object *type;
+	struct pdf_object *space;
+	struct pdf_object *coords;
+	struct pdf_object *domain;
+	struct pdf_object *extend;
+	struct pdf_object *function;
+	int error;
+
+	/* Only a dictionary or a stream is a shading. */
+	if (object->type != PDF_OBJECT_DICTIONARY && object->type != PDF_OBJECT_STREAM)
+		return PDF_EFORMAT;
+	memset(shading, 0, sizeof(*shading));
+
+	/* The type: axial and radial are read, the others are left for later stages. */
+	error = pdf_reader_resolve_key(document, object, "ShadingType", &type);
+	if (error != 0)
+		return error;
+	if (type->type != PDF_OBJECT_INTEGER)
+		return PDF_EFORMAT;
+	if (type->integer != 2 && type->integer != 3)
+		return ENOTSUP;
+	shading->type = (int)type->integer;
+
+	/* The colour space. */
+	error = pdf_reader_resolve_key(document, object, "ColorSpace", &space);
+	if (error != 0)
+		return error;
+	error = pdf_space_read(document, space, &shading->space);
+	if (error != 0)
+		return error;
+
+	/* A function here gives no more values than this for a colour. */
+	if (shading->space.components > SHADING_COMPONENTS_MAX)
+		return ENOTSUP;
+
+	/* The geometry: four numbers for an axial shading, six for a radial one. */
+	error = pdf_reader_resolve_key(document, object, "Coords", &coords);
+	if (error != 0)
+		return error;
+	if (shading->type == 2) {
+		error = pdf_function_numbers(document, coords, shading->coords, 4);
+	} else {
+		error = pdf_function_numbers(document, coords, shading->coords, 6);
+	}
+
+	/* Refuses coordinates that are not numbers. */
+	if (error != 0)
+		return error;
+
+	/* The domain, 0 to 1 by default. */
+	shading->domain[0] = 0.0;
+	shading->domain[1] = 1.0;
+	error = pdf_reader_resolve_key(document, object, "Domain", &domain);
+	if (error != 0)
+		return error;
+	if (domain->type == PDF_OBJECT_ARRAY) {
+		error = pdf_function_numbers(document, domain, shading->domain, 2);
+		if (error != 0)
+			return error;
+	}
+
+	/* An empty domain (or one that is not a number) has no colours. */
+	if (!(shading->domain[1] != shading->domain[0]))
+		return PDF_EFORMAT;
+
+	/* Whether each end is extended, neither by default. */
+	error = pdf_reader_resolve_key(document, object, "Extend", &extend);
+	if (error != 0)
+		return error;
+	if (extend->type == PDF_OBJECT_ARRAY && extend->count == 2) {
+		error = pdf_reader_resolve(document, extend->values[0], &type);
+		if (error == 0 && type->type == PDF_OBJECT_BOOLEAN)
+			shading->extend[0] = type->boolean;
+		error = pdf_reader_resolve(document, extend->values[1], &type);
+		if (error == 0 && type->type == PDF_OBJECT_BOOLEAN)
+			shading->extend[1] = type->boolean;
+	}
+
+	/* Samples the function's colours across the domain. */
+	error = pdf_reader_resolve_key(document, object, "Function", &function);
+	if (error != 0)
+		return error;
+	error = sample_colors(document, function, shading, flags);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the shading can be drawn. */
+	return 0;
+}
+
+/*
  * Samples the shading's function (one function of all components, or an
  * array of one function per component) across the domain into colours.
  */
@@ -411,7 +381,8 @@ static int
 sample_colors(
 	struct pdf_document *document,
 	struct pdf_object *function,
-	struct shading *shading)
+	struct shading *shading,
+	unsigned *flags)
 {
 	struct pdf_object *component;
 	double values[SHADING_COMPONENTS_MAX];
@@ -421,7 +392,7 @@ sample_colors(
 	int error;
 
 	/* An array must have one function per component. */
-	if (function->type == PDF_OBJECT_ARRAY && function->count != (size_t)shading->components)
+	if (function->type == PDF_OBJECT_ARRAY && function->count != (size_t)shading->space.components)
 		return PDF_EFORMAT;
 
 	/* Evaluates the function at each sample of the domain. */
@@ -429,75 +400,107 @@ sample_colors(
 		t = shading->domain[0] + (shading->domain[1] - shading->domain[0]) * (double)sample / (SHADING_SAMPLES - 1);
 		if (function->type == PDF_OBJECT_ARRAY) {
 			/* One output from each component's function. */
-			for (index = 0; index < shading->components; index++) {
+			for (index = 0; index < shading->space.components; index++) {
 				error = pdf_reader_resolve(document, function->values[index], &component);
 				if (error != 0)
 					return error;
-				error = evaluate(document, component, t, &values[index], 1, 0);
+				error = evaluate(document, component, &t, 1, &values[index], 1, 0);
 				if (error != 0)
 					return error;
 			}
 		} else {
 			/* Every output from the one function. */
-			error = evaluate(document, function, t, values, shading->components, 0);
+			error = evaluate(document, function, &t, 1, values, shading->space.components, 0);
 			if (error != 0)
 				return error;
 		}
 
-		/* The sample's colour in RGB. */
-		to_rgb(values, shading->components, shading->colors[sample]);
+		/* The sample's colour in RGB; one only approximated marks the list. */
+		error = pdf_space_rgb(document, &shading->space, values, shading->colors[sample]);
+		if (error != 0)
+			*flags |= PDF_DISPLAY_SKIPPED;
 	}
 
 	/* Succeeded: the colours are sampled. */
 	return 0;
 }
 
-/* Evaluates a function of one input at a value, into outputs outputs. */
+/* Evaluates a function at its inputs, into outputs outputs. */
 static int
 evaluate(
 	struct pdf_document *document,
 	struct pdf_object *function,
-	double input,
+	const double *inputs,
+	int input_count,
 	double *output,
 	int outputs,
 	int depth)
 {
 	struct pdf_object *type;
 	struct pdf_object *domain;
-	double bounds[2];
+	double clipped[PDF_SPACE_COMPONENTS_MAX];
+	double bounds[2 * PDF_SPACE_COMPONENTS_MAX];
+	int domain_error;
+	int index;
 	int error;
 
 	/* Refuses functions nested past the limit. */
 	if (depth > SHADING_FUNCTION_DEPTH)
 		return PDF_EFORMAT;
 
-	/* The input is clipped to the function's domain. */
+	/* Refuses a count of inputs no colour has. */
+	if (input_count < 1 || input_count > PDF_SPACE_COMPONENTS_MAX)
+		return EINVAL;
+
+	/* Reads the function's domain, two numbers for each input. */
 	error = pdf_reader_resolve_key(document, function, "Domain", &domain);
 	if (error != 0)
 		return error;
-	error = read_numbers(document, domain, bounds, 2);
-	if (error == 0) {
-		if (input < bounds[0])
-			input = bounds[0];
-		if (input > bounds[1])
-			input = bounds[1];
-	}
+	domain_error = pdf_function_numbers(document, domain, bounds, (size_t)input_count * 2);
 
-	/* Evaluates the function by its type; a PostScript calculator function is left for later stages. */
+	/* Reads the function's type. */
 	error = pdf_reader_resolve_key(document, function, "FunctionType", &type);
 	if (error != 0)
 		return error;
 	if (type->type != PDF_OBJECT_INTEGER)
 		return PDF_EFORMAT;
+
+	/* Only one input of a function other than a program may go without a domain. */
+	if (domain_error != 0) {
+		if (input_count > 1 || type->integer == 4)
+			return PDF_EFORMAT;
+	}
+
+	/* The inputs are clipped to the function's domain, where it was read. */
+	for (index = 0; index < input_count; index++) {
+		clipped[index] = inputs[index];
+		if (domain_error != 0)
+			continue;
+		if (clipped[index] < bounds[2 * index])
+			clipped[index] = bounds[2 * index];
+		if (clipped[index] > bounds[2 * index + 1])
+			clipped[index] = bounds[2 * index + 1];
+	}
+
+	/* Evaluates the function by its type; only a table or a program takes several inputs. */
 	switch (type->integer) {
 	case 0:
-		error = evaluate_sampled(document, function, input, output, outputs);
+		error = pdf_function_samples(document, function, clipped, input_count, output, outputs);
 		break;
 	case 2:
-		error = evaluate_exponential(document, function, input, output, outputs);
+		/* An interpolation has one input. */
+		if (input_count != 1)
+			return PDF_EFORMAT;
+		error = evaluate_exponential(document, function, clipped[0], output, outputs);
 		break;
 	case 3:
-		error = evaluate_stitching(document, function, input, output, outputs, depth);
+		/* A stitching function has one input. */
+		if (input_count != 1)
+			return PDF_EFORMAT;
+		error = evaluate_stitching(document, function, clipped[0], output, outputs, depth);
+		break;
+	case 4:
+		error = evaluate_program(document, function, clipped, input_count, output, outputs);
 		break;
 	default:
 		error = ENOTSUP;
@@ -507,6 +510,46 @@ evaluate(
 	/* Reports a function that could not be evaluated. */
 	if (error != 0)
 		return error;
+
+	/* Succeeded: output holds the values. */
+	return 0;
+}
+
+/* Evaluates a PostScript calculator function: its program's outputs, kept inside its range. */
+static int
+evaluate_program(
+	struct pdf_document *document,
+	struct pdf_object *function,
+	const double *inputs,
+	int input_count,
+	double *output,
+	int outputs)
+{
+	struct pdf_object *range_object;
+	double range[2 * SHADING_COMPONENTS_MAX];
+	int index;
+	int error;
+
+	/* A program's function states the range of each output. */
+	error = pdf_reader_resolve_key(document, function, "Range", &range_object);
+	if (error != 0)
+		return error;
+	error = pdf_function_numbers(document, range_object, range, (size_t)outputs * 2);
+	if (error != 0)
+		return error;
+
+	/* Runs the program at the inputs. */
+	error = pdf_function_program(document, function, inputs, input_count, output, outputs);
+	if (error != 0)
+		return error;
+
+	/* Brings each output inside its range. */
+	for (index = 0; index < outputs; index++) {
+		if (output[index] < range[2 * index])
+			output[index] = range[2 * index];
+		if (output[index] > range[2 * index + 1])
+			output[index] = range[2 * index + 1];
+	}
 
 	/* Succeeded: output holds the values. */
 	return 0;
@@ -543,7 +586,7 @@ evaluate_exponential(
 	if (error != 0)
 		return error;
 	if (first_object->type == PDF_OBJECT_ARRAY) {
-		error = read_numbers(document, first_object, first, (size_t)outputs);
+		error = pdf_function_numbers(document, first_object, first, (size_t)outputs);
 		if (error != 0)
 			return error;
 	}
@@ -553,7 +596,7 @@ evaluate_exponential(
 	if (error != 0)
 		return error;
 	if (last_object->type == PDF_OBJECT_ARRAY) {
-		error = read_numbers(document, last_object, last, (size_t)outputs);
+		error = pdf_function_numbers(document, last_object, last, (size_t)outputs);
 		if (error != 0)
 			return error;
 	}
@@ -623,7 +666,7 @@ evaluate_stitching(
 	error = pdf_reader_resolve_key(document, function, "Domain", &domain_object);
 	if (error != 0)
 		return error;
-	error = read_numbers(document, domain_object, domain, 2);
+	error = pdf_function_numbers(document, domain_object, domain, 2);
 	if (error != 0)
 		return error;
 
@@ -676,185 +719,12 @@ evaluate_stitching(
 	error = pdf_reader_resolve(document, functions->values[index], &chosen);
 	if (error != 0)
 		return error;
-	error = evaluate(document, chosen, mapped, output, outputs, depth + 1);
+	error = evaluate(document, chosen, &mapped, 1, output, outputs, depth + 1);
 	if (error != 0)
 		return error;
 
 	/* Succeeded: output holds the values. */
 	return 0;
-}
-
-/*
- * Evaluates a sampled function of one input: the samples on each side of
- * the input's position, linearly interpolated, decoded into the range.
- */
-static int
-evaluate_sampled(
-	struct pdf_document *document,
-	struct pdf_object *function,
-	double input,
-	double *output,
-	int outputs)
-{
-	struct pdf_object *size_object;
-	struct pdf_object *bits_object;
-	struct pdf_object *domain_object;
-	struct pdf_object *range_object;
-	struct pdf_object *encode_object;
-	struct pdf_object *decode_object;
-	const unsigned char *data;
-	unsigned char *owned;
-	double domain[2];
-	double range[2 * SHADING_COMPONENTS_MAX];
-	double encode[2];
-	double decode[2 * SHADING_COMPONENTS_MAX];
-	double position;
-	double fraction;
-	double low_value;
-	double high_value;
-	double maximum;
-	double size_value;
-	size_t data_size;
-	size_t count;
-	size_t low;
-	size_t high;
-	size_t bit;
-	size_t step;
-	unsigned long sample;
-	long bits;
-	int which;
-	int index;
-	int dct;
-	int error;
-
-	/* The size (one input), the bits per sample, the domain and the range. */
-	error = pdf_reader_resolve_key(document, function, "Size", &size_object);
-	if (error != 0)
-		return error;
-	error = read_numbers(document, size_object, &size_value, 1);
-	if (error != 0)
-		return error;
-	if (!(size_value >= 1.0 && size_value <= (double)SHADING_SAMPLED_MAX))
-		return PDF_EFORMAT;
-	count = (size_t)size_value;
-	error = pdf_reader_resolve_key(document, function, "BitsPerSample", &bits_object);
-	if (error != 0)
-		return error;
-	if (bits_object->type != PDF_OBJECT_INTEGER)
-		return PDF_EFORMAT;
-	bits = bits_object->integer;
-	if (bits != 1 &&
-	    bits != 2 &&
-	    bits != 4 &&
-	    bits != 8 &&
-	    bits != 12 &&
-	    bits != 16 &&
-	    bits != 24 &&
-	    bits != 32)
-		return PDF_EFORMAT;
-	error = pdf_reader_resolve_key(document, function, "Domain", &domain_object);
-	if (error != 0)
-		return error;
-	error = read_numbers(document, domain_object, domain, 2);
-	if (error != 0)
-		return error;
-	error = pdf_reader_resolve_key(document, function, "Range", &range_object);
-	if (error != 0)
-		return error;
-	error = read_numbers(document, range_object, range, (size_t)outputs * 2);
-	if (error != 0)
-		return error;
-
-	/* The encoding of the input, 0 to size - 1 by default, and the decoding of the outputs, the range by default. */
-	encode[0] = 0.0;
-	encode[1] = (double)(count - 1);
-	error = pdf_reader_resolve_key(document, function, "Encode", &encode_object);
-	if (error == 0 && encode_object->type == PDF_OBJECT_ARRAY)
-		(void)read_numbers(document, encode_object, encode, 2);
-	memcpy(decode, range, sizeof(decode));
-	error = pdf_reader_resolve_key(document, function, "Decode", &decode_object);
-	if (error == 0 && decode_object->type == PDF_OBJECT_ARRAY)
-		(void)read_numbers(document, decode_object, decode, (size_t)outputs * 2);
-
-	/* The samples; the stream must hold them all. */
-	if (function->type != PDF_OBJECT_STREAM)
-		return PDF_EFORMAT;
-	error = pdf_filter_decode(document, function, 0, &data, &data_size, &owned, &dct);
-	if (error != 0)
-		return error;
-	if (count * (size_t)outputs * (size_t)bits > data_size * 8) {
-		free(owned);
-		return PDF_EFORMAT;
-	}
-
-	/* The input's position among the samples. */
-	position = encode[0];
-	if (domain[1] != domain[0])
-		position = encode[0] + (input - domain[0]) * (encode[1] - encode[0]) / (domain[1] - domain[0]);
-	if (!(position >= 0.0))
-		position = 0.0;
-	if (position > (double)(count - 1))
-		position = (double)(count - 1);
-	low = (size_t)floor(position);
-	high = low + 1;
-	if (high > count - 1)
-		high = count - 1;
-	fraction = position - (double)low;
-	maximum = pow(2.0, (double)bits) - 1.0;
-
-	/* Interpolates each output between its two samples and decodes it. */
-	for (index = 0; index < outputs; index++) {
-		low_value = 0.0;
-		high_value = 0.0;
-		for (which = 0; which < 2; which++) {
-			/* The sample's bits, the high one first. */
-			bit = low * (size_t)outputs + (size_t)index;
-			if (which == 1)
-				bit = high * (size_t)outputs + (size_t)index;
-			bit *= (size_t)bits;
-			sample = 0;
-			for (step = 0; step < (size_t)bits; step++)
-				sample = (sample << 1) | ((data[(bit + step) / 8] >> (7 - (bit + step) % 8)) & 1U);
-			if (which == 0) {
-				low_value = (double)sample;
-			} else {
-				high_value = (double)sample;
-			}
-		}
-
-		/* Interpolates between the two samples and maps the result by /Decode. */
-		output[index] = low_value + fraction * (high_value - low_value);
-		output[index] = decode[2 * index] + output[index] * (decode[2 * index + 1] - decode[2 * index]) / maximum;
-	}
-
-	/* The samples' decoded copy goes. */
-	free(owned);
-
-	/* Succeeded: output holds the values. */
-	return 0;
-}
-
-/* Converts a colour of 1 (gray), 3 (RGB) or 4 (CMYK) components to RGB. */
-static void
-to_rgb(
-	const double *values,
-	int components,
-	double rgb[3])
-{
-	/* By the number of components, as the content's colours are. */
-	if (components == 1) {
-		rgb[0] = clamp_unit(values[0]);
-		rgb[1] = rgb[0];
-		rgb[2] = rgb[0];
-	} else if (components == 3) {
-		rgb[0] = clamp_unit(values[0]);
-		rgb[1] = clamp_unit(values[1]);
-		rgb[2] = clamp_unit(values[2]);
-	} else {
-		rgb[0] = (1.0 - clamp_unit(values[0])) * (1.0 - clamp_unit(values[3]));
-		rgb[1] = (1.0 - clamp_unit(values[1])) * (1.0 - clamp_unit(values[3]));
-		rgb[2] = (1.0 - clamp_unit(values[2])) * (1.0 - clamp_unit(values[3]));
-	}
 }
 
 /*
@@ -999,21 +869,4 @@ invert(
 
 	/* Succeeded: inverse undoes matrix. */
 	return 0;
-}
-
-/* Clamps a colour value to 0..1, NaN to 0. */
-static double
-clamp_unit(
-	double value)
-{
-	/* Below the range, NaN included. */
-	if (!(value > 0.0))
-		return 0.0;
-
-	/* Above the range. */
-	if (value > 1.0)
-		return 1.0;
-
-	/* Within the range. */
-	return value;
 }

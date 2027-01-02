@@ -309,6 +309,7 @@ void thread_ref(struct thread *thread) { (void)thread; }
 void thread_release(struct thread *thread) { (void)thread; }
 uint64_t kern_ms_to_ticks(uint64_t ms) { return ms; }
 uint64_t sched_ticks(void) { return 0; }
+uint64_t sched_perf_counter(void) { return 0; }
 void sched_sleep(uint64_t deadline) { (void)deadline; CHECK(0); }
 
 /* The frees of a process: what the stub saw when it was called. */
@@ -347,6 +348,7 @@ kern_test_checkpoint(enum kern_test_checkpoint_id id, void *object)
 #define UNUSED_STUB(name)						\
 	__asm__(".globl " #name "\n" #name ": ud2\n")
 UNUSED_STUB(clock_ticks_ceil);
+UNUSED_STUB(kern_init_ended);
 UNUSED_STUB(cred_alloc_root);
 UNUSED_STUB(cred_may_trace);
 UNUSED_STUB(cred_ref);

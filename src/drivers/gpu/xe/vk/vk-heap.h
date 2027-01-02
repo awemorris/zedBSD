@@ -88,14 +88,19 @@
 #define XE_GFX_COMPUTE_DATA_BYTES	(XE_GFX_SLOT_BYTES - XE_GFX_COMPUTE_DATA)
 
 /*
- * One instruction window of the kernel object: the kernels of one draw
- * (vertex, then pixel, then geometry when it has one) or one dispatch, each
- * at a 64-byte aligned offset.
+ * The kernel object, filled from its start with instruction windows: each
+ * holds the kernels of one draw (vertex, then pixel, then geometry when it
+ * has one) or one dispatch, each at a 64-byte aligned offset, and is as
+ * large as they need.  One set of kernels takes at most half of the object
+ * (XE_GFX_INSTRUCTION_BYTES), so others stay in place beside one of the
+ * largest size.  A window starts at a page, and some room is left after its
+ * last kernel, which instruction fetch may read ahead into.
  */
-#define XE_GFX_INSTRUCTION_BYTES	0x20000U
+#define XE_GFX_INSTRUCTION_BYTES	0x200000U
 #define XE_GFX_KERNEL_ALIGN		64U
-#define XE_GFX_KERNEL_WINDOWS		32U
-#define XE_GFX_KERNEL_BYTES		(XE_GFX_KERNEL_WINDOWS * XE_GFX_INSTRUCTION_BYTES)
+#define XE_GFX_KERNEL_BYTES		0x400000U
+#define XE_GFX_WINDOW_ALIGN		4096U
+#define XE_GFX_WINDOW_GUARD		1024U
 
 /* The batch object, and the most dwords one operation writes. */
 #define XE_GFX_BATCH_BYTES		(1024U * 1024U)
@@ -105,12 +110,13 @@
  * Where a window's kernels start: the vertex kernel at the window's
  * start, the pixel kernel at the first aligned offset after it and the
  * geometry kernel (when there is one) at the first aligned offset after
- * that.
+ * that; and where the last of them ends.
  */
 struct xe_gfx_kernel_layout {
 	uint32_t vs_offset;
 	uint32_t ps_offset;
 	uint32_t gs_offset;
+	uint32_t bytes;
 };
 
 /*
@@ -142,12 +148,25 @@ xe_gfx_kernel_layout(
 	if (gs_bytes != 0U)
 		end = layout->gs_offset + gs_bytes;
 
-	/* All fit when the last kernel ends inside the window. */
+	/* All fit when they take no more than one set may. */
+	layout->bytes = end;
 	if (end > XE_GFX_INSTRUCTION_BYTES)
 		return 0;
 
 	/* Succeeded: the kernels have their offsets. */
 	return 1;
+}
+
+/* Returns how much of the kernel object the window of a laid out set of kernels takes. */
+static inline uint32_t
+xe_gfx_window_bytes(
+	const struct xe_gfx_kernel_layout *layout)
+{
+	uint32_t end;
+
+	/* The kernels and the room after them, up to where the next window may start. */
+	end = layout->bytes + XE_GFX_WINDOW_GUARD;
+	return (end + XE_GFX_WINDOW_ALIGN - 1U) & ~(XE_GFX_WINDOW_ALIGN - 1U);
 }
 
 #endif

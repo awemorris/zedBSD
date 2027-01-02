@@ -293,6 +293,9 @@ xe_object_map(
 	object->next = session->objects;
 	session->objects = object;
 
+	/* The session pays for what it made; an alias does not come here. */
+	drv_gpu_account_system(session->ppgtt.account, object->bytes, 1);
+
 	/* Succeeded: the GPU can address the object. */
 	return 0;
 }
@@ -1064,6 +1067,10 @@ xe_object_unlink(
 	struct xe_user_object *object)
 {
 	struct xe_user_object **link;
+
+	/* The session no longer pays for an object it made. */
+	if (object->alias_of == NULL)
+		drv_gpu_account_system(object->session->ppgtt.account, object->bytes, 0);
 
 	for (link = &object->session->objects; *link != NULL; link = &(*link)->next) {
 		if (*link == object) {

@@ -229,6 +229,8 @@ struct js_function_info;
  */
 struct js_program {
 	struct wb_arena arena;
+	/* The bytes of the arena that mem.script.bytes counts now (js_program_count). */
+	size_t counted;
 	struct js_node *root;
 	int scoped;
 	/* The program is the browser's own code (JS_PARSE_NO_SOURCE): its code units are marked VM_CODE_BROWSER. */
@@ -266,6 +268,7 @@ int js_parse_at(const uint16_t *source, size_t length, unsigned how, uint32_t li
 int js_parse_until(const uint16_t *source, size_t length, unsigned how, int (*stop)(void *context), void *stop_context, struct js_program *program, struct js_syntax_error *error);
 int js_parse_lazy(const uint16_t *units, size_t length, uint32_t origin, uint32_t line, uint32_t column, uint32_t state, struct js_program *program, struct js_syntax_error *error);
 int js_parse_function_expression(const uint16_t *source, size_t length, struct js_program *program, struct js_syntax_error *error);
+void js_program_count(struct js_program *program);
 void js_program_release(struct js_program *program);
 int js_syntax_error_kind(const struct js_syntax_error *error);
 

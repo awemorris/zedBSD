@@ -96,6 +96,15 @@ ml_offers_close(
 #define TEST_ID_SUBJECT		12U
 #define TEST_ID_PANE		200U
 
+/* The middle of Cancel of a new message in an 1180x740 window. */
+#define TEST_CANCEL_X		1030.0
+#define TEST_CANCEL_Y		32.0
+
+/* The rows of the page of a new account in that window: the middle of the first, and from one to the next. */
+#define TEST_ROW_X		700.0
+#define TEST_ROW_Y		165.0
+#define TEST_ROW_STEP		70.0
+
 /* Evdev key codes for typing into the compose Subject field. */
 #define TEST_KEY_H		35U
 #define TEST_KEY_I		23U
@@ -217,8 +226,11 @@ static void test_ungrabbable_states(void);
 static void test_question_interrupts_drag(void);
 static void test_tab_order_and_keys(void);
 static void test_compose_focus_preserved(void);
+static void test_compose_cancel_drawn(void);
+static void test_services_choice_drawn(void);
 static void test_persistence_and_report(void);
 static void test_account_save_keeps_lines(const char *home);
+static void test_form_servers(void);
 static void run_round(struct ml_window *mailer);
 static void test_pointer_shape(void);
 static void write_text(const char *path, const char *text);
@@ -1192,12 +1204,19 @@ ml_server_parse(
 	unsigned fallback_port,
 	struct ml_server *server)
 {
-	UNUSED_PARAMETER(text);
-	UNUSED_PARAMETER(fallback_port);
-	UNUSED_PARAMETER(server);
+	const char *colon;
 
-	/* Reports invalid in host UI tests. */
-	return EINVAL;
+	/* The host and the port, as conn.c (which needs the network) reads them. */
+	memset(server, 0, sizeof(*server));
+	(void)snprintf(server->host, sizeof(server->host), "%s", text);
+	server->host[strcspn(server->host, ":")] = '\0';
+	server->port = fallback_port;
+	colon = strchr(text, ':');
+	if (colon != NULL)
+		server->port = (unsigned)strtoul(colon + 1, NULL, 10);
+	if (server->port == 993U || server->port == 465U)
+		server->secure = 1;
+	return 0;
 }
 
 /* A test that takes this file for its window and stubs has a main of its own. */
@@ -1242,9 +1261,12 @@ main(
 	test_question_interrupts_drag();
 	test_tab_order_and_keys();
 	test_compose_focus_preserved();
+	test_compose_cancel_drawn();
+	test_services_choice_drawn();
 	test_persistence_and_report();
 	test_pointer_shape();
 	test_account_save_keeps_lines(argv[3]);
+	test_form_servers();
 
 	/* Releases shared resources. */
 	kl_text_close(&test_font);
@@ -2725,6 +2747,81 @@ test_compose_focus_preserved(void)
 	harness_release(&mailer);
 }
 
+/* Verifies Cancel of a new message is followed by a frame without it, with no other input. */
+static void
+test_compose_cancel_drawn(void)
+{
+	struct ml_window mailer;
+	struct kl_window_event ev;
+	int status;
+
+	/* Starts a new message in an 1180x740 window. */
+	status = harness_init(&mailer, 1180U, 740U, 1);
+	check("compose cancel init", status == 0);
+	if (status != 0)
+		return;
+	ml_view_action(&mailer.view, ML_ACTION_NEW, test_now_us);
+	mailer.dirty = 1;
+	harness_draw(&mailer);
+	harness_draw(&mailer);
+	check("compose open and settled", mailer.view.composing && !mailer.dirty);
+
+	/* Clicks Cancel, left of Send at the top right. */
+	ev = ev_button(KL_BUTTON_LEFT, 1, TEST_CANCEL_X, TEST_CANCEL_Y);
+	ml_input(&mailer, &ev);
+	harness_draw(&mailer);
+	ev = ev_button(KL_BUTTON_LEFT, 0, TEST_CANCEL_X, TEST_CANCEL_Y);
+	ml_input(&mailer, &ev);
+	harness_draw(&mailer);
+	check("compose Cancel closes the message", !mailer.view.composing);
+
+	/* The frame that took the click showed the message still: another is due, and only one. */
+	check("compose Cancel wants another frame", mailer.dirty && ml_wait(&mailer, test_now_us) == 0);
+	harness_draw(&mailer);
+	check("compose Cancel settles after it", !mailer.dirty);
+
+	harness_release(&mailer);
+}
+
+/* Verifies a row chosen on the page of a new account is followed by a frame with the form, with no other input. */
+static void
+test_services_choice_drawn(void)
+{
+	struct ml_window mailer;
+	struct kl_window_event ev;
+	unsigned rows;
+	double y;
+	int status;
+
+	/* Opens the page of a new account. */
+	status = harness_init(&mailer, 1180U, 740U, 1);
+	check("services init", status == 0);
+	if (status != 0)
+		return;
+	ml_view_action(&mailer.view, ML_ACTION_ADD_ACCOUNT, test_now_us);
+	mailer.dirty = 1;
+	harness_draw(&mailer);
+	harness_draw(&mailer);
+	check("services open and settled", mailer.view.choosing && !mailer.dirty);
+
+	/* Clicks the last row, Other (IMAP). */
+	y = TEST_ROW_Y - TEST_ROW_STEP;
+	for (rows = mailer.view.offered_rows; rows != 0U; rows &= rows - 1U)
+		y += TEST_ROW_STEP;
+	ev = ev_button(KL_BUTTON_LEFT, 1, TEST_ROW_X, y);
+	ml_input(&mailer, &ev);
+	harness_draw(&mailer);
+	ev = ev_button(KL_BUTTON_LEFT, 0, TEST_ROW_X, y);
+	ml_input(&mailer, &ev);
+	harness_draw(&mailer);
+	check("services row opens the form", mailer.view.adding && !mailer.view.choosing);
+	check("services row wants another frame", mailer.dirty && ml_wait(&mailer, test_now_us) == 0);
+	harness_draw(&mailer);
+	check("services row settles after it", !mailer.dirty);
+
+	harness_release(&mailer);
+}
+
 /* Verifies saving and loading chosen widths through mailer.conf, drag reports, and guide mode. */
 static void
 test_persistence_and_report(void)
@@ -2910,6 +3007,55 @@ count_lines(
 
 	/* Succeeded: the number of such lines. */
 	return count;
+}
+
+/* The servers of a new account whose form leaves them out: by the address's domain, and iCloud's own. */
+static void
+test_form_servers(void)
+{
+	static const struct {
+		const char *address;
+		const char *imap;
+		const char *imap_host;
+		const char *smtp_host;
+		unsigned smtp_port;
+		int smtp_secure;
+	} table[] = {
+		{ "kei@icloud.com", "", "imap.mail.me.com", "smtp.mail.me.com", 587U, 0 },
+		{ "kei@Me.com", "", "imap.mail.me.com", "smtp.mail.me.com", 587U, 0 },
+		{ "kei@mac.com", "", "imap.mail.me.com", "smtp.mail.me.com", 587U, 0 },
+		{ "kei@icloud.com", "mine.example.net", "mine.example.net", "smtp.mail.me.com", 587U, 0 },
+		{ "kei@icloud.com.example.net", "", "imap.icloud.com.example.net", "smtp.icloud.com.example.net", 465U, 1 },
+		{ "kei@example.net", "", "imap.example.net", "smtp.example.net", 465U, 1 }
+	};
+	struct ml_account_config config;
+	struct ml_window mailer;
+	size_t index;
+	int status;
+	int imap;
+	int smtp;
+	int user;
+
+	/* The form of a new account. */
+	status = harness_init(&mailer, 1180U, 740U, 1);
+	check("form servers init", status == 0);
+	if (status != 0)
+		return;
+	kl_field_set(&mailer.view.setup_password, "word");
+
+	/* Each address, with the servers left out (but one). */
+	for (index = 0; index < sizeof(table) / sizeof(table[0]); index++) {
+		kl_field_set(&mailer.view.setup_address, table[index].address);
+		kl_field_set(&mailer.view.setup_imap, table[index].imap);
+		status = ml_form_config(&mailer, &config);
+		imap = strcmp(config.imap.host, table[index].imap_host);
+		smtp = strcmp(config.smtp.host, table[index].smtp_host);
+		user = strcmp(config.user, table[index].address);
+		check("form servers read", status == 0 && user == 0);
+		check("form imap", imap == 0 && config.imap.port == 993U && config.imap.secure);
+		check("form smtp", smtp == 0 && config.smtp.port == table[index].smtp_port && config.smtp.secure == table[index].smtp_secure);
+	}
+	harness_release(&mailer);
 }
 
 /*

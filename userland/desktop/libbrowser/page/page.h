@@ -869,6 +869,21 @@ struct page_editing {
 	int bare;
 };
 
+/* What came under a mouse that does not move, for over.c. */
+struct page_over {
+	/* When the page is told what is under the mouse now (wb_os_monotonic_ns; 0: nothing waits). */
+	uint64_t due;
+	/* The page's count of layouts (layout_serial) at the last look. */
+	uint32_t layout;
+	/* Whether the last crossing of the mouse asked for a layout that is not made yet: that one is not looked at. */
+	int own;
+	/* The page's page_generation when it was told: a change after it makes that layout the page's own too. */
+	uint32_t generation;
+	/* The page's scroll and the time of the inner scroller's mark at the last round. */
+	double scroll_y;
+	double shown_due;
+};
+
 /*
  * The drag of a selection by the main button or a tap (selecting.c): one
  * from a press that could select until its release, or until the pointer
@@ -1496,6 +1511,11 @@ struct page {
 	/* How many of those are not decoded yet (queued or being decoded), and how many are decoded and not taken in yet, read and written under the decode threads' lock (images.c). */
 	size_t images_running;
 	size_t images_done;
+	/* How many images of the table have more than one frame, and how many of their frames are with the decode threads (images.c). */
+	size_t images_moving;
+	size_t images_frames_running;
+	/* The index of the image the frames are asked for first: the one the limit left out last (images.c). */
+	size_t images_motion_turn;
 	/*
 	 * The tiers of the images (images.c): the number of the display list the images were last found in, the scroll and the
 	 * direction (1: down) the tiers were last made for, whether they are to be made again, whether bodies may be held undecoded
@@ -1831,6 +1851,8 @@ struct page {
 	struct page_editing editing;
 	/* What the pointer selects now. */
 	struct page_selecting selecting;
+	/* What came under the mouse while it stayed. */
+	struct page_over over;
 	struct page_text_drag text_drag;
 	struct page_drag drag;
 	/*
@@ -1860,6 +1882,13 @@ struct page {
 	/* The scroller the person moved last (an element or a frame's document, a root of the heap; NULL: none), whose position the painting shows over it until scroll_shown_due (the page's time; 0: none). */
 	struct dom_node *scroll_shown;
 	double scroll_shown_due;
+	/* The scroller of the page's document the person moved down or up last (an element, a root of the heap; NULL: none), whose content the drawing may move (layout/roll.c). */
+	struct dom_node *roll_node;
+	/* How many times roll_node was given another scroller, when the person moved it last (wb_os_monotonic_ns) and which way (1: down), and whether its gesture's moves wait for the page (a listener may cancel the wheel there). */
+	uint32_t roll_turn;
+	uint64_t roll_moved_ns;
+	int roll_way;
+	int roll_waits;
 	/* Whether the time the page's own place is shown ended since the view looked last: the view, which draws that place over the page, draws again without it. */
 	int scroll_mark_ended;
 	/* The node the person pressed last (a root of the heap; NULL: none), which a key's scroll starts at while no element of its document has the focus. */
@@ -2231,6 +2260,9 @@ struct page_pointer {
 	uint32_t contact;
 	/* The program's scroll gesture that begins here is a touch pad's. */
 	int pad;
+	/* The movements a merged move stands for, in the viewport's pixels, the oldest first (move_count 0: none merged); they live for the input only. */
+	const struct bind_move *moves;
+	size_t move_count;
 };
 
 /* What a pointer did, for page_pointer_mouse. */
@@ -2735,7 +2767,7 @@ unsigned page_frame_why_better(unsigned bits, unsigned best);
 void page_child_verify(struct page *page, struct dom_document *document, struct css_engine *engine, struct layout_tree *tree, int width, int height, layout_unit scroll_x, layout_unit scroll_y);
 
 /* The user's input and the focus (input.c). */
-int page_mouse_event(struct page *page, const char *type, const struct page_pointer *pointer, int *canceled);
+int page_mouse_menu(struct page *page, const struct page_pointer *pointer, int *canceled);
 int page_wheel_event(struct page *page, const struct page_pointer *pointer, int cancelable, int *canceled);
 
 /*
@@ -2751,10 +2783,20 @@ int page_pointer_capture(void *context, struct dom_element *element, int32_t id,
 int page_pointer_touch(struct page *page, int what, uint32_t contact, const struct page_pointer *pointer, unsigned *actions);
 int page_pointer_compat(struct page *page, int what, uint32_t contact, const struct page_pointer *pointer, int *canceled);
 void page_pointer_drag(struct page *page, struct dom_element *slider);
+/* Tells whether a node is in a document the page still shows. */
+int page_pointer_shows(struct page *page, const struct dom_node *node);
+struct dom_node *page_pointer_holder(struct page *page);	/* The element that captures the mouse or was asked to, or NULL. */
 int page_pointer_slid(const struct page *page, uint32_t contact);
 void page_pointer_put_away(struct page *page);
 /* Takes the state of the mouse's place (:hover) to the elements around a node (NULL: none). */
 void page_hover_set(struct page *page, struct dom_node *target);
+/* What comes under a mouse that stays (over.c): notes a round, takes the time that came, and tells the next one (UINT64_MAX: none). */
+void page_over_note(struct page *page, double scroll_y, int layouts);
+int page_over_take(struct page *page);
+uint64_t page_over_next(struct page *page, int layouts);
+/* Around the mouse's events: lets the last crossing's own layout go by, and notes that the page knows what is under the mouse. */
+void page_over_absorb(struct page *page);
+void page_over_told(struct page *page);
 /* Takes :active to the elements around a pressed node, or to it alone (only, as Space presses it); NULL: nothing is pressed. */
 void page_active_set(struct page *page, struct dom_node *target, int only);
 /* Drops the elements the page no longer shows from its chains, and their states. */
@@ -2958,7 +3000,7 @@ int page_activate_focused(struct page *page, int space, struct wb_buffer *href, 
 int page_space_press(struct page *page);
 int page_space_release(struct page *page);
 int page_click_activate(struct page *page, const struct page_pointer *pointer, struct wb_buffer *href, int *follow);
-int page_link_click_apart(struct page *page, const struct page_pointer *pointer);
+int page_link_click_apart(struct page *page);
 int page_mouse_click(struct page *page, const struct page_pointer *pointer, int *canceled);
 int page_focus_pressable(struct page *page);
 int page_focus_rect(struct page *page, struct layout_rect *rect);
@@ -3046,6 +3088,8 @@ int page_selecting_release(struct page *page, const struct page_pointer *pointer
 int page_selection_forms(struct page *page, struct dom_node *node, struct bind_clipboard_data *data, int *some);
 /* Tells whether the point of the page is in the selection of node's document, whoever made it. */
 int page_selection_holds(struct page *page, struct dom_node *node, int x, int y, int *holds);
+/* Tells whether the press that clicks a node selected text there (1 in *made); 0, or an errno. */
+int page_selecting_made(struct page *page, struct dom_node *node, int *made);
 void page_selecting_forget(struct page *page);
 int page_selecting_scroll(struct page *page);	/* Takes the due step of a drag's scroll: 0, or an errno. */
 int page_menu_press(struct page *page, const struct page_pointer *pointer);
@@ -3231,6 +3275,9 @@ int page_load_images(struct page *page);
 void page_images_lazy_check(struct page *page);
 void page_images_note_list(struct page *page);
 void page_images_tiers_check(struct page *page);
+int page_images_next_frame(const struct page *page, double *due);
+void page_images_move(struct page *page);
+void page_images_still(struct page *page);
 void page_set_viewport(struct page *page, int width, int height);
 /* Tells the page the device pixels in a CSS pixel (its lengths are laid out in them, its scripts see the viewport divided by it). */
 void page_set_device_scale(struct page *page, double scale);
@@ -3458,6 +3505,16 @@ struct page_scroll_state {
 	/* The one that keeps it (an element, or a frame's document), when kept is set. */
 	struct dom_node *keeper;
 };
+
+/* The scroller of the page's document the drawing may move, as it is now (page_roll_state): its turn (grows as another is chosen; 0: none), the program's gesture that moves it (0: none), its scroll and how far the person may move it (layout units). */
+struct page_roll {
+	uint32_t turn;
+	uint32_t gesture;
+	layout_unit y;
+	layout_unit low;
+	layout_unit high;
+};
+void page_roll_state(const struct page *page, struct page_roll *roll);
 int page_user_scroll_range(const struct layout_tree *tree, const struct dom_element *element, struct page_scroll_state *state);
 int page_script_scroll_range(const struct layout_tree *tree, const struct dom_element *element, struct page_scroll_state *state);
 const struct layout_box *page_layout_box(struct page *page, const struct dom_node *node);
@@ -3831,7 +3888,7 @@ int page_svg_coverage(const struct page_svg_picture *picture, const struct page_
 /* Takes one more reference to a picture, and lets one go (the last frees it). */
 void page_svg_picture_retain(struct page_svg_picture *picture);
 void page_svg_picture_release(struct page_svg_picture *picture);
-const struct dom_element *page_svg_hit(const struct dom_element *svg, const struct page_svg_paint *paint, int width, int height, float x, float y);
+const struct dom_element *page_svg_hit(const struct dom_element *svg, const struct dom_element *foreign, const struct page_svg_paint *paint, int width, int height, float x, float y);
 int page_svg_text_near(const struct dom_element *svg, const struct page_svg_paint *paint, int width, int height, float x, float y, struct dom_node **node, size_t *offset);
 
 /*

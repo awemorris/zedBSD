@@ -266,6 +266,17 @@ rescue boot; there is no separate single-user parameter. If the selected file
 cannot be validated, opened or executed, the kernel reports it and stays idle;
 it never falls back to another init.
 
+When init ends, the kernel ends the other processes (`SIGTERM`, then
+`SIGKILL` 5 seconds later; no new process can be made), says why init ended,
+and writes the volumes out, waiting at most 300 seconds for that and then
+going on whether or not they are written. After an init that ran for a minute
+or more the machine restarts as after a panic (`panic.action=halt`, or a
+platform with no reset for a panic, keeps it stopped). After one that ended
+within a minute of its start the machine is left stopped with the reason on
+the screen, and is turned off by hand. So the rescue shell of `init=/bin/sh`
+is left with `exit`: more than a minute after it started, the volumes are
+written and the machine restarts; sooner, it stays stopped.
+
 ## 7. Console and login
 
 **`kmsg=console|quiet`.** Where kernel messages go. `console` (the default
@@ -492,7 +503,7 @@ typed before the screen is drawn whole is dropped. The modifiers held before the
 wait stay boot keys; those of the key that opens the command line are not. When
 the time runs out, the row under the screen's lines says the start,
 `Evaluating: boot` with the words that differ from the settings, and it starts.
-The wait is `menu.wait=N` seconds in the configuration, 0 to 30 and 5 when the
+The wait is `menu.wait=N` seconds in the configuration, 0 to 30 and 1.5 when the
 line is absent. With 0 the screen is drawn with that row and the start goes on
 at once; with `logo=firmware` nothing is drawn. The loader does not stop to wait
 for a key, and the command line opens only when Control-C was typed while the
@@ -564,7 +575,7 @@ loader and are taken out before the kernel gets the parameters:
 
 | Line | Meaning |
 | --- | --- |
-| `menu.wait=N` | seconds the first screen waits for a key, 0 to 30; 5 when absent |
+| `menu.wait=N` | seconds the first screen waits for a key, 0 to 30; 1.5 when absent |
 | `menu.option=NAME=VALUE` | an option offered in the boot menu; repeatable |
 | `menu.kernel=`, `menu.logo=`, `menu.rootpart=`, `menu.swap0=` to `menu.swap3=` | lines the boot menu sets aside while a system image is booted |
 
@@ -1045,6 +1056,14 @@ the other CPUs to stop and, as its last step, calls the kernel, which then waits
 and resets or stays stopped as `panic.action=` says
 ([hal-and-bsp](../architecture/hal-and-bsp.md#28-fatal-stops-and-kernel_fatal_handler)).
 A fault in a user program ends that program with a signal and is not a panic.
+
+The end of init is such a stop when init ran for a minute or more: the kernel
+ends the other processes, writes the volumes out and then calls
+`KERN_FATAL()` with the reason
+([kernel-and-hal](../architecture/kernel-and-hal.md#when-init-ends)). An init
+that ends within a minute of its start is not a stop of this kind: the kernel
+leaves the machine idle with the reason on the screen, and `panic.action=`
+and `panic.wait=` have no effect.
 
 Some stops still halt the machine as before, whatever `panic.action=` says, with
 the report of the HAL when it can print one; a watchdog, where one is armed

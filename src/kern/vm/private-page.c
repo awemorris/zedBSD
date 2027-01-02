@@ -532,6 +532,7 @@ vm_private_page_in_owned(
 	struct vm_page *accounting_page)
 {
 	struct swap_backend *backend;
+	struct vm_page *mapping;
 	uint32_t slot;
 	unsigned long irq;
 	int error;
@@ -586,7 +587,14 @@ vm_private_page_in_owned(
 	 */
 	swap_free_slot(backend, slot);
 
-	/* Publishes the backing as resident and no longer swapped. */
+	/*
+	 * Publishes the backing as resident and no longer swapped.  The locks
+	 * of the mappings are taken first, so that every space that maps the
+	 * page counts it in the same step: another space may be dropping its
+	 * mapping now.
+	 */
+	vm_metadata_enter();
+	mutex_lock(&reclaim_lock);
 	irq = spin_lock_irqsave(&backing->state_lock);
 
 	if ((backing->flags & (VM_PAGE_BUSY | VM_PAGE_SWAPPED)) !=
@@ -614,15 +622,16 @@ vm_private_page_in_owned(
 
 	/* Moves a tracked backing from the swapped list back to the reclaim queue. */
 	if (tracked) {
-		vm_metadata_enter();
-		mutex_lock(&reclaim_lock);
-
 		vm_reclaim_queue_remove(backing);
 		vm_reclaim_queue_insert(backing);
 
-		mutex_unlock(&reclaim_lock);
-		vm_metadata_leave();
+		/* Counts the page in every space that maps it. */
+		for (mapping = backing->mappings; mapping != NULL; mapping = mapping->private_next)
+			(void)atomic_fetch_add_relaxed(&mapping->vm->resident_private, 1U);
 	}
+
+	mutex_unlock(&reclaim_lock);
+	vm_metadata_leave();
 
 	/* Counts the page-in in the page's statistics. */
 	vm_page_note_in(accounting_page);

@@ -1,0 +1,6 @@
+func main() {
+    var a = [1, 2, 3];
+    print(a[2]);
+    // One past the last element, but still within the capacity.
+    print(a[3]);
+}

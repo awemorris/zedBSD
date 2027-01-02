@@ -101,7 +101,8 @@ static const struct search_setting search_settings[] = {
 	{ SE_PAGE_ABOUT, "Graphics", "graphics gpu vulkan video" },
 	{ SE_PAGE_ABOUT, "Screen", "screen resolution display refresh" },
 	{ SE_PAGE_ABOUT, "Computer name", "hostname host computer name" },
-	{ SE_PAGE_ABOUT, "Uptime", "uptime running time since boot" }
+	{ SE_PAGE_ABOUT, "Uptime", "uptime running time since boot" },
+	{ SE_PAGE_USERS, "Sign in automatically", "automatic automatically autologin login log in sign-in password start boot" }
 };
 
 static void search_split(const char *query, struct search_words *words);

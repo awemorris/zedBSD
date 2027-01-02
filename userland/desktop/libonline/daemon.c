@@ -150,6 +150,7 @@ struct ol_worker {
 	uint32_t skipped;
 	int64_t total;
 	int64_t done;
+	struct ol_work work;		/* what is listed, sent and fetched; under state_lock */
 	uint64_t last_notified_serial;
 	struct ol_db *db;
 	struct ol_queue *queue;
@@ -970,6 +971,37 @@ ol_worker_progress(
 
 	(void)pthread_mutex_unlock(&d->state_lock);
 
+	daemon_post_simple_job(d, worker, DAEMON_JOB_STATUS, 0U);
+}
+
+/*
+ * Updates worker's progress counters and its work together, so that one
+ * status tells of both, and wakes the control watch loop.
+ */
+void
+ol_worker_work(
+	struct ol_worker *worker,
+	int64_t done,
+	int64_t total,
+	const struct ol_work *work)
+{
+	struct ol_daemon *d;
+
+	/* A worker that is gone tells nothing. */
+	if (worker == NULL || worker->daemon == NULL || work == NULL)
+		return;
+	d = worker->daemon;
+
+	/* The status reads the three under the same lock. */
+	(void)pthread_mutex_lock(&d->state_lock);
+
+	worker->done = done;
+	worker->total = total;
+	worker->work = *work;
+
+	(void)pthread_mutex_unlock(&d->state_lock);
+
+	/* One status for all of it. */
 	daemon_post_simple_job(d, worker, DAEMON_JOB_STATUS, 0U);
 }
 
@@ -2182,6 +2214,7 @@ daemon_create_account_dir(
 	w->settings = settings != NULL ? strdup(settings) : NULL;
 	(void)snprintf(w->dir, sizeof(w->dir), "%s", final_dir);
 	w->total = -1;
+	ol_work_clear(&w->work);
 	w->paused = daemon_is_account_paused(d, acct->id);
 	(void)snprintf(w->phase, sizeof(w->phase), "%s", w->paused ? "paused" : "waiting");
 	(void)pthread_mutex_init(&w->lock, NULL);
@@ -2236,6 +2269,7 @@ daemon_scan_existing_dirs(
 		w->is_extra = is_extra;
 		(void)snprintf(w->dir, sizeof(w->dir), "%s", sub);
 		w->total = -1;
+		ol_work_clear(&w->work);
 		w->paused = daemon_is_account_paused(d, acct.id);
 		{
 			struct ol_leave_forget_mark fmark;
@@ -2624,6 +2658,7 @@ daemon_refresh_status_cache(
 		dst->skipped = w->skipped;
 		dst->total = w->total;
 		dst->done = w->done;
+		dst->work = w->work;
 		dst->paused = w->paused;
 	}
 
@@ -4923,6 +4958,7 @@ daemon_worker_exec_keep(
 		(void)snprintf(w->phase, sizeof(w->phase), "held");
 		w->done = 0;
 		w->total = -1;
+		ol_work_clear(&w->work);
 		(void)pthread_mutex_unlock(&w->daemon->state_lock);
 		daemon_post_simple_job(w->daemon, w, DAEMON_JOB_STATUS, 0U);
 

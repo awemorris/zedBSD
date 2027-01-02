@@ -13,7 +13,9 @@
  * their scroll 60 times a second: a glide has one round for a frame, with the
  * place of that frame's time, and none in between.  A glide whose frames do
  * not come goes on by the clock, a rest wants no round, and a wait for an
- * answer looks at every wake.
+ * answer looks at every wake.  A glide of an inner scroller, whose distances
+ * the main loop gives the view, has the same rounds, also when the view
+ * commits a frame only for a distance it was given.
  *
  * Built and run by tests/browser-touch-pace-host-test.sh.
  */
@@ -41,6 +43,15 @@ static struct shell_touch touch;
 static struct shell_touch_pace pace;
 static double placed;
 
+/* Whether the view answers that the gesture moves an inner scroller, and whether the last round gave it a distance. */
+static int inner;
+static int gave;
+
+/* The frames the view asks for: none, 60 a second, or one only after a round that moved something. */
+#define TEST_FRAMES_NONE	0
+#define TEST_FRAMES_STEADY	1
+#define TEST_FRAMES_CHAINED	2
+
 /* The checks that failed, and the checks made. */
 static unsigned failures;
 static unsigned checks;
@@ -53,6 +64,7 @@ static void case_one_round_for_a_frame(void);
 static void case_no_frame_goes_by_the_clock(void);
 static void case_rest_wants_no_round(void);
 static void case_answer_is_looked_for(void);
+static void case_inner_one_round_for_a_frame(int frames, const char *name);
 
 /* The cases' clock. */
 uint64_t
@@ -88,6 +100,10 @@ test_round(
 	struct shell_touch_question question;
 	double scroll;
 	double overscroll;
+	double dx;
+	double dy;
+	uint32_t gesture;
+	int given;
 	int ready;
 	int moved;
 	int due;
@@ -116,11 +132,21 @@ test_round(
 	moved = shell_touch_scroll(&touch, &scroll, &overscroll);
 	if (moved)
 		placed = scroll;
+
+	/* An inner scroller's distance, which the main loop gives the view. */
+	given = shell_touch_inner(&touch, &gesture, &dx, &dy);
+	if (given) {
+		placed += dy;
+		moved = 1;
+	}
+	gave = moved;
 	shell_touch_pace_set(&pace, &touch, due, moved, now_us);
 
-	/* The view answers a question at once: the page's own scroll. */
+	/* The view answers a question at once: the page's own scroll, or an inner scroller. */
 	asked = shell_touch_question(&touch, &question);
-	if (asked)
+	if (asked && inner)
+		shell_touch_target(&touch, question.gesture, SHELL_TOUCH_ANSWER_INNER, 0.0, 0.0, 0.0, 0.0, 0.0, TEST_RANGE, TEST_VIEW, TEST_VIEW);
+	else if (asked)
 		shell_touch_target(&touch, question.gesture, SHELL_TOUCH_ANSWER_PAGE, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
 	return 1;
 }
@@ -167,8 +193,10 @@ test_run(
 	for (; now_us < end; now_us += TEST_WAKE_US) {
 		/* A frame asks for its scroll, and is drawn at the one this wake places. */
 		before = placed;
-		if (frames && now_us >= frame) {
+		if (frames != TEST_FRAMES_NONE && now_us >= frame) {
 			frame += TEST_FRAME_US;
+			if (frames == TEST_FRAMES_CHAINED && !gave)
+				continue;
 			shell_touch_pace_ask(&pace);
 			ran = test_round(0, 0.0f);
 			if (!ran || placed <= before)
@@ -198,7 +226,7 @@ case_one_round_for_a_frame(
 	/* A second of a glide with 60 frames. */
 	test_glide_begin();
 	begin = placed;
-	rounds = test_run(1, &jumps);
+	rounds = test_run(TEST_FRAMES_STEADY, &jumps);
 	printf("rounds with frames: %u\n", rounds);
 	check(rounds >= 59U && rounds <= 62U, "frames: one round for each");
 	check(jumps == 0U, "frames: the page moves for each");
@@ -218,7 +246,7 @@ case_no_frame_goes_by_the_clock(
 	/* A second of a glide without a frame. */
 	test_glide_begin();
 	begin = placed;
-	rounds = test_run(0, &jumps);
+	rounds = test_run(TEST_FRAMES_NONE, &jumps);
 	printf("rounds without frames: %u\n", rounds);
 	check(rounds >= 15U && rounds <= 25U, "no frames: the clock has the rounds");
 	check(placed > begin + 500.0, "no frames: the page glides");
@@ -242,7 +270,7 @@ case_rest_wants_no_round(
 	/* The glide ends within ten seconds. */
 	test_glide_begin();
 	for (second = 0U; second < 10U && pace.on; second++)
-		(void)test_run(1, &jumps);
+		(void)test_run(TEST_FRAMES_STEADY, &jumps);
 	wait = shell_touch_pace_wait(&pace, now_us);
 	check(wait == -1, "rest: nothing is due after the glide");
 
@@ -283,6 +311,33 @@ case_answer_is_looked_for(
 	shell_touch_close(&touch);
 }
 
+/* A glide of an inner scroller has a round for each frame, and moves it for each. */
+static void
+case_inner_one_round_for_a_frame(
+	int frames,
+	const char *name)
+{
+	unsigned rounds;
+	unsigned jumps;
+	double begin;
+	char text[128];
+
+	/* A second of a glide with the view's frames. */
+	inner = 1;
+	test_glide_begin();
+	begin = placed;
+	rounds = test_run(frames, &jumps);
+	printf("rounds %s: %u\n", name, rounds);
+	snprintf(text, sizeof(text), "%s: one round for each", name);
+	check(rounds >= 59U && rounds <= 62U, text);
+	snprintf(text, sizeof(text), "%s: the scroller moves for each", name);
+	check(jumps == 0U, text);
+	snprintf(text, sizeof(text), "%s: the scroller glides", name);
+	check(placed > begin + 500.0, text);
+	shell_touch_close(&touch);
+	inner = 0;
+}
+
 /* Runs the cases and reports them. */
 int
 main(
@@ -293,6 +348,8 @@ main(
 	case_no_frame_goes_by_the_clock();
 	case_rest_wants_no_round();
 	case_answer_is_looked_for();
+	case_inner_one_round_for_a_frame(TEST_FRAMES_STEADY, "inner-frames");
+	case_inner_one_round_for_a_frame(TEST_FRAMES_CHAINED, "inner-chain");
 
 	/* Says that a check failed. */
 	if (failures != 0U) {

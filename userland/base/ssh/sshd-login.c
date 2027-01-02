@@ -479,7 +479,8 @@ sshd_login_record(
 	record.ut_tv.tv_sec = now.tv_sec;
 	record.ut_tv.tv_usec = now.tv_usec;
 
-	/* Writes the record in the place of the terminal's earlier one. */
+	/* Writes the record in the place of the terminal's earlier one, looked for from the start of the database. */
+	setutxent();
 	written = pututxline(&record);
 	if (written == NULL)
 		return EIO;

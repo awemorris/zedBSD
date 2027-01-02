@@ -185,11 +185,15 @@ msg	{1} and {2} more: no saved passwords. Enter them in Edit Account.	{1} y {2} 
 # Adding and editing an account (view.c, services.c, main.c).
 msg	Add an Account	Añadir una cuenta
 msg	Choose the mail you use.	Elija el correo que usa.
-msg	The others sign in under Online Accounts in Settings. The account then appears here.	En las demás se inicia sesión en Ajustes, en «Cuentas en línea». La cuenta aparecerá aquí.
+msg	The others sign in under Cloud in Settings. The account then appears here.	En las demás se inicia sesión en Ajustes, en «Nube». La cuenta aparecerá aquí.
 msg	Finish signing in in Settings. The account appears here by itself.	Termine de iniciar sesión en Ajustes. La cuenta aparecerá aquí sola.
 msg	{1} is signed in. Turn on Mail in Settings.	{1} ha iniciado sesión. Active Correo en Ajustes.
 msg	Work or school account	Cuenta profesional o educativa
-msg	Personal Microsoft account	Cuenta Microsoft personal
+msg	Entra ID (Azure AD)	Entra ID (Azure AD)
+msg	Entra ID	Entra ID
+msg	Microsoft Account	Cuenta Microsoft
+msg	Outlook.com, Hotmail	Outlook.com, Hotmail
+msg	Google Account	Cuenta de Google
 msg	Other (IMAP)	Otra (IMAP)
 msg	Enter the servers' names and a password	Escriba los servidores y una contraseña
 msg	Settings could not be opened.	No se pudo abrir Ajustes.
@@ -202,9 +206,10 @@ msg	Sign In	Iniciar sesión
 msg	Sign-in codes	Códigos de inicio de sesión
 msg	Let Browser fill in sign-in codes from the mail that comes in.	Permitir que Navegador rellene los códigos que llegan por correo.
 msg	Mail reads with IMAP and sends with SMTP. With Gmail, use an app password.	Correo lee con IMAP y envía con SMTP. Con Gmail, use una contraseña de aplicación.
-msg	For this address, go back and choose Outlook.com.	Para esta dirección, vuelva atrás y elija Outlook.com.
-msg	For this address, go back and choose Google.	Para esta dirección, vuelva atrás y elija Google.
+msg	For this address, go back and choose Microsoft Account.	Para esta dirección, vuelva atrás y elija Cuenta Microsoft.
+msg	For this address, go back and choose Google Account.	Para esta dirección, vuelva atrás y elija Cuenta de Google.
 msg	For this address, go back and choose Apple Account.	Para esta dirección, vuelva atrás y elija Apple Account.
+msg	With iCloud, use an app-specific password made at account.apple.com.	Con iCloud, use una contraseña específica de app creada en account.apple.com.
 msg	Write the email address and its password.	Escriba la dirección de correo y su contraseña.
 msg	A server is not written right.	Un servidor no está bien escrito.
 msg	Signing in...	Iniciando sesión...

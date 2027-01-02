@@ -271,7 +271,6 @@ struct js_parser {
 	uint32_t cover_column;
 	uint32_t arrow_start;
 	int derived;
-	uint32_t depth;
 	/* Where a function expression or an arrow that starts is likely called at once (right after a parenthesis or a !): 0 for none. */
 	uint32_t eager_hint;
 	/* Asked now and then whether the parse is to stop, with its context (NULL: it never is), how many stack checks passed since it was last asked, and whether it said so. */
@@ -388,23 +387,32 @@ js_function_set_start(
 	node->number = (double)column;
 }
 
+/*
+ * Tells how many bytes of the C stack are in use since a place in it (PORTABLE_FRAME_ADDRESS), whichever way the stack grows.
+ * The two addresses are only subtracted, to give a count of bytes: nothing is read from memory at either address.
+ */
+static PORTABLE_ALWAYS_INLINE size_t
+js_stack_used(
+	const void *start)
+{
+	uintptr_t here;
+	uintptr_t base;
+
+	/* The distance from the start. */
+	here = (uintptr_t)PORTABLE_FRAME_ADDRESS();
+	base = (uintptr_t)start;
+	if (here > base)
+		return (size_t)(here - base);
+	return (size_t)(base - here);
+}
+
 /* Tells whether the C stack has grown past what a parse or a compile may use since its start. */
 static __inline int
 js_stack_is_deep(
 	const void *start)
 {
-	uintptr_t here;
-	uintptr_t base;
 	size_t used;
 	size_t most;
-
-	/* The distance from the start, whichever way the stack grows. */
-	here = (uintptr_t)PORTABLE_FRAME_ADDRESS();
-	base = (uintptr_t)start;
-	if (here > base)
-		used = (size_t)(here - base);
-	else
-		used = (size_t)(base - here);
 
 	/* The most for the address space. */
 	most = JS_STACK_MOST_64;
@@ -412,6 +420,7 @@ js_stack_is_deep(
 		most = JS_STACK_MOST_32;
 
 	/* Deep once past it. */
+	used = js_stack_used(start);
 	if (used > most)
 		return 1;
 
@@ -453,8 +462,6 @@ int js_text_is(const uint16_t *text, size_t length, const char *word);
 int js_text_equal(const uint16_t *left, size_t left_length, const uint16_t *right, size_t right_length);
 uint32_t js_context_state(const struct js_parser *parser);
 void js_context_restore(struct js_parser *parser, uint32_t state);
-void js_enter(struct js_parser *parser);
-void js_leave(struct js_parser *parser);
 void js_check_stack(struct js_parser *parser);
 
 /* Statements (parse_stmt.c). */

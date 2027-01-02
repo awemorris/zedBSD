@@ -1402,11 +1402,15 @@ struct css_scope {
 /* How many names of a selector's ancestor compounds its index entry keeps for the cascade's ancestor filter. */
 #define CSS_INDEX_ANCESTORS 4
 
+/* The longest value of an attribute the ancestor filter tells from the others of its name. */
+#define CSS_INDEX_VALUE_MAX 64U
+
 /*
  * One selector of the rule index: the rule and which of its selectors, and
  * the hashes (css_index_name_hash) of up to CSS_INDEX_ANCESTORS ids,
- * classes and types its compounds ask of the element's ancestors (0 ends
- * them; none when the selector may reach anything but the ancestors).
+ * classes, types and names of attributes (with the value, where a whole one is
+ * asked: css_index_value_hash) its compounds ask of the element's ancestors
+ * (0 ends them; none when the selector may reach anything but the ancestors).
  */
 struct css_index_entry {
 	uint32_t rule;
@@ -1435,7 +1439,8 @@ struct css_index_table {
 
 /*
  * The rule index of a sheet (index.c): its selectors grouped by the key
- * of their rightmost compound, the groups found by id, class or type, and
+ * of their rightmost compound, the groups found by id, class, type or the
+ * name of an attribute, the run of those only a root element can match, and
  * the run of selectors any element may match.  Each run is in rule order.
  */
 struct css_rule_index {
@@ -1444,6 +1449,9 @@ struct css_rule_index {
 	struct css_index_table ids;
 	struct css_index_table classes;
 	struct css_index_table tags;
+	struct css_index_table attributes;
+	uint32_t root_start;
+	uint32_t root_count;
 	uint32_t universal_start;
 	uint32_t universal_count;
 };
@@ -1572,6 +1580,10 @@ struct css_property_rule {
 #define CASCADE_FEATURE_HAS		0x1U
 #define CASCADE_FEATURE_SIBLING		0x2U
 #define CASCADE_FEATURE_NTH_OF		0x4U
+/* What the S of an :nth-child(of S) reads of an element besides its type and the attributes it names (css_sheet.nth_reads): a class, an id, and what no name tells (the states, the children). */
+#define CASCADE_NTH_CLASS		0x1U
+#define CASCADE_NTH_ID			0x2U
+#define CASCADE_NTH_OTHER		0x4U
 #define CASCADE_FEATURE_STRUCTURE	0x8U
 #define CASCADE_FEATURE_UA_STRUCTURE	0x10U
 /* A :has() whose change cannot be traced to its anchors: one inside another :has(), a :host(), ::slotted() or :nth-child(of S), an @scope root or limit, or a pseudo-class that looks at the document. */
@@ -1609,6 +1621,7 @@ struct css_property_rule {
 #define CSS_HAS_COUNTED		0x1000U	/* an :nth-child(of S), which the change of a sibling, before or after, can alter */
 #define CSS_HAS_OUTER		0x2000U	/* an :is(), :where(), :not() or :nth-child(of) inside :has() has a complex selector: anchor may be below or on the changed element */
 #define CSS_HAS_DIR		0x8000U	/* :dir(), which the text and the dir of any element above the one it is asked of decide */
+#define CSS_HAS_SUBJECT		0x10000U	/* the anchor is the element its rule styles: nothing else matches otherwise when the answer changes */
 #define CSS_HAS_OUTER_SIBLING	0x4000U	/* that inner complex selector joins siblings (+ or ~): anchor may also be in or below a following sibling */
 
 /* One name a :has() argument looks at: a tag (the element's local name), a class, an id or an attribute (all atoms). */
@@ -1798,6 +1811,8 @@ struct css_sheet {
 	unsigned user_states;
 	unsigned has_user_states;
 	unsigned nth_user_states;
+	/* What else the S of an :nth-child(of S) reads: CASCADE_NTH_* and css_index_nth_name of each attribute it names, found with the features. */
+	uint64_t nth_reads;
 };
 
 /*
@@ -1910,7 +1925,11 @@ int css_units_equal_ascii(const uint16_t *units, size_t length, const char *asci
 int css_index_build(struct css_sheet *sheet);
 const struct css_index_bucket *css_index_find(const struct css_index_table *table, const struct vm_string *key);
 uint32_t css_index_name_hash(const struct vm_string *name);
+uint32_t css_index_value_hash(const struct vm_string *name, const struct vm_string *value);
 unsigned css_index_user_state(int pseudo);
+
+/* The two bits that stand for an attribute's name (an atom) in css_sheet.nth_reads, the same in every run: other names may share them. */
+uint64_t css_index_nth_name(const struct vm_string *name);
 
 /* Writes a math function as style values are written (anchor.c); handled 0 when it is as it was. */
 int css_math_canonical(const struct wb_units *source, struct wb_units *out, int *handled);

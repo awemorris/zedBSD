@@ -61,6 +61,8 @@ static const struct {
 /* What a click that stands for another (a label's) takes from it: its trust and its place, in the event's units (scaled) or the page's. */
 struct click_place {
 	int trusted;
+	/* Whether the click takes no focus to the control. */
+	int unfocused;
 	int scaled;
 	struct bind_mouse mouse;
 	double screen_x;
@@ -249,6 +251,7 @@ bind_click_dispatch_covered(
 	if (status != 0)
 		return vm_pin_return(heap, mark, status);
 	activation.place.trusted = event->trusted;
+	activation.place.unfocused = 0;
 	activation.place.scaled = 1;
 	activation.place.mouse = event->mouse;
 	activation.place.screen_x = event->screen_x;
@@ -451,6 +454,7 @@ click_label(
 	const struct click_place *place)
 {
 	struct dom_element *control;
+	int focuses;
 	int how;
 	int status;
 
@@ -469,7 +473,10 @@ click_label(
 
 	/* The focus, which the page keeps (nothing for a control that cannot take it), then the click. */
 	status = 0;
-	if (window->host.focus != NULL && control->node.document == window->document)
+	focuses = window->host.focus != NULL && control->node.document == window->document;
+	if (place != NULL && place->unfocused)
+		focuses = 0;
+	if (focuses)
 		status = window->host.focus(window->host.context, control, how);
 	if (status == 0)
 		status = click_element(VM_COVER_NONE, window, control, place);
@@ -556,14 +563,16 @@ click_toggle(
 /*
  * Carries out, for a click of the user at an element (fired and not canceled, at the place mouse gives), the
  * activation of the label or summary that is the nearest element around it with one of its own: the label
- * clicks its labeled control, the summary opens or closes its details.  *handled says one took the click,
- * which then follows no link.
+ * clicks its labeled control, the summary opens or closes its details.  selected says the click's press selected
+ * text there: the label then leaves the control alone, or clicks it without the focus when the click is the second
+ * of a double click or a later one.  *handled says one took the click, which then follows no link.
  */
 int
 bind_click_activate(
 	struct bind_window *window,
 	struct dom_element *element,
 	const struct bind_mouse *mouse,
+	int selected,
 	int *handled)
 {
 	struct dom_element *found;
@@ -585,6 +594,11 @@ bind_click_activate(
 		memset(&place, 0, sizeof(place));
 		place.trusted = 1;
 		place.mouse = *mouse;
+
+		/* A press that selected text was for the text; a double click's clicks the control, which takes no focus from the word. */
+		if (selected && mouse->detail <= 1)
+			return 0;
+		place.unfocused = selected;
 		return click_label(owner, found, &element->node, 1, &place);
 	}
 	return click_summary(owner, found, &element->node);

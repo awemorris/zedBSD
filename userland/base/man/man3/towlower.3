@@ -17,22 +17,16 @@ Standard C Library (libc)
 converts upper-case letters to lower case and
 .B towupper
 converts lower-case letters to upper case.
-The conversion is a one-to-one mapping of the ASCII letters and of the
-Latin-1 letters.
-.B towlower
-adds 32 to
-\fBA\fP\-\fBZ\fP
-and to U+00C0\-U+00DE (except U+00D7);
-.B towupper
-subtracts 32 from
-\fBa\fP\-\fBz\fP
-and from U+00E0\-U+00FE (except U+00F7).
-All other values are returned unchanged.
-In particular U+00DF, U+00FF and U+00B5 are not changed by
+In a UTF-8 locale the letters of every script are converted, by the simple
+(one to one) case mappings of the Unicode Character Database.
+A letter whose other case is more than one character, such as the sharp s
+(U+00DF) for
 .BR towupper ,
-and letters of other scripts, such as Greek and Cyrillic, are not
-converted.
-The mapping does not depend on the locale.
+is returned unchanged, and so is a character that has no case.
+In the C locale only the ASCII letters are converted.
+A locale that
+.BR localedef (1)
+wrote with its own mappings uses those instead.
 .PP
 The
 .B _l

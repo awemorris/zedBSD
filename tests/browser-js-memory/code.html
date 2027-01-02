@@ -1,0 +1,17 @@
+<!doctype html><script>
+/* Two hundred functions of two hundred property reads, all of them run and kept. */
+var i, j, text, all = [], o = {}, sum = 0;
+for (j = 0; j < 200; j++)
+	o["p" + j] = 1;
+for (i = 0; i < 200; i++) {
+	text = "return 0";
+	for (j = 0; j < 200; j++)
+		text += " + o.p" + j;
+	all.push(new Function("o", text + " + " + i + ";"));
+	sum += all[i](o);
+}
+/* Work that collects, after which what the functions keep is counted. */
+for (i = 0; i < 400000; i++)
+	all.last = { i: i, text: "t" + i, more: [i, i, i] };
+console.log("code: done " + sum);
+</script>

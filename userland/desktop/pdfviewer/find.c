@@ -6,9 +6,9 @@
  */
 
 /*
- * Find and the selection of PDF Viewer: the words of the pages, as libpdf
- * reads them (pdf_page_text_open: each character with its corners on the
- * page), searched and selected.
+ * Find and the selection of PDF Viewer: the words of the pages (each
+ * character with its corners on the page), as the worker's helper reads them,
+ * searched and selected.
  *
  * Find: the titlebar's find field (Ctrl+F gives it the keyboard; without the
  * titlebar, the find field inside the window) brings the words as they are
@@ -37,8 +37,12 @@
  * lets the selection and the marks go.  The marks fill each character's
  * corners as they lie (a turned character turned).
  *
- * The pages' words and keys are read once a page and kept with the page
- * (document.c frees them).
+ * The pages' words are asked of the worker one page at a time
+ * (pv_document_text) and kept with the page, and their keys are made once
+ * (document.c frees both).  Nothing here waits for them: a search, the count
+ * and Copy stop at a page whose words are not there and go on from it at a
+ * later tick.  A search keeps the place shown before it until it has found
+ * the next one.
  */
 
 #include "viewer.h"
@@ -136,6 +140,10 @@ static uint32_t find_case(uint32_t character);
 static uint32_t find_compose(uint32_t kana, uint32_t mark);
 static int find_match(const struct pv_find_key *key, size_t at, const uint32_t *query, size_t length, size_t *last);
 static size_t find_page_count(const struct pv_find_key *key, const uint32_t *query, size_t length);
+static void find_seek_on(struct pv_app *app);
+static int find_seek_place(const struct pv_app *app, const struct pv_find_key *key, size_t *at, size_t *last);
+static void find_seek_found(struct pv_app *app, size_t page, size_t at, size_t last);
+static void find_seek_none(struct pv_app *app);
 static void find_announce(struct pv_app *app);
 static int find_unreadable(struct pv_app *app);
 static void find_reveal(struct pv_app *app);
@@ -156,6 +164,7 @@ static void find_line(const struct pdf_page_text *text, size_t index, size_t *fr
 static void find_select(struct pv_app *app, size_t page, size_t from, size_t to, const char *how);
 static int find_handle_place(struct pv_app *app, int which, double *x, double *y);
 static void find_order(struct pv_app *app);
+static int find_copy_ready(struct pv_app *app, size_t first_page, size_t last_page);
 static int find_copy_page(struct pv_app *app, size_t index, char **out, size_t *length, size_t *capacity, size_t *unreadable);
 
 /*
@@ -183,6 +192,9 @@ pv_find_text(
 	app->find_count_next = 0;
 	app->find_total = 0;
 
+	/* A search for the words before ends here. */
+	app->find_seeking = 0;
+
 	/* Nothing to look for. */
 	if (app->find_key_length == 0 || !app->has_document)
 		return;
@@ -197,36 +209,25 @@ pv_find_text(
 /*
  * Shows the next place the words are found (direction 1), the one before
  * (-1), or the first from the place kept (0), round the document; logs it.
+ * A page whose words are not there yet stops the search, which the ticks go
+ * on with.
  */
 void
 pv_find_next(
 	struct pv_app *app,
 	int direction)
 {
-	const struct pv_find_key *key;
-	size_t length;
-	size_t count;
 	size_t page;
 	size_t at;
-	size_t last;
-	size_t tried;
-	int found;
-	int first;
-	int unreadable;
-	int shown;
-	char room[TYPED_LOG_ROOM];
-	const char *said;
 
 	/* Words to look for, in a document. */
-	length = app->find_key_length;
-	if (length == 0 || !app->has_document)
+	if (app->find_key_length == 0 || !app->has_document)
 		return;
 
 	/* Where to look from: the place found (past it), or the page in view. */
-	count = app->document.count;
 	page = app->find_page;
 	at = app->find_key_at;
-	if (page >= count) {
+	if (page >= app->document.count) {
 		page = pv_app_current_page(app);
 		at = 0;
 	}
@@ -235,89 +236,23 @@ pv_find_next(
 	if (app->find_found && direction > 0)
 		at++;
 
-	/* Each page round the document once, the first from the place, then whole. */
-	found = 0;
-	first = 1;
-	last = 0;
-	for (tried = 0; tried <= count; tried++) {
-		key = find_page_key(app, page);
-		if (key != NULL && key->count > 0U) {
-			if (direction >= 0) {
-				/* Forward from the place (the first page) or the start. */
-				if (!first)
-					at = 0;
-				for (; at < key->count; at++) {
-					found = find_match(key, at, app->find_keys, length, &last);
-					if (found)
-						break;
-				}
-			} else {
-				/* Back from before the place (the first page) or the end. */
-				if (!first || !app->find_found)
-					at = key->count;
-				while (at > 0) {
-					at--;
-					found = find_match(key, at, app->find_keys, length, &last);
-					if (found)
-						break;
-				}
-			}
-		}
-
-		/* Found, or the next page that way. */
-		if (found)
-			break;
-		first = 0;
-		if (direction >= 0) {
-			page = (page + 1U) % count;
-		} else {
-			page = (page + count - 1U) % count;
-		}
-	}
-
-	/* Not found: the marks go (logged), saying so when some characters could not be read. */
-	if (!found) {
-		app->find_found = 0;
-		said = typed_log_text(room, app->find_query);
-		pv_log("FIND none query=\"%s\"", said);
-		unreadable = find_unreadable(app);
-		if (unreadable) {
-			pv_app_message(app, "Not found (some text could not be read)", FIND_MESSAGE_MS);
-		} else {
-			pv_app_message(app, "Not found", FIND_MESSAGE_MS);
-		}
-
-		/* The marks go from the frame. */
-		app->dirty = 1;
-		return;
-	}
-
-	/* Found: the place kept (its keys and its characters), shown and told. */
-	key = find_page_key(app, page);
-	app->find_found = 1;
-	app->find_page = page;
-	app->find_key_at = at;
-	app->find_from = key->origins[at];
-	app->find_length = key->lasts[last] - key->origins[at] + 1U;
-
-	/* Logged, the characters' places only when the texts are asked for: they tell the words. */
-	said = typed_log_text(room, app->find_query);
-	shown = typed_log_shown();
-	if (shown)
-		pv_log("FIND found query=\"%s\" page=%lu from=%lu length=%lu", said, (unsigned long)page, (unsigned long)app->find_from,
-		       (unsigned long)app->find_length);
-	else
-		pv_log("FIND found query=\"%s\" page=%lu", said, (unsigned long)page);
-	find_reveal(app);
-	find_announce(app);
+	/* The search starts there, on the first page of its way round. */
+	app->find_seeking = 1;
+	app->find_seek_direction = direction;
+	app->find_seek_first = 1;
+	app->find_seek_page = page;
+	app->find_seek_at = at;
+	app->find_seek_tried = 0;
+	find_seek_on(app);
 }
 
 /*
- * Moves the count of the places found on: reads and counts the pages not
- * counted yet for the words, in the pages' order, for at most
- * FIND_COUNT_BUDGET_MS of the clock (at least one page), and logs the total
- * once every page is counted.  Returns how many milliseconds until it wants
- * the next tick (-1: nothing left to count).
+ * Moves Find and a waiting Copy on: tries the copy again, goes on with a
+ * search, then reads and counts the pages not counted yet for the words, in
+ * the pages' order, for at most FIND_COUNT_BUDGET_MS of the clock (at least
+ * one page), and logs the total once every page is counted.  Returns how many
+ * milliseconds until it wants the next tick (-1: nothing left to do, or the
+ * next step waits for a page's words, whose answer wakes the program).
  */
 int
 pv_find_tick(
@@ -331,8 +266,23 @@ pv_find_tick(
 	char room[TYPED_LOG_ROOM];
 	const char *said;
 
-	/* Words to count, a document, and pages left. */
-	if (app->find_key_length == 0 || !app->has_document || app->find_counted)
+	/* Nothing to do without a document. */
+	if (!app->has_document)
+		return -1;
+
+	/* A copy waiting for its pages' words is tried again. */
+	if (app->copy_waiting)
+		pv_select_copy(app, 1);
+
+	/* A search waiting for a page's words goes on; nothing is counted until it ends. */
+	if (app->find_seeking) {
+		find_seek_on(app);
+		if (app->find_seeking)
+			return -1;
+	}
+
+	/* Words to count, and pages left. */
+	if (app->find_key_length == 0 || app->find_counted)
 		return -1;
 
 	/* The pages in turn while the time lasts. */
@@ -344,6 +294,12 @@ pv_find_tick(
 		/* Counted once for these words. */
 		if (page->find_generation != app->find_generation) {
 			key = find_page_key(app, index);
+
+			/* The page's words are on their way. */
+			if (!page->text_read)
+				return -1;
+
+			/* The places on it. */
 			page->find_count = 0;
 			if (key != NULL)
 				page->find_count = find_page_count(key, app->find_keys, app->find_key_length);
@@ -476,6 +432,7 @@ pv_select_button(
 	if (!event->pressed && app->text_drag_armed) {
 		app->text_drag_armed = 0;
 		app->has_selection = 0;
+		app->copy_waiting = 0;
 		app->select_handles = 0;
 		app->dirty = 1;
 		return 1;
@@ -490,6 +447,7 @@ pv_select_button(
 		/* A press that did not move selects nothing. */
 		if (app->select_page == app->select_caret_page && app->select_anchor == app->select_caret && !app->select_moved) {
 			app->has_selection = 0;
+			app->copy_waiting = 0;
 			app->dirty = 1;
 			return 1;
 		}
@@ -528,6 +486,7 @@ pv_select_button(
 		/* Off the words: the selection goes, the press drags the view. */
 		if (app->has_selection) {
 			app->has_selection = 0;
+			app->copy_waiting = 0;
 			app->select_handles = 0;
 			app->dirty = 1;
 		}
@@ -585,6 +544,7 @@ pv_select_button(
 	app->selecting = 1;
 	app->select_moved = 0;
 	app->has_selection = 1;
+	app->copy_waiting = 0;
 	app->select_handles = 0;
 	app->select_page = page;
 	app->select_anchor = index;
@@ -662,6 +622,7 @@ pv_select_all(
 	 */
 	app->selecting = 0;
 	app->has_selection = 1;
+	app->copy_waiting = 0;
 	app->select_handles = 0;
 	app->select_page = 0;
 	app->select_anchor = 0;
@@ -772,6 +733,7 @@ pv_select_handle_move(
 
 	/* The start before the end again, drawn anew. */
 	find_order(app);
+	app->copy_waiting = 0;
 	app->dirty = 1;
 
 	/* Logged, the characters' places only when the texts are asked for. */
@@ -794,6 +756,7 @@ pv_select_clear(
 	if (!app->has_selection)
 		return;
 	app->has_selection = 0;
+	app->copy_waiting = 0;
 	app->selecting = 0;
 	app->select_handles = 0;
 	app->dirty = 1;
@@ -803,11 +766,14 @@ pv_select_clear(
  * Copies the selection (Ctrl+C, Edit > Copy) as UTF-8, a newline at each
  * line's and each page's end within it, for main.c to put on the
  * clipboard, at most FIND_COPY_MAX bytes of whole pages (logged, and told
- * when it was cut short or some characters could not be read).
+ * when it was cut short or some characters could not be read).  While the
+ * words of a page it takes are not there, nothing is copied: with wait, the
+ * ticks try again until they are; without, the request is dropped.
  */
 void
 pv_select_copy(
-	struct pv_app *app)
+	struct pv_app *app,
+	int wait)
 {
 	char message[128];
 	char number[24];
@@ -823,11 +789,24 @@ pv_select_copy(
 	size_t copied_pages;
 	int error;
 	int shown;
+	int ready;
+
+	/* A copy that waits is decided anew here. */
+	if (wait)
+		app->copy_waiting = 0;
 
 	/* A selection. */
 	if (!app->has_selection || !app->has_document)
 		return;
 	find_bounds(app, &first_page, &first, &last_page, &last);
+
+	/* The words of every page it takes have to be there. */
+	ready = find_copy_ready(app, first_page, last_page);
+	if (!ready) {
+		if (wait)
+			app->copy_waiting = 1;
+		return;
+	}
 
 	/* Each page of it in turn, until the most a copy takes. */
 	out = NULL;
@@ -918,6 +897,7 @@ pv_find_bar_close(
 	app->bar_open = 0;
 	app->want_bar_focus = 0;
 	app->find_found = 0;
+	app->find_seeking = 0;
 	app->dirty = 1;
 	pv_log("FIND bar close");
 }
@@ -1078,10 +1058,12 @@ void
 pv_find_clear(
 	struct pv_app *app)
 {
-	/* Nothing selected or found. */
+	/* Nothing selected or found, nothing searched for or waiting to be copied. */
 	app->has_selection = 0;
+	app->copy_waiting = 0;
 	app->selecting = 0;
 	app->select_handles = 0;
+	app->find_seeking = 0;
 	app->find_found = 0;
 	app->find_page = (size_t)-1;
 	app->dirty = 1;
@@ -1161,35 +1143,24 @@ pv_find_draw(
 	}
 }
 
-/* Gives a page's words, read once (NULL: none, or not read). */
+/* Gives a page's words, asking for them when they are not there (NULL: none, or not there yet). */
 static const struct pdf_page_text *
 find_page_text(
 	struct pv_app *app,
 	size_t index)
 {
-	struct pv_page *page;
+	const struct pdf_page_text *text;
 	int error;
 
 	/* A page of the document. */
 	if (!app->has_document || index >= app->document.count)
 		return NULL;
-	page = &app->document.pages[index];
 
-	/* Read the first time (logged), kept after. */
-	if (!page->text_read) {
-		page->text_read = 1;
-		error = pdf_page_text_open(app->document.document, index, &page->text);
-		if (error != 0) {
-			page->text = NULL;
-			pv_log("TEXT failed page=%lu error=%d", (unsigned long)index, error);
-		} else {
-			pv_document_turn_text(&app->document, index, page->text);
-			pv_log("TEXT page=%lu characters=%lu", (unsigned long)index, (unsigned long)page->text->count);
-		}
-	}
-
-	/* Kept. */
-	return page->text;
+	/* The words, once they have come. */
+	error = pv_document_text(&app->document, index, &text);
+	if (error != 0)
+		return NULL;
+	return text;
 }
 
 /* Gives a page's keys, made once from its words (NULL: no words, or no memory). */
@@ -1714,6 +1685,163 @@ find_page_count(
 
 	/* The places. */
 	return count;
+}
+
+/*
+ * Goes on with a search from where it stands, a page at a time round the
+ * document (the page it began on twice: from the place, then whole), until
+ * the words are found, every page has been looked at, or a page's words are
+ * still on their way.  The end shows the place found, or says that there is
+ * none.
+ */
+static void
+find_seek_on(
+	struct pv_app *app)
+{
+	const struct pv_find_key *key;
+	size_t count;
+	size_t page;
+	size_t at;
+	size_t last;
+	int found;
+
+	/* Each page left on the way round. */
+	count = app->document.count;
+	while (app->find_seek_tried <= count) {
+		page = app->find_seek_page;
+		key = find_page_key(app, page);
+
+		/* The page's words are on their way: the search goes on when they come. */
+		if (!app->document.pages[page].text_read)
+			return;
+
+		/* Words found on this page end the search. */
+		found = 0;
+		if (key != NULL && key->count > 0U)
+			found = find_seek_place(app, key, &at, &last);
+		if (found) {
+			find_seek_found(app, page, at, last);
+			return;
+		}
+
+		/* The next page that way, looked at whole. */
+		app->find_seek_first = 0;
+		app->find_seek_tried++;
+		if (app->find_seek_direction >= 0) {
+			app->find_seek_page = (page + 1U) % count;
+		} else {
+			app->find_seek_page = (page + count - 1U) % count;
+		}
+	}
+
+	/* Every page looked at. */
+	find_seek_none(app);
+}
+
+/*
+ * Finds the words in one page's keys the way the search goes: from the place
+ * on the page it began on, else from the page's start or end.  Returns 1 with
+ * the first key of the place and its last.
+ */
+static int
+find_seek_place(
+	const struct pv_app *app,
+	const struct pv_find_key *key,
+	size_t *at,
+	size_t *last)
+{
+	size_t place;
+	int found;
+
+	/* Forward from the place (the first page) or the start. */
+	if (app->find_seek_direction >= 0) {
+		place = 0;
+		if (app->find_seek_first)
+			place = app->find_seek_at;
+		for (; place < key->count; place++) {
+			found = find_match(key, place, app->find_keys, app->find_key_length, last);
+			if (found) {
+				*at = place;
+				return 1;
+			}
+		}
+		return 0;
+	}
+
+	/* Back from before the place (the first page, with a place shown) or the end. */
+	place = key->count;
+	if (app->find_seek_first && app->find_found)
+		place = app->find_seek_at;
+	while (place > 0) {
+		place--;
+		found = find_match(key, place, app->find_keys, app->find_key_length, last);
+		if (found) {
+			*at = place;
+			return 1;
+		}
+	}
+
+	/* Not on this page. */
+	return 0;
+}
+
+/* Ends a search at a place found: the place is kept (its keys and its characters), shown and told. */
+static void
+find_seek_found(
+	struct pv_app *app,
+	size_t page,
+	size_t at,
+	size_t last)
+{
+	const struct pv_find_key *key;
+	char room[TYPED_LOG_ROOM];
+	const char *said;
+	int shown;
+
+	/* The place, in the page's keys and in its characters. */
+	key = find_page_key(app, page);
+	app->find_seeking = 0;
+	app->find_found = 1;
+	app->find_page = page;
+	app->find_key_at = at;
+	app->find_from = key->origins[at];
+	app->find_length = key->lasts[last] - key->origins[at] + 1U;
+
+	/* Logged, the characters' places only when the texts are asked for: they tell the words. */
+	said = typed_log_text(room, app->find_query);
+	shown = typed_log_shown();
+	if (shown)
+		pv_log("FIND found query=\"%s\" page=%lu from=%lu length=%lu", said, (unsigned long)page, (unsigned long)app->find_from,
+		       (unsigned long)app->find_length);
+	else
+		pv_log("FIND found query=\"%s\" page=%lu", said, (unsigned long)page);
+	find_reveal(app);
+	find_announce(app);
+}
+
+/* Ends a search that found nothing: the marks go (logged), saying so when some characters could not be read. */
+static void
+find_seek_none(
+	struct pv_app *app)
+{
+	char room[TYPED_LOG_ROOM];
+	const char *said;
+	int unreadable;
+
+	/* No place is shown. */
+	app->find_seeking = 0;
+	app->find_found = 0;
+	said = typed_log_text(room, app->find_query);
+	pv_log("FIND none query=\"%s\"", said);
+	unreadable = find_unreadable(app);
+	if (unreadable) {
+		pv_app_message(app, "Not found (some text could not be read)", FIND_MESSAGE_MS);
+	} else {
+		pv_app_message(app, "Not found", FIND_MESSAGE_MS);
+	}
+
+	/* The marks go from the frame. */
+	app->dirty = 1;
 }
 
 /* Tells the place shown in the message (its number once the pages are counted). */
@@ -2261,6 +2389,7 @@ find_select(
 	/* The range, done. */
 	app->selecting = 0;
 	app->has_selection = 1;
+	app->copy_waiting = 0;
 	app->select_handles = 0;
 	app->select_page = page;
 	app->select_anchor = from;
@@ -2349,6 +2478,54 @@ find_order(
 	app->select_anchor = first;
 	app->select_caret_page = last_page;
 	app->select_caret = last;
+}
+
+/*
+ * Tells whether the words of every page a copy takes are there, asking for
+ * the first that is not.  It adds up the pages' bytes as find_copy_page does,
+ * and ends at the page where that stops.
+ */
+static int
+find_copy_ready(
+	struct pv_app *app,
+	size_t first_page,
+	size_t last_page)
+{
+	const struct pv_page *page;
+	size_t index;
+	size_t from;
+	size_t to;
+	size_t length;
+	int some;
+
+	/* Each page in turn, with the bytes the pages before it take. */
+	length = 0;
+	for (index = first_page; index <= last_page; index++) {
+		some = find_page_range(app, index, &from, &to);
+		page = &app->document.pages[index];
+
+		/* The page's words are on their way. */
+		if (!page->text_read)
+			return 0;
+		if (!some)
+			continue;
+
+		/* The copy ends at this page (find_copy_page's own measure of what it may take). */
+		if (length + (to - from + 1U) * 5U + 2U > FIND_COPY_MAX)
+			break;
+
+		/* The newline between pages, and the page's bytes, counted once for a whole page. */
+		if (length > 0)
+			length++;
+		if (from == 0 && to == page->text->count - 1U) {
+			length += page->text_bytes;
+		} else {
+			length += pv_document_text_bytes(page->text, from, to);
+		}
+	}
+
+	/* Every page it takes has its words. */
+	return 1;
 }
 
 /*

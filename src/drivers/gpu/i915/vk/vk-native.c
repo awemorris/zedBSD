@@ -89,6 +89,9 @@ extern void drv_i915_worker_render_mark_clean(struct i915_device *device) __attr
 #define I915_NATIVE_MAX_SCRATCH_BYTES		65536U
 #define I915_NATIVE_MIN_SCRATCH_BYTES		1024U
 
+/* The largest code of one program. */
+#define I915_NATIVE_MAX_CODE_BYTES		0x20000U
+
 /* How long one request may run before the worker takes it for a hang. */
 #define I915_NATIVE_WATCHDOG_MS			2000U
 
@@ -392,7 +395,7 @@ i915_native_properties(
 	properties.max_group_count[2] = I915_GFX_MAX_GROUP_COUNT;
 	properties.max_shared_bytes = I915_NATIVE_MAX_SHARED_BYTES;
 	properties.max_push_bytes = I915_GFX_PUSH_DATA_BYTES;
-	properties.max_code_bytes = I915_GFX_INSTRUCTION_BYTES;
+	properties.max_code_bytes = I915_NATIVE_MAX_CODE_BYTES;
 	properties.max_scratch_bytes = I915_NATIVE_MAX_SCRATCH_BYTES;
 	properties.features = 0U;
 	properties.watchdog_ms = I915_NATIVE_WATCHDOG_MS;
@@ -586,14 +589,14 @@ i915_native_read_program(
 	if ((uint64_t)program->total_bytes != blob_bytes)
 		return EINVAL;
 
-	/* The code is past the header, aligned, not empty, within one instruction window and inside the blob. */
+	/* The code is past the header, aligned, not empty, within the largest code and inside the blob. */
 	if (program->code_offset < sizeof(*program))
 		return EINVAL;
 	if (program->code_offset % I915_NATIVE_CODE_ALIGN != 0U)
 		return EINVAL;
 	if (program->code_bytes == 0U)
 		return EINVAL;
-	if (program->code_bytes > I915_GFX_INSTRUCTION_BYTES)
+	if (program->code_bytes > I915_NATIVE_MAX_CODE_BYTES)
 		return E2BIG;
 	code_end = (uint64_t)program->code_offset + (uint64_t)program->code_bytes;
 	if (code_end > (uint64_t)program->total_bytes)

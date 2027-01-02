@@ -158,7 +158,6 @@ TEST_TAKES_NOTHING(kwl_media_button)
 TEST_TAKES_NOTHING(kwl_menu_button)
 TEST_TAKES_NOTHING(kwl_network_button)
 TEST_TAKES_NOTHING(kwl_notify_popup_button)
-TEST_TAKES_NOTHING(kwl_online_bar_button)
 TEST_TAKES_NOTHING(kwl_plain_bar_release)
 TEST_TAKES_NOTHING(kwl_popup_button)
 TEST_TAKES_NOTHING(kwl_power_dialog_button)
@@ -216,6 +215,8 @@ int kwl_notify_popup_showing(void) { return 0; }
 int kwl_home_edge_press(struct kwl_server *server) { (void)server; return 0; }
 void kwl_language_date(const struct tm *local, int form, char *out, size_t size) { (void)local; (void)form; (void)size; out[0] = '\0'; }
 int32_t glass_text_width(struct kwl_server *server, enum glass_size size, const char *text) { (void)server; (void)size; (void)text; return 0; }
+int32_t glass_text_caret(struct kwl_server *server, enum glass_size size, const char *text, size_t offset) { (void)server; (void)size; (void)text; (void)offset; return -1; }
+unsigned glass_text_spans(struct kwl_server *server, enum glass_size size, const char *text, size_t from, size_t to, struct kwl_line_span *spans) { (void)server; (void)size; (void)text; (void)from; (void)to; (void)spans; return 0U; }
 int32_t kwl_media_width(void) { return 0; }
 int kwl_bluetooth_bar_width(void) { return 0; }
 int kwl_online_bar_width(struct kwl_server *server) { (void)server; return 0; }

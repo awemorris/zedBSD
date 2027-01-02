@@ -2200,7 +2200,7 @@ row_shows(unsigned row, const char *text)
 /* The row of the first screen without a notice that says what is started. */
 #define ROW_BOOT	7U
 
-/* A start with no menu.wait= line: five seconds on the first screen. */
+/* A start with no menu.wait= line: one and a half seconds on the first screen. */
 #define NO_WAIT_LINE "kernel=rootpart:/boot/vmunix\nrootpart=PARTUUID=" TEXT_A "\nvideo=800x600\n"
 
 /* What the first screen says of a usual start of the boot partition's kernel. */
@@ -2223,7 +2223,7 @@ test_first_screen(void)
 	set_text("zedbsd.cfg", NO_WAIT_LINE);
 	run(5000);
 	check_booted(3, "rootpart=PARTUUID=" TEXT_A);
-	check(stall_calls == 250U, "five seconds");
+	check(stall_calls == 75U, "one and a half seconds");
 	check(controller_connects == 3U, "every controller connected once, as the kernel's reading needs");
 	check(pictures_allocated == 0, "the menu was not opened");
 

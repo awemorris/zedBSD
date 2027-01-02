@@ -501,9 +501,8 @@ rdpd_session_start(
 		if (seat_fd >= 0)
 			comp_argv[argc++] = opt_seat;
 
-		/* The full desktop, with its session and glass look. */
+		/* The full desktop, with its session; the user's settings choose its look. */
 		comp_argv[argc++] = (char *)"--session";
-		comp_argv[argc++] = (char *)"--glass";
 
 		/* The system's wallpaper, when it is installed. */
 		readable = access(RDPD_WALLPAPER, R_OK);

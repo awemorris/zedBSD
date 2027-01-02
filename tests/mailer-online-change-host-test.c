@@ -652,16 +652,16 @@ window_change(
 	window_open();
 	window_for(1500);
 	window_look();
-	CHECK(window_has("Microsoft 365 \xc2\xb7 3 messages, 3 unread"));
+	CHECK(window_has("Entra ID \xc2\xb7 3 messages, 3 unread"));
 
 	change_open("Bravo");
-	CHECK(window_has("Microsoft 365 \xc2\xb7 3 messages, 2 unread"));
+	CHECK(window_has("Entra ID \xc2\xb7 3 messages, 2 unread"));
 	count = change_incoming(&a);
 	CHECK(count == 1U && change_is(0U, MB_OP_READ, k2, "{\"v\":1,\"read\":1}"));
 	window_picture("read");
 
 	change_action(ML_ACTION_ARCHIVE);
-	CHECK(window_has("Microsoft 365 \xc2\xb7 2 messages, 2 unread"));
+	CHECK(window_has("Entra ID \xc2\xb7 2 messages, 2 unread"));
 	CHECK(!window_has("Bravo"));
 	CHECK(window_has("No message selected"));
 	count = change_incoming(&a);
@@ -671,7 +671,7 @@ window_change(
 
 	change_open("Alpha");
 	change_action(ML_ACTION_DELETE);
-	CHECK(window_has("Microsoft 365 \xc2\xb7 1 messages, 1 unread"));
+	CHECK(window_has("Entra ID \xc2\xb7 1 messages, 1 unread"));
 	CHECK(!window_has("Alpha"));
 	count = change_incoming(&a);
 	change_move_patch(patch, sizeof(patch), a.inbox, a.other);
@@ -683,7 +683,7 @@ window_change(
 	CHECK(changed == 0);
 	change_open("Charlie");
 	CHECK(window_has("The change could not be saved."));
-	CHECK(window_has("Microsoft 365 \xc2\xb7 1 messages, 1 unread"));
+	CHECK(window_has("Entra ID \xc2\xb7 1 messages, 1 unread"));
 	window_picture("unsaved");
 	changed = chmod(incoming, 0700);
 	CHECK(changed == 0);

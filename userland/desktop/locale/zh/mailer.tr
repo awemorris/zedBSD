@@ -185,11 +185,15 @@ msg	{1} and {2} more: no saved passwords. Enter them in Edit Account.	{1} 等另
 # Adding and editing an account (view.c, services.c, main.c).
 msg	Add an Account	添加账户
 msg	Choose the mail you use.	选择您使用的邮箱。
-msg	The others sign in under Online Accounts in Settings. The account then appears here.	其他服务请在“设置”的“在线账户”中登录，登录后账户会显示在这里。
+msg	The others sign in under Cloud in Settings. The account then appears here.	其他服务请在“设置”的“云端”中登录，登录后账户会显示在这里。
 msg	Finish signing in in Settings. The account appears here by itself.	请在“设置”中完成登录。账户会自动显示在这里。
 msg	{1} is signed in. Turn on Mail in Settings.	{1} 已登录。请在“设置”中开启邮件。
 msg	Work or school account	工作或学校账户
-msg	Personal Microsoft account	个人 Microsoft 账户
+msg	Entra ID (Azure AD)	Entra ID（Azure AD）
+msg	Entra ID	Entra ID
+msg	Microsoft Account	Microsoft 账户
+msg	Outlook.com, Hotmail	Outlook.com, Hotmail
+msg	Google Account	Google 账户
 msg	Other (IMAP)	其他（IMAP）
 msg	Enter the servers' names and a password	输入服务器名称和密码
 msg	Settings could not be opened.	无法打开“设置”。
@@ -202,9 +206,10 @@ msg	Sign In	登录
 msg	Sign-in codes	登录验证码
 msg	Let Browser fill in sign-in codes from the mail that comes in.	允许浏览器填写邮件中收到的登录验证码。
 msg	Mail reads with IMAP and sends with SMTP. With Gmail, use an app password.	邮件通过 IMAP 收取，通过 SMTP 发送。Gmail 请使用应用专用密码。
-msg	For this address, go back and choose Outlook.com.	对于此地址，请返回并选择 Outlook.com。
-msg	For this address, go back and choose Google.	对于此地址，请返回并选择 Google。
+msg	For this address, go back and choose Microsoft Account.	对于此地址，请返回并选择 Microsoft 账户。
+msg	For this address, go back and choose Google Account.	对于此地址，请返回并选择 Google 账户。
 msg	For this address, go back and choose Apple Account.	对于此地址，请返回并选择 Apple Account。
+msg	With iCloud, use an app-specific password made at account.apple.com.	iCloud 请使用在 account.apple.com 创建的 App 专用密码。
 msg	Write the email address and its password.	请输入邮箱地址和密码。
 msg	A server is not written right.	服务器填写有误。
 msg	Signing in...	正在登录...

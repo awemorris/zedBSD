@@ -1472,7 +1472,7 @@ window_online(
 	CHECK(!window_has("Add an Account"));
 	CHECK(window_has("Second"));
 	CHECK(window_has("First"));
-	CHECK(window_has("Microsoft 365"));
+	CHECK(window_has("Entra ID"));
 	CHECK(window_has(updated));
 
 	/* In front: the folder named to the resident.  Get Mail asks for every account. */
@@ -1651,7 +1651,7 @@ window_written(
 	window_look();
 	CHECK(window_has("Add an Account"));
 	CHECK(window_has("Alex"));
-	CHECK(window_has("Microsoft 365"));
+	CHECK(window_has("Entra ID"));
 
 	window_close();
 	receiver_stop();
@@ -1676,9 +1676,9 @@ window_service(
 	window_look();
 	CHECK(window_has("Choose the mail you use."));
 	CHECK(!window_has("Cancel"));
-	CHECK(window_has("The others sign in under Online Accounts in Settings. The account then appears here."));
+	CHECK(window_has("The others sign in under Cloud in Settings. The account then appears here."));
 
-	window_click("Outlook.com", 5);
+	window_click("Microsoft Account", 5);
 	window_for(300);
 	CHECK(strcmp(launched, "cloud") == 0);
 	CHECK(strcmp(launched_next, "add") == 0);
@@ -1831,11 +1831,11 @@ window_stays(
 	window_for(300);
 	window_look();
 	launch_error = 5;
-	window_click("Outlook.com", 5);
+	window_click("Microsoft Account", 5);
 	window_for(300);
 	window_look();
 	CHECK(window_has("Settings could not be opened."));
-	CHECK(window_has("The others sign in under Online Accounts in Settings. The account then appears here."));
+	CHECK(window_has("The others sign in under Cloud in Settings. The account then appears here."));
 	CHECK(!window_has("Finish signing in in Settings. The account appears here by itself."));
 	launch_error = 0;
 
@@ -1862,17 +1862,17 @@ window_offers(
 	window_for(300);
 	window_look();
 	CHECK(offers_opens == 1U && offers_lists == 1U);
-	CHECK(window_has("Outlook.com"));
-	CHECK(window_has("Google"));
-	CHECK(window_has("Microsoft 365 \xc2\xb7 Exchange Online"));
+	CHECK(window_has("Microsoft Account"));
+	CHECK(window_has("Google Account"));
+	CHECK(window_has("Entra ID (Azure AD)"));
 
 	/* The answer leaves only the service the system can add. */
 	offers_say(1U << KL_ONLINE_SERVICE_MICROSOFT_PERSONAL, "", 0U);
 	window_for(300);
 	window_look();
-	CHECK(window_has("Outlook.com"));
-	CHECK(!window_has("Google"));
-	CHECK(!window_has("Microsoft 365 \xc2\xb7 Exchange Online"));
+	CHECK(window_has("Microsoft Account"));
+	CHECK(!window_has("Google Account"));
+	CHECK(!window_has("Entra ID (Azure AD)"));
 
 	/* A change lists again, and its answer is taken. */
 	offers_changed();
@@ -1882,7 +1882,7 @@ window_offers(
 	window_for(300);
 	window_look();
 	CHECK(window_has("Other (IMAP)"));
-	CHECK(!window_has("Outlook.com"));
+	CHECK(!window_has("Microsoft Account"));
 
 	window_close();
 	CHECK(offers_opens == 1U);
@@ -1906,8 +1906,8 @@ window_offers_unsupported(
 	window_look();
 	CHECK(offers_opens == 1U);
 	CHECK(window_has("Other (IMAP)"));
-	CHECK(!window_has("Outlook.com"));
-	CHECK(!window_has("Google"));
+	CHECK(!window_has("Microsoft Account"));
+	CHECK(!window_has("Google Account"));
 
 	window_close();
 	receiver_stop();
@@ -1935,7 +1935,7 @@ window_offers_mail_off(
 	window_look();
 	CHECK(window_has("taro@example.com is signed in. Turn on Mail in Settings."));
 	window_picture("add-mail-off");
-	window_click("Outlook.com", 5);
+	window_click("Microsoft Account", 5);
 	window_for(300);
 	window_look();
 	CHECK(strcmp(launched, "cloud") == 0);

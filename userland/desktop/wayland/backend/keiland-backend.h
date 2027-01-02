@@ -960,21 +960,48 @@ size_t kl_backend_online_accounts_get(const struct kl_backend_online_accounts *a
 #define KL_BACKEND_ONLINE_OP_DROP		265U
 
 /*
+ * How far an account's work is (or all accounts' together): a list of the
+ * service under way (listing 1, first 1 when there never was a whole one,
+ * list_total and list_percent -1 when unknown), the changes sent and the
+ * files fetched on the user's word, with percents of bytes (-1: unknown).
+ */
+struct kl_backend_online_work {
+	unsigned listing;
+	unsigned first;
+	int64_t list_done;
+	int64_t list_total;
+	int list_percent;
+	int64_t up_files;
+	int64_t up_all;
+	int up_percent;
+	int64_t down_files;
+	int64_t down_all;
+	int down_percent;
+	int percent;
+};
+
+/*
  * Summary counts for one online service kind, carrying no addresses or IDs.
  *
  * running is 1 while the daemon's control socket is connected.  accounts is
- * the number of accounts reported, busy the number currently syncing, items
- * the remaining items reported across syncing accounts (0 when unknown),
- * pending the total waiting local changes, blocked the total blocked items,
- * attention the accounts in sign_in, denied, full or broken, sign_in and
- * full their respective counts, offline the accounts in offline, and paused
- * 1 when every reported account is paused.
+ * the number of accounts reported, busy the number checking or moving
+ * something, working the number of those with a list, an upload or a
+ * download under way, retrying the number waiting for an answer of the
+ * service that did not come, preparing the number that never finished a
+ * round yet and has no trouble, pending the total waiting local changes,
+ * blocked the total blocked items, attention the accounts in sign_in,
+ * denied, full or broken, sign_in and full their respective counts, offline
+ * the accounts in offline, and paused 1 when every reported account is
+ * paused.  work is the sum of the working accounts' work; its percents are
+ * known only while one account works.
  */
 struct kl_backend_online_status {
 	unsigned running;
 	unsigned accounts;
 	unsigned busy;
-	unsigned items;
+	unsigned working;
+	unsigned retrying;
+	unsigned preparing;
 	unsigned pending;
 	unsigned blocked;
 	unsigned attention;
@@ -982,6 +1009,7 @@ struct kl_backend_online_status {
 	unsigned full;
 	unsigned offline;
 	unsigned paused;
+	struct kl_backend_online_work work;
 };
 
 struct kl_backend_online_status_watch;
@@ -1036,6 +1064,7 @@ struct kl_backend_online_account_info {
 	int64_t total;
 	int64_t done;
 	int paused;
+	struct kl_backend_online_work work;
 };
 
 /*
@@ -1973,11 +2002,12 @@ struct kl_backend_filesystem {
 	uint64_t used;
 };
 
-/* An account's flags: a person's, the compositor's own user's, an administrator's, allowed to control Wi-Fi. */
+/* An account's flags: a person's, the compositor's own user's, an administrator's, allowed to control Wi-Fi, signed in by itself at the start. */
 #define KL_BACKEND_USER_PERSON		0x1U
 #define KL_BACKEND_USER_SELF		0x2U
 #define KL_BACKEND_USER_ADMIN		0x4U
 #define KL_BACKEND_USER_NETWORK		0x8U
+#define KL_BACKEND_USER_AUTOMATIC	0x10U
 
 /*
  * One account: its name (never cut: an account whose name does not fit is

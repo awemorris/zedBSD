@@ -185,9 +185,9 @@ static layout_unit grid_fixed_row_gap(const struct layout_tree *tree, const stru
 static int grid_ratio_width(const struct layout_tree *tree, const struct layout_box *box, int row_count, const struct grid_item *item, layout_unit gap, layout_unit *width);
 static int grid_ratio_width_floored(const struct layout_box *item);
 static int grid_ratio_content_floor(struct layout_tree *tree, struct layout_box *item, struct css_style *own, int box_sizing, layout_unit *limit);
-static int grid_ratio_limit(struct layout_tree *tree, struct layout_box *item, layout_unit *content);
 static layout_unit grid_ratio_sized_height(const struct css_style *own, layout_unit sized_width, layout_unit frame);
 static int grid_content_stretches(int value);
+static int grid_carried_limits(struct layout_tree *tree, struct layout_box *item, layout_unit *content);
 static int grid_ratio_floor(struct layout_tree *tree, struct layout_box *item, int grows, layout_unit frame, layout_unit margins, layout_unit *width);
 
 /* The size one track of a repeat is counted at: its definite maximum, else its minimum. */
@@ -372,14 +372,14 @@ grid_expand_repeats(
 	gap = grid_repeat_gap(&box->style->column_gap, box->width, definite_width);
 	if (available < 0 && box->style->max_width.unit == CSS_UNIT_PX)
 		available = layout_from_px(box->style->max_width.value);
-	if (available < 0 && css_length_relative(&box->style->max_width) && box->parent != NULL)
+	if (available < 0 && css_length_relative(&box->style->max_width) && box->parent != NULL && box->parent->width < LAYOUT_MEASURE_ROOM)
 		available = grid_percent_limit(box->parent->width, &box->style->max_width);
 
 	/* A minimum larger than the maximum (or alone) is the size the repeats fill. */
 	minimum = -1;
 	if (box->style->min_width.unit == CSS_UNIT_PX)
 		minimum = layout_from_px(box->style->min_width.value);
-	if (css_length_relative(&box->style->min_width) && box->parent != NULL)
+	if (css_length_relative(&box->style->min_width) && box->parent != NULL && box->parent->width < LAYOUT_MEASURE_ROOM)
 		minimum = grid_percent_limit(box->parent->width, &box->style->min_width);
 
 	/* A border-box limit holds the padding and the border too: the repeats fill what is left of it. */
@@ -4954,9 +4954,8 @@ grid_column_item_contribution(
 		return 0;
 	}
 
-	/* A replaced item with a percentage width or maximum width is compressible: its minimum contribution is nothing. */
-	if (kind == GRID_CONTRIBUTION_MINIMUM && item->replaced && item->style->min_width.unit == CSS_UNIT_AUTO &&
-	    (css_length_relative(&item->style->width) || css_length_relative(&item->style->max_width))) {
+	/* A replaced item that its percentages make nothing has a minimum contribution of its frame alone. */
+	if (kind == GRID_CONTRIBUTION_MINIMUM && item->style->min_width.unit == CSS_UNIT_AUTO && layout_replaced_compressed(item)) {
 		*outer = grid_clamp_unit((int64_t)frame + margins);
 		return 0;
 	}
@@ -5066,9 +5065,8 @@ grid_column_item_contribution(
 		content = layout_from_px(own->width.value);
 		if (own->box_sizing == CSS_BOX_SIZING_BORDER)
 			content -= frame;
-	} else if (kind != GRID_CONTRIBUTION_MAX_CONTENT && layout_replaced_compressible(item) &&
-	    (css_length_relative(&own->width) || css_length_relative(&own->max_width))) {
-		/* A percentage width (or maximum) of a picture counts as zero in its narrowest width. */
+	} else if (kind != GRID_CONTRIBUTION_MAX_CONTENT && layout_replaced_compressed(item)) {
+		/* A percentage width (or a picture's maximum) counts as zero in its narrowest width. */
 		content = 0;
 		layout_box_model(item, 0);
 	} else if (kind == GRID_CONTRIBUTION_MAX_CONTENT || item->replaced) {
@@ -5087,9 +5085,9 @@ grid_column_item_contribution(
 	if (error != 0)
 		return error;
 
-	/* A maximum height limits an auto width through the ratio, before the item's own limits. */
-	if (!definite) {
-		error = grid_ratio_limit(tree, item, &content);
+	/* The limits of an automatic height limit an automatic width through the ratio, before the item's own. */
+	if (!definite && own->width.unit == CSS_UNIT_AUTO) {
+		error = grid_carried_limits(tree, item, &content);
 		if (error != 0)
 			return error;
 	}
@@ -5129,53 +5127,39 @@ grid_column_item_contribution(
 }
 
 /*
- * Limits an item's content width to what its maximum height, a length, is
- * through its ratio, when both its sizes are automatic; its automatic
- * minimum keeps the narrowest width of the content.  The box model of the
- * item is resolved, before and after.
+ * Holds an item's content width within what its ratio carries over from the
+ * limits of its automatic height; a maximum leaves it its content's
+ * narrowest, where that is its automatic minimum.  The box model of the item
+ * is resolved, before and after.
  */
 static int
-grid_ratio_limit(
+grid_carried_limits(
 	struct layout_tree *tree,
 	struct layout_box *item,
 	layout_unit *content)
 {
-	const struct css_style *style;
-	layout_unit frame_x;
-	layout_unit frame_y;
-	layout_unit bound;
+	layout_unit carried;
 	layout_unit least;
+	int floors;
 	int error;
 
-	/* Only a horizontal box with a ratio of its own. */
-	style = item->style;
-	if (item->replaced || style->aspect_ratio <= 0.0f || style->writing_mode != CSS_WRITING_HORIZONTAL_TB ||
-	    style->width.unit != CSS_UNIT_AUTO || style->height.unit != CSS_UNIT_AUTO || style->max_height.unit != CSS_UNIT_PX)
+	/* The width within the limits. */
+	carried = layout_carried_limits(item, -1, *content);
+	floors = layout_ratio_floors(item);
+	if (carried >= *content || !floors) {
+		*content = carried;
 		return 0;
-
-	/* The maximum height of the content, through the ratio. */
-	frame_x = item->border[CSS_LEFT] + item->padding[CSS_LEFT] + item->padding[CSS_RIGHT] + item->border[CSS_RIGHT];
-	frame_y = item->border[CSS_TOP] + item->padding[CSS_TOP] + item->padding[CSS_BOTTOM] + item->border[CSS_BOTTOM];
-	bound = grid_item_bound(&style->max_height, -1);
-	if (style->box_sizing == CSS_BOX_SIZING_BORDER)
-		bound = bound > frame_y ? bound - frame_y : 0;
-	bound = grid_transfer_ratio_width(item, style->box_sizing, bound, frame_x, frame_y);
-	if (*content <= bound)
-		return 0;
-
-	/* No narrower than its content can be. */
-	if (layout_ratio_floors(item)) {
-		error = layout_min_content(tree, item, &least);
-		if (error != 0)
-			return error;
-		layout_box_model(item, 0);
-		if (bound < least)
-			bound = least;
 	}
-	if (*content > bound)
-		*content = bound;
 
-	/* Succeeded: within the limit. */
+	/* No narrower than its content can be, nor wider than it was. */
+	error = layout_min_content(tree, item, &least);
+	if (error != 0)
+		return error;
+	layout_box_model(item, 0);
+	if (carried < least)
+		carried = least;
+	if (carried < *content)
+		*content = carried;
 	return 0;
 }
 
@@ -5214,9 +5198,9 @@ grid_ratio_floor(
 	if (error != 0)
 		return error;
 
-	/* Its border box, no wider than the maximum height makes it through the ratio, nor than the maximum. */
+	/* Its border box, within what the limits of its height make it through the ratio, and no wider than the maximum. */
 	layout_box_model(item, 0);
-	error = grid_ratio_limit(tree, item, &least);
+	error = grid_carried_limits(tree, item, &least);
 	if (error != 0)
 		return error;
 	least += frame;

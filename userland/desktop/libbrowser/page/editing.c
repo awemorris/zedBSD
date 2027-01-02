@@ -773,9 +773,10 @@ page_editing_end(
 
 /*
  * Finds where an editing host's caret is, for an input method's candidates:
- * the selection's focus when it is in the host, else the host's start, in
- * the page's layout units (an iframe's document placed on the page), as the
- * last layout made has it, kept within a host that scrolls or clips.
+ * the start of the part it converts, else the selection's focus when it is
+ * in the host, else the host's start, in the page's layout units (an iframe's
+ * document placed on the page), as the last layout made has it, kept within a
+ * host that scrolls or clips.
  * Returns 1 when an editing host takes text, with *placed when rect was
  * found, else 0.  Nothing is laid out.
  */
@@ -795,6 +796,7 @@ page_editing_caret(
 	uint32_t start_offset;
 	uint32_t end_offset;
 	uint32_t offset;
+	uint32_t chosen;
 	layout_unit left;
 	layout_unit top;
 	int backward;
@@ -826,6 +828,17 @@ page_editing_caret(
 			offset = backward ? start_offset : end_offset;
 		}
 	}
+
+	/* While a part is converted, its start, which stays as its end moves from candidate to candidate. */
+	if (page->editing.composing &&
+	    page->editing.host == host &&
+	    page->editing.cursor_begin < page->editing.cursor) {
+		chosen = (uint32_t)(page->editing.cursor - page->editing.cursor_begin);
+		if (node->type == DOM_TEXT && offset >= chosen)
+			offset -= chosen;
+	}
+
+	/* Its rectangle there, or the host's start. */
 	found = layout_caret_rect(tree, &find, node, offset, rect);
 	if (!found && node != &host->node)
 		found = layout_caret_rect(tree, &find, &host->node, 0, rect);
@@ -1102,7 +1115,7 @@ editing_caret_block(
 	uint32_t start_offset;
 	uint32_t end_offset;
 	uint32_t color;
-	uint32_t text_color;
+	layout_unit least;
 	int backward;
 	int found;
 
@@ -1148,15 +1161,6 @@ editing_caret_block(
 	if ((color >> 24) == 0U || !found)
 		return;
 
-	/* Text that does not show keeps the usual caret rather than a block that would reveal it or hide what lies under it. */
-	text_color = box->style->color;
-	if (box->style->text_fill_set)
-		text_color = box->style->text_fill_color;
-
-	/* The text does not show. */
-	if ((text_color >> 24) == 0U)
-		return;
-
 	/* Where the caret is, and the character it would move over on its line. */
 	found = layout_caret_rect(tree, &find, start, start_offset, &caret);
 	if (!found)
@@ -1178,6 +1182,17 @@ editing_caret_block(
 	mark->node = text;
 	mark->rect.x = glyph.x;
 	mark->rect.width = glyph.width;
+	mark->middle = glyph.x + glyph.width / 2;
+
+	/* Over a narrower character it is half a character's size wide, away from the caret. */
+	least = layout_from_px(box->style->font_size) / 2;
+	if (glyph.width < least) {
+		mark->rect.width = least;
+		if (box->style->direction == CSS_DIRECTION_RTL || caret.x >= mark->middle)
+			mark->rect.x = glyph.x + glyph.width - least;
+	}
+
+	/* Its height and its colors. */
 	mark->rect.y = caret.y;
 	mark->rect.height = caret.height;
 	mark->ground = color;
@@ -2653,6 +2668,7 @@ editing_paint_caret(
 	struct paint_around around;
 	size_t first;
 	uint32_t color;
+	uint32_t text_color;
 	uint32_t pin;
 	layout_unit width;
 	layout_unit em;
@@ -2714,6 +2730,13 @@ editing_paint_caret(
 			width = em;
 			if (box->style->direction == CSS_DIRECTION_RTL)
 				rect.x -= width;
+
+			/* Where the text does not show, what the page shows in its place is to be seen through the block. */
+			text_color = box->style->color;
+			if (box->style->text_fill_set)
+				text_color = box->style->text_fill_color;
+			if ((text_color >> 24) == 0U)
+				color = (color & 0x00ffffffU) | ((color >> 25) << 24);
 		}
 	}
 

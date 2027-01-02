@@ -40,6 +40,17 @@ the phone mode is planned.
 - The UI is designed for a touch screen first, and it can also be used with
   a trackpad, a mouse and a keyboard.
 
+**One window at a time.** `--single` is a form of the tablet mode for machines
+with a small screen. Every application's window is maximized from the start, and
+each display shows only one of them; dialogs, menus, notifications and the
+on-screen keyboard show over it. App Home, Alt+Tab, Wiseview and the bar switch
+between windows. Minimizing or closing the window shows the next one, or the
+desktop when there is none, and a window of a fixed size stands in the middle.
+Nothing floats a window, puts it in a half or arranges it. It is an option of
+the compositor's start only, written in the session's script, with no setting.
+It is the ground the phone mode will be built on; the phone mode itself is still
+planned.
+
 **Phone mode** is for touch screens up to about 6 inches.
 
 - Only one application is shown at a time, always maximized.
@@ -186,7 +197,12 @@ libkeiland's field and text area draw it (rounded by 1.5 px), from
   field scrolls to show it whole.  While text is composed it covers the next
   character of the shown text, in the composed one or after it, over the
   composed text's grounds; at a line's end of an editing host it stays the
-  caret's colour.  A vertical line keeps the bar.  The program tells its view
+  caret's colour.  Over a character narrower than half of one (0.5 em: a
+  space, an i, an l) it is half a character wide, reaching away from the caret
+  over the text beside.  Where the page's text does not show (a clear text
+  over which the page draws its own) the block has half the caret colour's
+  alpha and no character is drawn in it, so that what the page shows there is
+  read through it.  A vertical line keeps the bar.  The program tells its view
   with `browser_view_text_mode`, and no page script hears of it.
   `browser_view_compose` takes an end of -2 as the composed text on no ground
   (below): the page draws no ground and no underline for it.
@@ -206,10 +222,12 @@ protocol can be renamed, versioned or replaced in any release, as long as the
 libkeiland API it serves keeps its meaning.
 
 **The plain look.** When the compositor runs the plain look (without the glass
-look, for a machine whose GPU cannot draw the glass), it is limited. The
-compositor does not advertise `kl_glass_manager_v1` and refuses a
-bind of it, so a client draws its windows on an opaque ground of its own. It
-draws no titlebar and no other decoration of a window, although
+look, for a machine whose GPU cannot draw the glass), it is limited. The one
+option that starts the compositor in this look is `--plain`, for development;
+otherwise a compositor comes to it only as what it falls back to when the GPU
+cannot draw the glass. The compositor does not advertise `kl_glass_manager_v1`
+and refuses a bind of it, so a client draws its windows on an opaque ground of
+its own. It draws no titlebar and no other decoration of a window, although
 `kl_titlebar_manager_v1` is still advertised, because a client that asks for
 a titlebar must not fail to start. A client that already holds a glass when the
 compositor falls back from the glass look to the plain look (after the GPU is
@@ -225,12 +243,17 @@ dark appearance as the system bar's black, below), draws no blur, makes the
 windows' opacity 1 and their panels opaque, and refuses a chosen wallpaper
 (the wallpaper already chosen stays in the settings for the glass look). A client sees
 no difference from the glass look: it binds `kl_glass_manager_v1` as before and
-draws its glass parts clear, and the compositor paints them opaque. It is chosen
-with `--solid` beside `--glass` (ignored without it), or with the `desktop.look`
-setting (0 glass, 1 solid; Settings, Appearance), which the compositor reads
-when a session starts, so a change takes effect at the next sign-in. The login
-screen is always the glass look, because the setting is not read before the
-user is known; the lock screen of a session is drawn in the session's look.
+draws its glass parts clear, and the compositor paints them opaque.
+
+A compositor started with no look option draws the glass look. The
+`desktop.look` setting (0 glass, 1 solid; Settings, Appearance) chooses between
+it and the solid look. The compositor's `--glass` and `--simple` hold against
+the setting, `--simple` asking for the solid look; `--glass` beside `--session`
+only names the default and the setting decides, because the session script of
+an earlier release gives the two together. The setting is read when a session
+starts, so a change takes effect at the next sign-in. The login screen is
+always the glass look, because the setting is not read before the user is
+known; the lock screen of a session is drawn in the session's look.
 
 **The dark appearance's black.** The dark appearance has one black, the system
 bar's. White glass (every channel of its colour 0.9 or more), which is the
@@ -1430,13 +1453,39 @@ letter to the bundled font. A word cut between two lines (`overflow-wrap`,
 word. In a control's text a caret between a lam and its alef stands at the
 middle of their one glyph. The caret between two runs stands at the end of the
 one with the lower level. The limits: where there is no bidirectional order
-(libkeiland's text, the terminal, the text editor, the titlebar and SVG
-`<text>`) the letters run left to right, and libkeiland draws no forms;
+(the terminal, the text editor and SVG `<text>`) the letters run left to right;
 letters split between two elements or set apart by `::first-letter` are not
 joined to each other; the joining passes over the marks of U+0610 to U+06ED
 only, so a mark of U+08D3 to U+08FF, a left-to-right or right-to-left mark or a
 soft hyphen between two letters parts them; mark positions are approximate (GPOS
 is not read); there is no Nastaliq face.
+
+### Right-to-left text in the applications and the compositor
+
+`truetype_bidi_runs` (libtruetype `bidi.c`) puts one line of UTF-8 text in the
+order it is drawn: the Unicode Bidirectional Algorithm without its explicit
+formatting characters, which are neutral, so that a file's name cannot be turned
+round by them. The classes of the characters are in `userland/desktop/bidi.h`,
+which libbrowser's own order of a line shares. `truetype_arabic_form`
+(`arabic.c`) gives the joined form of an Arabic letter and `truetype_bidi_mirror` the
+mirror image of a bracket.
+
+- libkeiland's `kl_text_draw`, `kl_text_width`, `kl_text_fit` and
+  `kl_text_break` use them for every string with Hebrew or Arabic text. The
+  direction is that of the string's first strong character. A string still
+  starts at the left end it is given: nothing is aligned to the right.
+- The width of a string's start is not where the rest of such a string stands.
+  A program that draws a caret or a selection asks `kl_text_place` and
+  `kl_text_spans` (KL_VERSION 144), as the field, the text area and Files'
+  rename do. Without right-to-left text they give the same as `kl_text_width`.
+- The compositor draws titles and its own panels with `wayland/line-order.c`. A
+  line with right-to-left text that is too long is cut at its end, not in its
+  middle. In the title bar's text field the caret, the selection's grounds and a
+  click follow that order (`glass_text_caret`, `glass_text_spans`), except while
+  the input method composes text. A line without right-to-left text is placed by
+  the widths of its beginnings.
+- The left and right arrow keys move in the order the text is written. Each line
+  of a wrapped text takes the direction of its own first strong character.
 
 ## libbrowser: where glyphs stand
 
@@ -1638,6 +1687,31 @@ A password is typed into a field of the viewer. The browser wipes its copy once
 it is written to the reader and does not remember it, so it is asked for again
 when a new reader opens the document. It is not written to the log (see
 [Typed text in logs](#typed-text-in-logs)).
+
+## PDF Viewer: the document's reader
+
+PDF Viewer (`userland/desktop/pdfviewer/`) reads and draws no PDF in its
+window's thread. Each document has one worker thread (`worker.h`), and the
+worker has one reader, `keiland-pdf` (on FreeBSD, a thread of the viewer; see
+[The PDF reader's process](security.md#the-pdf-readers-process)). The window
+never waits: it puts one question to the worker and takes the answer later,
+one question at a time. The first answer gives the pages, their sizes and the
+table of contents; the document shown before stays until it comes.
+
+Questions are asked in this order: the pixels of the pages in view, the words
+of those pages (so that a press selects), the thumbnails of the sidebar, and
+then the pages after and before the page in view.
+
+A page whose pixels are not there yet is white. A page that has pixels of
+another scale, after a zoom or a change of the window's size, is shown
+stretched until the ones at the new scale arrive. A page that cannot be drawn
+is left white, or keeps the pixels it had, and a note at the bottom left says
+that a page in view lacks something.
+
+A question is given 10 seconds, and opening 30. A reader that ended is replaced
+and the question asked once more; one that said nothing or a wrong thing is
+replaced by the next question. After eight failed readers the document is given
+up.
 
 ## libbrowser: transform lists of SVG elements
 
@@ -2512,10 +2586,14 @@ The titlebar is Keiland's most visible feature.
   runs short, controls fold into a "..." popup in a defined order.
 - **Floating and touchable.** The titlebar floats over the window as a
   rounded glass card, sized for a finger as well as a pointer.
+- **The focused window.** The floating titlebar of the focused window has a
+  tenth of the user's accent over its glass, in the light and the dark
+  appearance and in every look, so that it is told from the others.
 - **Docking into the system bar.** When a window is maximized, its titlebar
   merges into the system bar at the top of the screen. The window's menus
   and controls appear in the system bar's application zone, so a small
-  screen keeps its full height for the content.
+  screen keeps its full height for the content. With `--single` a title bar never
+  leaves the system bar, which then has no button that brings a window back.
 
 A click or a tap on a menu's name opens the menu, and it stays open until a row
 is chosen, its name is clicked again, or a click falls outside it. On a touch
@@ -2565,9 +2643,10 @@ recordings (the Linux and FreeBSD ports, an older audiod) there is no mark, and
 there is none where there is no bar (the lock and login screens, a full-screen
 window).
 
-**Cloud Storage popup.** The cloud icon, and the Cloud Storage row of the
-status panel, open the popup (`cloud-bar.c`), the second level of the cloud
-controls, in the glass look and the plain one. It shows the accounts (and a
+**Cloud Storage popup.** The Cloud Storage row of the status panel opens the
+popup (`cloud-bar.c`), the second level of the cloud controls, in the glass
+look and the plain one; a press on the cloud icon opens the status panel, as on
+every icon there. It shows the accounts (and a
 button to sign in or to Settings when one needs it), the files that could not
 be synced with the reason, the files being synced and the recent ones, and the
 way to the cloud page of Settings. A failed file's page (with "Back") starts it
@@ -2600,6 +2679,8 @@ The window keys act on the window in front of the desktop shown, and do what the
 | Alt+F4 | The same |
 | Super+Left, Super+Right | Put the window in the left or right half of the screen, where the arrangement's side by side has its two windows |
 
+With `--single`, Shift+Alt+Up, Super+Left and Super+Right move no window.
+
 Up and Down act on a sheet's parent; a dialog with a parent stays where it is. Close acts on the window that has the keyboard, so a sheet or a dialog closes alone. A fullscreen window stays fullscreen at Shift+Alt+Up (F11 and Super+Down leave it), and Shift+Alt+Down puts it away, still fullscreen when it comes back. These keys never reach the application, whether a window moved or not. Where the right Alt is AltGr (US International, French, Spanish and German layouts), only the left Alt counts. They work while the text field of a title bar has the keyboard, also with an input method on.
 
 A window in a half remembers where it was and how large before its first half: Shift+Alt+Up twice, or dragging its title, gives that back. From one half Super with the other arrow goes straight to the other; the same arrow again goes on to the display beside, to its far half, when there is one. A window whose smallest size is wider than half the screen reaches past the middle, one with a largest size keeps to the outer edge, and a window of a fixed size or larger than the whole work area stays where it is. Arranging, resizing by the frame or carrying a window to another display ends the half; full screen and back keeps it, and a change of the screen's size places it in the new half.
@@ -2615,9 +2696,10 @@ shows: the windows, the system bar and any open popup.
 | File | What it is |
 | --- | --- |
 | `~/Pictures/screenshot-YYYYMMDD-HHMMSS.png` | The screenshot, named by the local date and time. `~/Pictures` is made when it is missing. Without a `HOME`, the file goes to `/tmp` instead. A name that is taken is never written over: a second screenshot of the same second is `screenshot-YYYYMMDD-HHMMSS-2.png`, the next one `-3`, up to `-999` |
-| `/tmp/keiland-screenshot.png` | A copy of the latest screenshot, under a name that never changes. The next one replaces it |
+| `~/Pictures/screenshot-YYYYMMDD-HHMMSS-NAME.png` | With several displays, the picture of each display that extends the desktop, beside the file above (which is the display the system bar is on) and with the same date and time |
+| `/tmp/keiland-screenshot.png` | A copy of the latest screenshot (the display the system bar is on), under a name that never changes. The next one replaces it |
 
-Both files have mode 0600, whatever the umask: a screenshot shows whatever was
+The files have mode 0600, whatever the umask: a screenshot shows whatever was
 on the screen, so only its owner can read it. To share one, change its mode or
 copy it. The copy in `/tmp` is written under an unpredictable name and then
 renamed, so that a file or a link another user left in `/tmp` is never written
@@ -2644,9 +2726,22 @@ There is no screenshot in these cases:
   GPU draw to them; the notification then says that the display cannot be
   captured.
 
-With several displays, the picture is of the display the system bar is on. A
-display that mirrors it shows the same picture; a display that extends the
-desktop is not in the screenshot.
+With several displays, each display that shows its own part of the desktop
+has a file and a notification of its own. The picture of the display the
+system bar is on keeps the name above; each display that extends the desktop
+adds its name, such as `screenshot-YYYYMMDD-HHMMSS-HDMI-A-1.png`, with every
+character that is not a letter, a digit, `-`, `_` or `.` turned into `-`, and
+`display-N` for a display that has no name. A name that is taken gets a number
+after it, as above. The picture of such a display is its own size in pixels,
+and there is no copy of it in `/tmp`. A display that mirrors the desktop shows
+the same picture, so a mirror gives the one file. A display that is not drawn
+with the next frame is copied at a later one.
+
+A display that cannot be captured (its images cannot be read back), one that is
+unplugged, turned into a mirror or given another mode before its picture was
+taken, and one not drawn within 2 seconds of the first picture get a "Screenshot
+not saved" notification that starts with the display's name, such as
+`HDMI-A-1: ...`; the other displays keep their files.
 
 ## Screen recording
 
@@ -3005,6 +3100,38 @@ with letter keys: a tablet's volume or brightness buttons are read, and
 clients get a `wl_keyboard` for them, but they do not count as one. Clients get
 a `wl_keyboard` wherever there is a touch screen too, since the desktop's
 on-screen keyboard sends its letters, Enter and Delete as that keyboard's keys.
+
+## Image Viewer reading images
+
+Image Viewer decodes no image itself: `keiland-preview` does, in its own
+process (see [security](security.md), "The picture reader's process"), and the
+window never waits for it. There is no worker thread. At most one such child
+runs at a time (`userland/desktop/imageview/load.c`); the window's loop looks
+at it from its ticks, and once it has ended copies the pixels at most 8 MiB at
+a look. The one read is an opened file, a neighbour read ahead, or an image
+gone to.
+
+Going to a neighbour already held shows it at once. Going to another image
+leaves the one shown where it is and wants the new one:
+
+- With nothing being read, or a read ahead of another image, that image is
+  read; a read ahead of that very image goes on, to be shown.
+- Asked again while one is being read to be shown, only the place wanted
+  changes. The image being read is finished and shown, and then the one wanted
+  last is read, so holding a key shows images on the way without falling
+  behind after the key is let go.
+- One that has been read for 300 ms and is no longer wanted is given up for
+  the one wanted, and from then the window says "Opening…" until the wanted
+  image is shown.
+- Going back to the image shown, opening or closing a file, and reading the
+  folder again end the wait.
+
+The next and previous images count from the one wanted. A swipe to an image
+that is not held slides the one shown back, and the image follows when it is
+read. A slideshow waits for the image being read and shows each for its time
+from when it appears. While an image is on its way, moving to the trash,
+setting the wallpaper, Open With and copying do nothing, since the image shown
+may not be the one meant.
 
 ## Files reading folders
 

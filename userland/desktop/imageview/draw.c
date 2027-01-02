@@ -13,7 +13,9 @@
  * It holds the empty window (the mark, what to do, the Open button), the card
  * of an image that cannot be shown, the chip at the bottom (the image's name,
  * its place in the folder, its size and the zoom), a message (the file
- * chooser is libkeiland's window of its own).
+ * chooser is libkeiland's window of its own).  A file that takes long to open
+ * is said to be opening, in the middle of an empty window or where the chip
+ * stands.
  */
 
 #include "imageview.h"
@@ -104,11 +106,15 @@ iv_draw(
 	if (kl_error == 0)
 		kl_target = &kl;
 
-	/* The empty window, or the card of an image that cannot be shown. */
-	if (!app->has_image)
-		draw_empty(app, canvas, kl_target);
-	else if (app->current != NULL && app->current->error != 0)
+	/* The empty window (while a file is opened, only that it is opening), or the card of an image that cannot be shown. */
+	if (!app->has_image) {
+		if (app->load.use != IV_LOAD_OPEN)
+			draw_empty(app, canvas, kl_target);
+		else if (app->load.slow)
+			draw_centred(app, canvas, kl_target, canvas->height / 2 + 12, kl_tr("Opening\xe2\x80\xa6"), DRAW_TEXT_LARGE, DRAW_TITLE);
+	} else if (app->current != NULL && app->current->error != 0) {
 		draw_failed(app, canvas, kl_target);
+	}
 
 	/* The chip while it is shown. */
 	if (app->has_image)
@@ -209,7 +215,7 @@ draw_failed(
 	draw_text(app, kl, x + 60, y + 100, name, DRAW_TEXT_SMALL, DRAW_HINT);
 }
 
-/* Draws the chip at the bottom of the area: the image's name, its place, its size and the zoom, fading at its end. */
+/* Draws the chip at the bottom of the area: the image's name, its place, its size and the zoom, fading at its end, or that an image is opening. */
 static void
 draw_chip(
 	struct iv_app *app,
@@ -221,13 +227,23 @@ draw_chip(
 	double opacity;
 	uint32_t fill;
 	uint32_t ink;
+	int loading;
 	int width;
 	int zoom;
 	int x;
 	int y;
 
+	/* An image that takes long to come, opened or gone to, is said here, whatever the chip's time. */
+	loading = 0;
+	if (app->load.use == IV_LOAD_OPEN && app->load.slow)
+		loading = 1;
+	if (app->wanting && app->wanted_slow)
+		loading = 1;
+
 	/* Not shown, or gone. */
 	opacity = iv_app_chip_opacity(app);
+	if (loading)
+		opacity = 1.0;
 	if (opacity <= 0.0 || app->current == NULL)
 		return;
 
@@ -240,7 +256,9 @@ draw_chip(
 
 	/* The line: the name, the place in the folder, the size and the zoom (an image that cannot be shown has only its name and place). */
 	zoom = (int)floor(app->scale * 100.0 + 0.5);
-	if (app->current->error != 0) {
+	if (loading) {
+		snprintf(line, sizeof(line), "%s", kl_tr("Opening\xe2\x80\xa6"));
+	} else if (app->current->error != 0) {
 		snprintf(line, sizeof(line), "%s  \xc2\xb7  %lu / %lu", name, (unsigned long)app->folder.index + 1UL, (unsigned long)app->folder.count);
 	} else {
 		snprintf(line,

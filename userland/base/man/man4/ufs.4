@@ -63,6 +63,10 @@ logs the changes of metadata in this journal, so that a crash leaves the changes
 the last committed transaction.
 If the journal cannot be opened or made, the volume goes on without it, and a
 line is logged.
+When the disk refuses a write of the journal during a commit, the volume stops
+taking writes once, and the next writable mount makes the journal again, writing
+every block of it to check it; when a block is refused, the volume goes on
+without a journal.
 .PP
 Every change that spans more than one sector goes through a journal, so a
 failure leaves either the whole change or none of it.
@@ -298,6 +302,15 @@ The line is logged once for a mount.
 .TP
 .BI "ufs: " disk ": the summary totals (...) differ from the cylinder groups' (...); the groups' are used"
 The totals in the superblock were wrong and were rebuilt.
+.TP
+.BI "ufs: " disk ": writing every block of the batched journal (" n " KiB) to check it: an earlier one was not finished, or the disk refused a write of it"
+The disk has a sector that may be bad, or an earlier mount was cut short.
+The mount waits until every block is written.
+If the disk refused one, replace it.
+.TP
+.BI "ufs: " disk ": the batched journal could not be marked as refused (error " e )
+The next mount does not know of the refused write and keeps the journal, which
+may stop the volume again; replace the disk.
 .TP
 .BI "ufs: " disk ": the batched journal could not be opened or made (error " e "); the volume goes on writing through"
 .TP

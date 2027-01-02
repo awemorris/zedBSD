@@ -1264,6 +1264,7 @@ swap_out_backing_owned(
 	struct vm_private_page *backing)
 {
 	struct swap_backend *backend;
+	struct vm_page *page;
 	struct kern_pmem memory;
 	uint32_t slot;
 	unsigned long irq;
@@ -1344,6 +1345,10 @@ swap_out_backing_owned(
 
 	spin_unlock_irqrestore(&backing->state_lock, irq);
 
+	/* Takes the page off the count of every space that maps it, which the pins keep alive. */
+	for (page = backing->mappings; page != NULL; page = page->private_next)
+		(void)atomic_fetch_add_relaxed(&page->vm->resident_private, (unsigned)-1);
+
 	/* Releases the mappings and moves the page between the counters. */
 	unpin_backing_mappings(backing);
 
@@ -1405,6 +1410,9 @@ discard_file_backing_owned(
 		vmspace_fault_wake_locked(vm);
 
 		rwlock_wunlock(&vm->lock);
+
+		/* The space no longer maps the page. */
+		(void)atomic_fetch_add_relaxed(&vm->resident_private, (unsigned)-1);
 
 		/* Frees the mapping and its share of the backing. */
 		page->private_page = NULL;

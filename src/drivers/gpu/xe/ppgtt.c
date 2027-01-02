@@ -262,6 +262,7 @@ xe_ppgtt_table_create(
 	}
 
 	xe_ppgtt_fill(&created->page, ppgtt->empty_entry[level]);
+	drv_gpu_account_system(ppgtt->account, XE_PAGE_BYTES, 1);
 
 	/* Succeeded: the caller links the table into the tree. */
 	*table = created;
@@ -288,6 +289,7 @@ xe_ppgtt_table_destroy(
 
 	/* Then the table itself. */
 	drv_xe_object_destroy(ppgtt->device, &table->page);
+	drv_gpu_account_system(ppgtt->account, XE_PAGE_BYTES, 0);
 	kern_free(table);
 }
 

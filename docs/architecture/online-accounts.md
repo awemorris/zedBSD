@@ -23,6 +23,10 @@ installed on premises, national clouds, the services' data itself and general
 IMAP accounts are outside it. On other operating systems libkeiland answers
 `ENOTSUP`.
 
+Settings, Welcome and Mail show the four as `Entra ID (Azure AD)`, `Microsoft
+Account`, `Google Account` and `Apple Account`. A Microsoft account is one
+choice for its mail, its calendar and its OneDrive together.
+
 ## The shape
 
 One daemon, `accountd` (`/usr/sbin/accountd`), holds every secret. A program
@@ -93,8 +97,8 @@ out before a use was turned off works until it expires.
 
 The key is 32 random bytes made at the first start, the same whatever way the
 user logs in, so that a PIN, a security key, automatic login and programs that
-run before login work. A stolen disk is covered by disk encryption; a service
-can also revoke its tokens.
+run before login work. The disk is not encrypted, so a stolen disk gives up
+the key and the files; the service can revoke its tokens.
 
 ## Who may use it
 
@@ -151,12 +155,11 @@ id is accepted as well.
 Only Settings signs in. A program that wants the user to add an account starts
 `settings cloud add SERVICE`, where `SERVICE` is `microsoft-work`,
 `microsoft-personal`, `google` or `apple`. Settings shows its
-Online Accounts page (`cloud` on the command line and in the code) and,
-once the list of the accounts is in, the popup that adds an account of that
-service; a Settings already running takes the request over and comes to the
-front. A popup already open is left as it is, and a service the system cannot
-add gets only the page. The program learns of the new account from the list of
-the accounts.
+Cloud page and, once the list of the accounts is in, the popup that adds an
+account of that service; a Settings already running takes the request over
+and comes to the front. A popup already open is left as it is, and a service
+the system cannot add gets only the page. The program learns of the new
+account from the list of the accounts.
 
 ## Signing in
 

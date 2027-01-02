@@ -76,6 +76,13 @@ layout_sticky_build(
 	tree->pin_count = 0;
 	tree->pin_up = NULL;
 	tree->pin_flags = 0;
+	tree->roll_box = NULL;
+	tree->roll_pins = NULL;
+	tree->roll_count = 0;
+	tree->roll_of = NULL;
+	tree->roll_flags = 0;
+	tree->roll_anchor_box = NULL;
+	tree->roll_anchored = 0;
 	tree->scroll_apart = 0;
 	error = layout_snap_collect(tree);
 	if (error != 0)
@@ -447,6 +454,40 @@ layout_sticky_limits(
 	return 1;
 }
 
+/*
+ * Tells whether the scroll container a sticky box is held in (limits->port)
+ * is also what limits it, and if so gives the room its content box less the
+ * box's margins leaves before the box's start (back) and past its end (on) on
+ * the vertical axis, before they are cut at 0 as layout_sticky_limits cuts
+ * them.  Returns 0 for a box another box limits.
+ */
+int
+layout_sticky_port_rooms(
+	const struct layout_box *box,
+	const struct layout_sticky_limits *limits,
+	layout_unit *back,
+	layout_unit *on)
+{
+	const struct layout_box *block;
+	layout_unit left;
+	layout_unit right;
+	layout_unit top;
+	layout_unit bottom;
+
+	/* Only a box its scroll container itself limits. */
+	block = sticky_limit_box(box);
+	if (block == NULL || block != limits->port)
+		return 0;
+
+	/* The edges of that content box less the margins, from where the flow put the box. */
+	sticky_limit_edges(box, block, &left, &right, &top, &bottom);
+	*back = top - limits->start;
+	*on = bottom - limits->end;
+
+	/* Succeeded: the scroller limits the box. */
+	return 1;
+}
+
 /* Moves the boxes placed by an anchor inside a sticky box (and not themselves inside it) with it. */
 static void
 sticky_follow(
@@ -629,6 +670,27 @@ sticky_followed(
 }
 
 /*
+ * Gives the pin the items painted for a box have: the pin of the box that
+ * moves it (layout_pin_tree_of), or, for a box of the content of the rolled
+ * scroller, the roll's pin that stands for it (layout_roll_pin).
+ */
+uint32_t
+layout_pin_of(
+	const struct layout_tree *tree,
+	const struct layout_box *box)
+{
+	uint32_t pin;
+	uint32_t shown;
+
+	/* The tree's pin of the box that moves it, and what stands for it in the rolled scroller's content. */
+	pin = layout_pin_tree_of(tree, box);
+	shown = layout_roll_pin(tree, box, pin);
+
+	/* Succeeded: the pin of the box's items. */
+	return shown;
+}
+
+/*
  * Gives the pin of the box that moves the box (the box's own, or the nearest
  * one around it that is a sticky or fixed box of the tree): 0 for none.  A
  * fixed box in the viewport that is not one of the tree's boxes does not move
@@ -636,7 +698,7 @@ sticky_followed(
  * is held by that box, so the search goes on from that box.
  */
 uint32_t
-layout_pin_of(
+layout_pin_tree_of(
 	const struct layout_tree *tree,
 	const struct layout_box *box)
 {

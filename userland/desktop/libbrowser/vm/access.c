@@ -42,9 +42,6 @@
 #include <stdio.h>
 #include <string.h>
 
-/* Native fallback chains and script getters share a finite property-operation budget per realm. */
-#define ACCESS_RECURSION_MAX 256U
-
 /* The depth of a property read's entry for an own property of a global object, whose native view or values made later keep it off the plain chains. */
 #define ACCESS_GET_DEPTH_GLOBAL_OWN	(VM_INLINE_CACHE_DEPTH_MAX + 1U)
 
@@ -169,7 +166,7 @@ static void access_descriptor_of(const struct vm_property *property, struct vm_d
 static int access_set_own_property(struct vm_realm *realm, const vm_value *object, vm_key key, struct vm_descriptor *descriptor, int *found);
 static int access_set_receiver(struct vm_realm *realm, const vm_value *object, vm_key key, const vm_value *value, const vm_value *receiver, int *done);
 static int access_set_exotic(const struct vm_object *object);
-static int access_set_starts_plain(const struct vm_realm *realm, const struct vm_object *object, vm_key key);
+static int access_set_starts_plain(const struct vm_object *object, vm_key key);
 static PORTABLE_NOINLINE enum access_set_way access_set_look(struct vm_object *object, vm_key key, uint32_t *slot, struct vm_shape **after, struct vm_object **rest);
 static PORTABLE_NOINLINE int access_set_add(struct vm_realm *realm, vm_value object, vm_key key, vm_value value);
 static int access_set_rest(struct vm_realm *realm, struct vm_object *rest, vm_key key, const vm_value *value, const vm_value *receiver, int *done);
@@ -212,25 +209,16 @@ vm_own_property_keys(
 	mark = vm_pin_enter(realm->heap);
 	vm_pin_wb_vector(realm->heap, keys);
 
-	/* Bound fallback recursion before any target operation. */
-	if (realm->property_depth >= ACCESS_RECURSION_MAX) {
-		status = vm_throw_range_error(realm, "Maximum property recursion exceeded");
-		goto cleanup;
-	}
-
 	/* Ordinary objects preserve their existing native policy and key order. */
-	realm->property_depth++;
 	if (object->kind == VM_KIND_PROXY)
 		status = access_proxy_own_keys(realm, (struct vm_proxy *)object, keys);
 	else
 		status = vm_object_own_keys(realm->heap, object, keys);
 
-	/* Retire the native depth and discard only this operation's partial append on failure. */
-	realm->property_depth--;
+	/* Discard only this operation's partial append on failure. */
 	if (status != 0)
 		keys->count = beginning;
 
-cleanup:
 	/* The list is the caller's alone again. */
 	vm_pin_leave(realm->heap, mark);
 	if (status != 0)
@@ -254,15 +242,10 @@ vm_get_prototype(
 	/* The object in use, for the caller may have one that was replaced. */
 	object = vm_object_now(object);
 
-	/* A native operation nested too deep is an error of the script's. */
+	/* An abrupt operation reports no prototype. */
 	*prototype = VM_VALUE_NULL;
-	if (realm->property_depth >= ACCESS_RECURSION_MAX) {
-		status = vm_throw_range_error(realm, "Maximum property recursion exceeded");
-		return status;
-	}
 
 	/* Ordinary prototype storage never invokes a native property callback or user script. */
-	realm->property_depth++;
 	if (object->kind == VM_KIND_PROXY) {
 		status = access_proxy_get_prototype(realm, (struct vm_proxy *)object, prototype);
 	} else {
@@ -271,8 +254,7 @@ vm_get_prototype(
 			*prototype = vm_value_newest(object->link.prototype);
 	}
 
-	/* Retire the native recursion depth on every completion path. */
-	realm->property_depth--;
+	/* Passes on a trap's abrupt completion. */
 	if (status != 0)
 		return status;
 
@@ -296,15 +278,10 @@ vm_set_prototype(
 	/* The object in use, for the caller may have one that was replaced. */
 	object = vm_object_now(object);
 
-	/* A native operation nested too deep is an error of the script's. */
+	/* An abrupt operation reports no acceptance. */
 	*done = 0;
-	if (realm->property_depth >= ACCESS_RECURSION_MAX) {
-		status = vm_throw_range_error(realm, "Maximum property recursion exceeded");
-		return status;
-	}
 
 	/* Proxy handling is realm-aware, while ordinary prototype policy remains a pure storage operation. */
-	realm->property_depth++;
 	if (object->kind == VM_KIND_PROXY) {
 		requested = VM_VALUE_NULL;
 		if (prototype != NULL)
@@ -315,8 +292,7 @@ vm_set_prototype(
 		*done = access_set_prototype(realm->heap, object, prototype);
 	}
 
-	/* An abrupt trap cannot leak native recursion depth. */
-	realm->property_depth--;
+	/* Passes on a trap's abrupt completion. */
 	if (status != 0)
 		return status;
 
@@ -335,7 +311,7 @@ vm_is_extensible(
 {
 	int status;
 
-	/* The object is not read after what may collect, so it needs no slot; the shared function counts the depth of native operations. */
+	/* The object is not read after what may collect, so it needs no slot. */
 	status = access_extensibility(realm, object, 0, extensible);
 	if (status != 0)
 		return status;
@@ -444,7 +420,7 @@ vm_property_get_as(
 	return access_property_get_as(realm, base, key, receiver, result, 0);
 }
 
-/* Reads a property while counting native recursion depth; engine is nonzero only for bytecode/JIT reads holding no unpinned cells. */
+/* Reads a property; engine is nonzero only for bytecode/JIT reads holding no unpinned cells. */
 static int
 access_property_get_as(
 	struct vm_realm *realm,
@@ -457,22 +433,13 @@ access_property_get_as(
 	int is_object;
 	int status;
 
-	/* Count native property recursion independently of interpreter call frames. */
-	if (realm->property_depth >= ACCESS_RECURSION_MAX) {
-		*result = VM_VALUE_UNDEFINED;
-		status = vm_throw_range_error(realm, "Maximum property recursion exceeded");
-		return status;
-	}
-
 	/* A data property of plain objects calls no script and allocates nothing. */
 	is_object = vm_value_is_object(*base);
 	if (is_object && access_get_plain(*base, key, result))
 		return 0;
 
-	/* This native frame owns one property-operation depth until it returns. */
-	realm->property_depth++;
+	/* Any other read goes by the receiver's whole protocol. */
 	status = access_get_receiver(realm, base, key, receiver, result, engine);
-	realm->property_depth--;
 	if (status != 0) {
 		/* A failed read has no value. */
 		*result = VM_VALUE_UNDEFINED;
@@ -627,7 +594,7 @@ access_intrinsic(
  * Finds the object a cached read of a string's property starts from:
  * String.prototype for a key that is neither the string's length nor an
  * index (a string has no other property of its own), or NULL for any other
- * value or key and at the native depth limit.
+ * value or key.
  */
 static PORTABLE_NOINLINE struct vm_object *
 access_string_holder(
@@ -637,8 +604,8 @@ access_string_holder(
 {
 	uint32_t index;
 
-	/* Only a string below the depth limit, and a key it does not have itself. */
-	if (!vm_value_is_string(base) || realm->property_depth >= ACCESS_RECURSION_MAX)
+	/* Only a string, and a key it does not have itself. */
+	if (!vm_value_is_string(base))
 		return NULL;
 	if (key == vm_common_key(realm->heap, VM_COMMON_KEY_LENGTH) || vm_value_is_array_index(key, &index))
 		return NULL;
@@ -818,11 +785,7 @@ vm_get_cached(
 	uint32_t level;
 	int status;
 
-	/*
-	 * Only objects have shapes, and a string's key read along
-	 * String.prototype's chain.  A read the entry answers recurses
-	 * nowhere, so only a miss looks at the native depth limit.
-	 */
+	/* Only objects have shapes, and a string's key read along String.prototype's chain. */
 	base = *place;
 	if (!vm_value_is_object(base)) {
 		object = access_string_holder(realm, base, key);
@@ -869,12 +832,6 @@ miss:
 		if (vm_value_is_object(base))
 			base = vm_value_cell(vm_object_fix(place));
 		goto again;
-	}
-
-	/* A property read at the native depth limit takes the general path to report it. */
-	if (realm->property_depth >= ACCESS_RECURSION_MAX) {
-		status = access_get_general(realm, base, key, result);
-		return status;
 	}
 
 	/* A plain chain is read, and remembered, with no slot pinned. */
@@ -944,12 +901,6 @@ again:
 		object = vm_object_fix(place);
 		base = *place;
 		goto again;
-	}
-
-	/* A write at the native depth limit takes the general path to report it (a hit above recurses nowhere). */
-	if (realm->property_depth >= ACCESS_RECURSION_MAX) {
-		status = access_set_general(realm, base, key, value, strict);
-		return status;
 	}
 
 	/* The general assignment, which may run a setter or add the property. */
@@ -1408,7 +1359,7 @@ vm_property_set(
 	way = ACCESS_SET_REST;
 	object = vm_object_of(*base);
 	rest = object;
-	plain = access_set_starts_plain(realm, object, key);
+	plain = access_set_starts_plain(object, key);
 	if (plain)
 		way = access_set_look(object, key, &slot, &after, &rest);
 
@@ -1458,7 +1409,6 @@ vm_property_set(
 
 /*
  * Writes an object's property while preserving the original receiver and Boolean refusal.
- * Ordinary, array, Proxy and fixed-buffer TypedArray dispatch share one operation depth.
  */
 int
 vm_property_set_as(
@@ -1472,15 +1422,10 @@ vm_property_set_as(
 	struct vm_object *holder;
 	int status;
 
-	/* A native operation nested too deep is an error of the script's. */
+	/* An abrupt assignment reports no acceptance. */
 	*done = 0;
-	if (realm->property_depth >= ACCESS_RECURSION_MAX) {
-		status = vm_throw_range_error(realm, "Maximum property recursion exceeded");
-		return status;
-	}
 
-	/* One native operation depth covers both Proxy and ordinary dispatch. */
-	realm->property_depth++;
+	/* Ordinary, array, Proxy and fixed-buffer TypedArray receivers each assign their own way. */
 	holder = vm_object_of(*object);
 	if (!access_set_exotic(holder)) {
 		status = access_set_receiver(realm, object, key, value, receiver, done);
@@ -1490,8 +1435,7 @@ vm_property_set_as(
 		status = access_set_typed(realm, object, key, value, receiver, done);
 	}
 
-	/* Neither a thrown trap nor a refused ordinary definition may leak depth. */
-	realm->property_depth--;
+	/* Passes on what a trap, a setter or a definition threw. */
 	if (status != 0)
 		return status;
 
@@ -1514,20 +1458,14 @@ vm_delete_property(
 	/* The object in use, for the caller may have one that was replaced. */
 	object = vm_object_now(object);
 
-	/* A native operation nested too deep is an error of the script's. */
+	/* An abrupt operation reports nothing deleted. */
 	*deleted = 0;
-	if (realm->property_depth >= ACCESS_RECURSION_MAX) {
-		status = vm_throw_range_error(realm, "Maximum property recursion exceeded");
-		return status;
-	}
 
 	/* The ordinary path retains its exact native policy and deletion semantics. */
-	realm->property_depth++;
 	if (object->kind == VM_KIND_PROXY)
 		status = access_proxy_delete(realm, (struct vm_proxy *)object, key, deleted);
 	else
 		status = vm_object_delete(realm->heap, object, key, deleted);
-	realm->property_depth--;
 	if (status != 0)
 		return status;
 
@@ -1659,17 +1597,11 @@ vm_has_property(
 	/* The object in use, for the caller may have one that was replaced. */
 	object = vm_object_now(object);
 
-	/* Bound native fallback recursion independently from interpreter call frames. */
+	/* An abrupt lookup finds nothing. */
 	*found = 0;
-	if (realm->property_depth >= ACCESS_RECURSION_MAX) {
-		status = vm_throw_range_error(realm, "Maximum property recursion exceeded");
-		return status;
-	}
 
-	/* This HasProperty frame owns one recursion count until its normal or abrupt return. */
-	realm->property_depth++;
+	/* Looks for the key on the object and along its prototype chain. */
 	status = access_has_property(realm, object, key, found);
-	realm->property_depth--;
 	if (status != 0)
 		return status;
 
@@ -1741,7 +1673,7 @@ vm_ordinary_has_instance(
 	vm_pin_local(realm->heap, &prototype);
 
 	/* A chain of bound callables recurses natively: a native nested too deep for the C stack is a stack overflow for the script. */
-	status = vm_stack_check(realm);
+	status = vm_stack_step(realm);
 	if (status != 0)
 		goto cleanup;
 
@@ -2554,13 +2486,8 @@ vm_get_own_property(
 	/* No descriptor is published before a successful complete internal operation. */
 	*found = 0;
 	memset(descriptor, 0, sizeof(*descriptor));
-	if (realm->property_depth >= ACCESS_RECURSION_MAX) {
-		status = vm_throw_range_error(realm, "Maximum property recursion exceeded");
-		return status;
-	}
 
 	/* Proxy lookup can run script; ordinary descriptors keep the original heap-only protocol. */
-	realm->property_depth++;
 	if (object->kind == VM_KIND_PROXY) {
 		status = access_proxy_get_own(realm, (struct vm_proxy *)object, key, descriptor, found);
 	} else {
@@ -2577,8 +2504,7 @@ vm_get_own_property(
 		}
 	}
 
-	/* Balance native depth on normal and abrupt returns. */
-	realm->property_depth--;
+	/* Passes on a trap's or a native hook's failure. */
 	if (status != 0)
 		return status;
 
@@ -2629,19 +2555,13 @@ vm_get_own_attributes(
 		}
 		return 0;
 	}
-	if (realm->property_depth >= ACCESS_RECURSION_MAX) {
-		status = vm_throw_range_error(realm, "Maximum property recursion exceeded");
-		return status;
-	}
 
 	/* The object stays in a slot while a native hook allocates, as for the descriptor. */
-	realm->property_depth++;
 	mark = vm_pin_enter(realm->heap);
 	owner = vm_value_cell(object);
 	vm_pin_argument(realm->heap, &owner);
 	present = vm_property_own_attributes(&owner, key, attributes);
 	vm_pin_leave(realm->heap, mark);
-	realm->property_depth--;
 	if (present < 0)
 		return -present;
 
@@ -4779,6 +4699,11 @@ access_proxy_get(
 		args[index] = VM_VALUE_UNDEFINED;
 	vm_pin_local_values(realm->heap, args, 3U);
 
+	/* A chain of Proxies nests in C: without room for one more it is a stack overflow for the script. */
+	status = vm_stack_step(realm);
+	if (status != 0)
+		goto cleanup;
+
 	/* A revoked Proxy fails before consulting the handler. */
 	if (target == VM_VALUE_NULL) {
 		status = vm_throw_type_error(realm, "Cannot get a property of a revoked Proxy");
@@ -4956,6 +4881,11 @@ access_proxy_has(
 	for (index = 0; index < 2U; index++)
 		args[index] = VM_VALUE_UNDEFINED;
 	vm_pin_local_values(realm->heap, args, 2U);
+
+	/* A chain of Proxies nests in C: without room for one more it is a stack overflow for the script. */
+	status = vm_stack_step(realm);
+	if (status != 0)
+		goto cleanup;
 
 	/* A revoked Proxy must fail before any handler access. */
 	if (target == VM_VALUE_NULL) {
@@ -5166,6 +5096,11 @@ access_proxy_get_own(
 		args[index] = VM_VALUE_UNDEFINED;
 	vm_pin_local_values(realm->heap, args, 2U);
 
+	/* A chain of Proxies nests in C: without room for one more it is a stack overflow for the script. */
+	status = vm_stack_step(realm);
+	if (status != 0)
+		goto cleanup;
+
 	/* A revoked record cannot consult any handler property. */
 	if (target == VM_VALUE_NULL) {
 		status = vm_throw_type_error(realm, "Cannot get a descriptor of a revoked Proxy");
@@ -5306,7 +5241,6 @@ access_proxy_define(
 	vm_value args[3];
 	unsigned index;
 	size_t mark;
-	int depth_owned;
 	int is_symbol;
 	int truth;
 	int present;
@@ -5330,16 +5264,12 @@ access_proxy_define(
 		args[index] = VM_VALUE_UNDEFINED;
 	vm_pin_local_values(realm->heap, args, 3U);
 
-	/* Bound native fallback recursion independently from interpreter call frames. */
-	depth_owned = 0;
-	if (realm->property_depth >= ACCESS_RECURSION_MAX) {
-		status = vm_throw_range_error(realm, "Maximum property recursion exceeded");
+	/* A chain of Proxies nests in C: without room for one more it is a stack overflow for the script. */
+	status = vm_stack_step(realm);
+	if (status != 0)
 		goto cleanup;
-	}
 
-	/* This frame owns one property depth until its normal or abrupt completion. */
-	realm->property_depth++;
-	depth_owned = 1;
+	/* A revoked Proxy fails before consulting the handler. */
 	if (target == VM_VALUE_NULL) {
 		status = vm_throw_type_error(realm, "Cannot define a property of a revoked Proxy");
 		goto cleanup;
@@ -5432,8 +5362,6 @@ access_proxy_define(
 
 cleanup:
 	/* Nothing of the operation is read any more. */
-	if (depth_owned)
-		realm->property_depth--;
 	vm_pin_leave(realm->heap, mark);
 	if (status != 0)
 		return status;
@@ -5504,10 +5432,9 @@ access_set_exotic(const struct vm_object *object)
 	return object->kind == VM_KIND_PROXY || object->kind == VM_KIND_TYPED_ARRAY;
 }
 
-/* Tells whether the shapes alone can say what an assignment does, as far as the object, the key and the depth tell. */
+/* Tells whether the shapes alone can say what an assignment does, as far as the object and the key tell. */
 static int
 access_set_starts_plain(
-	const struct vm_realm *realm,
 	const struct vm_object *object,
 	vm_key key)
 {
@@ -5530,10 +5457,6 @@ access_set_starts_plain(
 	/* A key that is an index is stored as an element, not by the shape. */
 	index = vm_value_is_int32(key);
 	if (index)
-		return 0;
-
-	/* The general way reads the receiver's own property one depth further, which the look must leave room for. */
-	if (realm->property_depth >= ACCESS_RECURSION_MAX - 1U)
 		return 0;
 
 	/* Succeeded: the shapes say it. */
@@ -5828,6 +5751,11 @@ access_proxy_set(
 	for (index = 0; index < 4U; index++)
 		args[index] = VM_VALUE_UNDEFINED;
 	vm_pin_local_values(realm->heap, args, 4U);
+
+	/* A chain of Proxies nests in C: without room for one more it is a stack overflow for the script. */
+	status = vm_stack_step(realm);
+	if (status != 0)
+		goto cleanup;
 
 	/* Revocation fails before consulting the handler. */
 	if (target == VM_VALUE_NULL) {
@@ -6153,7 +6081,7 @@ cleanup:
 	return 0;
 }
 
-/* Runs one of the two extensibility operations within the depth of native operations. */
+/* Runs one of the two extensibility operations. */
 static int
 access_extensibility(
 	struct vm_realm *realm,
@@ -6166,15 +6094,10 @@ access_extensibility(
 	/* The object in use, for the caller may have one that was replaced. */
 	object = vm_object_now(object);
 
-	/* A native operation nested too deep is an error of the script's. */
+	/* An abrupt operation reports no answer. */
 	*result = 0;
-	if (realm->property_depth >= ACCESS_RECURSION_MAX) {
-		status = vm_throw_range_error(realm, "Maximum property recursion exceeded");
-		return status;
-	}
 
-	/* Every dispatch owns exactly one depth count until its normal or abrupt completion. */
-	realm->property_depth++;
+	/* A Proxy asks its trap; an ordinary object answers from its own flags. */
 	if (object->kind == VM_KIND_PROXY) {
 		status = access_proxy_extensibility(realm, (struct vm_proxy *)object, prevent, result);
 	} else if (prevent) {
@@ -6186,8 +6109,7 @@ access_extensibility(
 			*result = 0;
 	}
 
-	/* The depth is the caller's again. */
-	realm->property_depth--;
+	/* Passes on a trap's abrupt completion. */
 	if (status != 0)
 		return status;
 
@@ -6222,6 +6144,11 @@ access_proxy_extensibility(
 	vm_pin_argument(realm->heap, &handler);
 	vm_pin_local(realm->heap, &method);
 	vm_pin_local(realm->heap, &produced);
+
+	/* A chain of Proxies nests in C: without room for one more it is a stack overflow for the script. */
+	status = vm_stack_step(realm);
+	if (status != 0)
+		goto cleanup;
 
 	/* Reject revocation before observing the current handler method. */
 	if (target == VM_VALUE_NULL) {
@@ -6326,6 +6253,11 @@ access_proxy_delete(
 	for (index = 0; index < 2U; index++)
 		args[index] = VM_VALUE_UNDEFINED;
 	vm_pin_local_values(realm->heap, args, 2U);
+
+	/* A chain of Proxies nests in C: without room for one more it is a stack overflow for the script. */
+	status = vm_stack_step(realm);
+	if (status != 0)
+		goto cleanup;
 
 	/* Revocation fails before any handler lookup or target observation. */
 	if (target == VM_VALUE_NULL) {
@@ -6474,6 +6406,11 @@ access_proxy_get_prototype(
 	vm_pin_local(realm->heap, &produced);
 	vm_pin_local(realm->heap, &actual);
 
+	/* A chain of Proxies nests in C: without room for one more it is a stack overflow for the script. */
+	status = vm_stack_step(realm);
+	if (status != 0)
+		goto cleanup;
+
 	/* Reject revoked input before reading its handler. */
 	if (target == VM_VALUE_NULL) {
 		status = vm_throw_type_error(realm, "Cannot get the prototype of a revoked Proxy");
@@ -6570,6 +6507,11 @@ access_proxy_set_prototype(
 	for (index = 0; index < 2U; index++)
 		args[index] = VM_VALUE_UNDEFINED;
 	vm_pin_local_values(realm->heap, args, 2U);
+
+	/* A chain of Proxies nests in C: without room for one more it is a stack overflow for the script. */
+	status = vm_stack_step(realm);
+	if (status != 0)
+		goto cleanup;
 
 	/* A revoked input fails before handler lookup. */
 	if (target == VM_VALUE_NULL) {
@@ -6786,6 +6728,11 @@ access_proxy_own_keys(
 	vm_pin_wb_vector(realm->heap, &lists[ACCESS_OWN_FIXED_KEYS]);
 	wb_vector_init(&lists[ACCESS_OWN_CONFIGURABLE_KEYS], sizeof(vm_value));
 	vm_pin_wb_vector(realm->heap, &lists[ACCESS_OWN_CONFIGURABLE_KEYS]);
+
+	/* A chain of Proxies nests in C: without room for one more it is a stack overflow for the script. */
+	status = vm_stack_step(realm);
+	if (status != 0)
+		goto cleanup;
 
 	/* Revocation fails before the current handler method is observed. */
 	if (target == VM_VALUE_NULL) {

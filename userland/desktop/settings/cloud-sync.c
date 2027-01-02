@@ -203,7 +203,10 @@ se_cloud_sync_line(
 	char *text,
 	size_t size)
 {
-	static const struct ol_status_account nothing = { "", "", 0, 0U, 0U, 0U, -1, 0, "", 0 };
+	static const struct ol_status_account nothing = {
+		.total = -1,
+		.work = { .list_total = -1, .up_percent = -1, .down_percent = -1, .percent = -1 }
+	};
 	const struct ol_status_account *entry;
 	const char *use_name;
 	const char *pattern;

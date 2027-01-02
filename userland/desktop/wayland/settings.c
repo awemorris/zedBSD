@@ -192,7 +192,7 @@ kwl_settings_open(
 	if (server->wallpaper_path != NULL)
 		kwl_settings_store_default(store, "wallpaper", server->wallpaper_path);
 
-	/* Makes the command line's look (--solid) the look's default. */
+	/* Makes the command line's look (--simple or --solid) the look's default. */
 	settings_look_default(store, server);
 
 	/* Makes the command line's opacity, in whole percent, the opacity's default. */
@@ -1056,7 +1056,7 @@ settings_look_solid(
 	return value == 1 ? 1U : 0U;
 }
 
-/* Makes the command line's look the look's default: --solid is desktop.look 1 while it is not chosen. */
+/* Makes the command line's look the look's default: a solid look is desktop.look 1 while it is not chosen. */
 static void
 settings_look_default(
 	struct kwl_settings_store *store,
@@ -1073,8 +1073,9 @@ settings_look_default(
 
 /*
  * Puts desktop.look into effect.  At the start the look is chosen by the
- * value (the command line's, or the file's over it); afterwards the look the
- * session draws stays, and the value is the next login's.
+ * value (the command line's, or the file's over it), unless the command
+ * line's look is fixed; afterwards the look the session draws stays, and the
+ * value is the next login's.
  */
 static void
 settings_apply_look(
@@ -1101,8 +1102,11 @@ settings_apply_look(
 		return;
 	}
 
-	/* The look is chosen before it is made, and the windows' opacity follows it (it was put into effect before the look was known). */
-	server->glass_solid = settings_look_solid(server->glass, server->greeter, number);
+	/* The look is chosen before it is made; a look the command line fixed is not moved by the setting. */
+	if (!server->look_fixed)
+		server->glass_solid = settings_look_solid(server->glass, server->greeter, number);
+
+	/* The windows' opacity follows the look either way (it was put into effect before the look was known). */
 	settings_apply_opacity(server);
 }
 

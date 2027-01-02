@@ -16,6 +16,8 @@
  * bounded (internal.h), so a page cannot make the list grow without end.
  * Finishing the list also records how far each fill, image and pattern
  * reaches, which lets the rasterizer pass over those outside its target.
+ * The list also holds the soft masks its fills, images and patterns are
+ * drawn through.
  */
 
 #include <errno.h>
@@ -98,6 +100,7 @@ pdf_display_free(
 
 	/* Frees the arrays and the builder itself. */
 	free(builder->bounds);
+	free(builder->item_masks);
 	free(builder->images);
 	free(builder->items);
 	free(builder->verb_starts);
@@ -163,6 +166,11 @@ pdf_display_add_path(
 	builder->verb_starts[builder->items_count] = builder->verbs_count;
 	builder->point_starts[builder->items_count] = builder->points_count;
 
+	/* Gives the item the soft mask in use; a clip is not drawn, so that it takes none. */
+	builder->item_masks[builder->items_count] = builder->mask_number;
+	if (type == PDF_ITEM_CLIP_PUSH)
+		builder->item_masks[builder->items_count] = 0;
+
 	/* Publishes the item and its path. */
 	builder->verbs_count += verb_count;
 	builder->points_count += point_count;
@@ -223,6 +231,7 @@ pdf_display_add_image(
 	item->interpolate = style->interpolate;
 	builder->verb_starts[builder->items_count] = 0;
 	builder->point_starts[builder->items_count] = 0;
+	builder->item_masks[builder->items_count] = builder->mask_number;
 
 	/* Publishes the item and counts its pixels. */
 	builder->items_count++;
@@ -329,10 +338,84 @@ pdf_display_add_clip_pop(
 	item->type = PDF_ITEM_CLIP_POP;
 	builder->verb_starts[builder->items_count] = 0;
 	builder->point_starts[builder->items_count] = 0;
+	builder->item_masks[builder->items_count] = 0;
 	builder->items_count++;
 
 	/* Succeeded: the clip ends here. */
 	return 0;
+}
+
+/*
+ * Adds a soft mask to the list, taking its levels (malloc'd, width * height
+ * bytes) over, and reports the number items are given to be drawn through it.
+ *
+ * mask supplies everything but the levels, which are the builder's or freed
+ * even when the mask is refused.  levels may be NULL for a mask without
+ * pixels, which is its outside level everywhere.  Reports ENOTSUP past the
+ * most masks a list may hold, EINVAL for a parent that is not one of the
+ * list's masks and ENOMEM past the pixels a list may hold.
+ */
+int
+pdf_display_add_mask(
+	struct pdf_display_builder *builder,
+	unsigned char *levels,
+	const struct pdf_display_mask *mask,
+	unsigned char *number)
+{
+	struct pdf_display_mask *added;
+	int error;
+
+	/* Refuses a mask past the most a list may hold. */
+	if (builder->masks_count >= PDF_DISPLAY_MASKS_MAX) {
+		free(levels);
+		return ENOTSUP;
+	}
+
+	/* Refuses a parent that is not an earlier mask, so that a chain of parents ends. */
+	if (mask->parent > builder->masks_count) {
+		free(levels);
+		return EINVAL;
+	}
+
+	/* Refuses a size whose pixels could not be counted without overflowing. */
+	if (mask->height != 0 && mask->width > PDF_DISPLAY_PIXELS_MAX / mask->height) {
+		free(levels);
+		return ENOMEM;
+	}
+
+	/* Refuses pixels without their levels. */
+	if (levels == NULL && mask->width != 0 && mask->height != 0)
+		return EINVAL;
+
+	/* Hands the levels to the list, which counts them with its pixels. */
+	if (levels != NULL) {
+		error = pdf_display_keep_pixels(builder, levels, mask->width, mask->height);
+		if (error != 0)
+			return error;
+	}
+
+	/* Records the mask with the levels the list now owns. */
+	added = &builder->masks[builder->masks_count];
+	*added = *mask;
+	added->levels = levels;
+	builder->masks_count++;
+
+	/* Succeeded: the mask's number is one more than its index. */
+	*number = (unsigned char)builder->masks_count;
+	return 0;
+}
+
+/*
+ * Chooses the soft mask the items added from now on are drawn through: a
+ * number pdf_display_add_mask() reported, or 0 for none.
+ */
+void
+pdf_display_use_mask(
+	struct pdf_display_builder *builder,
+	unsigned char number)
+{
+	/* The items added next take this number. */
+	builder->mask_number = number;
 }
 
 /*
@@ -375,6 +458,7 @@ grow_items(
 	struct pdf_display_item *items;
 	size_t *verb_starts;
 	size_t *point_starts;
+	unsigned char *item_masks;
 	size_t capacity;
 
 	/* Nothing to do while there is room. */
@@ -398,11 +482,17 @@ grow_items(
 		return ENOMEM;
 	builder->verb_starts = verb_starts;
 
-	/* Grows where their points start; only now do all three arrays have the room. */
+	/* Grows where their points start. */
 	point_starts = realloc(builder->point_starts, capacity * sizeof(*point_starts));
 	if (point_starts == NULL)
 		return ENOMEM;
 	builder->point_starts = point_starts;
+
+	/* Grows their soft masks' numbers; only now do all four arrays have the room. */
+	item_masks = realloc(builder->item_masks, capacity * sizeof(*item_masks));
+	if (item_masks == NULL)
+		return ENOMEM;
+	builder->item_masks = item_masks;
 	builder->items_capacity = capacity;
 
 	/* Succeeded: one more item fits. */

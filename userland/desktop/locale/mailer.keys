@@ -185,11 +185,15 @@ msg	{1} and {2} more: no saved passwords. Enter them in Edit Account.
 # Adding and editing an account (view.c, services.c, main.c).
 msg	Add an Account
 msg	Choose the mail you use.
-msg	The others sign in under Online Accounts in Settings. The account then appears here.
+msg	The others sign in under Cloud in Settings. The account then appears here.
 msg	Finish signing in in Settings. The account appears here by itself.
 msg	{1} is signed in. Turn on Mail in Settings.
 msg	Work or school account
-msg	Personal Microsoft account
+msg	Entra ID (Azure AD)
+msg	Entra ID
+msg	Microsoft Account
+msg	Outlook.com, Hotmail
+msg	Google Account
 msg	Other (IMAP)
 msg	Enter the servers' names and a password
 msg	Settings could not be opened.
@@ -202,9 +206,10 @@ msg	Sign In
 msg	Sign-in codes
 msg	Let Browser fill in sign-in codes from the mail that comes in.
 msg	Mail reads with IMAP and sends with SMTP. With Gmail, use an app password.
-msg	For this address, go back and choose Outlook.com.
-msg	For this address, go back and choose Google.
+msg	For this address, go back and choose Microsoft Account.
+msg	For this address, go back and choose Google Account.
 msg	For this address, go back and choose Apple Account.
+msg	With iCloud, use an app-specific password made at account.apple.com.
 msg	Write the email address and its password.
 msg	A server is not written right.
 msg	Signing in...

@@ -29,6 +29,9 @@ static int protocol_check_opened(const struct pdfp_message *message);
 static int protocol_check_tile_reply(const struct pdfp_message *message);
 static int protocol_check_links_reply(const struct pdfp_message *message);
 static int protocol_check_text_reply(const struct pdfp_message *message);
+static int protocol_check_outline_reply(const struct pdfp_message *message);
+static int protocol_check_image_reply(const struct pdfp_message *message);
+static int protocol_check_image(const struct pdfp_message *message);
 static int protocol_check_page(const struct pdfp_message *message);
 static int protocol_box_valid(float left, float top, float right, float bottom);
 static int protocol_check_open(const struct pdfp_message *message);
@@ -100,6 +103,25 @@ pdfp_encode(
 		protocol_put32(header + 24, message->page);
 		protocol_put32(header + 28, message->count);
 		break;
+	case PDFP_OUTLINE:
+		/* It has no fields: the question is about the whole document. */
+		break;
+	case PDFP_OUTLINE_REPLY:
+		protocol_put32(header + 20, message->status);
+		protocol_put32(header + 24, message->mode);
+		protocol_put32(header + 28, message->count);
+		protocol_put32(header + 32, message->titles_length);
+		break;
+	case PDFP_IMAGE:
+		protocol_put32(header + 20, message->page);
+		protocol_put_float(header + 24, message->place_x);
+		protocol_put_float(header + 28, message->place_y);
+		break;
+	case PDFP_IMAGE_REPLY:
+		protocol_put32(header + 20, message->status);
+		protocol_put32(header + 24, message->page);
+		protocol_put32(header + 28, message->found);
+		break;
 	default:
 		break;
 	}
@@ -112,7 +134,11 @@ uint32_t
 pdfp_payload_length(
 	const struct pdfp_message *message)
 {
-	/* An OPEN carries the password, SIZES, LINKS and TEXT answers their entries, the rest nothing. */
+	/*
+	 * An OPEN carries the password, SIZES, LINKS, TEXT and OUTLINE answers
+	 * their entries (LINKS and OUTLINE their strings too), an IMAGE answer
+	 * that found one its corners, the rest nothing.
+	 */
 	if (message->kind == PDFP_OPEN)
 		return message->password_length;
 	if (message->kind == PDFP_SIZES_REPLY)
@@ -121,6 +147,10 @@ pdfp_payload_length(
 		return message->count * PDFP_LINK_ENTRY + message->uris_length;
 	if (message->kind == PDFP_TEXT_REPLY)
 		return message->count * PDFP_CHARACTER_ENTRY;
+	if (message->kind == PDFP_OUTLINE_REPLY)
+		return message->count * PDFP_ROW_ENTRY + message->titles_length;
+	if (message->kind == PDFP_IMAGE_REPLY && message->found == 1U)
+		return PDFP_QUAD_BYTES;
 	return 0;
 }
 
@@ -153,6 +183,13 @@ pdfp_decode_request(
 	case PDFP_LINKS:
 	case PDFP_TEXT:
 		error = protocol_check_page(message);
+		break;
+	case PDFP_OUTLINE:
+		/* Nothing of it can be out of range. */
+		error = 0;
+		break;
+	case PDFP_IMAGE:
+		error = protocol_check_image(message);
 		break;
 	default:
 		error = -1;
@@ -203,6 +240,12 @@ pdfp_decode_reply(
 		break;
 	case PDFP_TEXT_REPLY:
 		error = protocol_check_text_reply(message);
+		break;
+	case PDFP_OUTLINE_REPLY:
+		error = protocol_check_outline_reply(message);
+		break;
+	case PDFP_IMAGE_REPLY:
+		error = protocol_check_image_reply(message);
 		break;
 	default:
 		error = -1;
@@ -279,6 +322,14 @@ pdfp_reply_matches(
 		return 1;
 	case PDFP_TEXT:
 		if (reply->kind != PDFP_TEXT_REPLY || reply->page != request->page)
+			return 0;
+		return 1;
+	case PDFP_OUTLINE:
+		if (reply->kind != PDFP_OUTLINE_REPLY)
+			return 0;
+		return 1;
+	case PDFP_IMAGE:
+		if (reply->kind != PDFP_IMAGE_REPLY || reply->page != request->page)
 			return 0;
 		return 1;
 	default:
@@ -474,6 +525,128 @@ pdfp_character_valid(
 	return 1;
 }
 
+/*
+ * Writes one entry of an OUTLINE answer.
+ */
+void
+pdfp_row_encode(
+	unsigned char entry[PDFP_ROW_ENTRY],
+	const struct pdfp_row *row)
+{
+	/* Where the title is, where the row goes, then how it sits in the tree. */
+	protocol_put32(entry, row->title);
+	protocol_put32(entry + 4, row->title_length);
+	protocol_put32(entry + 8, row->page);
+	protocol_put_float(entry + 12, row->top);
+	protocol_put32(entry + 16, row->depth);
+	protocol_put32(entry + 20, row->flags);
+}
+
+/*
+ * Reads one entry of an OUTLINE answer.
+ */
+void
+pdfp_row_decode(
+	const unsigned char entry[PDFP_ROW_ENTRY],
+	struct pdfp_row *row)
+{
+	/* Where the title is, where the row goes, then how it sits in the tree. */
+	row->title = protocol_get32(entry);
+	row->title_length = protocol_get32(entry + 4);
+	row->page = protocol_get32(entry + 8);
+	row->top = protocol_get_float(entry + 12);
+	row->depth = protocol_get32(entry + 16);
+	row->flags = protocol_get32(entry + 20);
+}
+
+/*
+ * Reports whether a row as read is usable.
+ */
+int
+pdfp_row_valid(
+	const struct pdfp_row *row,
+	uint32_t titles_length,
+	uint32_t page_count)
+{
+	uint64_t end;
+
+	/* A title within the titles; the sum is made in 64 bits. */
+	end = (uint64_t)row->title + (uint64_t)row->title_length;
+	if (row->title_length > PDFP_TITLE_MAX || end > (uint64_t)titles_length)
+		return 0;
+
+	/* A depth and flags there can be. */
+	if (row->depth >= PDFP_DEPTH_MAX)
+		return 0;
+	if ((row->flags & ~PDFP_ROW_CLOSED) != 0U)
+		return 0;
+
+	/* A row that goes to no page says no place on it. */
+	if (row->page == PDFP_NO_PAGE) {
+		if (row->top == -1.0f)
+			return 1;
+		return 0;
+	}
+
+	/* A page of the document, and a place on it or none. */
+	if (row->page >= page_count)
+		return 0;
+	if (row->top == -1.0f)
+		return 1;
+	if (!(row->top >= 0.0f && row->top <= PDFP_SIDE_MAX))
+		return 0;
+	return 1;
+}
+
+/*
+ * Writes the corners of an IMAGE answer.
+ */
+void
+pdfp_quad_encode(
+	unsigned char bytes[PDFP_QUAD_BYTES],
+	const float quad[8])
+{
+	size_t at;
+
+	/* The four corners, each across then down. */
+	for (at = 0U; at < 8U; at++)
+		protocol_put_float(bytes + 4U * at, quad[at]);
+}
+
+/*
+ * Reads the corners of an IMAGE answer.
+ */
+void
+pdfp_quad_decode(
+	const unsigned char bytes[PDFP_QUAD_BYTES],
+	float quad[8])
+{
+	size_t at;
+
+	/* The four corners, each across then down. */
+	for (at = 0U; at < 8U; at++)
+		quad[at] = protocol_get_float(bytes + 4U * at);
+}
+
+/*
+ * Reports whether corners as read are usable.
+ */
+int
+pdfp_quad_valid(
+	const float quad[8])
+{
+	size_t at;
+
+	/* Each number within the protocol's places; written so that a value that is not a number fails. */
+	for (at = 0U; at < 8U; at++) {
+		if (!(quad[at] >= -PDFP_PLACE_MAX && quad[at] <= PDFP_PLACE_MAX))
+			return 0;
+	}
+
+	/* Succeeded: the corners may be used. */
+	return 1;
+}
+
 /* Writes 32 bits, the low byte first. */
 static void
 protocol_put32(
@@ -603,6 +776,25 @@ protocol_decode(
 		message->status = protocol_get32(header + 20);
 		message->page = protocol_get32(header + 24);
 		message->count = protocol_get32(header + 28);
+		break;
+	case PDFP_OUTLINE:
+		/* It has no fields. */
+		break;
+	case PDFP_OUTLINE_REPLY:
+		message->status = protocol_get32(header + 20);
+		message->mode = protocol_get32(header + 24);
+		message->count = protocol_get32(header + 28);
+		message->titles_length = protocol_get32(header + 32);
+		break;
+	case PDFP_IMAGE:
+		message->page = protocol_get32(header + 20);
+		message->place_x = protocol_get_float(header + 24);
+		message->place_y = protocol_get_float(header + 28);
+		break;
+	case PDFP_IMAGE_REPLY:
+		message->status = protocol_get32(header + 20);
+		message->page = protocol_get32(header + 24);
+		message->found = protocol_get32(header + 28);
 		break;
 	default:
 		break;
@@ -768,6 +960,65 @@ protocol_check_text_reply(
 
 	/* No more characters than one answer has. */
 	if (message->count > PDFP_CHARACTERS_MAX)
+		return -1;
+	return 0;
+}
+
+/* Checks an OUTLINE_REPLY's status, mode, count and titles; the counts are checked before any length is made of them. */
+static int
+protocol_check_outline_reply(
+	const struct pdfp_message *message)
+{
+	/* A status of this version that an open document can give, and a way of showing the reader has. */
+	if (message->status > PDFP_UNSUPPORTED || message->status == PDFP_PASSWORD)
+		return -1;
+	if (message->mode > PDFP_PAGE_MODE_MAX)
+		return -1;
+
+	/* An outline that was not read says nothing. */
+	if (message->status != PDFP_OK && (message->count != 0U || message->titles_length != 0U))
+		return -1;
+
+	/* No more rows or titles than one answer has, and no title without a row. */
+	if (message->count > PDFP_ROWS_MAX || message->titles_length > PDFP_TITLES_MAX)
+		return -1;
+	if (message->count == 0U && message->titles_length != 0U)
+		return -1;
+	return 0;
+}
+
+/* Checks an IMAGE_REPLY's status, page and whether it found one. */
+static int
+protocol_check_image_reply(
+	const struct pdfp_message *message)
+{
+	/* A status of this version that an open document can give, and a page there can be. */
+	if (message->status > PDFP_UNSUPPORTED || message->status == PDFP_PASSWORD)
+		return -1;
+	if (message->page >= PDFP_PAGES_MAX)
+		return -1;
+
+	/* Found or not, and a page that was not read finds nothing. */
+	if (message->found > 1U)
+		return -1;
+	if (message->status != PDFP_OK && message->found != 0U)
+		return -1;
+	return 0;
+}
+
+/* Checks the page and the point an IMAGE names. */
+static int
+protocol_check_image(
+	const struct pdfp_message *message)
+{
+	/* A page a document can have. */
+	if (message->page >= PDFP_PAGES_MAX)
+		return -1;
+
+	/* A point within the protocol's places, written so that a value that is not a number fails too. */
+	if (!(message->place_x >= -PDFP_PLACE_MAX && message->place_x <= PDFP_PLACE_MAX))
+		return -1;
+	if (!(message->place_y >= -PDFP_PLACE_MAX && message->place_y <= PDFP_PLACE_MAX))
 		return -1;
 	return 0;
 }

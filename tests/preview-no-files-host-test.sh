@@ -21,7 +21,7 @@ flags=$(sed -n 's/^STANDALONE_PROGRAM_CFLAGS += //p' $P/Makefile)
 ${CC:-cc} -std=gnu17 -D_GNU_SOURCE -O1 -g $flags -DKEILAND_DATADIR='"/usr/share"' \
     -Wl,--wrap=fopen -Wl,--wrap=open \
     -I. -Iapps/keiland/include -I"$root/include" "$out/wrap.c" \
-    $P/main.c $P/make.c $P/decode.c $P/scale.c $P/fonts.c $P/info.c $P/zedbsd/confine.c \
+    $P/main.c $P/make.c $P/view.c $P/view-make.c $P/view-gif.c $P/decode.c $P/scale.c $P/fonts.c $P/info.c $P/zedbsd/confine.c \
     userland/desktop/picture/picture.c userland/desktop/photos/exif.c \
     userland/desktop/libpdf/*.c userland/desktop/libtruetype/*.c \
     -L"$root/lib" -Wl,-rpath,"$(cd "$root/lib" && pwd -P)" "$root/lib/libkeiland-compat.a" -l:libpng.so -l:libjpeg.so -l:libgif.so -l:libz.so -lm -o "$out/preview" 2> "$out/build.log" ||

@@ -1873,7 +1873,7 @@ om_get_array_size(
 
 	/* Resolves the current array generation and reads its size. */
 	arr = start_array_read(env, arr_val);
-	*size = arr->size;
+	*size = atomic_load_acquire_size(&arr->size);
 
 	/* Succeeded: the array element count is stored in *size. */
 	return true;
@@ -1890,15 +1890,28 @@ om_read_array(
 	struct rt_value *val)
 {
 	struct rt_array *arr;
+	size_t size;
 	int seq1;
 	int seq2;
 
 	/* Resolves the current array generation for reading. */
 	arr = start_array_read(env, arr_val);
 
+	/*
+	 * Samples the size before the element.  A writer publishes a grown
+	 * size after the element that it counts, so an element below the
+	 * size is never read as it was before the append.
+	 */
+	if (!arr->shared)
+		size = arr->size;
+	else
+		size = atomic_load_acquire_size(&arr->size);
+
 	/* Rejects an out-of-range array index. */
-	if (index >= arr->alloc_size)
+	if (index >= size) {
+		rt_error(env, N_TR("Array index %ld is out-of-range."), index);
 		return false;
+	}
 
 	/* Reads directly when thread-local, or under SeqLock when shared. */
 	if (!arr->shared) {
@@ -1988,8 +2001,9 @@ retry:
 	arr->table[index] = *val;
 	increment_array_seqlock(env, arr);
 
+	/* Publishes a grown size only after the element that it counts. */
 	if (index >= arr->size)
-		arr->size = index + 1;
+		atomic_store_release_size(&arr->size, index + 1);
 
 	/* Records cross-generation references before releasing the write lock. */
 	rt_gc_array_write_barrier(env, arr, index, val);
@@ -2077,7 +2091,7 @@ retry:
 	 * thread may append to a shared source meanwhile.  It is also limited
 	 * to the capacity of the copy, so that no size can overrun it.
 	 */
-	copy_size = s->size;
+	copy_size = atomic_load_acquire_size(&s->size);
 	if (copy_size > size)
 		copy_size = size;
 

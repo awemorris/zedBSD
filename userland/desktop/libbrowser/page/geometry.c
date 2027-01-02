@@ -3159,9 +3159,24 @@ page_scroll(
 	return;
 }
 
+/* Tells whether a node is another one or one of what it is in, in the flat tree. */
+static int
+geometry_flat_holds(
+	const struct dom_node *holder,
+	struct dom_node *node)
+{
+	/* Up from the node. */
+	while (node != NULL && node != holder)
+		node = dom_flat_parent(node);
+
+	/* NULL: it is not in the holder. */
+	return node != NULL;
+}
+
 /*
  * Puts the SVG elements under a point inside an inline svg, from the one drawn there up to the svg's child, in front of
- * the svg in the list a point's hit lists, and makes the one drawn there the click's target in place of the svg.
+ * the svg in the list a point's hit lists, and makes the one drawn there the click's target in place of the svg.  HTML
+ * in a foreignObject that the svg does not show at the point leaves the list.
  */
 static int
 geometry_svg_elements(
@@ -3178,6 +3193,7 @@ geometry_svg_elements(
 	size_t count;
 	size_t extra;
 	size_t index;
+	int holds;
 
 	if (elements->count == 0)
 		return 0;
@@ -3185,6 +3201,34 @@ geometry_svg_elements(
 	hit = page_hit_svg(tree, first, x, y);
 	if (hit == first)
 		return 0;
+
+	/* The first of the list that holds what is drawn there: the svg, or what it is in. */
+	for (index = 0; index < elements->count; index++) {
+		holds = geometry_flat_holds(*(struct dom_node **)wb_vector_at(elements, index), hit);
+		if (holds)
+			break;
+	}
+
+	/* A list of the top one alone has the HTML the svg does not show there: what is drawn there takes its place. */
+	if (index == elements->count) {
+		*(struct dom_node **)wb_vector_at(elements, 0) = hit;
+		elements->count = 1;
+		if (*target == first)
+			*target = hit;
+		return 0;
+	}
+
+	/* The listed HTML the svg does not show there leaves the front of a longer list. */
+	if (index > 0) {
+		if (*target == first)
+			*target = hit;
+		first = *(struct dom_node **)wb_vector_at(elements, index);
+		for (count = index; count < elements->count; count++)
+			*(struct dom_node **)wb_vector_at(elements, count - index) = *(struct dom_node **)wb_vector_at(elements, count);
+		elements->count -= index;
+		if (hit == first)
+			return 0;
+	}
 
 	/* The chain from the element drawn there up to the svg, which is not in it. */
 	extra = 0;

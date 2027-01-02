@@ -91,6 +91,18 @@ struct kl_text_line {
 	int height;
 };
 
+/* The most parts kl_text_spans gives (KL_VERSION 144). */
+#define KL_TEXT_SPANS		16U
+
+/*
+ * A part of a drawn string: its left and right ends, in pixels from the left
+ * end the string is drawn from (KL_VERSION 144).
+ */
+struct kl_text_span {
+	int left;
+	int right;
+};
+
 /* The text (text.c). */
 /* A text that failed to open (or was closed) stays usable: every string has width 0 and draws nothing, kl_text_metrics gives an estimate from the size, and kl_text_close may be called again. */
 int kl_text_open(struct kl_text *text, const char *primary, const char *fallback);
@@ -104,6 +116,15 @@ int kl_text_draw(struct kl_text *text, struct kl_canvas *canvas, int x, int base
 int kl_text_draw_fit(struct kl_text *text, struct kl_canvas *canvas, int x, int baseline, const char *string, unsigned pixels, int bold, int width, kl_color color);
 size_t kl_text_fit(struct kl_text *text, const char *string, unsigned pixels, int bold, int width, char *out, size_t size);
 size_t kl_text_break(struct kl_text *text, const char *string, unsigned pixels, int bold, int width);
+/*
+ * KL_VERSION 144: a string with Hebrew or Arabic text is drawn in the order it
+ * is read, so the width of its start is not where the rest stands.
+ * kl_text_place says where a caret at a byte offset of the string stands, and
+ * kl_text_spans finds the parts that show its bytes from one offset to another
+ * (at most KL_TEXT_SPANS, from the left; their count is returned).
+ */
+int kl_text_place(struct kl_text *text, const char *string, size_t length, size_t offset, unsigned pixels, int bold);
+unsigned kl_text_spans(struct kl_text *text, const char *string, size_t length, size_t from, size_t to, unsigned pixels, int bold, struct kl_text_span *spans);
 uint32_t kl_utf8_next(const char *string, size_t length, size_t *index);
 
 #ifdef __cplusplus

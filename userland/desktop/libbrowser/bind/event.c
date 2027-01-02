@@ -73,6 +73,7 @@ static void event_window_press(struct bind_window *window, int button);
 static int event_dispatch_run(struct vm_cover cover, struct bind_window *window, vm_value target, vm_value event_value, int counted, int *canceled);
 static int event_plain_input(const struct bind_event *event);
 static double event_input_stamp(struct bind_window *window, double now);
+static double event_time_of(const struct bind_window *window, int64_t made_us, double now);
 static int event_target_construct(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static struct dom_element *event_popover_invoker(const struct bind_event *event, vm_value target);
 static int event_popover_activate(struct dom_element *invoker);
@@ -551,6 +552,7 @@ bind_event_create(
 	state->view = VM_VALUE_NULL;
 	state->submitter = VM_VALUE_NULL;
 	state->related = VM_VALUE_NULL;
+	state->coalesced = VM_VALUE_UNDEFINED;
 	state->target_range = NULL;
 	state->target_root = NULL;
 	for (slot = 0; slot < BIND_EVENT_SURFACE_SLOTS; slot++)
@@ -2674,24 +2676,43 @@ bind_event_input_time(
 	event_input_us = input_us;
 }
 
+/*
+ * Reports the window's time at a moment of the monotonic clock in
+ * microseconds, not after latest; latest when it cannot be told.
+ */
+double
+bind_event_time_at(
+	const struct bind_window *window,
+	int64_t made_us,
+	double latest)
+{
+	double stamp;
+
+	/* The window's time at the moment. */
+	stamp = event_time_of(window, made_us, latest);
+
+	/* Not before the window began. */
+	if (stamp < 0.0)
+		stamp = 0.0;
+
+	/* Succeeded: the moment's time. */
+	return stamp;
+}
+
 /* The time in a window when the input that runs was made; now is the window's time. */
 static double
 event_input_stamp(
 	struct bind_window *window,
 	double now)
 {
-	int64_t ticks;
 	double stamp;
 
 	/* No input waited, or the window's clock leaps and knows no wait. */
 	if (event_input_us == 0 || window->base_ns == 0 || window->clock_origin != 0)
 		return now;
 
-	/* The window's time at the input, in the clock's tenths of a millisecond, and never after now. */
-	ticks = event_input_us / 100 - (int64_t)(window->base_ns / 100000U);
-	stamp = window->base_now + (double)ticks / 10.0;
-	if (stamp > now)
-		stamp = now;
+	/* The window's time at the input. */
+	stamp = event_time_of(window, event_input_us, now);
 
 	/* Nor before the window began or an input before this one. */
 	if (stamp < window->input_seen)
@@ -2699,6 +2720,30 @@ event_input_stamp(
 	window->input_seen = stamp;
 
 	/* Succeeded: the input's own time. */
+	return stamp;
+}
+
+/* The window's time at a moment of the monotonic clock, never after now; now when the moment or the window's clock cannot tell. */
+static double
+event_time_of(
+	const struct bind_window *window,
+	int64_t made_us,
+	double now)
+{
+	int64_t ticks;
+	double stamp;
+
+	/* No moment, or a clock that leaps and knows no wait. */
+	if (made_us == 0 || window->base_ns == 0 || window->clock_origin != 0)
+		return now;
+
+	/* The window's time at the moment, in the clock's tenths of a millisecond, and never after now. */
+	ticks = made_us / 100 - (int64_t)(window->base_ns / 100000U);
+	stamp = window->base_now + (double)ticks / 10.0;
+	if (stamp > now)
+		stamp = now;
+
+	/* Succeeded: the time. */
 	return stamp;
 }
 
@@ -2961,6 +3006,7 @@ event_trace(
 	vm_visit_value(visitor, &event->ports);
 	vm_visit_value(visitor, &event->target_override);
 	vm_visit_value(visitor, &event->related);
+	vm_visit_value(visitor, &event->coalesced);
 	vm_heap_visit(visitor->heap, &event->target_range);
 	vm_heap_visit(visitor->heap, &event->target_root);
 	vm_visit_values(visitor, event->surface_value, BIND_EVENT_SURFACE_SLOTS);

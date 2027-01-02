@@ -36,6 +36,7 @@ static void cloud_wake(void *context);
 static void cloud_list(struct se_app *app);
 static void cloud_apply(struct se_app *app, const struct kl_online_answer *answer);
 static void cloud_take_list(struct se_cloud *cloud, const struct kl_online_answer *answer);
+static unsigned cloud_offered(unsigned service, unsigned uses, unsigned offered);
 static void cloud_copy(struct se_cloud_account *account, const struct kl_online_account *from);
 static void cloud_end(struct se_app *app, const struct kl_online_answer *answer);
 static void cloud_lost(struct se_cloud *cloud);
@@ -490,9 +491,29 @@ cloud_copy(
 	/* Its service and state. */
 	account->service = from->service;
 	account->uses = from->uses;
-	account->offered = from->offered;
+	account->offered = cloud_offered(from->service, from->uses, from->offered);
 	account->state = from->state;
 	account->used = from->used;
+}
+
+/*
+ * Gives the uses an account's switches are drawn for.  No program of the
+ * system keeps the mail of an Apple account (Mail reads it with IMAP as an
+ * account of its own), so that use is not offered; one that is on can be
+ * turned off.
+ */
+static unsigned
+cloud_offered(
+	unsigned service,
+	unsigned uses,
+	unsigned offered)
+{
+	/* An Apple account whose mail is off. */
+	if (service == KL_ONLINE_SERVICE_APPLE && (uses & KL_ONLINE_USE_MAIL) == 0U)
+		return offered & ~(unsigned)KL_ONLINE_USE_MAIL;
+
+	/* What the service has. */
+	return offered;
 }
 
 /* Takes the end of a change of an account's uses. */
@@ -522,6 +543,7 @@ cloud_end(
 	/* Done: the uses are the ones asked. */
 	if (answer->result == KL_ONLINE_OK) {
 		account->uses = account->wanted;
+		account->offered = cloud_offered(account->service, account->uses, account->offered);
 		return;
 	}
 

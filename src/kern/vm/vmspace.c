@@ -649,6 +649,13 @@ vmspace_destroy(
 		region = vm->regions;
 	}
 
+#ifdef VM_RECLAIM_STAT_VERIFY
+	/* A space without pages counts none; a wrong step anywhere shows here. */
+	if (atomic_load_acquire(&vm->resident_private) != 0U ||
+	    atomic_load_acquire(&vm->resident_object) != 0U)
+		HAL_FATAL("VM space ended with pages in its counts");
+#endif
+
 	/* The space goes whole, and one fewer address space lives. */
 	hal_space_destroy(vm->space);
 	(void)atomic_raw_fetch_add_relaxed(&vmspace_live.value, (unsigned)-1);
