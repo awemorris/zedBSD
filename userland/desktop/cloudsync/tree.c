@@ -30,6 +30,7 @@ extern int cl_tree_test_local(void);
 extern uint32_t cl_tree_test_gen;
 int cl_tree_test_chains(const struct cl_tree *tree);
 size_t cl_tree_test_locals(const struct cl_tree *tree);
+void cl_tree_test_counts(struct cl_tree *tree, uint32_t value);
 #endif
 
 struct tree_obj;
@@ -1751,6 +1752,26 @@ cl_tree_test_locals(
 
 	/* Succeeded: counted them. */
 	return held;
+}
+
+/*
+ * For the tests: moves the pass counts of a tree forward to value, between two
+ * calls, so that they can be made to come round often.  A count already past
+ * value stays: a count moved back would give a mark a second time.
+ */
+void
+cl_tree_test_counts(
+	struct cl_tree *tree,
+	uint32_t value)
+{
+	if (tree->visit_gen < value)
+		tree->visit_gen = value;
+	if (tree->bfs_gen < value)
+		tree->bfs_gen = value;
+	if (tree->work_gen < value)
+		tree->work_gen = value;
+	if (tree->again_gen < value)
+		tree->again_gen = value;
 }
 
 /* Checks that every object in use is in the chain of its identifier, and nothing else is. */

@@ -42,6 +42,7 @@
 #define TEST_NUMBER_GONE	64U
 #define TEST_NUMBER_START	7ULL
 #define TEST_ANSWERS		8U
+#define TEST_ROUND_STEPS	64U
 
 /*
  * Simulated object state used by the slow rebuild-from-scratch reference model.
@@ -182,6 +183,7 @@ static unsigned long test_local_calls;
 
 int cl_tree_test_local(void);
 size_t cl_tree_test_locals(const struct cl_tree *tree);
+void cl_tree_test_counts(struct cl_tree *tree, uint32_t value);
 
 /* Where a new tree's pass counts begin; the build can set them near the end. */
 #ifndef TEST_TREE_GEN
@@ -263,6 +265,7 @@ static void record_expect(struct cl_tree *tree, const char *object, int error, s
 static void test_tree_replacement_chain(void);
 static void test_tree_record_refusal(void);
 static void test_tree_record_marks(void);
+static void test_tree_round_reload(void);
 #endif
 static void test_tree_named_scenarios(void);
 static void test_tree_fuzz(uint64_t *rng);
@@ -313,6 +316,7 @@ main(
 	test_tree_replacement_chain();
 	test_tree_record_refusal();
 	test_tree_record_marks();
+	test_tree_round_reload();
 #endif
 	test_tree_named_scenarios();
 	test_tree_fuzz(&rng);
@@ -3111,6 +3115,42 @@ test_tree_record_marks(void)
 	chains_check(tree, "record_marks");
 	cl_tree_free(tree);
 }
+
+/* A reload whose count comes round still drops what was not put again. */
+static void
+test_tree_round_reload(void)
+{
+	struct cl_tree *tree;
+	int error;
+
+	error = cl_tree_new("root", 1ULL, &tree);
+	if (error != 0) {
+		fail_msg("round_reload", "tree_new failed");
+		return;
+	}
+
+	/* A first reload that comes round marks all three with the count's first value. */
+	cl_tree_test_counts(tree, UINT32_MAX);
+	cl_tree_again(tree);
+	record_put(tree, "A", "root", "a", NULL, NULL, "round_reload");
+	record_put(tree, "B", "root", "b", NULL, NULL, "round_reload");
+	record_put(tree, "C", "root", "c", NULL, NULL, "round_reload");
+	error = cl_tree_again_end(tree);
+	if (error != 0)
+		fail_msg("round_reload", "the first reload failed");
+	cl_tree_test_counts(tree, UINT32_MAX);
+
+	/* The second comes round to the first's value; B and C are not put again. */
+	cl_tree_again(tree);
+	record_put(tree, "A", "root", "a", NULL, NULL, "round_reload");
+	error = cl_tree_again_end(tree);
+	if (error != 0)
+		fail_msg("round_reload", "the second reload failed");
+	record_expect(tree, "A", 0, 0U, "round_reload");
+	record_expect(tree, "B", ENOENT, 0U, "round_reload");
+	record_expect(tree, "C", ENOENT, 0U, "round_reload");
+	cl_tree_free(tree);
+}
 #endif
 
 /* Changes put before the tree has the object, and an object the service moves while they wait. */
@@ -3544,6 +3584,16 @@ test_tree_fuzz(
 			struct ref_obj *o;
 			unsigned act;
 			int sync_obj;
+
+#ifdef CL_TREE_TEST_HOOKS
+			/*
+			 * In the build that tries the counts coming round, brings them
+			 * to their end again and again, over the small marks left by
+			 * the last time.
+			 */
+			if (cl_tree_test_gen != 0U && step % TEST_ROUND_STEPS == TEST_ROUND_STEPS - 1U)
+				cl_tree_test_counts(tree, UINT32_MAX - 2U);
+#endif
 
 			idx = (size_t)(rng_next(rng) % pool_n);
 			o = &world.objs[idx];
