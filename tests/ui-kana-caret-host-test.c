@@ -59,6 +59,9 @@ static const struct kl_input_mode_v1_listener *mode_listener;
 static void *mode_listener_data;
 static int mode_destroyed;
 
+/* Whether the window has the compositor's keymap (keiui_window_keymapped). */
+static int test_keymapped;
+
 /* The window's listener of its text input, as keiui_text_input_start gives it. */
 static const struct zwp_text_input_v3_listener *text_listener;
 static void *text_listener_data;
@@ -254,6 +257,14 @@ keiui_window_push(struct kl_window *w, unsigned kind)
 	event->kind = kind;
 	w->event_count++;
 	return event;
+}
+
+/* Whether the keys carry the keymap's text. */
+int
+keiui_window_keymapped(const struct kl_window *w)
+{
+	(void)w;
+	return test_keymapped;
 }
 
 /* The pieces of the other files linked, which these tests never reach. */
