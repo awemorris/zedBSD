@@ -3071,8 +3071,11 @@ control_nodes_below(
 	int found;
 	int error;
 
+	/* Refuses a tree that is deeper than any real one. */
 	if (depth > CONTROL_DEPTH_MAX)
 		return ELOOP;
+
+	/* The folder's things in turn. */
 	at = 0U;
 	for (;;) {
 		memset(&child, 0, sizeof(child));
@@ -3081,6 +3084,8 @@ control_nodes_below(
 			break;
 		if (found != 0)
 			return found;
+
+		/* A folder is walked and a file noted; anything else is passed over. */
 		(void)snprintf(inside, sizeof(inside), "%s", child.object);
 		error = 0;
 		if (child.kind == CL_FOLDER)
