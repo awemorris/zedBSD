@@ -59,6 +59,29 @@
 struct mj_value;
 
 /*
+ * How far an account's work is, for the screens.  listing is 1 while a whole
+ * list of the service is not through, also while it waits: list_done items
+ * are known, of list_total (-1: unknown), and first is 1 when no whole list
+ * was ever through.  up_all is how many changes are being sent and up_files
+ * how many of them went, down_all and down_files the same of the files asked
+ * for; all is 0 without any.  The percents are of bytes, never go back while
+ * there is work and stay below 100; -1 is unknown.  percent is of both.
+ */
+struct ol_work {
+	int listing;
+	int first;
+	int64_t list_done;
+	int64_t list_total;
+	int64_t up_files;
+	int64_t up_all;
+	int up_percent;
+	int64_t down_files;
+	int64_t down_all;
+	int down_percent;
+	int percent;
+};
+
+/*
  * Status summary of one online account reported over the control socket.
  *
  * total == -1 indicates that the total item or byte count is unknown.
@@ -74,6 +97,7 @@ struct ol_status_account {
 	int64_t done;
 	char error[33];
 	int paused;
+	struct ol_work work;
 };
 
 /*
@@ -117,6 +141,10 @@ int ol_watch_store_changed(struct ol_watch *watch, size_t kind, char account[33]
 int ol_watch_send(struct ol_watch *watch, size_t kind, unsigned op, const char *json, uint32_t *request);
 int ol_watch_answer(struct ol_watch *watch, size_t *kind, uint32_t *request, char **json);	/* 1: one taken, json malloc'd */
 void ol_watch_close(struct ol_watch *watch);
+
+void ol_work_clear(struct ol_work *work);	/* no work: totals and percents -1, the rest 0 */
+int ol_work_equal(const struct ol_work *left, const struct ol_work *right);
+int ol_work_list_percent(const struct ol_work *work);	/* 0 to 99 of a list under way, -1 when the whole is unknown; the screens all use this */
 
 int ol_status_from_json(const char *json, size_t length, struct ol_status *status);
 int ol_status_to_json(const char *kind, const struct ol_status_account *accounts, size_t count, char **json, size_t *length);

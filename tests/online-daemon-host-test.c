@@ -100,6 +100,8 @@ static void test_damaged_newer_and_eio(void);
 static void start_waiting_round(const char *name, char *home, size_t room, pid_t *acct_pid, pid_t *daemon_pid, struct ol_watch **watch_out);
 static void test_command_while_waiting(void);
 static void test_command_order(void);
+static int serve_until_work(struct ol_control_server *server, struct ol_watch *watch, const char *json, size_t length, const struct ol_work *work, int timeout_ms);
+static void test_work_status(void);
 
 int
 main(
@@ -134,6 +136,7 @@ main(
 	test_damaged_newer_and_eio();
 	test_command_while_waiting();
 	test_command_order();
+	test_work_status();
 
 	if (test_failures != 0) {
 		printf("online-daemon: FAIL (%d)\n", test_failures);
@@ -1786,4 +1789,166 @@ test_command_order(void)
 	stop_proc_sigterm(d1, NULL, NULL);
 	stop_proc_sigterm(acct_pid, NULL, NULL);
 	reset_sample_server(main_ctrl_port, NULL, 1);
+}
+
+/* Serves a status until the watcher reports a change to the work named; 1 when it did. */
+static int
+serve_until_work(
+	struct ol_control_server *server,
+	struct ol_watch *watch,
+	const char *json,
+	size_t length,
+	const struct ol_work *work,
+	int timeout_ms)
+{
+	static struct ol_status status;
+	struct ol_control_request request;
+	struct pollfd descriptors[OL_CONTROL_CLIENTS_MAX + 2U];
+	size_t count;
+	int64_t deadline;
+	int changed;
+
+	deadline = mono_ms() + timeout_ms;
+	while (mono_ms() < deadline) {
+		count = ol_control_server_fill_poll(server, descriptors, OL_CONTROL_CLIENTS_MAX + 2U);
+		if (count > 0U)
+			(void)poll(descriptors, (nfds_t)count, 10);
+		else
+			sleep_ms(10);
+		(void)ol_control_server_step(server, descriptors, count, mono_ms(), json, length);
+		while (ol_control_server_take(server, &request) != 0) {
+			(void)ol_control_server_reply_error(server, request.client_id, request.request, 0);
+			free(request.json);
+		}
+		(void)ol_control_server_flush_watches(server, mono_ms(), json, length);
+		changed = ol_watch_get(watch, 0U, &status);
+		if (changed == 1 && status.running != 0 && status.count == 1U && ol_work_equal(&status.accounts[0].work, work) == 1)
+			return 1;
+	}
+
+	return 0;
+}
+
+/* An account's work goes through the status JSON, and a change of it alone is told. */
+static void
+test_work_status(void)
+{
+	static struct ol_status status;
+	struct ol_status_account account;
+	struct ol_work none;
+	struct ol_control_server *server;
+	struct ol_watch *watch;
+	const char *kinds[1] = { "sample" };
+	char home[256];
+	char directory[512];
+	char path[600];
+	char *json;
+	char *again;
+	const char *bad;
+	size_t length;
+	size_t again_length;
+
+	printf("== test_work_status\n");
+	ol_work_clear(&none);
+	CHECK(none.listing == 0 && none.up_all == 0 && none.down_all == 0);
+	CHECK(none.list_total == -1 && none.up_percent == -1 && none.down_percent == -1 && none.percent == -1);
+
+	/* Without work the account's object has no member for it. */
+	memset(&account, 0, sizeof(account));
+	(void)snprintf(account.id, sizeof(account.id), "a1");
+	(void)snprintf(account.phase, sizeof(account.phase), "syncing");
+	account.total = -1;
+	ol_work_clear(&account.work);
+	json = NULL;
+	CHECK(ol_status_to_json("sample", &account, 1U, &json, &length) == 0);
+	CHECK(json != NULL && strstr(json, "\"work\"") == NULL);
+	CHECK(json != NULL && ol_status_from_json(json, length, &status) == 0 && status.count == 1U);
+	CHECK(ol_work_equal(&status.accounts[0].work, &none) == 1);
+	free(json);
+
+	/* A first list, whose whole is unknown. */
+	account.work.listing = 1;
+	account.work.first = 1;
+	account.work.list_done = 120500;
+	json = NULL;
+	CHECK(ol_status_to_json("sample", &account, 1U, &json, &length) == 0);
+	CHECK(json != NULL && strstr(json, "\"work\"") != NULL);
+	CHECK(json != NULL && ol_status_from_json(json, length, &status) == 0 && status.count == 1U);
+	CHECK(ol_work_equal(&status.accounts[0].work, &account.work) == 1);
+	CHECK(ol_work_equal(&status.accounts[0].work, &none) == 0);
+	CHECK(ol_work_list_percent(&account.work) == -1);
+	free(json);
+
+	/* A list again, with changes sent and files fetched beside it. */
+	account.work.first = 0;
+	account.work.list_total = 249300;
+	account.work.up_files = 3;
+	account.work.up_all = 12;
+	account.work.up_percent = 45;
+	account.work.down_files = 2;
+	account.work.down_all = 8;
+	account.work.down_percent = -1;
+	account.work.percent = 38;
+	json = NULL;
+	CHECK(ol_status_to_json("sample", &account, 1U, &json, &length) == 0);
+	CHECK(json != NULL && ol_status_from_json(json, length, &status) == 0 && status.count == 1U);
+	CHECK(ol_work_equal(&status.accounts[0].work, &account.work) == 1);
+
+	/* 120500 of 249300 is 48.3 percent; a list under way stops at 99. */
+	CHECK(ol_work_list_percent(&account.work) == 48);
+	account.work.list_done = 249300;
+	CHECK(ol_work_list_percent(&account.work) == 99);
+	account.work.list_done = 250000;
+	CHECK(ol_work_list_percent(&account.work) == 99);
+	account.work.listing = 0;
+	CHECK(ol_work_list_percent(&account.work) == -1);
+
+	/* A member that does not read leaves only its part out. */
+	bad = "{\"accounts\":[{\"id\":\"a1\",\"work\":5}]}";
+	CHECK(ol_status_from_json(bad, strlen(bad), &status) == 0);
+	CHECK(status.count == 1U && ol_work_equal(&status.accounts[0].work, &none) == 1);
+	bad = "{\"accounts\":[{\"id\":\"a1\",\"work\":{\"list\":[1],\"up\":[-1,2,300],\"percent\":300}}]}";
+	CHECK(ol_status_from_json(bad, strlen(bad), &status) == 0);
+	CHECK(status.count == 1U && ol_work_equal(&status.accounts[0].work, &none) == 1);
+	bad = "{\"accounts\":[{\"id\":\"a1\",\"work\":{\"list\":[5,-1],\"up\":[1,2,300],\"down\":[1,2],\"percent\":300}}]}";
+	CHECK(ol_status_from_json(bad, strlen(bad), &status) == 0 && status.count == 1U);
+	CHECK(status.accounts[0].work.listing == 1 && status.accounts[0].work.list_done == 5);
+	CHECK(status.accounts[0].work.up_all == 2 && status.accounts[0].work.up_percent == 99);
+	CHECK(status.accounts[0].work.down_all == 0 && status.accounts[0].work.down_percent == -1);
+	CHECK(status.accounts[0].work.percent == 99);
+
+	/* A watcher hears of a change that is in the work alone. */
+	(void)snprintf(home, sizeof(home), "%s/w", work_dir);
+	(void)snprintf(directory, sizeof(directory), "%s/.local/share/keiland/sample", home);
+	mkdir_p(directory);
+	(void)snprintf(path, sizeof(path), "%s/control.sock", directory);
+	(void)setenv("HOME", home, 1);
+	server = NULL;
+	CHECK(ol_control_server_open(path, "sample", &server) == 0);
+	watch = NULL;
+	CHECK(ol_watch_open(kinds, 1U, "test", on_watch_notify, NULL, &watch) == 0);
+	account.work.listing = 1;
+	account.work.list_done = 100;
+	account.work.up_percent = 45;
+	free(json);
+	json = NULL;
+	CHECK(ol_status_to_json("sample", &account, 1U, &json, &length) == 0);
+	if (server != NULL && watch != NULL && json != NULL) {
+		CHECK(serve_until_work(server, watch, json, length, &account.work, 5000) == 1);
+		account.work.list_done = 150;
+		again = NULL;
+		CHECK(ol_status_to_json("sample", &account, 1U, &again, &again_length) == 0);
+		ol_control_server_notify_status(server);
+		if (again != NULL)
+			CHECK(serve_until_work(server, watch, again, again_length, &account.work, 5000) == 1);
+
+		/* The same status again is no change. */
+		ol_control_server_notify_status(server);
+		if (again != NULL)
+			CHECK(serve_until_work(server, watch, again, again_length, &account.work, 700) == 0);
+		free(again);
+	}
+	free(json);
+	ol_watch_close(watch);
+	ol_control_server_close(server);
 }

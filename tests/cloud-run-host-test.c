@@ -23,6 +23,7 @@
 #include "userland/desktop/libonline/db.h"
 #include "userland/desktop/libonline/json.h"
 #include "userland/desktop/mediastorage/json.h"
+#include "userland/desktop/portable.h"
 
 #include "tests/cloud-daemon-driver.h"
 
@@ -97,6 +98,9 @@ static void test_numbers(void);
 static uint64_t node_of(struct child *child, const char *mount, const char *path);
 static int getattr_wait(struct child *child, const char *mount, uint64_t node, int want);
 static int64_t status_done(struct ol_watch *watch, const char *id);
+static int status_work(struct ol_watch *watch, const char *id, struct ol_work *work);
+static void *sample_work(void *argument);
+static int64_t wait_up_all(struct ol_watch *watch, const char *id, int64_t at_least, int timeout_ms);
 static void check_sent_once(void);
 static int delay_only_big(int set);
 static char *damaged_value(const char *account);
@@ -177,6 +181,19 @@ main(
 	printf("cloud-run-test: PASS\n");
 	return 0;
 }
+
+/* What a thread saw of the sends' work while they went, on a watch of its own. */
+struct work_sample {
+	struct ol_watch *watch;
+	const char *id;
+	int stop;		/* atomic */
+	unsigned changes;	/* the statuses the watch heard of */
+	unsigned looks;		/* the looks with changes on the way */
+	int percent;		/* the highest of the batch under way; -1: none */
+	int highest;		/* the highest of all */
+	int fell;		/* 1: the percent went down within a batch */
+	int over;		/* 1: above 99 */
+};
 
 /* 1 when a scenario is to run: all of them, or the one named. */
 static int
@@ -1439,6 +1456,12 @@ test_parallel(void)
 	int arrived;
 	int going;
 	int i;
+	struct work_sample sample;
+	struct ol_work work;
+	pthread_t sampler;
+	int64_t before;
+	int64_t started;
+	int64_t spent;
 	pid_t accountd;
 
 	printf("== test_parallel\n");
@@ -1466,6 +1489,17 @@ test_parallel(void)
 	}
 	CHECK(going == BIG_FILES);
 	(void)delay_only_big(1);
+
+	/* The screens' work: the files on the way, and a percent that only grows. */
+	memset(&sample, 0, sizeof(sample));
+	sample.watch = open_watch(&place);
+	sample.id = ID_A;
+	sample.percent = -1;
+	sample.highest = -1;
+	started = mono_ms();
+	CHECK(pthread_create(&sampler, NULL, sample_work, &sample) == 0);
+	before = wait_up_all(watch, ID_A, BIG_FILES, 10000);
+	CHECK(before >= BIG_FILES);
 	first = status_done(watch, ID_A);
 	for (i = 0; i < SMALL_FILES; i++) {
 		(void)snprintf(name, sizeof(name), "zq-s%02d.txt", i);
@@ -1481,6 +1515,7 @@ test_parallel(void)
 			sleep_ms(50);
 	}
 	CHECK(arrived == SMALL_FILES);
+	CHECK(wait_up_all(watch, ID_A, before + 1, 10000) > before);
 	CHECK(server_file(graph_ctrl, 0, "zq-big0.bin", NULL) == 0);
 	CHECK(server_file(graph_ctrl, 0, "zq-big1.bin", NULL) == 0);
 	deadline = mono_ms() + 10000;
@@ -1502,6 +1537,28 @@ test_parallel(void)
 		CHECK(server_file(graph_ctrl, 0, name, NULL) == 1);
 	}
 	check_sent_once();
+
+	/* Once all went there is no work; the statuses came a few a second. */
+	deadline = mono_ms() + 10000;
+	memset(&work, 0, sizeof(work));
+	work.up_all = -1;
+	while (mono_ms() < deadline) {
+		if (status_work(watch, ID_A, &work) == 1 && work.up_all == 0)
+			break;
+		sleep_ms(100);
+	}
+	CHECK(work.up_all == 0 && work.up_percent == -1 && work.percent == -1);
+	portable_atomic_store(&sample.stop, 1, PORTABLE_RELEASE);
+	(void)pthread_join(sampler, NULL);
+	spent = mono_ms() - started;
+	printf("parallel: %u statuses in %lld ms, %u looks with files on the way, up to %d%%\n",
+	       sample.changes, (long long)spent, sample.looks, sample.highest);
+	CHECK(sample.looks > 0U);
+	CHECK(sample.highest > 0);
+	CHECK(sample.fell == 0);
+	CHECK(sample.over == 0);
+	CHECK((int64_t)sample.changes * 1000 <= 3 * spent);
+	ol_watch_close(sample.watch);
 	ctrl_post(graph_ctrl, "/plan", "{\"rules\":[]}");
 	ol_watch_close(watch);
 	stop_daemon(&child);
@@ -1707,6 +1764,99 @@ status_done(
 			return status.accounts[at].done;
 	}
 	return -1;
+}
+
+/* The work the daemon's status tells of an account; 1 when the account is in it. */
+static int
+status_work(
+	struct ol_watch *watch,
+	const char *id,
+	struct ol_work *work)
+{
+	struct ol_status status;
+	size_t at;
+
+	(void)ol_watch_get(watch, 0U, &status);
+	for (at = 0U; status.running != 0 && at < status.count; at++) {
+		if (strcmp(status.accounts[at].id, id) == 0) {
+			*work = status.accounts[at].work;
+			return 1;
+		}
+	}
+	return 0;
+}
+
+/* Reads the status every 100 ms until told to stop, following the sends' percent. */
+static void *
+sample_work(
+	void *argument)
+{
+	struct work_sample *sample;
+	struct ol_status status;
+	const struct ol_work *work;
+	size_t at;
+	int stop;
+	int changed;
+
+	sample = argument;
+	for (;;) {
+		stop = portable_atomic_load(&sample->stop, PORTABLE_ACQUIRE);
+		if (stop != 0)
+			break;
+		changed = ol_watch_get(sample->watch, 0U, &status);
+		if (changed == 1)
+			sample->changes++;
+		for (at = 0U; status.running != 0 && at < status.count; at++) {
+			if (strcmp(status.accounts[at].id, sample->id) != 0)
+				continue;
+			work = &status.accounts[at].work;
+			if (work->up_all == 0) {
+				/* The batch ended; the next one starts over. */
+				sample->percent = -1;
+				continue;
+			}
+			sample->looks++;
+			if (work->up_percent > 99)
+				sample->over = 1;
+			if (work->up_percent < sample->percent)
+				sample->fell = 1;
+			else
+				sample->percent = work->up_percent;
+			if (work->up_percent > sample->highest)
+				sample->highest = work->up_percent;
+		}
+		sleep_ms(100);
+	}
+
+	return NULL;
+}
+
+/* Waits until at least that many files are being sent; what was last told. */
+static int64_t
+wait_up_all(
+	struct ol_watch *watch,
+	const char *id,
+	int64_t at_least,
+	int timeout_ms)
+{
+	struct ol_work work;
+	int64_t deadline;
+	int64_t told;
+	int found;
+
+	deadline = mono_ms() + timeout_ms;
+	told = 0;
+	while (mono_ms() < deadline) {
+		found = status_work(watch, id, &work);
+		if (found == 1) {
+			told = work.up_all;
+			if (told >= at_least)
+				break;
+		}
+		sleep_ms(50);
+	}
+
+	return told;
 }
 
 /*

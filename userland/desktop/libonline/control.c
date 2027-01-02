@@ -208,6 +208,13 @@ static int control_server_handle_frame(struct ol_control_server *server, size_t 
 static void control_server_read_client(struct ol_control_server *server, size_t idx, int64_t now_ms, const char *status_json, size_t status_len);
 static void control_server_write_client(struct ol_control_server *server, size_t idx);
 static int control_status_equal(const struct ol_status *left, const struct ol_status *right);
+static int control_percent(int64_t number);
+static int control_numbers_from_json(struct mj_value *object, const char *key, int64_t *numbers, size_t count);
+static int control_numbers_to_json(struct mj_value *object, const char *key, const int64_t *numbers, size_t count);
+static void control_batch_from_json(struct mj_value *object, const char *key, int64_t *files, int64_t *all, int *percent);
+static int control_batch_to_json(struct mj_value *object, const char *key, int64_t files, int64_t all, int percent);
+static void control_work_from_json(struct mj_value *account, struct ol_work *work);
+static int control_work_to_json(struct mj_value *account, const struct ol_work *work);
 static void control_watch_push_answer_locked(struct ol_watch *watch, size_t kind, uint32_t request, const char *json);
 static void control_watch_push_error_locked(struct ol_watch *watch, size_t kind, uint32_t request, int err);
 static void control_watch_push_store_locked(struct ol_watch *watch, size_t kind, const char *account);
@@ -668,6 +675,78 @@ ol_watch_close(
 }
 
 /*
+ * Sets an account's work to none: nothing listed, sent or fetched.
+ */
+void
+ol_work_clear(
+	struct ol_work *work)
+{
+	/* The counts are zero; a whole and a percent that are not known are -1. */
+	memset(work, 0, sizeof(*work));
+	work->list_total = -1;
+	work->up_percent = -1;
+	work->down_percent = -1;
+	work->percent = -1;
+}
+
+/*
+ * Compares two accounts' work; 1 when they say the same.
+ */
+int
+ol_work_equal(
+	const struct ol_work *left,
+	const struct ol_work *right)
+{
+	/* The list. */
+	if (left->listing != right->listing ||
+	    left->first != right->first ||
+	    left->list_done != right->list_done ||
+	    left->list_total != right->list_total)
+		return 0;
+
+	/* The changes being sent. */
+	if (left->up_files != right->up_files ||
+	    left->up_all != right->up_all ||
+	    left->up_percent != right->up_percent)
+		return 0;
+
+	/* The files being fetched, and both together. */
+	if (left->down_files != right->down_files ||
+	    left->down_all != right->down_all ||
+	    left->down_percent != right->down_percent ||
+	    left->percent != right->percent)
+		return 0;
+
+	/* Succeeded: nothing differs. */
+	return 1;
+}
+
+/*
+ * Computes how much of a list under way is through, 0 to 99, or -1 when no
+ * list is under way or its whole is unknown.
+ */
+int
+ol_work_list_percent(
+	const struct ol_work *work)
+{
+	uint64_t percent;
+
+	/* Without a list, or a whole to measure it against, there is no percent. */
+	if (work->listing == 0)
+		return -1;
+	if (work->list_total <= 0)
+		return -1;
+
+	/* A list under way never says it is all through. */
+	percent = (uint64_t)work->list_done * 100U / (uint64_t)work->list_total;
+	if (percent > 99U)
+		return 99;
+
+	/* Succeeded: the percent of the items. */
+	return (int)percent;
+}
+
+/*
  * Parses a status JSON payload into an ol_status snapshot.
  *
  * Sets status->running to 1, stores up to 32 accounts, and sets status->more
@@ -728,6 +807,7 @@ ol_status_from_json(
 			memset(dst, 0, sizeof(*dst));
 			dst->total = -1;
 			dst->done = 0;
+			ol_work_clear(&dst->work);
 
 			text = ol_json_text(obj, "id");
 			if (text != NULL)
@@ -754,6 +834,7 @@ ol_status_from_json(
 				dst->paused = bval;
 			else if (ol_json_integer(obj, "paused", &num) == 0)
 				dst->paused = num != 0 ? 1 : 0;
+			control_work_from_json(obj, &dst->work);
 
 			status->count++;
 		}
@@ -768,7 +849,8 @@ ol_status_from_json(
 /*
  * Serializes a kind name and account status array into a JSON status payload.
  *
- * Omits "total" when account->total < 0.  Returns 0 or an errno value.
+ * Omits "total" when account->total < 0, and "work" when there is none.
+ * Returns 0 or an errno value.
  */
 int
 ol_status_to_json(
@@ -837,6 +919,8 @@ ol_status_to_json(
 			error = ol_json_set_integer(obj, "skipped", (int64_t)accounts[i].skipped);
 		if (error == 0)
 			error = ol_json_set_integer(obj, "paused", accounts[i].paused != 0 ? 1 : 0);
+		if (error == 0)
+			error = control_work_to_json(obj, &accounts[i].work);
 		if (error != 0) {
 			mj_free(obj);
 			mj_free(root);
@@ -2054,6 +2138,7 @@ control_status_equal(
 	const struct ol_status *right)
 {
 	size_t i;
+	int same_work;
 
 	if (left->running != right->running || left->count != right->count || left->more != right->more)
 		return 0;
@@ -2075,8 +2160,256 @@ control_status_equal(
 		    a->paused != b->paused) {
 			return 0;
 		}
+
+		/* A change of the work alone is a change too. */
+		same_work = ol_work_equal(&a->work, &b->work);
+		if (same_work == 0)
+			return 0;
 	}
 	return 1;
+}
+
+/* Keeps a percent read from the wire between -1 and 99. */
+static int
+control_percent(
+	int64_t number)
+{
+	/* What is below the range is unknown. */
+	if (number < 0)
+		return -1;
+
+	/* Work that is told of is never all through. */
+	if (number > 99)
+		return 99;
+
+	/* Succeeded: the percent. */
+	return (int)number;
+}
+
+/* Reads a member holding an array of exactly count whole numbers; EINVAL without one. */
+static int
+control_numbers_from_json(
+	struct mj_value *object,
+	const char *key,
+	int64_t *numbers,
+	size_t count)
+{
+	struct mj_value *array;
+	struct mj_value *element;
+	long long number;
+	char *end;
+	size_t at;
+
+	/* The member must be an array. */
+	array = ol_json_array(object, key);
+	if (array == NULL)
+		return EINVAL;
+
+	/* Takes each element as a whole number. */
+	at = 0U;
+	for (element = array->child; element != NULL; element = element->next) {
+		if (at == count)
+			return EINVAL;
+		if (element->type != MJ_NUMBER || element->text == NULL)
+			return EINVAL;
+		errno = 0;
+		number = strtoll(element->text, &end, 10);
+		if (errno != 0 || end == element->text || *end != '\0')
+			return EINVAL;
+		numbers[at] = (int64_t)number;
+		at++;
+	}
+
+	/* A shorter array says less than was asked for. */
+	if (at != count)
+		return EINVAL;
+
+	/* Succeeded: every number is read. */
+	return 0;
+}
+
+/* Adds a member holding an array of whole numbers. */
+static int
+control_numbers_to_json(
+	struct mj_value *object,
+	const char *key,
+	const int64_t *numbers,
+	size_t count)
+{
+	struct mj_value *array;
+	struct mj_value *element;
+	char text[32];
+	size_t at;
+	int error;
+
+	/* The array hangs on the object, which frees it from here on. */
+	array = mj_new(MJ_ARRAY);
+	if (array == NULL)
+		return ENOMEM;
+	error = mj_attach(object, key, array);
+	if (error != 0) {
+		mj_free(array);
+		return ENOMEM;
+	}
+
+	/* One number element after another. */
+	for (at = 0U; at < count; at++) {
+		element = mj_new(MJ_NUMBER);
+		if (element == NULL)
+			return ENOMEM;
+		(void)snprintf(text, sizeof(text), "%lld", (long long)numbers[at]);
+		element->text = strdup(text);
+		if (element->text == NULL) {
+			mj_free(element);
+			return ENOMEM;
+		}
+		mj_append(array, element);
+	}
+
+	/* Succeeded: the object holds the array. */
+	return 0;
+}
+
+/* Reads "up" or "down": the files through, all of them and the percent of their bytes. */
+static void
+control_batch_from_json(
+	struct mj_value *object,
+	const char *key,
+	int64_t *files,
+	int64_t *all,
+	int *percent)
+{
+	int64_t numbers[3];
+	int error;
+
+	/* A member that does not read, or has no file, says there is none. */
+	error = control_numbers_from_json(object, key, numbers, 3U);
+	if (error != 0 || numbers[0] < 0 || numbers[1] <= 0)
+		return;
+
+	*files = numbers[0];
+	*all = numbers[1];
+	*percent = control_percent(numbers[2]);
+}
+
+/* Adds "up" or "down"; nothing when there is no file. */
+static int
+control_batch_to_json(
+	struct mj_value *object,
+	const char *key,
+	int64_t files,
+	int64_t all,
+	int percent)
+{
+	int64_t numbers[3];
+	int error;
+
+	/* Without a file the member is left out. */
+	if (all <= 0)
+		return 0;
+	numbers[0] = files;
+	numbers[1] = all;
+	numbers[2] = percent;
+	error = control_numbers_to_json(object, key, numbers, 3U);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the member is added. */
+	return 0;
+}
+
+/* Reads an account's "work"; a part that does not read is left as none. */
+static void
+control_work_from_json(
+	struct mj_value *account,
+	struct ol_work *work)
+{
+	struct mj_value *object;
+	int64_t numbers[2];
+	int64_t number;
+	int error;
+
+	/* An account without work has no member. */
+	object = ol_json_object(account, "work");
+	if (object == NULL)
+		return;
+
+	/* The list: how many are known, of how many. */
+	error = control_numbers_from_json(object, "list", numbers, 2U);
+	if (error == 0 && numbers[0] >= 0 && numbers[1] >= -1) {
+		work->listing = 1;
+		work->list_done = numbers[0];
+		work->list_total = numbers[1];
+		error = ol_json_integer(object, "first", &number);
+		if (error == 0 && number == 1)
+			work->first = 1;
+	}
+
+	/* The changes being sent and the files being fetched. */
+	control_batch_from_json(object, "up", &work->up_files, &work->up_all, &work->up_percent);
+	control_batch_from_json(object, "down", &work->down_files, &work->down_all, &work->down_percent);
+
+	/* The percent of both, which only sent and fetched files have. */
+	if (work->up_all == 0 && work->down_all == 0)
+		return;
+	error = ol_json_integer(object, "percent", &number);
+	if (error == 0)
+		work->percent = control_percent(number);
+}
+
+/* Adds an account's "work" to its status object; nothing when there is none. */
+static int
+control_work_to_json(
+	struct mj_value *account,
+	const struct ol_work *work)
+{
+	struct mj_value *object;
+	int64_t numbers[2];
+	int error;
+
+	/* An account without work says nothing of it. */
+	if (work->listing == 0 && work->up_all <= 0 && work->down_all <= 0)
+		return 0;
+
+	/* The object hangs on the account, which frees it from here on. */
+	object = mj_new(MJ_OBJECT);
+	if (object == NULL)
+		return ENOMEM;
+	error = mj_attach(account, "work", object);
+	if (error != 0) {
+		mj_free(object);
+		return ENOMEM;
+	}
+
+	/* The list, while one is not through. */
+	if (work->listing != 0) {
+		numbers[0] = work->list_done;
+		numbers[1] = work->list_total;
+		error = control_numbers_to_json(object, "list", numbers, 2U);
+		if (error != 0)
+			return error;
+		error = ol_json_set_integer(object, "first", work->first != 0 ? 1 : 0);
+		if (error != 0)
+			return error;
+	}
+
+	/* The changes being sent and the files being fetched. */
+	error = control_batch_to_json(object, "up", work->up_files, work->up_all, work->up_percent);
+	if (error != 0)
+		return error;
+	error = control_batch_to_json(object, "down", work->down_files, work->down_all, work->down_percent);
+	if (error != 0)
+		return error;
+
+	/* The percent of both, when anything is sent or fetched. */
+	if (work->up_all > 0 || work->down_all > 0) {
+		error = ol_json_set_integer(object, "percent", work->percent);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the work is in the status. */
+	return 0;
 }
 
 /* Appends an answer string to watch->answers while holding watch->lock. */
