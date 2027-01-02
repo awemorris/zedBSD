@@ -1405,8 +1405,9 @@ struct css_scope {
 /*
  * One selector of the rule index: the rule and which of its selectors, and
  * the hashes (css_index_name_hash) of up to CSS_INDEX_ANCESTORS ids,
- * classes and types its compounds ask of the element's ancestors (0 ends
- * them; none when the selector may reach anything but the ancestors).
+ * classes, types and names of attributes its compounds ask of the element's
+ * ancestors (0 ends them; none when the selector may reach anything but the
+ * ancestors).
  */
 struct css_index_entry {
 	uint32_t rule;
