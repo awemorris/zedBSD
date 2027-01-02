@@ -2565,6 +2565,8 @@ void layout_anchor_frame_note(struct dom_document *document, const struct layout
 int layout_scroll_offset(const struct layout_box *box, double *x, double *y);
 void layout_scroll_flow(const struct layout_box *box, layout_unit *left, layout_unit *top, layout_unit *right, layout_unit *bottom);
 void layout_scroll_measure(const struct layout_box *box, layout_unit moved_x, layout_unit moved_y, struct layout_scroll_extent *extent);
+/* What a box and what is inside it cover (left, top, right, bottom) where they stand, as what a container scrolls over counts it (nothing: left is past right). */
+void layout_scroll_cover(const struct layout_box *box, layout_unit bounds[4]);
 const struct layout_box *layout_containing_box(const struct layout_box *box);
 /* Tells which ends of the axes a style's scrolling starts at (flow runs from the right or the bottom). */
 void layout_scroll_flows(const struct css_style *style, int *flip_x, int *flip_y);
