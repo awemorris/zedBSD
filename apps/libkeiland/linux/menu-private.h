@@ -7,8 +7,9 @@
 
 /*
  * The menus of the layer for a plain Wayland compositor: what one menu's
- * tree holds (menu-model.c), where its rows are and what the keys do to them
- * (menu-rows.c), and what the layer's other files of the menus read of both.
+ * tree holds (menu-model.c), where its rows are and how the selection moves
+ * among them (menu-rows.c), what the shortcuts are (menu-keys.c), and what
+ * the layer's other files of the menus read of them.
  */
 
 #ifndef KEIUI_MENU_PRIVATE_H
@@ -83,7 +84,7 @@ uint32_t keiui_menu_step(const struct kl_menu *menu, uint32_t parent, uint32_t s
 uint32_t keiui_menu_letter(const struct kl_menu *menu, uint32_t parent, uint32_t selected, int letter);
 int keiui_menu_scroll(const struct kl_menu *menu, uint32_t parent, uint32_t id, int scroll, int full, int height);
 
-/* The shortcuts: how one is written, which key an event is, and the item it chooses. */
+/* The shortcuts: how one is written, which key an event is, and the item it chooses (menu-keys.c). */
 void keiui_menu_shortcut_text(const struct menu_item *item, char *text, size_t size);
 uint32_t keiui_menu_event_keysym(uint32_t code, const char *text, unsigned *modifiers);
 const struct menu_item *keiui_menu_shortcut(const struct kl_menu *menu, uint32_t keysym, unsigned modifiers);

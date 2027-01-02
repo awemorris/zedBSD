@@ -11,8 +11,9 @@
  * call with its errno value, the bounds, the order of the items, what counts
  * as a change of the tree, and running out of memory.  Of the rows
  * (apps/libkeiland/linux/menu-rows.c): the size of a popup, where its rows
- * are, how the keys move the selection and the scroll, and the texts and the
- * matches of the shortcuts.  A text is measured as 8 units a byte.
+ * are, and how the keys move the selection and the scroll.  Of the shortcuts
+ * (apps/libkeiland/linux/menu-keys.c): their texts, the keysym of a key event
+ * and the item chosen.  A text is measured as 8 units a byte.
  *
  * The test is linked with --wrap=calloc and --wrap=realloc, so that it can
  * make the next allocation fail.
@@ -483,6 +484,8 @@ test_scroll(void)
 	/* 1024 rows make 12 + 1024 * 30 = 30732; the room is 300. */
 	menu = start();
 	expect("scroll: begin", kl_menu_begin(menu), 0);
+
+	/* Every row of the largest menu. */
 	for (id = 1U; id <= TEST_ITEMS; id++)
 		add(menu, id, KL_MENU_ROOT, KL_MENU_ITEM_NORMAL, "Row");
 	expect("scroll: commit", kl_menu_commit(menu), 0);
