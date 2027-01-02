@@ -238,6 +238,16 @@ test_regexp_external(void)
 		return;
 	}
 
+	/* Once before the measure: the scripts' own code and shapes are outside the heap too, and as many are left after each time. */
+	check(js_run_script(realm, make_src, sizeof(make_src) / sizeof(make_src[0]), 0U, &res, &err) == 0,
+	    "regexp_external: create once before");
+	check(js_run_script(realm, clear_src, sizeof(clear_src) / sizeof(clear_src[0]), 0U, &res, &err) == 0,
+	    "regexp_external: drop once before");
+	memset(realm->regexp_cache, 0, sizeof(realm->regexp_cache));
+	cover = vm_cover_task_begin(heap);
+	vm_heap_collect_covered(heap, cover);
+	vm_cover_task_end(heap, cover);
+
 #if VM_HEAP_NEW
 	ext_before = heap->space.external_used;
 #else

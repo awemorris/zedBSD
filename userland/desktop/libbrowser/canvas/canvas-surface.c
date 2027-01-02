@@ -185,6 +185,12 @@ canvas_surface_bytes(
 	if (surface->log != NULL)
 		bytes += surface->log->bytes;
 
+	/* The current path, and the room a path is placed in to be drawn: what was allocated, not only what is in use. */
+	bytes += surface->path.verb_capacity * sizeof(*surface->path.verbs);
+	bytes += surface->path.point_capacity * sizeof(*surface->path.points);
+	bytes += surface->placed.verb_capacity * sizeof(*surface->placed.verbs);
+	bytes += surface->placed.point_capacity * sizeof(*surface->placed.points);
+
 	/* Succeeded: all of them. */
 	return bytes;
 }

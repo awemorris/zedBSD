@@ -68,6 +68,7 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/vm/number.c \
 	$(LIBBROWSER_DIR)/vm/bigint.c \
 	$(LIBBROWSER_DIR)/vm/operation.c \
+	$(LIBBROWSER_DIR)/vm/position.c \
 	$(LIBBROWSER_DIR)/vm/access.c \
 	$(LIBBROWSER_DIR)/vm/spread.c \
 	$(LIBBROWSER_DIR)/vm/class.c \

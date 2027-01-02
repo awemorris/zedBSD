@@ -213,6 +213,7 @@ static uint32_t test_length;
 /* The source positions of the unit being assembled, one an instruction, when asked for. */
 static struct vm_position test_positions[TEST_WORDS];
 static uint32_t test_position_count;
+static struct vm_positions *test_packed;
 static int test_position_line;
 
 /* The valid units made for the first instance, whose words and counts the mutation pass changes. */
@@ -993,8 +994,9 @@ test_model(
 		model->handler_count = test_handler_count;
 	}
 	if (test_position_count != 0) {
-		model->positions = test_positions;
-		model->position_count = test_position_count;
+		free(test_packed);
+		assert(vm_positions_pack(test_positions, test_position_count, &test_packed) == 0);
+		model->positions = test_packed;
 	}
 }
 
@@ -1034,7 +1036,6 @@ test_make_in(
 		test_models[test_model_count] = model;
 		test_models[test_model_count].words = test_model_words[test_model_count];
 		test_models[test_model_count].positions = NULL;
-		test_models[test_model_count].position_count = 0;
 		test_model_count++;
 	}
 	return slot;

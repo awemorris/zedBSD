@@ -257,6 +257,9 @@ struct vm_position {
 	uint32_t column;
 };
 
+/* The positions of a unit, packed (position.c). */
+struct vm_positions;
+
 /*
  * The inline cache of one property instruction (get_prop, put_prop).
  *
@@ -339,8 +342,8 @@ struct vm_code {
 	 * head one; below zero it has run out.  Set when the unit is made.
 	 */
 	int32_t jit_budget;
-	struct vm_position *positions;
-	uint32_t position_count;
+	/* Where the instructions came from, packed (position.c); NULL for a unit that does not say. */
+	struct vm_positions *positions;
 	uint32_t flags;
 	uint32_t arguments_register;
 	uint32_t length;
@@ -353,12 +356,14 @@ struct vm_code {
 	uint32_t source_end;
 	/*
 	 * The inline caches of the property, define and global variable
-	 * instructions, made when the code first runs one: a table of
-	 * cache_mask + 1 entries, where vm_code_cache alone says which is an
-	 * instruction's.  It is never remade or moved while the unit lives, since
-	 * compiled code may keep an entry's address.
+	 * instructions, made when the code first runs one: cache_count entries,
+	 * and after them, in the same allocation, a hash table of cache_mask + 1
+	 * places among them, where vm_code_cache alone says which entry is an
+	 * instruction's.  They are never remade or moved while the unit lives,
+	 * since compiled code may keep an entry's address.
 	 */
 	struct vm_inline_cache *caches;
+	uint32_t cache_count;
 	uint32_t cache_mask;
 	uint32_t cache_state;
 	/*
@@ -385,6 +390,8 @@ struct vm_code {
 	uint32_t raw_numbers;
 	uint32_t raw_type;
 	uint64_t raw_shape;
+	/* The bytes of the unit's own arrays the heap was told of (vm_code_tell). */
+	size_t told;
 };
 
 /* The code is strict mode code (this is not replaced; a failed assignment throws). */
@@ -491,8 +498,13 @@ int vm_code_create_stub(struct vm_heap *heap, const struct vm_code *model, struc
 int vm_code_fill(struct vm_heap *heap, struct vm_code *stub, const struct vm_code *model, uint32_t *bad_offset);
 int vm_code_dump(const struct vm_code *code, struct wb_buffer *out);
 int vm_code_dump_full(const struct vm_code *code, struct wb_buffer *out);
+int vm_positions_pack(const struct vm_position *list, uint32_t count, struct vm_positions **packed);
+size_t vm_positions_bytes(const struct vm_positions *packed);
+int vm_positions_at(const struct vm_positions *packed, uint32_t number, struct vm_position *position);
+int vm_positions_find(const struct vm_positions *packed, uint32_t offset, struct vm_position *position);
 int vm_code_position(const struct vm_code *code, uint32_t offset, uint32_t *line, uint32_t *column);
 struct vm_inline_cache *vm_code_cache(struct vm_code *code, uint32_t offset);
+void vm_code_tell(struct vm_heap *heap, struct vm_code *code);
 
 /* Templates of the browser's own compiled code, which a new heap builds its code from (template.c). */
 struct vm_template;

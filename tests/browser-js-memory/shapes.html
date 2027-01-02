@@ -1,0 +1,14 @@
+<!doctype html><script>
+/* Objects with keys of their own, a thousand each, that go: their shapes are memory outside the heap that the collector must see. */
+var round, i, j, o, all;
+for (round = 0; round < 12; round++) {
+	all = [];
+	for (i = 0; i < 40; i++) {
+		o = {};
+		for (j = 0; j < 1000; j++)
+			o["k" + round + "_" + i + "_" + j] = j;
+		all.push(o);
+	}
+}
+console.log("shapes: done " + Object.keys(all[39]).length);
+</script>

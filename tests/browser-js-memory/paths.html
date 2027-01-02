@@ -1,0 +1,13 @@
+<!doctype html><script>
+/* Two hundred canvases, each left with a drawn path of ten thousand points. */
+var i, j, canvas, context;
+for (i = 0; i < 200; i++) {
+	canvas = document.createElement("canvas");
+	canvas.width = canvas.height = 1;
+	context = canvas.getContext("2d");
+	for (j = 0; j < 10000; j++)
+		context.lineTo(2 + (j & 255), 2 + (j >> 8));
+	context.fill();
+}
+console.log("paths: done");
+</script>
