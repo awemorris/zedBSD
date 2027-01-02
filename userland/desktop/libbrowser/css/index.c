@@ -8,8 +8,9 @@
 /*
  * The rule index of a style sheet (ws074-p068): every selector of the
  * sheet filed under the most telling simple selector of its rightmost
- * compound (an id, else a class, else a type), so that an element is
- * matched only against the selectors that could match it.  A sheet of a
+ * compound (an id, else a class, else a type, else an attribute's name,
+ * else :root), so that an element is matched only against the selectors
+ * that could match it.  A sheet of a
  * megabyte has tens of thousands of selectors; an element with an id, a
  * few classes and a tag reaches a few dozen of them.
  *
@@ -29,6 +30,8 @@ enum index_kind {
 	INDEX_KIND_ID,
 	INDEX_KIND_CLASS,
 	INDEX_KIND_TAG,
+	INDEX_KIND_ATTRIBUTE,
+	INDEX_KIND_ROOT,
 	INDEX_KIND_UNIVERSAL,
 	INDEX_KIND_NONE
 };
@@ -44,7 +47,9 @@ struct index_item {
 	uint32_t selector;
 };
 
+static const struct css_selector *index_only_argument(const struct css_simple *simple);
 static int index_kind_of(const struct css_selector *selector, struct vm_string **key);
+static void index_ancestors_add(const struct css_selector *selector, int above, uint32_t *hashes, size_t *found);
 static void index_ancestors(const struct css_selector *selector, uint32_t *hashes);
 static int index_item_compare(const void *left, const void *right);
 static int index_table_make(struct wb_arena *arena, struct css_index_table *table, size_t keys);
@@ -87,6 +92,7 @@ css_index_build(
 	size_t id_keys;
 	size_t class_keys;
 	size_t tag_keys;
+	size_t attribute_keys;
 	int error;
 
 	/* What the selectors look at, once for the sheet (an engine adds it up for the sheets it has). */
@@ -158,19 +164,22 @@ css_index_build(
 	id_keys = index_count_keys(items, list.count, INDEX_KIND_ID);
 	class_keys = index_count_keys(items, list.count, INDEX_KIND_CLASS);
 	tag_keys = index_count_keys(items, list.count, INDEX_KIND_TAG);
+	attribute_keys = index_count_keys(items, list.count, INDEX_KIND_ATTRIBUTE);
 
-	/* The three tables, sized for their keys. */
+	/* The four tables, sized for their keys. */
 	error = index_table_make(&sheet->arena, &index->ids, id_keys);
 	if (error == 0)
 		error = index_table_make(&sheet->arena, &index->classes, class_keys);
 	if (error == 0)
 		error = index_table_make(&sheet->arena, &index->tags, tag_keys);
+	if (error == 0)
+		error = index_table_make(&sheet->arena, &index->attributes, attribute_keys);
 	if (error != 0) {
 		wb_vector_release(&list);
 		return error;
 	}
 
-	/* Files each group of entries under its key; the universal ones are one run. */
+	/* Files each group of entries under its key; those of the root and the universal ones are one run each. */
 	start = 0;
 	while (start < list.count) {
 		position = start;
@@ -189,6 +198,13 @@ css_index_build(
 			break;
 		case INDEX_KIND_TAG:
 			index_table_insert(&index->tags, items[start].key, (uint32_t)start, (uint32_t)(position - start));
+			break;
+		case INDEX_KIND_ATTRIBUTE:
+			index_table_insert(&index->attributes, items[start].key, (uint32_t)start, (uint32_t)(position - start));
+			break;
+		case INDEX_KIND_ROOT:
+			index->root_start = (uint32_t)start;
+			index->root_count = (uint32_t)(position - start);
 			break;
 		default:
 			index->universal_start = (uint32_t)start;
@@ -305,29 +321,50 @@ css_query_user_states(
 
 /*
  * Finds the ids, classes and types a selector asks of the element's
- * ancestors: those of each compound joined to the compound on its right by
- * a descendant or child combinator, nearest first, up to
- * CSS_INDEX_ANCESTORS.  Such a compound matches an ancestor of the element
- * (a sibling the combinators on its right reach has the element's parent).
- * A selector that can reach other elements (::part(), ::slotted(), :host,
- * a view transition pseudo-element) gets none; the other pseudo-elements
- * (::first-line, ::first-letter, ::details-content) belong to the element
- * the cascade is styling, and their ancestors are that element's.
+ * ancestors (index_ancestors_add), nearest first, up to
+ * CSS_INDEX_ANCESTORS.  A selector that can reach other elements
+ * (::part(), ::slotted(), :host, a view transition pseudo-element) gets
+ * none; the other pseudo-elements (::first-line, ::first-letter,
+ * ::details-content) belong to the element the cascade is styling, and
+ * their ancestors are that element's.
  */
 static void
 index_ancestors(
 	const struct css_selector *selector,
 	uint32_t *hashes)
 {
+	size_t count;
+
+	/* None, until one is found. */
+	memset(hashes, 0, CSS_INDEX_ANCESTORS * sizeof(*hashes));
+	count = 0;
+	index_ancestors_add(selector, 0, hashes, &count);
+}
+
+/*
+ * Adds the names a selector asks of the ancestors of the element the
+ * cascade is styling: those of each compound joined to the compound on its
+ * right by a descendant or child combinator.  Such a compound matches an
+ * ancestor of the element (a sibling the combinators on its right reach has
+ * the element's parent).  The one argument of an :is() is matched against
+ * the same element as its compound.  above says that the selector's last
+ * compound is matched against an ancestor as well.
+ */
+static void
+index_ancestors_add(
+	const struct css_selector *selector,
+	int above,
+	uint32_t *hashes,
+	size_t *found)
+{
 	const struct css_compound *compound;
+	const struct css_selector *argument;
 	const struct css_simple *simple;
 	size_t position;
-	size_t count;
 	size_t at;
 	int kind;
 
 	/* None, unless every compound is about the element and its ancestors. */
-	memset(hashes, 0, CSS_INDEX_ANCESTORS * sizeof(*hashes));
 	for (at = 0; at < selector->count; at++) {
 		compound = &selector->compounds[at];
 		if (compound->pseudo_element >= CSS_PSEUDO_ELEMENT_VT_ROOT && compound->pseudo_element <= CSS_PSEUDO_ELEMENT_VT_NEW)
@@ -342,26 +379,37 @@ index_ancestors(
 		}
 	}
 
-	/* The names of the ancestor compounds, from the nearest. */
-	count = 0;
-	for (at = selector->count; at-- > 1 && count < CSS_INDEX_ANCESTORS;) {
-		if (selector->compounds[at].combinator != CSS_COMBINATOR_DESCENDANT && selector->compounds[at].combinator != CSS_COMBINATOR_CHILD)
-			continue;
-		compound = &selector->compounds[at - 1U];
-		for (position = 0; position < compound->count && count < CSS_INDEX_ANCESTORS; position++) {
+	/* The compounds from the last; the ancestors of a sibling are those of the element beside it. */
+	for (at = selector->count; at-- > 0 && *found < CSS_INDEX_ANCESTORS;) {
+		compound = &selector->compounds[at];
+		for (position = 0; position < compound->count && *found < CSS_INDEX_ANCESTORS; position++) {
 			simple = &compound->simples[position];
+
+			/* A name asked of an ancestor. */
 			kind = simple->kind;
-			if ((kind == CSS_SIMPLE_ID || kind == CSS_SIMPLE_CLASS || kind == CSS_SIMPLE_TYPE) && simple->name != NULL)
-				hashes[count++] = css_index_name_hash(simple->name);
+			if (above && (kind == CSS_SIMPLE_ID || kind == CSS_SIMPLE_CLASS || kind == CSS_SIMPLE_TYPE) && simple->name != NULL) {
+				hashes[*found] = css_index_name_hash(simple->name);
+				(*found)++;
+			}
+
+			/* What the one argument of an :is() asks of it and of its ancestors. */
+			argument = index_only_argument(simple);
+			if (argument != NULL)
+				index_ancestors_add(argument, above, hashes, found);
 		}
+
+		/* The compound to the left of a descendant or child combinator is about an ancestor, and the one to the left of a + or ~ about a sibling of this one's element. */
+		above = compound->combinator == CSS_COMBINATOR_DESCENDANT || compound->combinator == CSS_COMBINATOR_CHILD;
 	}
 }
 
 /*
  * Picks the kind and key a selector is filed under from its rightmost
- * compound: its id, else its first class, else its type; a compound of
- * other simple selectors is universal, and one with a pseudo-element
- * never matches an element.
+ * compound: its id, else its first class, else its type, else the name of
+ * its first attribute, else :root.  The one argument of an :is() is asked
+ * of the same element, so its key serves as well.  A compound of other
+ * simple selectors is universal, and one with a pseudo-element never
+ * matches an element.
  */
 static int
 index_kind_of(
@@ -369,9 +417,13 @@ index_kind_of(
 	struct vm_string **key)
 {
 	const struct css_compound *compound;
-	struct vm_string *class_name;
-	struct vm_string *type_name;
+	const struct css_simple *simple;
+	const struct css_selector *argument;
+	struct vm_string *inner_key;
+	struct vm_string *keys[INDEX_KIND_NONE];
+	int found[INDEX_KIND_NONE];
 	size_t position;
+	int kind;
 
 	/* A selector without compounds matches nothing. */
 	*key = NULL;
@@ -389,48 +441,74 @@ index_kind_of(
 			return INDEX_KIND_UNIVERSAL;
 	}
 
-	/* Looks at every simple selector of the rightmost compound. */
-	class_name = NULL;
-	type_name = NULL;
+	/* The first key of each kind that a simple selector of the rightmost compound gives. */
+	memset(found, 0, sizeof(found));
+	memset(keys, 0, sizeof(keys));
 	for (position = 0; position < compound->count; position++) {
-		switch (compound->simples[position].kind) {
+		simple = &compound->simples[position];
+		kind = INDEX_KIND_UNIVERSAL;
+		inner_key = simple->name;
+		switch (simple->kind) {
 		case CSS_SIMPLE_ID:
-			/* An id is the most telling key of all. */
-			*key = compound->simples[position].name;
-			return INDEX_KIND_ID;
+			kind = INDEX_KIND_ID;
+			break;
 		case CSS_SIMPLE_CLASS:
-			if (class_name == NULL)
-				class_name = compound->simples[position].name;
+			kind = INDEX_KIND_CLASS;
 			break;
 		case CSS_SIMPLE_TYPE:
-			type_name = compound->simples[position].name;
+			kind = INDEX_KIND_TAG;
+			break;
+		case CSS_SIMPLE_ATTRIBUTE:
+			kind = INDEX_KIND_ATTRIBUTE;
 			break;
 		case CSS_SIMPLE_NEVER:
 			/* A pseudo-element's compound never matches an element. */
 			return INDEX_KIND_NONE;
-		case CSS_SIMPLE_PART:
-		case CSS_SIMPLE_SLOTTED:
-			/* The subject is not the element the other simple selectors name. */
-			return INDEX_KIND_UNIVERSAL;
+		case CSS_SIMPLE_PSEUDO_CLASS:
+			/* :root, and what the one argument of an :is() is filed under. */
+			argument = index_only_argument(simple);
+			if (simple->pseudo == CSS_PSEUDO_ROOT)
+				kind = INDEX_KIND_ROOT;
+			if (argument != NULL)
+				kind = index_kind_of(argument, &inner_key);
+			break;
 		default:
 			break;
 		}
+
+		/* An argument that matches nothing is left to the matching. */
+		if (kind == INDEX_KIND_NONE || found[kind])
+			continue;
+		found[kind] = 1;
+		keys[kind] = inner_key;
 	}
 
-	/* A class, then a type. */
-	if (class_name != NULL) {
-		*key = class_name;
-		return INDEX_KIND_CLASS;
-	}
-
-	/* The type, when there is one. */
-	if (type_name != NULL) {
-		*key = type_name;
-		return INDEX_KIND_TAG;
+	/* The most telling kind. */
+	for (kind = INDEX_KIND_ID; kind < INDEX_KIND_UNIVERSAL; kind++) {
+		if (found[kind]) {
+			if (kind != INDEX_KIND_ROOT)
+				*key = keys[kind];
+			return kind;
+		}
 	}
 
 	/* Any element may match. */
 	return INDEX_KIND_UNIVERSAL;
+}
+
+/* Gives the one argument of an :is() (:where() and a nested & too), which the element itself must match; NULL for anything else. */
+static const struct css_selector *
+index_only_argument(
+	const struct css_simple *simple)
+{
+	/* An :is() with several arguments asks nothing that holds for all of them. */
+	if (simple->kind != CSS_SIMPLE_PSEUDO_CLASS || simple->pseudo != CSS_PSEUDO_IS)
+		return NULL;
+	if (simple->argument_count != 1U)
+		return NULL;
+
+	/* Succeeded: the argument. */
+	return &simple->arguments[0];
 }
 
 /* Orders two items by kind, key, rule and selector. */
@@ -1562,7 +1640,7 @@ index_positions_build(
 		rule = &sheet->rules[index];
 		for (at = 0; at < rule->selector_count && error == 0; at++) {
 			kind = index_kind_of(&rule->selectors[at], &subject);
-			if (kind == INDEX_KIND_UNIVERSAL)
+			if (kind == INDEX_KIND_ATTRIBUTE || kind == INDEX_KIND_ROOT || kind == INDEX_KIND_UNIVERSAL)
 				subject = index_subject_key(&rule->selectors[at]);
 			error = index_positions_selector(&list, &tests, &rule->selectors[at], CSS_POSITION_SELF, NULL, subject);
 		}
@@ -1877,7 +1955,7 @@ index_compound_key(
 }
 
 /*
- * What the subject of a selector the rule index files under no name must have (NULL: any element): as index_compound_key of its
+ * What the subject of a selector the rule index files under no id, class or type must have (NULL: any element): as index_compound_key of its
  * last compound, and nothing for ::part() and ::slotted(), whose subject is not the element the other simple selectors name.
  */
 static struct vm_string *

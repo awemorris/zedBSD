@@ -1435,7 +1435,8 @@ struct css_index_table {
 
 /*
  * The rule index of a sheet (index.c): its selectors grouped by the key
- * of their rightmost compound, the groups found by id, class or type, and
+ * of their rightmost compound, the groups found by id, class, type or the
+ * name of an attribute, the run of those only a root element can match, and
  * the run of selectors any element may match.  Each run is in rule order.
  */
 struct css_rule_index {
@@ -1444,6 +1445,9 @@ struct css_rule_index {
 	struct css_index_table ids;
 	struct css_index_table classes;
 	struct css_index_table tags;
+	struct css_index_table attributes;
+	uint32_t root_start;
+	uint32_t root_count;
 	uint32_t universal_start;
 	uint32_t universal_count;
 };

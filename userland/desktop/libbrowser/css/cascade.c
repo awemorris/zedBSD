@@ -747,6 +747,8 @@ struct cascade_work {
 	/* Whether the element being styled has a vertical writing mode (for cqi/cqb and vi/vb). */
 	int vertical;
 	struct wb_vector class_keys;
+	/* The names of the attributes of the element cascade_element_keys was last asked about. */
+	struct wb_vector attribute_keys;
 	struct wb_vector candidates;
 	/* The candidates in rule order (cascade_merge_runs). */
 	struct wb_vector merged;
@@ -1711,6 +1713,8 @@ static int cascade_hint_equal(const struct vm_string *value, const char *keyword
 static int cascade_hint_keywords(struct wb_units *units, const struct vm_string *value, const struct cascade_hint_keyword *keywords);
 static int cascade_hint_list_letter(struct wb_units *units, const struct vm_string *value, const struct cascade_hint_keyword *keywords);
 static int cascade_element_keys(struct css_engine *engine, struct dom_element *element, struct vm_string **id, struct vm_string **type);
+static int cascade_attribute_keys(struct css_engine *engine, const struct dom_element *element);
+static int cascade_is_root(const struct dom_element *element);
 static int cascade_name_atoms(struct css_engine *engine, struct dom_element *element, struct vm_string **id, struct vm_string **type);
 static void cascade_filter_sync(struct css_engine *engine, struct dom_element *element);
 static struct dom_element *cascade_filter_parent(const struct dom_element *element);
@@ -1856,7 +1860,7 @@ static void cascade_held_take(struct css_engine *engine, struct css_sheet *sheet
 static void cascade_held_drop(struct css_engine *engine, const struct css_sheet *sheet);
 static unsigned cascade_sheet_asks(const struct cascade_sheet *entry);
 static int cascade_sheet_same(const struct cascade_sheet *left, const struct cascade_sheet *right);
-static int cascade_sheets_keyed(const struct css_engine *engine, const struct cascade_sheet *sheets, size_t count, const struct vm_string *id, const struct vm_string *type);
+static int cascade_sheets_keyed(const struct css_engine *engine, const struct dom_element *element, const struct cascade_sheet *sheets, size_t count, const struct vm_string *id, const struct vm_string *type);
 static void cascade_sheets_retire(struct css_engine *engine, const struct cascade_sheet *had, size_t had_count, const struct cascade_sheet *has, size_t has_count, unsigned asks, size_t *retired);
 static void cascade_numbers_move(struct css_engine *engine, size_t from, size_t to);
 static size_t cascade_held_place(const struct cascade_held *held, size_t capacity, const struct css_sheet *sheet);
@@ -2334,6 +2338,7 @@ cascade_work_init(
 
 	/* Makes the buffers and lists ready to grow. */
 	wb_vector_init(&work->class_keys, sizeof(struct vm_string *));
+	wb_vector_init(&work->attribute_keys, sizeof(struct vm_string *));
 	wb_vector_init(&work->candidates, sizeof(struct css_index_entry));
 	wb_vector_init(&work->merged, sizeof(struct css_index_entry));
 	wb_units_init(&work->word);
@@ -2352,6 +2357,7 @@ cascade_work_release(
 {
 	/* Frees the buffers and lists. */
 	wb_vector_release(&work->class_keys);
+	wb_vector_release(&work->attribute_keys);
 	wb_vector_release(&work->candidates);
 	wb_vector_release(&work->merged);
 	wb_units_release(&work->word);
@@ -3580,10 +3586,11 @@ cascade_sheet_same(
 	return 1;
 }
 
-/* Tells whether one of a run of sheets has a rule looked up by a key of an element (its id, its type or one of its classes). */
+/* Tells whether one of a run of sheets has a rule looked up by a key of an element (its id, its type, a class or an attribute of it, or its being the root). */
 static int
 cascade_sheets_keyed(
 	const struct css_engine *engine,
+	const struct dom_element *element,
 	const struct cascade_sheet *sheets,
 	size_t count,
 	const struct vm_string *id,
@@ -3592,11 +3599,15 @@ cascade_sheets_keyed(
 	const struct css_rule_index *rules;
 	const struct css_index_bucket *bucket;
 	struct vm_string *const *classes;
+	struct vm_string *const *names;
 	size_t index;
 	size_t word;
+	int root;
 
-	/* The classes are those cascade_element_keys left of the element. */
+	/* The classes and the names of the attributes are those cascade_element_keys left of the element. */
 	classes = engine->work.class_keys.items;
+	names = engine->work.attribute_keys.items;
+	root = cascade_is_root(element);
 	for (index = 0; index < count; index++) {
 		rules = &sheets[index].sheet->index;
 
@@ -3616,6 +3627,17 @@ cascade_sheets_keyed(
 			if (bucket != NULL)
 				return 1;
 		}
+
+		/* A rule for one of its attributes. */
+		for (word = 0; word < engine->work.attribute_keys.count; word++) {
+			bucket = css_index_find(&rules->attributes, names[word]);
+			if (bucket != NULL)
+				return 1;
+		}
+
+		/* A rule for the root. */
+		if (root && rules->root_count != 0)
+			return 1;
 	}
 
 	/* Succeeded: no rule of the run is looked up by the element's keys. */
@@ -3666,7 +3688,7 @@ cascade_sheets_retire(
 		if (kept->element == NULL || kept->stale)
 			continue;
 
-		/* The element's id, type and classes; one that cannot be read may be reached by anything. */
+		/* The element's id, type, classes and attributes; one that cannot be read may be reached by anything. */
 		error = cascade_element_keys(engine, kept->element, &id, &type);
 		if (error != 0) {
 			every = 1;
@@ -3683,9 +3705,9 @@ cascade_sheets_retire(
 
 		/* A rule that was there or is there now is looked up by one of its keys. */
 		if (!keyed)
-			keyed = cascade_sheets_keyed(engine, had, had_count, id, type);
+			keyed = cascade_sheets_keyed(engine, kept->element, had, had_count, id, type);
 		if (!keyed)
-			keyed = cascade_sheets_keyed(engine, has, has_count, id, type);
+			keyed = cascade_sheets_keyed(engine, kept->element, has, has_count, id, type);
 		if (keyed) {
 			cascade_style_retire(engine, kept->element, 0, 0);
 			chosen++;
@@ -15589,9 +15611,9 @@ cascade_hint_list_letter(
  * Finds the atoms an element is looked up by in the rule indexes: its id
  * (NULL when it has none, or when no sheet names it), its type (the name
  * folded to lower case where type selectors match without case; NULL when
- * no sheet names it), and its classes in the engine's class_keys (the ones
- * no sheet names are left out: no atom exists for them, so no selector can
- * name them).
+ * no sheet names it), and its classes and the names of its attributes in the
+ * engine's class_keys and attribute_keys (the ones no sheet names are left
+ * out: no atom exists for them, so no selector can name them).
  */
 static int
 cascade_element_keys(
@@ -15610,6 +15632,11 @@ cascade_element_keys(
 	/* The id's and the type's atoms. */
 	wb_vector_clear(&engine->work.class_keys);
 	error = cascade_name_atoms(engine, element, id, type);
+	if (error != 0)
+		return error;
+
+	/* The names of its attributes. */
+	error = cascade_attribute_keys(engine, element);
 	if (error != 0)
 		return error;
 
@@ -15633,6 +15660,79 @@ cascade_element_keys(
 
 	/* Succeeded: the element's keys are found. */
 	return 0;
+}
+
+/*
+ * Finds the names of an element's attributes, of any namespace, as the rule
+ * indexes file them (the selectors' names folded to lower case), in the
+ * engine's attribute_keys: each once, and without those no sheet names.
+ */
+static int
+cascade_attribute_keys(
+	struct css_engine *engine,
+	const struct dom_element *element)
+{
+	struct vm_string *const *keys;
+	struct vm_string *name;
+	size_t index;
+	size_t position;
+	size_t at;
+	uint16_t unit;
+	int folds;
+	int error;
+
+	/* The names of an HTML element in an HTML document are compared as they are, and so are the selectors' folded ones. */
+	wb_vector_clear(&engine->work.attribute_keys);
+	folds = cascade_type_folds(element) || cascade_names_exact(element);
+	for (index = 0; index < element->attribute_count; index++) {
+		name = element->attributes[index].name;
+		if (name == NULL)
+			continue;
+
+		/* Elsewhere a name in another case may be meant: its lower case form, found without making one. */
+		if (folds) {
+			wb_units_clear(&engine->work.word);
+			for (position = 0; position < name->length; position++) {
+				unit = vm_string_at(name, position);
+				if (unit >= 'A' && unit <= 'Z')
+					unit = (uint16_t)(unit + 0x20U);
+				error = wb_units_append(&engine->work.word, &unit, 1);
+				if (error != 0)
+					return ENOMEM;
+			}
+			name = css_atom_find_units(engine->heap, engine->work.word.data, engine->work.word.length);
+			if (name == NULL)
+				continue;
+		}
+
+		/* Two attributes have one name only in two namespaces or two cases. */
+		keys = engine->work.attribute_keys.items;
+		at = engine->work.attribute_keys.count;
+		if (folds || element->attributes[index].ns != DOM_NS_NONE) {
+			for (at = 0; at < engine->work.attribute_keys.count; at++) {
+				if (keys[at] == name)
+					break;
+			}
+		}
+		if (at < engine->work.attribute_keys.count)
+			continue;
+
+		/* A key. */
+		error = wb_vector_push(&engine->work.attribute_keys, &name);
+		if (error != 0)
+			return ENOMEM;
+	}
+
+	/* Succeeded: the names are found. */
+	return 0;
+}
+
+/* Tells whether an element is the root element of its document, as :root asks. */
+static int
+cascade_is_root(
+	const struct dom_element *element)
+{
+	return element->node.parent != NULL && element->node.parent->type == DOM_DOCUMENT;
 }
 
 /*
@@ -15936,8 +16036,8 @@ cascade_add_bucket(
 
 /*
  * Gathers the declarations of one sheet's rules that match an element:
- * the selectors its index files under the element's id, classes and type
- * and the universal ones, tried in rule order, each rule once with the
+ * the selectors its index files under the element's id, classes, type and
+ * attributes, the root's and the universal ones, tried in rule order, each rule once with the
  * most specific of its selectors that match.  ranks are those of the
  * sheet's layers (cascade_layer_ranks).
  */
@@ -15959,6 +16059,7 @@ cascade_collect_sheet(
 	const struct css_selector *selector;
 	struct css_index_bucket universal;
 	struct vm_string **class_keys;
+	struct vm_string **attribute_keys;
 	uint32_t best;
 	uint32_t proximity;
 	uint32_t scoped;
@@ -15979,7 +16080,7 @@ cascade_collect_sheet(
 	int layer;
 	int error;
 
-	/* The candidates: the runs of the id, each class, the type, and the universal run. */
+	/* The candidates: the runs of the id, each class, the type, each attribute, the root's and the universal run. */
 	mark = cascade_clock(engine);
 	index = &sheet->index;
 	wb_vector_clear(&engine->work.candidates);
@@ -15995,6 +16096,21 @@ cascade_collect_sheet(
 	if (error == 0) {
 		bucket = css_index_find(&index->tags, type);
 		error = cascade_add_bucket(engine, index, bucket);
+	}
+
+	/* The run of each attribute's name. */
+	attribute_keys = engine->work.attribute_keys.items;
+	for (position = 0; position < engine->work.attribute_keys.count && error == 0; position++) {
+		bucket = css_index_find(&index->attributes, attribute_keys[position]);
+		error = cascade_add_bucket(engine, index, bucket);
+	}
+
+	/* The root's run. */
+	if (error == 0 && index->root_count != 0 && cascade_is_root(element)) {
+		universal.key = NULL;
+		universal.start = index->root_start;
+		universal.count = index->root_count;
+		error = cascade_add_bucket(engine, index, &universal);
 	}
 
 	/* The universal run. */
@@ -23393,7 +23509,8 @@ cascade_pseudo_class(
 	/* The pseudo-class. */
 	switch (simple->pseudo) {
 	case CSS_PSEUDO_ROOT:
-		return element->node.parent != NULL && element->node.parent->type == DOM_DOCUMENT;
+		matches = cascade_is_root(element);
+		return matches;
 	case CSS_PSEUDO_ACTIVE_VT:
 		return engine->vt_active && element->node.parent != NULL && element->node.parent->type == DOM_DOCUMENT;
 	case CSS_PSEUDO_ACTIVE_VT_TYPE:
