@@ -59,9 +59,12 @@
 					 GPU_CAP_ALLOCATION_SHARE | GPU_CAP_DISPLAY | GPU_CAP_DISPLAY_EVENTS | GPU_CAP_DISPLAY_CONTROL | \
 					 GPU_CAP_HOST_BLOB)
 
-/* The largest resource, and how many one session may hold. */
-#define NODE_MAX_RESOURCE_BYTES		(64ULL << 20)
+/* The largest resource (the least Vulkan allows an allocation's limit to be), and how many one session may hold. */
+#define NODE_MAX_RESOURCE_BYTES		(1ULL << 30)
 #define NODE_MAX_RESOURCES		1024U
+
+/* The largest storage that is one contiguous run of RAM. */
+#define NODE_MAX_RAM_BYTES		(64ULL << 20)
 
 /* A blob's VRAM is on this boundary (a window's surface address is a multiple of 256). */
 #define NODE_BLOB_ALIGN			0x10000ULL
@@ -754,8 +757,8 @@ node_resource_create(
 	UNUSED_PARAMETER(private_data);
 	UNUSED_PARAMETER(session);
 
-	/* The core bounded the size; the run is whole pages. */
-	if (request->bytes == 0U || request->bytes > NODE_MAX_RESOURCE_BYTES)
+	/* The run is contiguous, so its bound is smaller than a blob's; it is whole pages. */
+	if (request->bytes == 0U || request->bytes > NODE_MAX_RAM_BYTES)
 		return EINVAL;
 	size = (request->bytes + NODE_PAGE_BYTES - 1U) & ~((uint64_t)NODE_PAGE_BYTES - 1U);
 
@@ -862,6 +865,9 @@ node_blob_create(
 	 * word by word through the uncached window.
 	 */
 	if ((request->flags & GPU_BLOB_HOST) != 0U && request->blob_id == 0U) {
+		/* Its run is contiguous, as ordinary storage's is. */
+		if (request->bytes > NODE_MAX_RAM_BYTES)
+			return EINVAL;
 		error = node_host_blob(node, session, request->bytes, object, resource_id);
 		if (error != 0)
 			return error;
