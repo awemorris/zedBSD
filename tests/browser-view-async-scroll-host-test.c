@@ -2089,6 +2089,8 @@ test_inner(const struct browser_fonts *fonts, const char *directory)
 	"if(e.key=='p'){spin(800);for(var i=0;i<5;i++){var d=document.createElement('div');d.style.cssText='height:40px;background:#00ff00';s.insertBefore(d,s.firstChild);}s.scrollTop+=200;return;}" \
 	"if(e.key=='k'){spin(800);s.style.overflow='hidden';return;}" \
 	"if(e.key=='g'){spin(800);s.parentNode.removeChild(s);return;}" \
+	"if(e.key=='x'){spin(800);while(s.children.length>12)s.removeChild(s.lastChild);return;}" \
+	"if(e.key=='y'){spin(800);for(var i=200;i<250;i++){var d=document.createElement('div');d.style.cssText='height:40px;background:#'+(0x400000|(i<<8)|(255-i)).toString(16);s.appendChild(d);}return;}" \
 	"if(e.key=='i'){window.timer=setInterval(function(){spin(80);},100);return;}" \
 	"if(e.key=='t'){window.timer=setInterval(function(){spin(Math.random()*12);},7);return;}" \
 	"if(e.key=='o'){clearInterval(window.timer);return;}" \
@@ -2717,6 +2719,107 @@ test_roll_left(const struct browser_fonts *fonts, const char *directory, const c
 	browser_view_destroy(view);
 }
 
+/*
+ * The script that holds the thread up changes how far the scroller goes while
+ * moves wait: rows at the bottom removed (the moves pass the new end) or added
+ * (the moves pass the old end).  The picture goes to the page's place in one
+ * step, and nothing of the old moves is left.
+ */
+static void
+test_roll_resize(
+	const struct browser_fonts *fonts,
+	const char *directory,
+	int grows,
+	uint32_t *a,
+	uint32_t *b)
+{
+	struct browser_view *view;
+	const char *name;
+	const char *key;
+	const char *code;
+	float first;
+	double end;
+	int start;
+	int reached;
+	int expected;
+	int at;
+	int last;
+	int changes;
+	int back;
+	int index;
+
+	name = grows ? "grow" : "shrink";
+	key = grows ? "y" : "x";
+	code = grows ? "KeyY" : "KeyX";
+	first = grows ? 7600.0f : ROLL_FIRST;
+	start = (int)first;
+	view = roll_view(fonts, directory, name, roll_plain, 1.0);
+	if (view == NULL)
+		return;
+	roll_begin(view, 1, 1, 200.0f, 200.0f, first);
+
+	/* Held up: the drawing moves within what the scroller went to before. */
+	roll_check(name, busy_key(view, key, code), "the view's thread is held up");
+	last = start;
+	for (index = 1; index <= 5; index++) {
+		roll_by(view, 1, 24.0f);
+		check(render(view, a) == 0, "roll resize: drawn ahead");
+		last = start + 24 * index;
+		if (grows && last > ROLL_ROWS * ROLL_ROW - 300)
+			last = ROLL_ROWS * ROLL_ROW - 300;
+		roll_expect(name, a, last, "the drawing ahead of the held up page");
+	}
+	roll_check(name, script_running(view), "the drawing went ahead of the view's thread");
+
+	/* Let go: each picture until the page has run everything, which may move once, one way. */
+	reached = grows ? start + 120 : 12 * ROLL_ROW - 300;
+	changes = 0;
+	back = 0;
+	end = now_ms() + 2000.0;
+	while (now_ms() < end) {
+		browser_view_process(view);
+		check(render(view, a) == 0, "roll resize: drawn");
+		at = roll_at(a);
+		if (at != last) {
+			changes++;
+			if (grows ? at < last : at > last)
+				back++;
+			if (at != reached)
+				printf("  roll %s: drawn at %d on the way\n", name, at);
+			last = at;
+		}
+		usleep(3000);
+	}
+	printf("  roll %s: %d changes, the last at %d\n", name, changes, last);
+	roll_check(name, changes <= 1 && back == 0, "the picture goes to its place once, one way");
+	roll_quiet(view);
+	(void)browser_view_key(view, key, code, key, 0, 0, 0);
+	roll_quiet(view);
+	check(render(view, a) == 0, "roll resize: drawn once quiet");
+	roll_expect(name, a, reached, "the new place");
+	roll_check(name, roll_place_of(view) == reached, "the page is there too");
+
+	/* Held up again: at the new end the same way goes nowhere (a grown one goes on), and the way back moves at once. */
+	check(render(view, a) == 0, "roll resize: drawn before more moves");
+	roll_check(name, busy(view), "the view's thread is held up again");
+	expected = reached;
+	for (index = 0; index < 3; index++) {
+		roll_by(view, 1, 24.0f);
+		if (grows)
+			expected += 24;
+		check(render(view, a) == 0, "roll resize: drawn again ahead");
+		roll_expect(name, a, expected, "more moves the same way");
+	}
+	roll_by(view, 1, -24.0f);
+	expected -= 24;
+	check(render(view, a) == 0, "roll resize: drawn the way back");
+	roll_expect(name, a, expected, "the way back moves at once");
+	shot_caught(view, b);
+	roll_expect(name, b, expected, "the page caught up");
+	roll_same(a, b, name, "the picture once the page caught up");
+	browser_view_destroy(view);
+}
+
 /* Two scrollers: a gesture on one and then on the other, both queued while held up. */
 static void
 test_roll_two(const struct browser_fonts *fonts, const char *directory, uint32_t *a, uint32_t *b, uint32_t *c)
@@ -3041,6 +3144,8 @@ test_roll(const struct browser_fonts *fonts, const char *directory)
 	test_roll_left(fonts, directory, "zoom", NULL, NULL, a, b);
 	test_roll_left(fonts, directory, "navigate", NULL, NULL, a, b);
 	test_roll_left(fonts, directory, "back", NULL, NULL, a, b);
+	test_roll_resize(fonts, directory, 0, a, b);
+	test_roll_resize(fonts, directory, 1, a, b);
 	test_roll_two(fonts, directory, a, b, c);
 	test_roll_edge(fonts, directory, a, b, c);
 	test_roll_room(fonts, directory, ROLL_FIRST, 24.0f, "1", "Digit1", a);
