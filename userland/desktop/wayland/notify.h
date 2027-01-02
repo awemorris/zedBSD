@@ -71,10 +71,10 @@
  * One notification: its number, its client (0: the compositor's) and the
  * client's object it came by, where it is and its place in its order (a
  * serial that grows: the waiting by when they came, the log by when they
- * entered it), its flags, and its words.  at is only for the words of when
- * it came: the wall clock may jump, so the order never follows it.  lock_text is what the lock
+ * entered it), its flags, and its words.  lock_text is what the lock
  * screen shows of it (ws197-p004c, "New message from <name>"; empty: the
- * lock screen shows nothing of it).
+ * lock screen shows nothing of it).  at is only for the words of when it
+ * came: the wall clock may jump, so the order never follows it.
  */
 struct kwl_notification {
 	uint32_t id;

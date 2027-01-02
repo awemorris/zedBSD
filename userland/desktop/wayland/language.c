@@ -144,6 +144,13 @@ kwl_language_date(
 	(void)snprintf(day, sizeof(day), "%d", local->tm_mday);
 	(void)snprintf(time_of_day, sizeof(time_of_day), "%02d:%02d", local->tm_hour, local->tm_min);
 
+	/* The month and day alone: the short month's name and the day, in the language's order. */
+	if (form == KWL_LANGUAGE_DATE_DAY) {
+		pattern = kl_trc("month day", "{1} {2}");
+		(void)kl_tr_format(out, size, pattern, month, day, (const char *)NULL);
+		return;
+	}
+
 	/* The order the language puts them in. */
 	if (form == KWL_LANGUAGE_DATE_LONG) {
 		pattern = kl_trc("long date", "{1}, {2} {3}");
