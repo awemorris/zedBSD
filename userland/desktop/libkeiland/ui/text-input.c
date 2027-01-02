@@ -897,8 +897,10 @@ kl_ui_window_input(
 {
 	struct kl_window_event units;
 	const struct kl_window_event *event;
+	struct kl_window *window;
 	unsigned scale;
 	double factor;
+	int mapped;
 
 	/* The input in units: its place and the wheel's distances over the window's scale (the same at 100 %). */
 	keiui_ui_mark_window_input(ui);
@@ -933,7 +935,17 @@ kl_ui_window_input(
 		(void)kl_ui_axis(ui, event);
 		break;
 	case KL_WINDOW_KEY:
-		(void)kl_ui_key(ui, event->code, event->pressed, event->modifiers);
+		/* With the compositor's keymap the key carries the text it types, which a text widget takes. */
+		mapped = 0;
+		window = keiui_ui_window(ui);
+		if (window != NULL)
+			mapped = keiui_window_keymapped(window);
+		if (mapped) {
+			(void)keiui_ui_key_mapped(ui, event);
+		} else {
+			(void)kl_ui_key(ui, event->code, event->pressed, event->modifiers);
+		}
+
 		break;
 	case KL_WINDOW_TOUCH_DOWN:
 		(void)kl_ui_touch_down(ui, event->id, event->time_us, event->arrival_us, event->x, event->y);

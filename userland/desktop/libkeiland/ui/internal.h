@@ -514,6 +514,12 @@ int keiui_text_touch_edge(const struct kl_text_touch *touch, const struct kl_scr
 /* Marks that kl_ui_window_input scaled input into logical units on this UI state. */
 void keiui_ui_mark_window_input(struct kl_ui *ui);
 
+/* Reports the window the widgets' input is tied to, NULL before one is (ui.c). */
+struct kl_window *keiui_ui_window(const struct kl_ui *ui);
+
+/* Gives a key with the text the compositor's keymap gives it, which a text widget types, as kl_ui_key does (ui.c). */
+int keiui_ui_key_mapped(struct kl_ui *ui, const struct kl_window_event *event);
+
 /*
  * Gives a window's pointer motion or the pointer's leaving to the widgets
  * as kl_ui_window_input does (text-input.c), and reports 1 when the next
