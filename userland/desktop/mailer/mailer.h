@@ -422,10 +422,6 @@ struct ml_view {
 	char notice[512];
 	uint64_t notice_until;
 	int glass;
-
-	/* Whether an action was carried out since the last frame began, so that another is drawn. */
-	int acted;
-
 	int quit;
 };
 
