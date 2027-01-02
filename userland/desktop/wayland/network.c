@@ -103,6 +103,9 @@
 #define NETWORK_KEY_MIN		8U
 #define NETWORK_KEY_MAX		63U
 
+/* The most bytes of the mask drawn for a character of the key. */
+#define NETWORK_MASK_MAX	3U
+
 /*
  * The Disconnect button on the row of the network it is on (BUG-148), an
  * icon (ws089-p021: the user's "Disconnectボタンは、アイコンにしたい"):
@@ -315,6 +318,7 @@ static void network_draw_check(struct kwl_server *server, struct kwl_list *comma
 static void network_draw_disconnect(struct kwl_server *server, struct kwl_list *command, const struct network_row *row, int32_t top, int on_button);
 static void network_draw_switch(struct kwl_server *server, struct kwl_list *command, int32_t right, int32_t middle, unsigned on);
 static void network_draw_lock(struct kwl_server *server, struct kwl_list *command, int32_t x, int32_t middle, const float *ink);
+static void network_draw_key_field(struct kwl_server *server, struct kwl_list *command, int32_t x, int32_t y, int32_t width, int32_t height, const char *mask);
 static unsigned network_strength(int rssi);
 static const char *network_request_name(unsigned request);
 static const char *network_request_phrase(unsigned request);
@@ -1720,13 +1724,9 @@ network_draw_row_in(
 	static const float dark[4] = { 0.12f, 0.16f, 0.24f, 1.0f };
 	static const float soft[4] = { 0.40f, 0.46f, 0.56f, 1.0f };
 	static const float line[4] = { 0.12f, 0.16f, 0.24f, 0.16f };
-	static const float field[4] = { 1.0f, 1.0f, 1.0f, 0.95f };
 	float blue[4];
-	float frame[4];
 	const struct kl_backend_network_ap *ap;
 	const char *connecting;
-	char stars[NETWORK_KEY_MAX + 2U];
-	size_t count;
 	float ink[4];
 	int32_t left;
 	int32_t right;
@@ -1737,7 +1737,6 @@ network_draw_row_in(
 	int joining;
 	int current;
 	int on_button;
-	unsigned framed;
 	unsigned inked;
 	unsigned banded;
 
@@ -1853,18 +1852,7 @@ network_draw_row_in(
 
 	/* The key field: a pale box with a star for each character typed and the cursor. */
 	if (row->kind == NETWORK_ROW_KEY) {
-		kwl_accent_colour(server, server->dark, KWL_ACCENT_FILL, 0.70f, frame);
-		framed = kwl_accent_as_is(server);
-		glass_draw_solid(server, command, (float)(left + 11), (float)(top + 2), (float)(NETWORK_MENU_WIDTH - 22), (float)(row->height - 4), 6.0f, frame);
-		kwl_accent_done(server, framed);
-		glass_draw_solid(server, command, (float)(left + 12), (float)(top + 3), (float)(NETWORK_MENU_WIDTH - 24), (float)(row->height - 6), 5.0f, field);
-
-		/* The key is never drawn, only its length. */
-		for (count = 0U; count < network_view.key_length; count++)
-			stars[count] = '*';
-		stars[count] = '|';
-		stars[count + 1U] = '\0';
-		glass_draw_text(server, command, SIZE_BAR, left + 20, baseline, stars, NETWORK_MENU_WIDTH - 40, dark);
+		network_draw_key_field(server, command, left + 11, top + 2, NETWORK_MENU_WIDTH - 22, row->height - 4, "*");
 		return;
 	}
 
@@ -1872,6 +1860,50 @@ network_draw_row_in(
 	inked = network_ink_as_is(server, over);
 	glass_draw_text(server, command, SIZE_BAR, left + 14, baseline, row->text, NETWORK_MENU_WIDTH - 28, ink);
 	kwl_accent_done(server, inked);
+}
+
+/*
+ * Draws the key field in a box: its accent frame, its pale inside, one mask
+ * for each character typed and the cursor.  The key itself is never drawn.
+ */
+static void
+network_draw_key_field(
+	struct kwl_server *server,
+	struct kwl_list *command,
+	int32_t x,
+	int32_t y,
+	int32_t width,
+	int32_t height,
+	const char *mask)
+{
+	static const float dark[4] = { 0.12f, 0.16f, 0.24f, 1.0f };
+	static const float field[4] = { 1.0f, 1.0f, 1.0f, 0.95f };
+	char masked[NETWORK_KEY_MAX * NETWORK_MASK_MAX + 2U];
+	float frame[4];
+	size_t mask_length;
+	size_t length;
+	size_t count;
+	unsigned framed;
+
+	/* The accent's frame. */
+	kwl_accent_colour(server, server->dark, KWL_ACCENT_FILL, 0.70f, frame);
+	framed = kwl_accent_as_is(server);
+	glass_draw_solid(server, command, (float)x, (float)y, (float)width, (float)height, 6.0f, frame);
+	kwl_accent_done(server, framed);
+
+	/* The pale inside, one pixel in. */
+	glass_draw_solid(server, command, (float)(x + 1), (float)(y + 1), (float)(width - 2), (float)(height - 2), 5.0f, field);
+
+	/* A mask for each character typed, then the cursor. */
+	mask_length = strlen(mask);
+	length = 0U;
+	for (count = 0U; count < network_view.key_length; count++) {
+		memcpy(masked + length, mask, mask_length);
+		length += mask_length;
+	}
+	masked[length] = '|';
+	masked[length + 1U] = '\0';
+	glass_draw_text(server, command, SIZE_BAR, x + 9, y + height / 2 + 5, masked, width - 18, dark);
 }
 
 /*
