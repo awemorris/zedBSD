@@ -1088,10 +1088,17 @@ void vm_heap_fill_stale(struct vm_heap *heap, const struct vm_cell *cell, vm_val
 #define vm_heap_grows_always(heap)	(0)
 #endif
 
-/* What a shape begins with (vm/shape.c): slot_base is where the slots of its objects begin, in bytes from the start of the cell. */
+/*
+ * What a shape begins with (vm/shape.c): slot_base is where the slots of its
+ * objects begin, in bytes from the start of the cell.  remembered is set once
+ * an inline cache has the shape's address, and never cleared: an own layout
+ * so marked changes in a new cell, and the caches are made to forget it when
+ * it dies.
+ */
 struct vm_shape_head {
 	struct vm_cell cell;
 	uint32_t slot_base;
+	uint32_t remembered;
 };
 
 /* The shape of the stale objects (vm/shape.c). */
@@ -1104,6 +1111,15 @@ vm_shape_slot_base(
 {
 	/* The shape begins with its head. */
 	return ((const struct vm_shape_head *)(const void *)shape)->slot_base;
+}
+
+/* Notes that an inline cache knows a shape by its address: its layout may not change any more. */
+static __inline void
+vm_shape_remember(
+	struct vm_shape *shape)
+{
+	/* The shape begins with its head. */
+	((struct vm_shape_head *)(void *)shape)->remembered = 1U;
 }
 
 /* Reports the slots of an object that is not stale; they end where its elements begin. */

@@ -1,0 +1,10 @@
+<!doctype html><script>
+/* What an observer library does to a record of data: each property becomes an accessor; 40 records of 500 keys each, then 1 of 2,000. */
+var i, o, all = [];
+function observe(o, k) { var v = o[k]; Object.defineProperty(o, k, { enumerable: true, configurable: true, get: function () { return v; }, set: function (n) { v = n; } }); }
+function make(p, n) { var o = {}, j; for (j = 0; j < n; j++) o[p + j] = j; Object.keys(o).forEach(function (k) { observe(o, k); }); return o; }
+for (i = 0; i < 40; i++)
+	all.push(make("r" + i + "_", 500));
+all.push(make("z", 2000));
+console.log("reactive: done " + all[40].z1999 + " " + Object.keys(all[3]).length);
+</script>

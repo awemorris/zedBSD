@@ -1,0 +1,153 @@
+<!doctype html><script>
+/*
+ * Checks what an object of many properties shows when its properties' attributes change and its keys come and go, while
+ * functions that have read and written it many times go on doing so.  Last line: layout: done or FAIL.
+ */
+var failed = 0;
+var say = typeof print === "function" && typeof document === "undefined" ? print : console.log.bind(console);
+
+function check(what, got, wanted) {
+	if (got === wanted)
+		return;
+	failed++;
+	say("FAIL " + what + ": " + got + ", not " + wanted);
+}
+
+/* An object of count properties k0, k1 and so on, each its number. */
+function make(count) {
+	var made = {}, index;
+
+	for (index = 0; index < count; index++)
+		made["k" + index] = index;
+	return made;
+}
+
+/* Runs a function often enough to be compiled. */
+function warm(work, object) {
+	var index, sum = 0;
+
+	for (index = 0; index < 5000; index++)
+		sum += work(object) | 0;
+	return sum;
+}
+
+function sizes(count) {
+	var object, parent, child, keys, index, seen, value, frozen;
+	var read = function (from) { return from.k5; };
+	var readLast = function (from) { return from.extra; };
+	var write = function (to) { to.k6 = 7; return to.k6; };
+	var add = function (to) { to.fresh = 1; return to.fresh; };
+	var name = count + " ";
+
+	/* The attributes of one property after another, with a reader at work. */
+	object = make(count);
+	warm(read, object);
+	warm(write, object);
+	for (index = 0; index < count; index += 2)
+		Object.defineProperty(object, "k" + index, { enumerable: false });
+	check(name + "keys after hiding half", Object.keys(object).length, count >> 1);
+	check(name + "names after hiding half", Object.getOwnPropertyNames(object).join(), Object.getOwnPropertyNames(make(count)).join());
+	check(name + "read after hiding", warm(read, object), 25000);
+	check(name + "write after hiding", warm(write, object), 35000);
+
+	/* A property becomes an accessor, and a read-only one. */
+	seen = 0;
+	Object.defineProperty(object, "k5", { get: function () { seen++; return 9; }, configurable: true });
+	check(name + "getter", read(object), 9);
+	check(name + "getter called", seen, 1);
+	Object.defineProperty(object, "k5", { value: 4, writable: true, configurable: true, enumerable: true });
+	check(name + "data again", read(object), 4);
+	Object.defineProperty(object, "k6", { writable: false });
+	write(object);
+	check(name + "read-only", object.k6, 7);
+	object.k6 = 11;
+	check(name + "still read-only", object.k6, 7);
+
+	/* Keys go and come back at the end, with readers at work. */
+	warm(readLast, object);
+	check(name + "absent", readLast(object), undefined);
+	object.extra = 3;
+	check(name + "added", readLast(object), 3);
+	warm(readLast, object);
+	check(name + "deleted", delete object.extra, true);
+	check(name + "absent again", readLast(object), undefined);
+	check(name + "in", "extra" in object, false);
+	delete object.k5;
+	check(name + "first one deleted", read(object), undefined);
+	object.k5 = 5;
+	keys = Object.getOwnPropertyNames(object);
+	check(name + "back at the end", keys[keys.length - 1], "k5");
+	check(name + "back", warm(read, object), 25000);
+
+	/* Every key goes, and others take their place. */
+	for (index = 0; index < count; index++)
+		delete object["k" + index];
+	check(name + "emptied", Object.getOwnPropertyNames(object).length, 0);
+	for (index = 0; index < count; index++) {
+		object["n" + index] = index;
+		if (index >= 20)
+			delete object["n" + (index - 20)];
+	}
+	check(name + "the last twenty", Object.keys(object).join(), Array.from({ length: 20 }, function (_, at) { return "n" + (count - 20 + at); }).join());
+
+	/* A prototype of many properties: what its objects read follows it. */
+	parent = make(count);
+	Object.defineProperty(parent, "k5", { enumerable: false });
+	child = Object.create(parent);
+	check(name + "inherited", warm(read, child), 25000);
+	check(name + "inherited absent", warm(readLast, child), 0);
+	parent.extra = 8;
+	check(name + "inherited added", readLast(child), 8);
+	warm(readLast, child);
+	delete parent.k5;
+	check(name + "inherited deleted", read(child), undefined);
+	Object.getPrototypeOf(parent).k5 = 77;
+	check(name + "from further up", read(child), 77);
+	delete Object.prototype.k5;
+	child.k5 = 1;
+	check(name + "its own", read(child), 1);
+
+	/* Two objects made the same way part when one changes. */
+	object = make(count);
+	value = make(count);
+	warm(add, object);
+	Object.defineProperty(object, "k1", { value: "x" });
+	Object.defineProperty(value, "k1", { enumerable: false });
+	check(name + "one", object.k1 + Object.keys(object).length, "x" + (count + 1));
+	check(name + "the other", value.k1 + "," + Object.keys(value).length, "1," + (count - 1));
+	check(name + "fresh", add(value), 1);
+
+	/* Frozen, copied, walked and written as text. */
+	frozen = Object.freeze(value);
+	frozen.k2 = "no";
+	check(name + "frozen", frozen.k2 + "," + Object.isFrozen(frozen), "2,true");
+	check(name + "copy", Object.keys(Object.assign({}, object)).length, count + 1);
+	check(name + "text", JSON.stringify(object).length, JSON.stringify(Object.assign(make(count), { k1: "x", fresh: 1 })).length);
+	seen = 0;
+	for (index in object) {
+		seen++;
+		if (index === "k3")
+			delete object.k4;
+	}
+	check(name + "walk with a deletion", seen, count);
+}
+
+/* Few, about as many as the change of form, and many. */
+[30, 63, 64, 65, 66, 200, 1500].forEach(sizes);
+
+/* Collections between the changes. */
+(function () {
+	var object = make(300), round, index, junk;
+
+	for (round = 0; round < 40; round++) {
+		for (index = 0; index < 300; index += 7)
+			Object.defineProperty(object, "k" + index, { enumerable: round % 2 === 1 });
+		for (index = 0; index < 20000; index++)
+			junk = { a: index, text: "junk" + round + "_" + (index % 50) };
+		object["r" + round] = junk.a;
+		delete object["r" + (round - 3)];
+	}
+	check("collected", Object.keys(object).join().length, Object.keys(Object.assign(make(300), { r37: 0, r38: 0, r39: 0 })).join().length);
+})();
+say("layout: " + (failed ? "FAIL" : "done"));
+</script>

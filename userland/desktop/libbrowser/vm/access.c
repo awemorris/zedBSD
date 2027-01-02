@@ -564,9 +564,13 @@ access_get_fill(
 	cache->at = vm_slot_at_number(holder->shape, slot);
 	cache->depth = level;
 	cache->shapes[0] = object->shape;
+
+	/* Each shape the entry has is marked as known by its address. */
+	vm_shape_remember(object->shape);
 	for (index = 1; index <= level; index++) {
 		cache->objects[index - 1U] = chain[index];
 		cache->shapes[index] = chain[index]->shape;
+		vm_shape_remember(chain[index]->shape);
 	}
 	return 1;
 }
@@ -682,6 +686,9 @@ access_get_global_fill(
 	if ((attributes & VM_PROPERTY_ACCESSOR) != 0U)
 		cache->reserved = ACCESS_GET_GLOBAL_ACCESSOR;
 	cache->shapes[0] = object->shape;
+
+	/* The entry knows the shape by its address. */
+	vm_shape_remember(object->shape);
 
 	/* The value, as the next read of an object of this shape gives it. */
 	return access_get_global_own(cache, object, receiver, result);
@@ -928,6 +935,9 @@ again:
 	cache->depth = 0;
 	cache->shapes[0] = object->shape;
 
+	/* The entry knows the shape by its address. */
+	vm_shape_remember(object->shape);
+
 	/* Succeeded: the next write of an object of this shape stores into the slot. */
 	return 0;
 }
@@ -1003,6 +1013,9 @@ access_global_fill(
 		cache->at = vm_slot_at_number(lexicals->shape, slot);
 		cache->depth = 1U;
 		cache->shapes[0] = lexicals->shape;
+
+		/* The entry knows the shape by its address. */
+		vm_shape_remember(lexicals->shape);
 		cache->reserved = 0;
 		return &vm_object_slots(lexicals)[slot];
 	}
@@ -1018,6 +1031,10 @@ access_global_fill(
 		cache->depth = 0;
 		cache->shapes[0] = lexicals->shape;
 		cache->shapes[1] = global->shape;
+
+		/* The entry knows both shapes by their addresses. */
+		vm_shape_remember(lexicals->shape);
+		vm_shape_remember(global->shape);
 		cache->reserved = 0;
 		return &vm_object_slots(global)[slot];
 	}
@@ -1030,6 +1047,10 @@ access_global_fill(
 		cache->depth = ACCESS_GLOBAL_DEPTH_ACCESSOR;
 		cache->shapes[0] = lexicals->shape;
 		cache->shapes[1] = global->shape;
+
+		/* The entry knows both shapes by their addresses. */
+		vm_shape_remember(lexicals->shape);
+		vm_shape_remember(global->shape);
 		cache->reserved = 0;
 		return &vm_object_slots(global)[slot];
 	}
@@ -1830,7 +1851,10 @@ vm_define_data_cached(
 	uint32_t attributes;
 	uint32_t index;
 	uint32_t slot;
+	uint32_t after_slots;
 	size_t mark;
+	int before_own;
+	int after_own;
 	int status;
 
 	/* Only a plain object can take the property by an entry. */
@@ -1851,6 +1875,7 @@ vm_define_data_cached(
 
 	/* The general definition, which may allocate the shape (an object that has the key already lays out no further slot, so it is not remembered below). */
 	before = target->shape;
+	before_own = vm_shape_is_own(before);
 	mark = vm_pin_enter(realm->heap);
 	kept = object;
 	assigned = value;
@@ -1864,8 +1889,18 @@ vm_define_data_cached(
 
 	/* Remembers a definition that only added the key as a data property with every attribute (what is there after it, whichever way it came). */
 	after = target->shape;
+	if (after == before)
+		return 0;
+
+	/* A layout of one object alone is no other object's, so nothing is remembered of it (the definition may have taken before's lists to a new cell, so whether before was one was asked before it). */
+	after_own = vm_shape_is_own(after);
+	if (before_own || after_own)
+		return 0;
+
+	/* Only a definition that added one slot is remembered. */
 	slot = vm_shape_slot_count(before);
-	if (after == before || vm_shape_slot_count(after) != slot + 1U)
+	after_slots = vm_shape_slot_count(after);
+	if (after_slots != slot + 1U)
 		return 0;
 	if (!vm_shape_find(after, key, &index, &attributes) || index != slot || attributes != VM_PROPERTY_DEFAULT)
 		return 0;

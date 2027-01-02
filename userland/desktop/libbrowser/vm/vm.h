@@ -1818,6 +1818,18 @@ uint32_t vm_shape_slot_count(const struct vm_shape *shape);
 /* The shape without a key it has; the caller ensures it has the key. */
 struct vm_shape *vm_shape_delete(struct vm_heap *heap, struct vm_shape *shape, vm_value key);
 int vm_shape_keys(const struct vm_shape *shape, vm_value *keys, uint32_t *slots, uint32_t *attributes);
+/*
+ * A layout of one object alone (an own layout) changes where it is:
+ * vm_shape_add, vm_shape_delete and vm_shape_set_attributes given one may
+ * return the very pointer they were given, and otherwise a new shape that the
+ * object is to take.
+ */
+/* A layout of one object alone, whose slots are the places in the lists (which it copies); NULL without memory. */
+struct vm_shape *vm_shape_own_make(struct vm_heap *heap, const struct vm_shape *from, const vm_value *keys, const uint32_t *attributes, uint32_t count);
+/* Gives a key that an own layout has other attributes; returns the layout the object takes, or NULL without memory. */
+struct vm_shape *vm_shape_set_attributes(struct vm_heap *heap, struct vm_shape *shape, vm_value key, uint32_t attributes);
+/* Reports whether a shape is an own layout. */
+int vm_shape_is_own(const struct vm_shape *shape);
 
 /* Functions (function.c). */
 int vm_value_is_callable(vm_value value);
