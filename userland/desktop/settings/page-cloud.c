@@ -1801,9 +1801,9 @@ se_cloud_service_name(
 	/* Each service this version knows. */
 	switch (service) {
 	case KL_ONLINE_SERVICE_MICROSOFT_WORK:
-		return kl_tr("Microsoft 365 · Exchange Online");
+		return kl_tr("Microsoft 365 · Exchange · OneDrive");
 	case KL_ONLINE_SERVICE_MICROSOFT_PERSONAL:
-		return kl_tr("Outlook.com · OneDrive");
+		return kl_tr("Outlook.com · Personal OneDrive");
 	case KL_ONLINE_SERVICE_GOOGLE:
 		return kl_tr("Google");
 	case KL_ONLINE_SERVICE_APPLE:
