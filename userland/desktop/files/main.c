@@ -388,6 +388,12 @@ main(
 	 * the compositor, which is importing the surface's images then).
 	 */
 	main_app.desktop = options.desktop;
+	if (options.desktop) {
+		/* The desktop's folder is followed from the user's directories' file; one named on the command line stays. */
+		if (options.start != main_desktop_folder)
+			main_app.dirs_seen = -1;
+		fm_desktop_folder_begin(&main_app);
+	}
 	if (!options.desktop) {
 		/* A window's glass, menus and titlebar; without the compositor's titlebar the file manager does not start. */
 		status = main_open_decorations();

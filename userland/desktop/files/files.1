@@ -39,6 +39,8 @@ A name written in the lines of the log.
 .TP
 \fB\-\-desktop\fR
 Show the user's desktop folder (\fBXDG_DESKTOP_DIR\fR of \fB~/.config/user-dirs.dirs\fR, \fB~/Desktop\fR by default) as the desktop of the compositor (started by it; the compositor gives the program a token in \fBKEILAND_DESKTOP_TOKEN\fR).
+The desktop follows a change of the folder while it runs, within about two seconds, once a name being changed, a question or a drag on it has ended; the sidebar of a window follows it too. A folder given on the command line does not change.
+While the folder is one of an online account and its cloud storage folder is not mounted yet, nothing of it is read, made or moved: after a second a message says that the desktop is being got ready, and after twenty seconds a card offers \fBUse the Desktop on This Computer\fR (or \fBEnter\fR), which turns the account's folder off. The places of the icons are kept in \fBkeiland/desktop-layout\fR of the configuration directory, and for an account's folder in \fBkeiland/desktop-layout-\fR\fIaccount\fR.
 .TP
 \fB\-\-devices\fR
 Start on the devices (started from the media icon of the bar; new devices blink).

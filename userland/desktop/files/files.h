@@ -457,18 +457,24 @@ struct fm_desktop {
 
 	/*
 	 * The folder shown, followed from the user's directories' file
-	 * (desktop-folder.c): the online account it belongs to (empty for a
-	 * folder of this computer); while that account's folder cannot be shown
-	 * yet, since when and what is drawn for it (0 nothing, 1 the words, 2
-	 * the card), the service's name for the words, and where the card's
-	 * button was drawn.
+	 * (desktop-folder.c): the folder and the online account it belongs to
+	 * (empty for a folder of this computer); while that account's folder
+	 * cannot be shown yet, since when and what is drawn for it (0 nothing,
+	 * 1 the words, 2 the card), the service's name for the words (empty for
+	 * a folder outside Cloud), and where the card's button was drawn (no
+	 * width while there is no card).
 	 */
+	char folder[FM_PATH_MAX];
 	char account[64];
 	int waiting;
 	uint64_t waiting_since;
 	int waiting_stage;
 	char service[FM_NAME_MAX];
 	struct kl_rect local_button;
+	/* The words' chip as last drawn (no width without it), when its mark last turned, and whether the button is lit. */
+	struct kl_rect chip;
+	uint64_t spun_at;
+	int button_lit;
 };
 
 /*
@@ -1410,6 +1416,20 @@ struct fm_app {
 	int desktop;
 	struct fm_desktop desk;
 
+	/*
+	 * The mark of the user's directories' file as it was last looked at
+	 * (desktop-folder.c): dirs_seen 0 before the first look, 1 after it, -1
+	 * for a desktop started on a folder of its own, which follows nothing;
+	 * dirs_modified, dirs_size and dirs_inode are zero without the file.
+	 * dirs_pending is 1 while the desktop waits for what the user is doing
+	 * to end before it changes to the folder the file names now.
+	 */
+	int dirs_seen;
+	struct timespec dirs_modified;
+	off_t dirs_size;
+	ino_t dirs_inode;
+	int dirs_pending;
+
 	/* The user's home folder, and the name the Home page greets (the display name). */
 	char home[FM_PATH_MAX];
 	char user[64];
@@ -1823,6 +1843,7 @@ enum fm_dialog {
 #define FM_BUTTON_CLEAR_RECENTS	21
 #define FM_BUTTON_CLOUD_DOWNLOAD 22
 #define FM_BUTTON_EXTRACT_CANCEL 23
+#define FM_BUTTON_LOCAL_DESKTOP	24
 #define FM_BUTTON_TASK_CANCEL	100
 #define FM_BUTTON_OPENER	180
 
@@ -1860,6 +1881,13 @@ void fm_panes_drawn(struct fm_app *app, uint64_t started_us, uint64_t ended_us, 
 
 /* The desktop's icons and their input (ui-desktop.c). */
 void fm_desktop_draw(struct fm_app *app, struct kl_canvas *canvas);
+
+/* The desktop's folder followed from the user's directories' file, and the wait for an account's folder (desktop-folder.c). */
+void fm_desktop_folder_begin(struct fm_app *app);	/* desktop: once, after app->desktop is set */
+void fm_desktop_folder_tick(struct fm_app *app, int look);	/* look: 1 at the two-second check */
+uint64_t fm_desktop_folder_due(const struct fm_app *app);	/* UINT64_MAX: nothing timed */
+int fm_desktop_folder_draw(struct fm_app *app, struct kl_canvas *canvas);	/* 1: the folder is waited for, and the frame is done but for the overlay */
+int fm_desktop_folder_event(struct fm_app *app, const struct fm_event *event);	/* 1: taken, the folder is waited for */
 void fm_desktop_repaint(struct fm_desktop *desk);
 void fm_desktop_event(struct fm_app *app, const struct fm_event *event);
 void fm_desktop_open_selected(struct fm_app *app);

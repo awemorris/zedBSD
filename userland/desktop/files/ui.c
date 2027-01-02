@@ -454,11 +454,20 @@ fm_ui_tick(
 		app->dirty = 1;
 	}
 
+	/* The desktop changes its folder as soon as it may (desktop-folder.c). */
+	if (app->desktop)
+		fm_desktop_folder_tick(app, 0);
+
 	/* The tab shown, checked no more often than every two seconds. */
 	tab = fm_ui_tab(app);
 	if (now < tab->checked_at + 2000U)
 		return;
 	tab->checked_at = now;
+
+	/* The user's directories' file is looked at as often; nothing is checked of a desktop folder waited for. */
+	fm_desktop_folder_tick(app, 1);
+	if (app->desktop && app->desk.waiting)
+		return;
 
 	/* Another day: the files' dates of today and yesterday are drawn from it. */
 	hours = fm_home_hours(app->wall);
@@ -824,7 +833,7 @@ fm_ui_go(
 	/* A folder opened is kept among the recent folders (the home folder and the root are not worth it). */
 	home_folder = strcmp(location->path, app->home);
 	root_folder = strcmp(location->path, "/");
-	if (location->kind == FM_LOCATION_FOLDER && home_folder != 0 && root_folder != 0 && start_place == 0)
+	if (location->kind == FM_LOCATION_FOLDER && home_folder != 0 && root_folder != 0 && start_place == 0 && app->desktop == 0)
 		fm_home_folder_opened(location->path);
 
 	/* The place's items, from the top, with nothing selected. */
@@ -1058,6 +1067,11 @@ fm_ui_due(
 		if (check < earliest)
 			earliest = check;
 	}
+
+	/* The desktop's folder waited for: its words, its card and the turns of its mark. */
+	check = fm_desktop_folder_due(app);
+	if (check < earliest)
+		earliest = check;
 
 	/* The words of a folder not listed yet, at their two times, until the frame for them was asked for. */
 	tab = fm_ui_tab(app);

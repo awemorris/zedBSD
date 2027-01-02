@@ -53,7 +53,7 @@ compile stubs "$FILES_FLAGS -Dmain=files_panes_unused_main -Dkl_recent_list=file
 compile test "$FILES_FLAGS -Wdeclaration-after-statement" \
 	tests/files-today-keys-host-test.c
 compile fm "$FILES_FLAGS" \
-	"$F/work.c" "$F/read.c" "$F/ui.c" "$F/palette.c" "$F/ui-tabs.c" "$F/ui-grid.c" "$F/dir.c" "$F/counts.c" \
+	"$F/work.c" "$F/read.c" "$F/ui.c" "$F/desktop-folder.c" "$U/user-dirs-write.c" "$F/palette.c" "$F/ui-tabs.c" "$F/ui-grid.c" "$F/dir.c" "$F/counts.c" \
 	"$F/mime.c" "$F/places.c" "$F/cloud-none.c" "$F/devices.c" "$F/mounts.c" \
 	"$F/ui-input.c" "$F/suggest.c" "$F/ui-list.c" "$F/ui-scrollbar.c" "$F/ui-field.c" \
 	"$F/rename.c" "$F/ui-widgets.c" "$F/select.c" "$F/ui-overlay.c" \

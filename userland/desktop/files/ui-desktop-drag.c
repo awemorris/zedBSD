@@ -485,11 +485,12 @@ drop_find(
 	app->drop_x = x;
 	app->drop_y = y;
 
-	/* A drag without file names, a picture or text has no target here. */
-	if (!app->drop_self && !app->drop_files && !app->drop_content) {
+	/* A drag without file names, a picture or text has no target here, nor any drag while the folder is waited for. */
+	if (desk->waiting || (!app->drop_self && !app->drop_files && !app->drop_content)) {
 		app->drag_target = FM_DRAG_NONE;
 		desk->drop_item = -1;
 		desk->drop_column = -1;
+		desk->drop_row = -1;
 		if (previous != app->drag_target)
 			app->drop_answer = 1;
 		return;
