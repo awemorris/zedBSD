@@ -1220,6 +1220,8 @@ struct css_engine {
 	unsigned user_states;
 	unsigned has_user_states;
 	unsigned nth_user_states;
+	/* What else the S of an :nth-child(of S) of them reads (css_sheet.nth_reads). */
+	uint64_t nth_reads;
 	/* What the :has() mention, by name: a table of slots, each with the run of has_refs (numbers in has_entries) of the :has() that mention it, and which kinds of name there are at all (1 << CSS_HAS_*). */
 	struct cascade_has_slot *has_slots;
 	size_t has_slot_capacity;
@@ -1958,6 +1960,7 @@ static unsigned cascade_user_change(struct css_engine *engine, struct dom_elemen
 static unsigned cascade_user_scope(struct css_engine *engine, struct dom_element *element, unsigned features);
 static void cascade_user_run(struct css_engine *engine, struct dom_element *element, const struct css_name_positions *positions, size_t start, size_t count, int deep, unsigned *bits, struct cascade_name_subjects *below, struct cascade_name_subjects *after);
 static int cascade_counted_mark(struct dom_element *element, unsigned features);
+static int cascade_counted_reads(struct css_engine *engine, int kind, const struct vm_string *attribute);
 static void cascade_form_mark(struct css_engine *engine, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
 static void cascade_form_ids(struct css_engine *engine, struct cascade_validity_pass *validity, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
 static int cascade_form_id_below(struct dom_node *root, const struct vm_string *id);
@@ -25426,6 +25429,7 @@ cascade_features(
 	engine->user_states = 0U;
 	engine->has_user_states = 0U;
 	engine->nth_user_states = 0U;
+	engine->nth_reads = 0U;
 	total = 0;
 
 	/* The sheets looked at, each pair of sheet and reach once (every sheet when there is no room for the tables). */
@@ -25453,6 +25457,7 @@ cascade_features(
 		engine->user_states |= entry->sheet->user_states;
 		engine->has_user_states |= entry->sheet->has_user_states;
 		engine->nth_user_states |= entry->sheet->nth_user_states;
+		engine->nth_reads |= entry->sheet->nth_reads;
 	}
 
 	/* Too many to trace one by one, or no room to list them: any change is a change of every :has(). */
@@ -25648,7 +25653,8 @@ cascade_change_scope(
 		return CSS_RESTYLE_ALL;
 
 	/* The siblings of the element, when they were counted by a selector (:nth-child(of S)). */
-	(void)cascade_counted_mark(element, features);
+	if (cascade_counted_reads(engine, kind, attribute))
+		(void)cascade_counted_mark(element, features);
 
 	/* What the controls of a form tell of each other (the default button, a group of radio buttons) is looked at from the elements in it. */
 	if ((features & CASCADE_FEATURE_FORM) != 0U) {
@@ -25775,6 +25781,42 @@ cascade_counted_mark(
 	/* Succeeded: the siblings are marked through their parent. */
 	dom_changes_mark_style(parent, DOM_CHANGED_STYLE_SUBTREE);
 	return 1;
+}
+
+/* Tells whether a change of an element can change whether the S of an :nth-child(of S) matches it: one of an attribute by what the sheets' read, any other when one reads what no name tells. */
+static int
+cascade_counted_reads(
+	struct css_engine *engine,
+	int kind,
+	const struct vm_string *attribute)
+{
+	struct vm_string *name;
+	uint64_t reads;
+	uint64_t bits;
+
+	/* What no name tells. */
+	reads = CASCADE_NTH_OTHER;
+	if (kind == DOM_CHANGE_ATTRIBUTE) {
+		/* An attribute that is not known can be any. */
+		if (attribute == NULL || cascade_folded_atom(engine, attribute, &name) != 0)
+			return 1;
+
+		/* A class or an id. */
+		if (name == engine->atom_class)
+			reads |= CASCADE_NTH_CLASS;
+		if (name == engine->atom_id)
+			reads |= CASCADE_NTH_ID;
+
+		/* Its name as the selectors have it (none: no selector names it): it is read only when both of its bits are there. */
+		if (name != NULL) {
+			bits = css_index_nth_name(name);
+			if ((engine->nth_reads & bits) == bits)
+				return 1;
+		}
+	}
+
+	/* Any one of the other marks is enough. */
+	return (engine->nth_reads & reads) != 0U;
 }
 
 /*
@@ -28050,6 +28092,7 @@ cascade_has_mark(
 	size_t lowest;
 	size_t highest;
 	size_t run;
+	size_t passed;
 	int error;
 
 	entry = engine->has_entries[number];
@@ -28101,9 +28144,13 @@ cascade_has_mark(
 		/* An element an "of S" counts moves the places of its siblings: any of them, and itself, can be before the one the + or ~ reaches. */
 		if (!children && distance == 0 && (entry->flags & CSS_HAS_COUNTED) != 0U && node->parent != NULL)
 			sibling = node->parent->last_child;
-		for (; sibling != NULL; sibling = sibling->previous) {
+		for (passed = 0; sibling != NULL; sibling = sibling->previous) {
+			/* One no :has() was asked of hangs on none. */
+			passed++;
+			if ((sibling->flags & DOM_NODE_HAS_ASKED) == 0U && passed <= CASCADE_HAS_CHILD_RUN)
+				continue;
 			run++;
-			if (run > CASCADE_HAS_RUN) {
+			if (run > CASCADE_HAS_RUN || passed > CASCADE_HAS_CHILD_RUN) {
 				/* A long run: their parent is marked instead, which restyles them all (it must be an element to be marked). */
 				if (node->parent == NULL || node->parent->type != DOM_ELEMENT)
 					return ENOSPC;
@@ -28214,6 +28261,7 @@ cascade_has_invalidate(
 	int child_known;
 	int child_type;
 	int may;
+	int decides;
 	int error;
 
 	/* Every style is to be computed again already: no mark means more. */
@@ -28273,6 +28321,9 @@ cascade_has_invalidate(
 	else if (children)
 		cascade_has_forget_all(engine, 1);
 
+	/* Whether an attribute is one a pseudo-class reads (one that is not known can be any): a style, a class or a data-* is not. */
+	decides = attribute == NULL || cascade_attribute_reaches(element, attribute) || cascade_attribute_pseudos(attribute) != 0U;
+
 	/* Which :has() the change reaches, by what each looks at. */
 	hit = engine->has_hits;
 	subtree = 0;
@@ -28314,8 +28365,8 @@ cascade_has_invalidate(
 			hit[index] = (entry->flags & CSS_HAS_STATE) != 0U;
 			break;
 		case DOM_CHANGE_ATTRIBUTE:
-			/* The pseudo-classes of it read attributes that cannot be listed. */
-			hit[index] = (entry->flags & CSS_HAS_ANYATTR) != 0U;
+			/* The pseudo-classes of it read attributes that are not listed with its names. */
+			hit[index] = (unsigned char)(decides && (entry->flags & CSS_HAS_ANYATTR) != 0U);
 			break;
 		case DOM_CHANGE_USER:
 			/* One whose arguments read a state that came or went of an element the one that changed can be. */
