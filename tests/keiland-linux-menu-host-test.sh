@@ -1,6 +1,6 @@
 #!/bin/sh
-# Builds and runs tests/keiland-linux-menu-host-test.c, the menus' trees of the
-# layer for a plain Wayland compositor (apps/libkeiland/linux/menu-model.c),
+# Builds and runs tests/keiland-linux-menu-host-test.c, the menus' trees and rows of the
+# layer for a plain Wayland compositor (apps/libkeiland/linux/menu-model.c and menu-rows.c),
 # under ASan+UBSan, from the top of the tree.  The test takes calloc and
 # realloc over (--wrap) to run out of memory on demand.  Last line: PASS or
 # FAIL.
@@ -28,7 +28,7 @@ FLAGS="-std=gnu17 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror \
     -I. -Iapps/keiland/include"
 
 if ! $CC $FLAGS -Wl,--wrap=calloc -Wl,--wrap=realloc \
-    "tests/$name.c" apps/libkeiland/linux/menu-model.c \
+    "tests/$name.c" apps/libkeiland/linux/menu-model.c apps/libkeiland/linux/menu-rows.c \
     -o "$WORK/test"; then
 	echo "$name: FAIL (build)"
 	exit 1
