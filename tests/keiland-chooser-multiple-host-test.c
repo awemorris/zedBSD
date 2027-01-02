@@ -99,6 +99,7 @@ static void test_clear(void);
 static void test_single(void);
 static void test_modes(void);
 static void test_places(void);
+static void write_dirs(const char *path, const char *text);
 static int button_differs(const struct tester *left, const struct tester *right);
 
 /*
@@ -192,6 +193,7 @@ make_tree(
 	/* It is the home. */
 	setenv("HOME", home, 1);
 	unsetenv("XDG_DATA_HOME");
+	unsetenv("XDG_CONFIG_HOME");
 
 	/* The folder listed, and the folder in it. */
 	snprintf(folder, sizeof(folder), "%s/list", home);
@@ -801,6 +803,7 @@ test_places(void)
 	struct tester tester;
 	const struct keiui_chooser *chooser;
 	char path[1200];
+	char dirs_file[1200];
 	size_t index;
 	int error;
 
@@ -825,4 +828,49 @@ test_places(void)
 	check(chooser->place_count == 9U, "places: every folder has room");
 	check(strcmp(chooser->places[8].label, "Computer") == 0, "places: Computer is still there");
 	finish(&tester);
+
+	/* The Desktop is the folder the user's directories' file names, under the same name. */
+	snprintf(dirs_file, sizeof(dirs_file), "%s/.config", getenv("HOME"));
+	mkdir(dirs_file, 0755);
+	snprintf(dirs_file, sizeof(dirs_file), "%s/.config/user-dirs.dirs", getenv("HOME"));
+	write_dirs(dirs_file, "XDG_DESKTOP_DIR=\"$HOME/list\"\n");
+	error = start(&tester, KL_FILE_CHOOSER_OPEN);
+	check(error == 0, "places: init with a desktop folder named");
+	check(chooser->place_count == 9U, "places: as many with a desktop folder named");
+	snprintf(path, sizeof(path), "%s/list", getenv("HOME"));
+	check(strcmp(chooser->places[2].label, "Desktop") == 0, "places: the named folder is the Desktop");
+	check(strcmp(chooser->places[2].path, path) == 0, "places: the Desktop leads to the named folder");
+	finish(&tester);
+
+	/* A named folder that is not there has no Desktop. */
+	write_dirs(dirs_file, "XDG_DESKTOP_DIR=\"$HOME/nowhere\"\n");
+	error = start(&tester, KL_FILE_CHOOSER_OPEN);
+	check(error == 0, "places: init with a desktop folder not there");
+	check(chooser->place_count == 8U, "places: one fewer without the named folder");
+	for (index = 0; index < chooser->place_count; index++)
+		check(strcmp(chooser->places[index].label, "Desktop") != 0, "places: no Desktop without its folder");
+	finish(&tester);
+
+	/* The default again. */
+	write_dirs(dirs_file, "XDG_DESKTOP_DIR=\"$HOME/Desktop\"\n");
+}
+
+/* Writes the user's directories' file anew with a text. */
+static void
+write_dirs(
+	const char *path,
+	const char *text)
+{
+	FILE *file;
+
+	/* A file that cannot be written stops the test. */
+	file = fopen(path, "w");
+	if (file == NULL) {
+		perror(path);
+		exit(2);
+	}
+
+	/* The text. */
+	fputs(text, file);
+	fclose(file);
 }

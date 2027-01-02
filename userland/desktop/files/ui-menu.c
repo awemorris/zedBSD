@@ -20,12 +20,15 @@
 
 #include "files.h"
 #include "mounts.h"
+#include "userland/desktop/user-dirs.h"
 
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
 
 static void menu_go_folder(struct fm_app *app, const char *name);
+static void menu_go_desktop(struct fm_app *app);
+static void menu_go_path(struct fm_app *app, const char *path, const char *name);
 static void menu_go_kind(struct fm_app *app, unsigned kind, const char *path);
 static void menu_openers(struct fm_app *app, struct fm_menu_state *state);
 static int menu_in_field(struct fm_app *app);
@@ -181,7 +184,7 @@ fm_ui_action(
 		menu_go_kind(app, FM_LOCATION_FOLDER, app->home);
 		break;
 	case FM_ACTION_GO_DESKTOP:
-		menu_go_folder(app, "Desktop");
+		menu_go_desktop(app);
 		break;
 	case FM_ACTION_GO_DOCUMENTS:
 		menu_go_folder(app, "Documents");
@@ -363,17 +366,46 @@ menu_go_folder(
 	struct fm_app *app,
 	const char *name)
 {
-	struct stat status;
 	char path[FM_PATH_MAX];
-	char message[512];
-	int served;
 	int written;
-	int error;
 
 	/* The folder's path (a home folder too long for it has none of these). */
 	written = snprintf(path, sizeof(path), "%s/%s", app->home, name);
 	if (written < 0 || (size_t)written >= sizeof(path))
 		return;
+
+	/* The tab goes there, if it is there. */
+	menu_go_path(app, path, name);
+}
+
+/* Goes to the user's desktop folder (user-dirs.h), which keeps the Desktop's name. */
+static void
+menu_go_desktop(
+	struct fm_app *app)
+{
+	char path[FM_PATH_MAX];
+	int error;
+
+	/* The folder's path (a home folder too long for it has none). */
+	error = user_dirs_desktop(app->home, path, sizeof(path));
+	if (error != 0)
+		return;
+
+	/* The tab goes there, if it is there. */
+	menu_go_path(app, path, "Desktop");
+}
+
+/* Goes to a folder of a name; one that is not there is said so, and the window stays. */
+static void
+menu_go_path(
+	struct fm_app *app,
+	const char *path,
+	const char *name)
+{
+	struct stat status;
+	char message[512];
+	int served;
+	int error;
 
 	/* A folder that is not there is not made; the pill says so.  A server is not asked: its page says when it cannot be opened. */
 	served = fm_mounts_served(path);

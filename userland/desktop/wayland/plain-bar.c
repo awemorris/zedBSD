@@ -170,7 +170,7 @@ kwl_plain_home_shown(
  * Draws the bar over the windows and their popups.
  *
  * The strip, the launcher and the applications' icons on the left and the
- * status and the clock pills on the right, all solid and all inside the
+ * status and the clock in one pill on the right, all solid and all inside the
  * band.
  */
 void
@@ -185,6 +185,8 @@ kwl_plain_bar_draw(
 	char clock[PLAIN_CLOCK_SIZE];
 	float strip[4];
 	float hairline[4];
+	int32_t island_x;
+	int32_t island_right;
 	unsigned flags;
 	int shown;
 
@@ -222,21 +224,35 @@ kwl_plain_bar_draw(
 	/* The applications' icons. */
 	plain_bar_draw_apps(server, command, &layout, &view, &colours);
 
-	/* The status pill and the icons in it. */
-	if (layout.status_shown) {
-		glass_draw_solid(server, command, (float)layout.status_x, (float)(KWL_PLAIN_BAR_MIDDLE - KWL_PLAIN_GROUP_HEIGHT / 2), (float)layout.status_width, (float)KWL_PLAIN_GROUP_HEIGHT, (float)(KWL_PLAIN_GROUP_HEIGHT / 2), colours.fill);
+	/* The one pill behind the status and the clock: from the status's left (the clock's without a status) to the clock's right (the status's without a clock). */
+	if (layout.status_shown || layout.clock_shown) {
+		/* Its left edge: the status's, or the clock's without a status. */
+		island_x = layout.clock_pill_x;
+		if (layout.status_shown)
+			island_x = layout.status_x;
+
+		/* Its right edge: the clock's, or the status's without a clock. */
+		island_right = layout.status_x + layout.status_width;
+		if (layout.clock_shown)
+			island_right = layout.clock_pill_x + layout.clock_pill_width;
+
+		/* The pill itself. */
+		glass_draw_solid(server, command, (float)island_x, (float)(KWL_PLAIN_BAR_MIDDLE - KWL_PLAIN_GROUP_HEIGHT / 2), (float)(island_right - island_x), (float)KWL_PLAIN_GROUP_HEIGHT, (float)(KWL_PLAIN_GROUP_HEIGHT / 2), colours.fill);
+
 		/* Where the pill is, which a press opens the control panel from, and the island a press on the bar's other parts closes the panel by (status-panel.c). */
-		kwl_status_panel_place(server, KWL_PLANE_ANCHOR, layout.status_x, 0, layout.status_width, layout.clock_pill_x + layout.clock_pill_width);
+		kwl_status_panel_place(server, KWL_PLANE_ANCHOR, island_x, 0, island_right - island_x, island_right);
+	}
+
+	/* The status icons in the pill. */
+	if (layout.status_shown) {
 		flags = KWL_STATUS_ICON_ALL;
 		kwl_shell_status_icons(server, command, 0, layout.recording_x, layout.ime_x, layout.media_x, layout.online_x, layout.bluetooth_x, layout.signal_x, layout.volume_x, layout.battery_x, flags, colours.ink);
 		kwl_record_mark_draw(server, command, KWL_PLANE_ANCHOR, layout.record_x, 0, colours.ink);
 	}
 
-	/* The clock's pill and its text. */
-	if (layout.clock_shown) {
-		glass_draw_solid(server, command, (float)layout.clock_pill_x, (float)(KWL_PLAIN_BAR_MIDDLE - KWL_PLAIN_GROUP_HEIGHT / 2), (float)layout.clock_pill_width, (float)KWL_PLAIN_GROUP_HEIGHT, (float)(KWL_PLAIN_GROUP_HEIGHT / 2), colours.fill);
+	/* The clock's text. */
+	if (layout.clock_shown)
 		glass_draw_text(server, command, SIZE_BAR, layout.clock_x, KWL_PLAIN_BASELINE, clock, 400, colours.ink);
-	}
 
 	/* The colours are the windows' again. */
 	server->keep_colours = 0U;
@@ -316,8 +332,6 @@ kwl_plain_bar_press(
 	struct kwl_plane_rect output;
 	struct kwl_plain_bar *bar;
 	char clock[PLAIN_CLOCK_SIZE];
-	int running;
-	int error;
 
 	/* The bar takes the press, and its release. */
 	bar = &server->plain_bar;
@@ -335,16 +349,6 @@ kwl_plain_bar_press(
 		return;
 	}
 
-	/* The clock opens the calendar, and App Home gives way to it. */
-	if (hit == KWL_PLAIN_HIT_CLOCK) {
-		printf("KWL PLAIN press hit=clock\n");
-		kwl_home_dismiss(server, "plain-bar");
-		running = 0;
-		error = kwl_home_open_app(server, "Calendar", "plain-clock", &running);
-		(void)error;
-		return;
-	}
-
 	/* An application's icon, or the "+N" slot after them; App Home gives way to the window. */
 	if (hit == KWL_PLAIN_HIT_APP || hit == KWL_PLAIN_HIT_MORE) {
 		plain_bar_measure(server, &view, &layout, &output, clock, sizeof(clock));
@@ -353,9 +357,13 @@ kwl_plain_bar_press(
 		return;
 	}
 
-	/* The status pill opens the status panel (anywhere on it). */
-	if (hit == KWL_PLAIN_HIT_STATUS) {
-		printf("KWL PLAIN press hit=status\n");
+	/* The status pill opens the status panel (anywhere on it), the clock's part included. */
+	if (hit == KWL_PLAIN_HIT_STATUS || hit == KWL_PLAIN_HIT_CLOCK) {
+		/* The log says which part of the pill was pressed. */
+		if (hit == KWL_PLAIN_HIT_CLOCK)
+			printf("KWL PLAIN press hit=clock\n");
+		else
+			printf("KWL PLAIN press hit=status\n");
 		(void)kwl_status_panel_button(server, button, 1U);
 		return;
 	}
@@ -369,8 +377,7 @@ kwl_plain_bar_press(
  *
  * A new minute damages the band alone, and App Home's clock too while Home
  * shows.  Each call also runs App Home's tick, which reads the
- * applications' list ahead (the clock's press needs it) and ends Home's
- * page turns.
+ * applications' list ahead and ends Home's page turns.
  */
 void
 kwl_plain_bar_tick(

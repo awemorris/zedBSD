@@ -50,6 +50,7 @@ ASAN_FLAGS="$COMMON_FLAGS -fsanitize=address,undefined"
 	"$CLOUD/engine.c" \
 	"$CLOUD/store.c" \
 	"$CLOUD/tree.c" \
+	"$CLOUD/arena.c" \
 	"$CLOUD/order.c" \
 	"$CLOUD/item.c" \
 	"$CLOUD/ranges.c" \

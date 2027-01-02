@@ -15,7 +15,7 @@
  *
  * The compositor's other parts are stubbed: the applications' list, the
  * output, the text's width, App Home's state and the calls a press ends in
- * (the window brought forward, the calendar opened, App Home toggled or
+ * (the window brought forward, the status panel asked, App Home toggled or
  * dismissed), which record what they are given and in which order.  The expected values are worked out from the rules of
  * plain-bar-layout.h (width 1280, a clock text 100 wide, no status, three
  * applications: the launcher is [0, 46), the clock's pill is [1140, 1272),
@@ -51,10 +51,9 @@ static uint32_t output_width = 1280U;
 static struct kwl_object cover_object;
 static struct kwl_object *cover;
 
-/* What the stubs were asked: the window brought forward and the calendar's opening. */
+/* What the stubs were asked: the window brought forward. */
 static struct kwl_object *switched;
 static unsigned switches;
-static unsigned calendar_opens;
 
 /* App Home's stubbed state (what kwl_home_progress gives and kwl_home_toggle flips) and what was asked of it. */
 static float home_open_amount;
@@ -66,7 +65,6 @@ static char toggle_via[32];
 static unsigned order;
 static unsigned dismiss_order;
 static unsigned switch_order;
-static unsigned calendar_order;
 
 /* The popups' stubbed state: whether the status panel is open, whether the pairing's question shows, and the stub that takes the event. */
 static unsigned status_open;
@@ -395,23 +393,6 @@ kwl_home_clock_damage(
 	struct kwl_server *server)
 {
 	(void)server;
-}
-
-/* Stub: records the calendar's opening. */
-int
-kwl_home_open_app(
-	struct kwl_server *server,
-	const char *name,
-	const char *via,
-	int *running)
-{
-	(void)server;
-	(void)via;
-	check(strcmp(name, "Calendar") == 0, "the clock opens the Calendar");
-	*running = 0;
-	calendar_opens++;
-	calendar_order = ++order;
-	return 0;
 }
 
 /* Records that a stub was called. */
@@ -893,10 +874,10 @@ press_at(
 	server->pointer_y = y;
 	switched = NULL;
 	switches = 0U;
-	calendar_opens = 0U;
 	toggles = 0U;
 	dismisses = 0U;
 	toggle_via[0] = '\0';
+	call_log[0] = '\0';
 	*taken = kwl_plain_shell_button(server, KWL_BUTTON_LEFT, 1U);
 }
 
@@ -922,7 +903,7 @@ case_guards(
 	press_at(server, 1200, 44, &taken);
 	check_int(taken, 0, "guard: below the bar");
 	check_int(server->plain_bar.pressed, 0, "guard: below the bar marks no press");
-	check_int(calendar_opens, 0, "guard: below the bar opens nothing");
+	check(strstr(call_log, "status") == NULL, "guard: below the bar asks no status panel");
 
 	/* A head's bar is not this bar. */
 	server->pointer_output = KWL_PLANE_ANCHOR + 1U;
@@ -953,8 +934,8 @@ case_guards(
 }
 
 /*
- * The clock's pill opens the Calendar: every pixel of it, and not the pixel
- * before.
+ * The clock's pill is the status panel's, as the status pill is: every
+ * pixel of it asks the panel's button, and not the pixel after.
  */
 static void
 case_clock(
@@ -964,29 +945,29 @@ case_clock(
 
 	press_at(server, 1140, 0, &taken);
 	check_int(taken, 1, "clock: left edge is taken");
-	check_int(calendar_opens, 1, "clock: left edge opens the calendar");
+	check(strcmp(call_log, "status ") == 0, "clock: left edge asks the status panel");
 	check_int(server->plain_bar.pressed, 1, "clock: the press is marked");
 	check_int(server->plain_bar.press_button, KWL_BUTTON_LEFT, "clock: the button is kept");
 	(void)kwl_plain_bar_release(server, KWL_BUTTON_LEFT, 0U);
 
 	press_at(server, 1271, 43, &taken);
 	check_int(taken, 1, "clock: the last pixel is taken");
-	check_int(calendar_opens, 1, "clock: the last pixel opens the calendar");
+	check(strcmp(call_log, "status ") == 0, "clock: the last pixel asks the status panel");
 	(void)kwl_plain_bar_release(server, KWL_BUTTON_LEFT, 0U);
 
-	/* Right of the pill is the strip: taken, nothing opens. */
+	/* Right of the pill is the strip: taken, nothing is asked. */
 	press_at(server, 1272, 10, &taken);
 	check_int(taken, 1, "clock: just right of the pill the strip takes it");
-	check_int(calendar_opens, 0, "clock: just right of the pill opens nothing");
+	check(strcmp(call_log, "") == 0, "clock: just right of the pill asks nothing");
 	(void)kwl_plain_bar_release(server, KWL_BUTTON_LEFT, 0U);
 
 	/* A right button on the clock is the bar's and does nothing. */
 	server->pointer_x = 1200;
 	server->pointer_y = 10;
-	calendar_opens = 0U;
+	call_log[0] = '\0';
 	taken = kwl_plain_shell_button(server, 0x111U, 1U);
 	check_int(taken, 1, "clock: a right button is taken");
-	check_int(calendar_opens, 0, "clock: a right button opens nothing");
+	check(strcmp(call_log, "") == 0, "clock: a right button asks nothing");
 	check_int(server->plain_bar.press_button, 0x111U, "clock: its button is kept");
 	check(kwl_plain_bar_release(server, KWL_BUTTON_LEFT, 0U) == 0, "clock: the left release is not the right press's");
 	check(kwl_plain_bar_release(server, 0x111U, 0U) == 1, "clock: the right release is");
@@ -1096,7 +1077,8 @@ case_strip(
 	press_at(server, 700, 20, &taken);
 	check_int(taken, 1, "strip: taken");
 	check_int(server->plain_bar.pressed, 1, "strip: marked");
-	check_int(switches + calendar_opens, 0, "strip: does nothing");
+	check_int(switches, 0, "strip: brings nothing forward");
+	check(strcmp(call_log, "") == 0, "strip: asks nothing");
 	(void)kwl_plain_bar_release(server, KWL_BUTTON_LEFT, 0U);
 
 	/* The strip acts on neither App Home nor a window. */
@@ -1195,9 +1177,10 @@ case_launcher(
 }
 
 /*
- * While App Home shows, a press on an application's icon, the "+N" slot or
- * the clock closes it before the window comes forward or the calendar opens;
- * a press on the strip leaves it open.
+ * While App Home shows, a press on an application's icon or the "+N" slot
+ * closes it before the window comes forward; a press on the clock asks the
+ * status panel as the status pill does, and that and a press on the strip
+ * leave Home open.
  */
 static void
 case_home_dismiss(
@@ -1221,9 +1204,8 @@ case_home_dismiss(
 	home_open_amount = 1.0f;
 	server->home_to = 1.0f;
 	press_at(server, 1200, 10, &taken);
-	check_int(dismisses, 1, "dismiss: the clock dismisses Home");
-	check_int(calendar_opens, 1, "dismiss: the clock opens the calendar");
-	check(dismiss_order < calendar_order, "dismiss: Home is dismissed before the calendar opens");
+	check_int(dismisses, 0, "dismiss: the clock leaves Home open");
+	check(strcmp(call_log, "status ") == 0, "dismiss: the clock asks the status panel");
 	(void)kwl_plain_bar_release(server, KWL_BUTTON_LEFT, 0U);
 
 	/* The "+N" slot (width 386: one icon and the slot [92, 126)). */
@@ -1332,7 +1314,6 @@ reset_route(
 	popup_dismisses = 0U;
 	toggles = 0U;
 	switches = 0U;
-	calendar_opens = 0U;
 	home_open_amount = 0.0f;
 	server->home_to = 0.0f;
 	server->home_press = 0U;
@@ -1359,9 +1340,9 @@ shell_press(
 /*
  * The status pill: the network's and the volume's slots always show, and with
  * a battery that is three slots of 34 and two pads of 8 wide, 118, ending 10
- * before the clock's pill at 1140, so [1012, 1130).  A press on it goes to
- * the status panel and is the bar's (its release is consumed); the pixel
- * before it and the gap after it are the strip.
+ * before the clock's pill at 1140, so [1012, 1130).  A press on it or on the
+ * 10 between it and the clock's goes to the status panel and is the bar's
+ * (its release is consumed); the pixel before it is the strip.
  */
 static void
 case_route_status(
@@ -1390,8 +1371,13 @@ case_route_status(
 	(void)kwl_plain_bar_release(server, KWL_BUTTON_LEFT, 0U);
 
 	taken = shell_press(server, 1130, 20);
-	check_int(taken, 1, "status: the gap after the pill is the strip's");
-	check(strcmp(call_log, "") == 0, "status: the gap asks no popup");
+	check_int(taken, 1, "status: the gap before the clock is taken");
+	check(strcmp(call_log, "status ") == 0, "status: the gap asks the panel");
+	(void)kwl_plain_bar_release(server, KWL_BUTTON_LEFT, 0U);
+
+	taken = shell_press(server, 1139, 20);
+	check_int(taken, 1, "status: the gap's last pixel is taken");
+	check(strcmp(call_log, "status ") == 0, "status: the gap's last pixel asks the panel");
 	(void)kwl_plain_bar_release(server, KWL_BUTTON_LEFT, 0U);
 
 	server->power.percent = -1;
@@ -1475,8 +1461,8 @@ case_tick(
 /*
  * While a popup is open it takes every button in the glass look's order:
  * the pairing's question, the panel, volume, network, Bluetooth, the power
- * menu; a press on the launcher, the clock or an icon closes the popups
- * first and is then the bar's.
+ * menu; a press on the launcher or an icon closes the popups first and is
+ * then the bar's.
  */
 static void
 case_route_popups(
@@ -1523,6 +1509,13 @@ case_route_popups(
 	check_int(taken, 1, "popups: the status pill is taken");
 	check(strcmp(call_log, "ask status volume network bluetooth cloud power ") == 0, "popups: the status pill is the popups'");
 	check_int(server->plain_bar.pressed, 0, "popups: the pill's press is not the bar's");
+
+	/* The gap between it and the clock's is the same. */
+	taken = shell_press(server, 1135, 20);
+	check_int(taken, 1, "popups: the gap is taken");
+	check(strcmp(call_log, "ask status volume network bluetooth cloud power ") == 0, "popups: the gap is the popups'");
+	check_int(popup_dismisses, 0, "popups: the gap closes nothing first");
+	check_int(server->plain_bar.pressed, 0, "popups: the gap's press is not the bar's");
 	server->power.percent = -1;
 
 	/* The launcher: the popups close, then Home toggles. */
@@ -1536,16 +1529,15 @@ case_route_popups(
 	check_int(server->plain_bar.pressed, 1, "popups: the launcher's press is the bar's");
 	(void)kwl_plain_bar_release(server, KWL_BUTTON_LEFT, 0U);
 
-	/* The clock: the popups close before the calendar opens. */
+	/* The clock is the panel's as the status pill is: the open panel takes it (and closes), nothing is closed first. */
 	reset_route(server);
 	status_open = 1U;
-	order = 0U;
+	taker = "status";
 	taken = shell_press(server, 1200, 20);
 	check_int(taken, 1, "popups: the clock is taken");
-	check_int(popup_dismisses, 1, "popups: the clock closes the popups");
-	check_int(calendar_opens, 1, "popups: the clock opens the calendar");
-	check(popup_dismiss_order < calendar_order, "popups: closed before the calendar opens");
-	(void)kwl_plain_bar_release(server, KWL_BUTTON_LEFT, 0U);
+	check(strcmp(call_log, "ask status ") == 0, "popups: the clock is the popups'");
+	check_int(popup_dismisses, 0, "popups: the clock closes nothing first");
+	check_int(server->plain_bar.pressed, 0, "popups: the clock's press is not the bar's");
 
 	/* An icon: the popups close before the window comes forward. */
 	reset_route(server);

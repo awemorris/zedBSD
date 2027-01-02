@@ -152,6 +152,7 @@ main(
 	(void)mkdir(home, 0755);
 	(void)mkdir(folder, 0755);
 	(void)setenv("HOME", home, 1);
+	(void)unsetenv("XDG_CONFIG_HOME");
 	(void)snprintf(path, sizeof(path), "%s/notes.txt", folder);
 	descriptor = open(path, O_CREAT | O_WRONLY | O_TRUNC, 0644);
 	if (descriptor < 0)

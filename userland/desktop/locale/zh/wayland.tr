@@ -423,31 +423,31 @@ msg	Sign in again	请重新登录
 msg	Sign in	登录
 # userland/desktop/wayland/cloud-bar.c:2247, userland/desktop/wayland/status-panel.c:1232
 msg	Settings	设置
-# userland/desktop/wayland/cloud-bar.c:2314, userland/desktop/wayland/cloud-bar.c:2324, userland/desktop/wayland/online-bar.c:574
+# userland/desktop/wayland/cloud-bar.c:2316, userland/desktop/wayland/cloud-bar.c:2345, userland/desktop/wayland/online-bar.c:574
 msg	Getting ready	正在准备
-# userland/desktop/wayland/cloud-bar.c:2337
+# userland/desktop/wayland/cloud-bar.c:2358
 msg	Getting ready to remove	正在准备移除
-# userland/desktop/wayland/cloud-bar.c:2352, userland/desktop/wayland/online-bar.c:608
+# userland/desktop/wayland/cloud-bar.c:2373, userland/desktop/wayland/online-bar.c:608
 msg	Off - {1} changes waiting	关闭 - {1} 项更改等待同步
-# userland/desktop/wayland/cloud-bar.c:2354
+# userland/desktop/wayland/cloud-bar.c:2375
 msg	Off - the list is not complete ({1} items)	关闭 - 列表不完整（{1} 项）
-# userland/desktop/wayland/cloud-bar.c:2356, userland/desktop/wayland/online-bar.c:610
+# userland/desktop/wayland/cloud-bar.c:2377, userland/desktop/wayland/online-bar.c:610
 msg	Off	关闭
-# userland/desktop/wayland/cloud-bar.c:2366
+# userland/desktop/wayland/cloud-bar.c:2387
 msg	Offline - the list is not complete ({1} items)	离线 - 列表不完整（{1} 项）
-# userland/desktop/wayland/cloud-bar.c:2368, userland/desktop/wayland/online-bar.c:642
+# userland/desktop/wayland/cloud-bar.c:2389, userland/desktop/wayland/online-bar.c:642
 msg	Offline	离线
-# userland/desktop/wayland/cloud-bar.c:2377
+# userland/desktop/wayland/cloud-bar.c:2398
 msg	Waiting for the service ({1} items so far)	正在等待服务响应（已获取 {1} 项）
-# userland/desktop/wayland/cloud-bar.c:2381, userland/desktop/wayland/online-bar.c:568
+# userland/desktop/wayland/cloud-bar.c:2402, userland/desktop/wayland/online-bar.c:568
 msg	Trying again	正在重试
-# userland/desktop/wayland/cloud-bar.c:2404, userland/desktop/wayland/cloud-words.c:111, userland/desktop/wayland/online-bar.c:677
+# userland/desktop/wayland/cloud-bar.c:2423, userland/desktop/wayland/cloud-words.c:111, userland/desktop/wayland/online-bar.c:677
 msg	Syncing...	正在同步...
-# userland/desktop/wayland/cloud-bar.c:2428, userland/desktop/wayland/online-bar.c:621
+# userland/desktop/wayland/cloud-bar.c:2447, userland/desktop/wayland/online-bar.c:621
 msg	{1} items could not be synced	{1} 个项目无法同步
-# userland/desktop/wayland/cloud-bar.c:2433, userland/desktop/wayland/online-bar.c:578
+# userland/desktop/wayland/cloud-bar.c:2452, userland/desktop/wayland/online-bar.c:578
 msg	Up to date	已是最新
-# userland/desktop/wayland/cloud-bar.c:2441
+# userland/desktop/wayland/cloud-bar.c:2460
 msg	Up to date · Last synced {1}	已是最新 · 上次同步 {1}
 # userland/desktop/wayland/cloud-words.c:90
 msg	Uploading {1} of {2} ({3}%)	正在上传 {1} / {2}（{3}%）
@@ -559,8 +559,6 @@ msg	This security key cannot be used.	无法使用此安全密钥。
 msg	Enter your security key's PIN.	请输入您的安全密钥 PIN。
 # userland/desktop/wayland/greeter.c:3813
 msg	This security key is not registered here.	此安全密钥未在此处注册。
-# userland/desktop/wayland/home.c:3037
-msg	This app is not installed.	未安装此应用。
 # userland/desktop/wayland/key-ask-draw.c:351
 msg	Sign in with a security key	使用安全密钥登录
 # userland/desktop/wayland/key-ask-draw.c:353
@@ -897,9 +895,9 @@ msg	The screen could not be read.	无法读取屏幕内容。
 msg	Administrator: {1}	管理员：{1}
 # userland/desktop/wayland/shell.c:5112
 msg	{1} (not responding)	{1}（无响应）
-# userland/desktop/wayland/shell.c:10008
+# userland/desktop/wayland/shell.c:9981
 msg	No other windows	无其他窗口
-# userland/desktop/wayland/shell.c:10015
+# userland/desktop/wayland/shell.c:9988
 msg	Swipe left or right to choose · Swipe down to open	左右滑动选择 · 向下滑动打开
 # userland/desktop/wayland/sleep.c:738
 msg	This computer cannot sleep.	此计算机无法睡眠。
@@ -975,5 +973,4 @@ msg	Sound Settings...	声音设置...
 msg	Output	输出
 
 # Not asked for by the source any more (kept for a text that comes back):
-# msg	Syncing: {1}	正在同步：{1}
-# msg	Syncing {1} items	正在同步 {1} 个项目
+# msg	This app is not installed.	未安装此应用。

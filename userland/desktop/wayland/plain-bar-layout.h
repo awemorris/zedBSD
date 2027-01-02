@@ -288,7 +288,8 @@ void kwl_plain_bar_layout(const struct kwl_plain_bar_inputs *in, struct kwl_plai
  * (whatever x is).  Otherwise the first that holds, in this order: the
  * launcher (shown, x in [0, KWL_PLAIN_LAUNCHER_END)), the clock (shown, x
  * in [clock_pill_x, clock_pill_x + clock_pill_width)), the
- * status pill (shown, x in [status_x, status_x + status_width)), an
+ * status pill (shown, x in [status_x, status_x + status_width), or up to
+ * clock_pill_x when the clock is shown too, the two being one pill), an
  * application slot i (i below apps_shown, plus one when apps_hidden is not
  * 0; x in [apps_left + KWL_PLAIN_ICON * i, apps_left + KWL_PLAIN_ICON * (i + 1))),
  * which is KWL_PLAIN_HIT_MORE when i equals apps_shown, and else
@@ -301,9 +302,9 @@ enum kwl_plain_hit kwl_plain_bar_hit(const struct kwl_plain_bar_layout *layout, 
 
 /*
  * Tells where a pointer button goes, in this order (the first that holds):
- *   1. popup_open: a press on the launcher, the clock, an application's icon
- *      or the "+N" slot is KWL_PLAIN_ROUTE_DISMISS_BAR; everything else
- *      (the status pill, the strip, off the bar, a release) is
+ *   1. popup_open: a press on the launcher, an application's icon or the
+ *      "+N" slot is KWL_PLAIN_ROUTE_DISMISS_BAR; everything else (the
+ *      status pill, the clock, the strip, off the bar, a release) is
  *      KWL_PLAIN_ROUTE_POPUPS.
  *   2. home_held: KWL_PLAIN_ROUTE_HOME (a press App Home started is
  *      released to it).

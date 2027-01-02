@@ -657,8 +657,9 @@ case_hit(void)
 	check_int(kwl_plain_bar_hit(&layout, 57, 10, &slot), KWL_PLAIN_HIT_STRIP, "H1 before the first app");
 	check_int(kwl_plain_bar_hit(&layout, 160, 10, &slot), KWL_PLAIN_HIT_STRIP, "H1 after the last app");
 	check_int(kwl_plain_bar_hit(&layout, 1272, 10, &slot), KWL_PLAIN_HIT_STRIP, "H1 right of the clock");
-	check_int(kwl_plain_bar_hit(&layout, 1139, 10, &slot), KWL_PLAIN_HIT_STRIP, "H1 left of the clock");
-	check_int(kwl_plain_bar_hit(&layout, 1130, 10, &slot), KWL_PLAIN_HIT_STRIP, "H1 between the pills");
+	check_int(kwl_plain_bar_hit(&layout, 1139, 10, &slot), KWL_PLAIN_HIT_STATUS, "H1 left of the clock");
+	check_int(kwl_plain_bar_hit(&layout, 1130, 10, &slot), KWL_PLAIN_HIT_STATUS, "H1 between the status and the clock");
+	check_int(kwl_plain_bar_hit(&layout, 899, 10, &slot), KWL_PLAIN_HIT_STRIP, "H1 left of the status");
 	check_int(kwl_plain_bar_hit(&layout, 1140, 0, &slot), KWL_PLAIN_HIT_CLOCK, "H1 clock left top");
 	check_int(kwl_plain_bar_hit(&layout, 1271, 43, &slot), KWL_PLAIN_HIT_CLOCK, "H1 clock right bottom");
 	check_int(kwl_plain_bar_hit(&layout, 900, 10, &slot), KWL_PLAIN_HIT_STATUS, "H1 status left");
@@ -726,7 +727,7 @@ case_route(void)
 	check_int(kwl_plain_route(1U, 1U, 0U, 0U, KWL_PLAIN_HIT_APP), KWL_PLAIN_ROUTE_DISMISS_BAR, "R1 popup, app");
 	check_int(kwl_plain_route(1U, 1U, 1U, 1U, KWL_PLAIN_HIT_APP), KWL_PLAIN_ROUTE_DISMISS_BAR, "R1 popup, home held, app");
 	check_int(kwl_plain_route(1U, 1U, 0U, 0U, KWL_PLAIN_HIT_MORE), KWL_PLAIN_ROUTE_DISMISS_BAR, "R1 popup, more");
-	check_int(kwl_plain_route(1U, 1U, 0U, 0U, KWL_PLAIN_HIT_CLOCK), KWL_PLAIN_ROUTE_DISMISS_BAR, "R1 popup, clock");
+	check_int(kwl_plain_route(1U, 1U, 0U, 0U, KWL_PLAIN_HIT_CLOCK), KWL_PLAIN_ROUTE_POPUPS, "R1 popup, clock");
 	check_int(kwl_plain_route(1U, 1U, 0U, 0U, KWL_PLAIN_HIT_LAUNCHER), KWL_PLAIN_ROUTE_DISMISS_BAR, "R1 popup, launcher");
 
 	/* A popup is open: the status, the strip, off the bar and every release are the popups'. */

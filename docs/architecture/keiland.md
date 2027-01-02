@@ -119,13 +119,20 @@ extensions, for example:
 | `kl_titlebar_manager_v1` | The window's titlebar presentation: menu, controls (navigation, breadcrumb, search, view selector) or tabs |
 | `xdg_menu_manager_v1` | The application's menus as a tree of items, drawn by the compositor in the titlebar or the system bar. The compositor takes a shortcut's keys and chooses its item; an arrow without a modifier that is held chooses it again after the keyboard's delay, at its repeat rate |
 | `kl_glass_manager_v1` | Which parts of a surface stand on the desktop's frosted glass, and whether the glass blurs what is under it |
-| `kl_desktop_manager_v1` | The desktop surface (the icons of `~/Desktop`) between the wallpaper and the windows |
+| `kl_desktop_manager_v1` | The desktop surface (the icons of the user's desktop folder) between the wallpaper and the windows |
 | `kl_edit_manager_v1` | Editing operations (copy, paste, select all) that the system UI can ask a window to perform |
 | `kl_keyboard_inset_manager_v1` | How much of a window the on-screen keyboard covers, so the window can keep the caret in view |
 | `kl_ime_status_manager_v1` | The input method's state (language, mode) for the system bar's indicator, and the on-screen keyboard's predictions: the compositor asks for the words a reading starts and has the word chosen learned (version 2) |
 | `kl_input_mode_manager_v1` | What the keys type in a text input now (the [input mode](#input-mode-of-a-text-input)), so that the application can show it |
 | `kl_theme_v1` | The desktop's appearance, light or dark, the accent the user chose (version 2) and the theme's colours (version 3): told when a client binds it and again whenever the user changes them, so that applications draw in them and redraw when they change |
 | `kl_security_key_manager_v1` | A sign-in or registration with a security key (WebAuthn): the compositor shows its own dialog and speaks to the key; the application gets only the result |
+
+The user's desktop folder is the one `XDG_DESKTOP_DIR` of `user-dirs.dirs`
+names (in `XDG_CONFIG_HOME`, else `~/.config`), and `~/Desktop` when it names
+none. One header reads it, `userland/desktop/user-dirs.h`, and Files (the
+desktop's icons, the sidebar and the Go menu) and the file chooser use it.
+Only `~/Desktop` is made when it is not there; a folder named elsewhere is not
+made.
 
 ### Input mode of a text input
 
@@ -2639,6 +2646,9 @@ believed by that connection and not by an `app_id` it could claim; a daemon that
 loses the connection and does not end within 10 seconds is stopped. The
 compositor also surfaces Cloud Storage sync progress, pauses, and error alerts in the
 system bar and status panel when a storage account and `cloudsync` exist.
+
+The clock is part of the same pill as the status icons at the right end of a bar
+and opens the same panel; it opens no application.
 
 While any program records, the bar's status says so: an orange microphone while a
 microphone's stream runs, a red dot while the sound being played is recorded,

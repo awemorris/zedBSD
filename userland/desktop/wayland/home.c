@@ -56,7 +56,6 @@
 #include "touchpad.h"
 #include "activation.h"
 #include "ime.h"
-#include "notify.h"
 #include "language.h"
 #include "home-grid.h"
 
@@ -348,7 +347,6 @@ static void home_draw_letter(struct kwl_server *server, struct kwl_list *command
 static void home_stage(struct kwl_server *server, struct kwl_list *command, float x, float y, float width, float height, const float (*under)[4], unsigned under_count);
 static void home_stage_shapes(struct kwl_server *server, struct kwl_list *command, float x, float y, float width, float height);
 static void home_stage_picture(struct kwl_server *server, struct kwl_list *command);
-static void home_tell_missing(struct kwl_server *server, const char *name);
 static void home_draw_tile(struct kwl_server *server, struct kwl_list *command, float left, float top, float size, const float *color);
 static void home_parse_line(struct home_list *list, char *line);
 static uint32_t home_hex(const char *text);
@@ -2969,72 +2967,6 @@ home_launched(
 	else
 		printf("KWL HOME launch name=%s pid=%d\n", name != NULL ? name : "?", (int)pid);
 	free(name);
-}
-
-/*
- * Opens an application of the list by its name from elsewhere than Home
- * (ws155-p004: the system bar's clock opens Calendar): started, or its
- * window brought to the front when it runs already (running says which,
- * for the arrangement it may join, ws181-p009).  Its first window does
- * not grow out of an icon.  Returns 0, or ENOENT for a name the list does
- * not have.
- */
-int
-kwl_home_open_app(
-	struct kwl_server *server,
-	const char *name,
-	const char *via,
-	int *running)
-{
-	unsigned index;
-	int same;
-	int switched;
-
-	/* The list (read once); while the file I/O thread reads it, the request is refused for now. */
-	home_read_apps(server);
-	if (home_apps_reading) {
-		*running = 0;
-		printf("KWL HOME open name=%s via=%s error=%d\n", name, via, EAGAIN);
-		return EAGAIN;
-	}
-
-	/* The application of the name. */
-	for (index = 0U; index < home_app_count; index++) {
-		same = strcmp(home_apps[index].name, name);
-		if (same != 0)
-			continue;
-
-		/* Started or brought to the front (switched), not growing from an icon of Home. */
-		printf("KWL HOME open name=%s via=%s\n", name, via);
-		switched = home_launch(server, index);
-		server->home_launching = 0;
-		*running = switched;
-		return 0;
-	}
-
-	/* Not in the list (an image without it): the user is told, as nothing opens. */
-	*running = 0;
-	printf("KWL HOME open name=%s via=%s error=%d\n", name, via, ENOENT);
-	home_tell_missing(server, name);
-	return ENOENT;
-}
-
-/* Tells with a notification that the application the clock opens is not installed, once while the last such one is not over. */
-static void
-home_tell_missing(
-	struct kwl_server *server,
-	const char *name)
-{
-	static uint32_t told;
-	const struct kwl_notification *last;
-
-	/* One still waiting or on the screen says it already. */
-	last = kwl_notify_find(kwl_notify_model(), told);
-	if (told != 0U && last != NULL && last->where != KWL_NOTIFY_LOGGED)
-		return;
-
-	/* Which application, and that it is not here. */
-	told = kwl_notify_system_post(server, kl_tr(name), kl_tr("This app is not installed."), 0U, NULL);
 }
 
 /*

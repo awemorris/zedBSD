@@ -139,6 +139,18 @@ items, and formats sibling recovery and conflict names (`cl_name_beside`) while
 preserving extensions under 17 bytes and cutting only on UTF-8 character
 boundaries.
 
+An account can hold hundreds of thousands of items, so the tree's objects and
+their texts (id, name, version, URL and shown name) are packed into pieces of
+one mebibyte by `arena.[ch]`, not allocated one by one.  A piece is mapped
+anonymous memory and never moves, so the pointers a caller gets stay good as long
+as before.  A record is named by a number from 1 and a text by a number that
+holds the piece and an 8-byte unit; 0 is NULL and 1 is the empty text.  What is
+given back is used again for the next of the same size and returns to the system
+only when the tree is freed.  The shown name shares the stored name's text while
+they are the same bytes, and the shown name keeps that text when the service
+renames the item.  The URL is kept only for documents and shortcuts, which are
+the only links whose page is read.
+
 ## Sending changes
 
 Queued operations are structured so retries are idempotent.  `order.[ch]`
@@ -708,6 +720,10 @@ details, and opens `http:`/`https:` `.url` files directly via `browser`.
   machines making one folder, and 200 seeds of two machines working at random,
   after which both trees show the service and every saved content that was not
   replaced before it was sent is at the service.
+- `tests/cloud-arena-host-test.{c,sh}`: the tree's arena alone, plainly and
+  under ASan+UBSan with given-back places poisoned: numbers, reuse, every text
+  length up to 600 and the longest one a piece holds, refused pieces, and 200,000
+  random takes, gives, stores and drops against a plain list.
 - `tests/cloud-tree-host-test.{c,sh}` and
   `tests/cloud-tree-host-test-mutations.sh`: test tree visibility rules,
   collision disambiguation, `cl_tree_became`, `cl_tree_forked`, cycle and
@@ -715,7 +731,9 @@ details, and opens `http:`/`https:` `.url` files directly via `browser`.
   rebuild-from-scratch model, `cl_order_join` truth-table and `sent` eviction
   rules, `cl_order_waits` and `cl_order_early` edge cases, 3-wide parallel queue
   simulation against a conflict-checking fake service, and 300,000-item /
-  100,000-change scale performance.
+  100,000-change scale performance; the names shared with the shown names, each
+  new piece of the arena refused in turn, and the reuse of places.  Each run is
+  made plainly and under ASan+UBSan with given-back places poisoned.
 - `tests/cloud-store-host-test.{c,sh}` and
   `tests/cloud-store-host-test-mutations.sh`: test `store.[ch]` against real
   `ol_db` and `ol_queue` across all transition and recovery rows with `SIGKILL`
