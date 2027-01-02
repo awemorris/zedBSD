@@ -284,6 +284,17 @@ test_super_a(void)
 	key(TEST_KEY_A, 0U);
 	check(test_shell_keys == 0U, "neither Super+A's press nor its release goes on");
 
+	/* Held down, it toggles once, and nothing of it goes on when Super is let go first. */
+	reset();
+	test_server.modifiers = SEAT_MODIFIER_SUPER;
+	key(TEST_KEY_A, 1U);
+	key(TEST_KEY_A, 2U);
+	key(TEST_KEY_A, 2U);
+	test_server.modifiers = 0U;
+	key(TEST_KEY_A, 2U);
+	key(TEST_KEY_A, 0U);
+	check(test_status_toggles == 1U && test_shell_keys == 0U, "a held Super+A toggles the popup once");
+
 	/* A plain A goes on, its release too. */
 	tap(TEST_KEY_A);
 	check(test_shell_keys == 2U && test_status_toggles == 1U, "a plain A goes on");

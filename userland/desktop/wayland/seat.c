@@ -1426,21 +1426,22 @@ kwl_seat_key(
 		return;
 	}
 
-	/* Super+A opens or closes the system indicator's popup, for a keyboard without a right Super; its release is taken. */
+	/* Super+A opens or closes the system indicator's popup, for a keyboard without a right Super; its repeats and its release are taken. */
 	{
 		static int status_key_eaten;
-		if (key == SEAT_KEY_A && state == 0U && status_key_eaten) {
-			status_key_eaten = 0;
+		if (key == SEAT_KEY_A && state != 1U && status_key_eaten) {
+			if (state == 0U)
+				status_key_eaten = 0;
 			return;
 		}
-		if (key == SEAT_KEY_A && state != 0U && (server->modifiers & SEAT_MODIFIER_SUPER) != 0U) {
+		if (key == SEAT_KEY_A && state == 1U && (server->modifiers & SEAT_MODIFIER_SUPER) != 0U) {
 			status_key_eaten = 1;
 			seat_status_toggle(server);
 			return;
 		}
 
 		/* As for S below: a press that goes on keeps its release. */
-		if (key == SEAT_KEY_A && state != 0U)
+		if (key == SEAT_KEY_A && state == 1U)
 			status_key_eaten = 0;
 	}
 
