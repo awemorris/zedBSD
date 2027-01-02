@@ -2758,6 +2758,7 @@ test_roll_edge(const struct browser_fonts *fonts, const char *directory, uint32_
 	struct browser_view *view;
 	const char *title;
 	long long edges;
+	double end;
 	int index;
 
 	view = roll_view(fonts, directory, "edge", roll_clicked, 1.0);
@@ -2773,7 +2774,12 @@ test_roll_edge(const struct browser_fonts *fonts, const char *directory, uint32_
 	check(browser_view_pointer_button(view, 200.0f, 200.0f, BROWSER_BUTTON_PRIMARY, 1, 0) == 0, "roll edge: pressed");
 	check(browser_view_pointer_button(view, 200.0f, 200.0f, BROWSER_BUTTON_PRIMARY, 0, 0) == 0, "roll edge: released");
 	shot_caught(view, b);
-	title = browser_view_title(view);
+	end = now_ms() + DONE_LIMIT_MS;
+	do {
+		browser_view_process(view);
+		title = browser_view_title(view);
+		usleep(2000);
+	} while ((title == NULL || strncmp(title, "row ", 4) != 0) && now_ms() < end);
 	roll_check("edge", title != NULL && strcmp(title, "row 82") == 0, "the press lands on the row shown");
 	if (title != NULL && strcmp(title, "row 82") != 0)
 		printf("  roll edge: title %s\n", title);

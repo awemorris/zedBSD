@@ -486,6 +486,7 @@ static int front_free_time(struct view_front *front, int timeout);
 static void front_idle_sweep(struct view_front *front, int *timeout);
 static void front_execute(struct view_front *front, struct front_item *item);
 static uint64_t front_roll_number(struct view_front *front);
+static int front_roll_owed(struct view_front *front);
 static void front_fullscreen_left(struct view_front *front);
 static struct browser_drop *front_drop_copy(const struct browser_drop *drop);
 static void front_show(struct view_front *front, int visible);
@@ -499,6 +500,7 @@ static int front_commit_allowed(struct view_front *front, const struct view_snap
 static void front_commit_deadline(struct view_front *front, int *timeout);
 static void front_tick_deadline(struct view_front *front, int *timeout);
 static int front_push(struct browser_view *view, struct front_item *item);
+static void front_roll_mark(struct view_front *front, struct front_item *item);
 static void front_moves_merge(struct front_item *last, struct front_item *item);
 static void front_move_of(struct bind_move *move, const struct front_item *item);
 static int front_input_kind(int kind);
@@ -2382,7 +2384,8 @@ view_front_drawing(
 	const struct view_commit *commit,
 	layout_unit scroll,
 	layout_unit pin,
-	int marked)
+	int marked,
+	layout_unit roll)
 {
 	struct view_front *front;
 
@@ -2398,6 +2401,7 @@ view_front_drawing(
 	front->picture_scroll = scroll;
 	front->picture_pin = pin;
 	front->picture_marked = marked;
+	front->picture_roll = roll;
 
 	wb_mutex_unlock(&front->lock);
 }
@@ -3656,6 +3660,7 @@ front_publish(
 	int held;
 	int again;
 	int wake;
+	int owed;
 	int error;
 
 	/* The update's time is counted from here. */
@@ -3675,6 +3680,11 @@ front_publish(
 	/* An animation frame waits for a present, which only a committed frame brings (or for its time, when the frame is shown already). */
 	waiting = view_animation_waiting(front->view);
 	if (waiting)
+		front->dirty = 1;
+
+	/* What the drawing needs to move a scroller ahead of the page changed: a frame carries it to the drawing. */
+	owed = front_roll_owed(front);
+	if (owed)
 		front->dirty = 1;
 
 	/*
@@ -4113,6 +4123,7 @@ front_commit_shown(
 	const struct view_commit *old,
 	const struct view_commit *commit)
 {
+	layout_unit next;
 	int marked;
 
 	/* The same size. */
@@ -4138,10 +4149,11 @@ front_commit_shown(
 	if (marked && old->document_height != commit->document_height)
 		return 0;
 
-	/* The same scene, or one that draws the same there. */
+	/* The same scene with its scroller at the same place, or one that draws the same there. */
+	next = view_roll_place(&commit->roll, &front->draw);
 	if (old->scene == commit->scene)
-		return 1;
-	return paint_scene_alike(old->scene, commit->scene, commit->scroll_y, commit->layout_scroll, commit->width, commit->height);
+		return front->picture_roll == next;
+	return paint_scene_alike(old->scene, commit->scene, commit->scroll_y, commit->layout_scroll, front->picture_roll, next, commit->width, commit->height);
 }
 
 /*
@@ -4172,6 +4184,38 @@ front_roll_number(
 		front->roll_number = front->roll_last;
 	}
 	return front->roll_number;
+}
+
+/*
+ * Tells, on the script thread, whether the latest committed frame no longer
+ * says what the drawing needs to move the page's scroller ahead of the page.
+ */
+static int
+front_roll_owed(
+	struct view_front *front)
+{
+	const struct view_commit *latest;
+	struct view_roll_key key;
+	uint64_t number;
+	uint32_t gesture;
+
+	/* Nothing to compare with. */
+	latest = front->latest;
+	if (latest == NULL)
+		return 0;
+
+	/* Another scroller, or more of the queued moves run. */
+	number = front_roll_number(front);
+	if (latest->roll.number != number || latest->roll.told != front->roll_told)
+		return 1;
+
+	/* A gesture the frame does not name yet. */
+	view_roll_now(front->view, &key, &gesture);
+	if (gesture != 0U && latest->roll.gesture != gesture)
+		return 1;
+
+	/* It says it. */
+	return 0;
 }
 
 /*
@@ -4418,6 +4462,51 @@ front_answer(
 	wb_mutex_unlock(&front->lock);
 }
 
+/*
+ * Marks, with the front's lock held, a gesture's move that the drawing draws
+ * before the page runs it: when the latest frame names the gesture's scroller,
+ * how far the scroller moves by it from where the drawing has it now.
+ */
+static void
+front_roll_mark(
+	struct view_front *front,
+	struct front_item *item)
+{
+	const struct view_roll *roll;
+	int64_t now;
+	int64_t next;
+
+	/* Only for the gesture of the latest frame's scroller. */
+	if (front->latest == NULL)
+		return;
+	roll = &front->latest->roll;
+	if (roll->id == 0U || item->sequence != roll->gesture)
+		return;
+
+	/* Another scroller begins its own sum. */
+	if (front->draw.roll_id != roll->id) {
+		front->draw.roll_id = roll->id;
+		front->draw.roll_sum = 0;
+	}
+
+	/* From where it is with the moves queued, within what the person may move. */
+	now = (int64_t)roll->y + (front->draw.roll_sum - roll->told);
+	next = now;
+	if (next < (int64_t)roll->low)
+		next = roll->low;
+	if (next > (int64_t)roll->high)
+		next = roll->high;
+	next += layout_place_from_px((float)item->dy);
+	if (next < (int64_t)roll->low)
+		next = roll->low;
+	if (next > (int64_t)roll->high)
+		next = roll->high;
+
+	/* The move is what the drawing adds for the entry. */
+	item->roll_id = roll->id;
+	item->roll_moved = next - now;
+}
+
 /* Queues an entry (its strings become the mailbox's), merging it with the last one when they merge; ENOBUFS or ENOMEM frees them. */
 static int
 front_push(
@@ -4464,6 +4553,10 @@ front_push(
 	if (front->items.count != 0)
 		last = wb_vector_at(&front->items, front->items.count - 1U);
 
+	/* A gesture's move of the scroller the latest frame names is drawn ahead of the page, by what the scroller may still move. */
+	if (item->kind == FRONT_SCROLL_GESTURE && item->number == FRONT_GESTURE_BY)
+		front_roll_mark(front, item);
+
 	/* A notice of the wheel does not depend on where the page is scrolled: the placements at the end of the mailbox are passed over to find the notice it adds to. */
 	if (item->kind == FRONT_WHEEL_NOTIFY) {
 		end = front->items.count;
@@ -4508,8 +4601,15 @@ front_push(
 			last->pushed_us = older_pushed_us;
 			last->stamp_us = older_stamp_us;
 			merged = 1;
-		} else if (item->kind == FRONT_SCROLL_GESTURE && item->number == 1 && last->number == 1 && last->sequence == item->sequence) {
-			/* The moves of the same gesture add up. */
+		} else if (item->kind == FRONT_SCROLL_GESTURE && item->number == 1 && last->number == 1 && last->sequence == item->sequence &&
+		    (item->roll_id == 0U || last->dy * item->dy >= 0.0)) {
+			/* The moves of the same gesture add up (one drawn ahead does not add to a move the other way: at an end the page keeps less of each alone than of their sum). */
+			if (item->roll_id != 0U && last->roll_id == item->roll_id) {
+				last->roll_moved += item->roll_moved;
+			} else if (item->roll_id != 0U) {
+				last->roll_id = item->roll_id;
+				last->roll_moved = item->roll_moved;
+			}
 			last->dx += item->dx;
 			last->dy += item->dy;
 			last->made_us = item->made_us;
@@ -4561,6 +4661,11 @@ front_push(
 		front->draw.over_place = item->place;
 		front->draw.over = item->dy;
 		placed = front->latest != NULL;
+	}
+	if (error == 0 && item->roll_id != 0U) {
+		front->draw.roll_sum += item->roll_moved;
+		front->draw.roll_place_us = now;
+		placed = 1;
 	}
 
 	wb_mutex_unlock(&front->lock);

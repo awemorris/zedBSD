@@ -3975,8 +3975,9 @@ gpu_stage_cover(
  * paint_scroll has it) into a target of a size (1): the items a drawing
  * looks at are the same, in the same order, from the last one that covers
  * the target on, the runs above and below the target passed over.  What
- * differs only under the cover or off the target is not seen.  0 when they
- * differ, or when it cannot be told.
+ * differs only under the cover or off the target is not seen.  left_roll and
+ * right_roll are where each list's rolled scroller is drawn scrolled to.  0
+ * when they differ, or when it cannot be told.
  */
 int
 paint_scene_alike(
@@ -3984,6 +3985,8 @@ paint_scene_alike(
 	const struct paint_scene *right,
 	layout_unit scroll_y,
 	layout_unit pin_scroll,
+	layout_unit left_roll,
+	layout_unit right_roll,
 	unsigned width,
 	unsigned height)
 {
@@ -4013,8 +4016,8 @@ paint_scene_alike(
 		scrolls[side].pin_scroll = pin_scroll;
 		scrolls[side].pins = lists[side]->pins;
 		scrolls[side].pin_count = lists[side]->pin_count;
-		scrolls[side].roll_y = 0;
-		scrolls[side].roll_set = 0;
+		scrolls[side].roll_y = side == 0 ? left_roll : right_roll;
+		scrolls[side].roll_set = lists[side]->roll != 0U;
 		at[side] = gpu_stage_cover(lists[side], &scrolls[side], extent);
 		spans[side] = 0;
 	}
