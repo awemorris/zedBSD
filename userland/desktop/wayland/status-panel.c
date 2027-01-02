@@ -32,6 +32,7 @@
 #include "menu.h"
 #include "notify-view.h"
 #include "record.h"
+#include "status-page.h"
 #include "userland/desktop/paths.h"
 #include <keiland/keiland.h>
 
@@ -424,6 +425,19 @@ kwl_status_panel_open(
 	unsigned slot)
 {
 	status_open(server, slot);
+}
+
+/*
+ * Takes the popup to a page.  There is no frame that opens pages yet, so
+ * this does nothing.
+ */
+void
+kwl_status_panel_go(
+	struct kwl_server *server,
+	enum kwl_status_page page)
+{
+	(void)server;
+	(void)page;
 }
 
 /*
