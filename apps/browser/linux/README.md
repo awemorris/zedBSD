@@ -213,8 +213,10 @@ is ignored.
 ## Limits
 
 Keiland's own extensions do not exist on a plain compositor, so what they carry
-is not there: the title bar presentation, application menus, glass, the keyboard
-inset and the system settings answer that they are not supported, and so does
-every device service (Bluetooth, Wi-Fi, telephony, notifications, the system's
-volume and mute).  The list of what is stubbed and what works is in
+is not there: application menus, glass, the keyboard inset and the system
+settings answer that they are not supported, and so does every device service
+(Bluetooth, Wi-Fi, telephony, notifications, the system's volume and mute).
+The title bar, with back, forward, reload and the address box, is drawn by the
+library where the compositor frames no window, and shows no tabs.  The list of
+what is stubbed and what works is in
 [apps/libkeiland/README.md](../../libkeiland/README.md).
