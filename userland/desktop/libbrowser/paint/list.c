@@ -886,6 +886,7 @@ static void list_fragment_marks(struct list_walk *walk, const struct layout_frag
 static int list_mark_vertical(const struct layout_mark *mark, const struct paint_item *item, int vertical, struct list_area *area);
 static void list_mark_draw(struct list_walk *walk, const struct layout_mark *mark, const struct paint_item *item, const struct list_area *area, float opacity, int hidden);
 static uint32_t list_glyphs_draw(struct list_walk *walk, const struct layout_fragment *fragment, const struct paint_item *item, const struct paint_item *marks, int hidden, float opacity);
+static uint32_t list_caret_clear(uint32_t color);
 static uint32_t list_faded_color(uint32_t color, float opacity);
 static size_t list_highlight_spans(const struct list_walk *walk, const struct layout_fragment *fragment, const struct layout_highlight_span **spans);
 static int list_highlight_measure(struct list_walk *walk, const struct layout_fragment *fragment, struct list_reach *reach);
@@ -9262,11 +9263,11 @@ list_fragment_marks(
 	const struct layout_tree *tree;
 	const struct layout_mark *mark;
 	struct list_area area;
-	layout_unit middle;
 	layout_unit right;
 	uint32_t ground;
 	size_t index;
 	int within;
+	int holds;
 
 	/* The tree the walk paints keeps the marks. */
 	tree = walk->source != NULL ? walk->source : walk->tree;
@@ -9288,21 +9289,19 @@ list_fragment_marks(
 		if (item->y < mark->rect.y || item->y > mark->rect.y + mark->rect.height)
 			continue;
 
-		/* A kana input's caret covers one character of the fragment its middle lies in. */
-		if (mark->caret) {
-			middle = mark->rect.x + mark->rect.width / 2;
-			if (middle < item->x || middle > item->x + item->width)
-				continue;
-		}
+		/* A kana input's caret is drawn whole by the fragment of its character, and may reach over the next one's text that shows. */
+		holds = mark->caret && mark->middle >= item->x && mark->middle <= item->x + item->width;
+		if (mark->caret && !holds && (item->color >> 24) == 0U)
+			continue;
 
-		/* Its part across the fragment starts no earlier than the fragment. */
+		/* Its part across the fragment starts no earlier than the fragment, unless it is a caret's that the text before has drawn none of. */
 		area.x = mark->rect.x;
-		if (area.x < item->x)
+		if (area.x < item->x && (!holds || walk->list->caret_blocked))
 			area.x = item->x;
 
 		/* And ends no later. */
 		right = mark->rect.x + mark->rect.width;
-		if (right > item->x + item->width)
+		if (right > item->x + item->width && !holds)
 			right = item->x + item->width;
 
 		/* A mark of this line may lie wholly beside the fragment, and a block caret must show at least a pixel. */
@@ -9318,11 +9317,9 @@ list_fragment_marks(
 		area.width = right - area.x;
 		area.height = mark->rect.height;
 
-		/* A block caret whose ground or text does not show keeps the usual line instead. */
+		/* A block caret whose ground does not show keeps the usual line instead. */
 		ground = list_faded_color(mark->ground, opacity);
-		if (mark->caret &&
-		    ((ground >> 24) == 0U ||
-		     (!hidden && (item->color >> 24) == 0U)))
+		if (mark->caret && (ground >> 24) == 0U)
 			continue;
 
 		/* The part, marked; a kana input's caret drawn so needs no line. */
@@ -9386,14 +9383,18 @@ list_mark_draw(
 {
 	struct paint_item marked;
 	uint32_t ground;
+	int clear;
 	int error;
 
-	/* The ground. */
+	/* The ground, which a caret over text that does not show lets what is under it be seen through. */
 	ground = list_faded_color(mark->ground, opacity);
+	clear = mark->caret && (item->color >> 24) == 0U;
+	if (clear)
+		ground = list_caret_clear(ground);
 	list_rect(walk, area->x, area->y, area->width, area->height, ground);
 
-	/* A fragment whose glyphs do not show yet has the ground alone. */
-	if (hidden)
+	/* A fragment whose glyphs do not show (yet) has the ground alone. */
+	if (hidden || clear)
 		return;
 
 	/* The glyphs over it. */
@@ -9407,6 +9408,15 @@ list_mark_draw(
 
 	/* The cut ends. */
 	list_unclip(walk);
+}
+
+/* Halves the alpha of a block caret's color where the text does not show, so that what the page shows in its place is read through it. */
+static uint32_t
+list_caret_clear(
+	uint32_t color)
+{
+	/* The color with half its alpha. */
+	return (color & 0x00ffffffU) | ((color >> 25) << 24);
 }
 
 /* Fades a color's alpha by an opacity. */
@@ -15084,7 +15094,6 @@ list_caret_blocks(
 {
 	const struct layout_tree *tree;
 	uint32_t color;
-	uint32_t text_color;
 
 	/* The tree the walk paints says what takes a block. */
 	tree = walk->source != NULL ? walk->source : walk->tree;
@@ -15100,11 +15109,6 @@ list_caret_blocks(
 	if ((color >> 24) == 0U)
 		return 0;
 
-	/* Text that does not show keeps the usual caret rather than a block that would reveal it or hide what lies under it. */
-	text_color = list_control_color(box->style);
-	if ((text_color >> 24) == 0U)
-		return 0;
-
 	/* The control takes a block caret. */
 	return 1;
 }
@@ -15112,8 +15116,8 @@ list_caret_blocks(
 /*
  * Finds what a block caret covers on a control's line, from the line's left:
  * the first cluster from the caret's unit that shows with a width (no wider
- * than a character for a tab), else a character's width past the caret, to
- * the left of it on a right-to-left line.
+ * than a character for a tab, and no narrower than half of one), else a
+ * character's width past the caret, to the left of it on a right-to-left line.
  */
 static void
 list_caret_cell(
@@ -15178,6 +15182,14 @@ list_caret_cell(
 					*right = *left + em;
 			}
 
+			/* Half a character at least, away from the caret. */
+			if (*right - *left < em / 2) {
+				if (line->rtl || caret >= *left + (*right - *left) / 2)
+					*left = *right - em / 2;
+				else
+					*right = *left + em / 2;
+			}
+
 			/* The block covers the cluster. */
 			return;
 		}
@@ -15198,8 +15210,9 @@ list_caret_cell(
 /*
  * Draws a kana input's caret on a control's line: a block of the caret's color
  * as tall as the glyphs of the control's font, and the line's text again in
- * the ink that suits it, cut to the block.  A block that would not show within
- * the clip is left out, so that the line's caret is drawn.
+ * the ink that suits it, cut to the block; text that does not show is not
+ * drawn, and what lies under it is seen through the block.  A block that would
+ * not show within the clip is left out, so that the line's caret is drawn.
  */
 static void
 list_caret_block(
@@ -15218,6 +15231,7 @@ list_caret_block(
 	layout_unit seen_left;
 	layout_unit seen_right;
 	uint32_t ground;
+	uint32_t text_color;
 	int error;
 
 	/* The height the caret's line has. */
@@ -15245,11 +15259,16 @@ list_caret_block(
 
 	/* The block, and the text over it. */
 	ground = css_caret_color(box->style);
+	text_color = list_control_color(box->style);
+	walk->list->caret_blocked = 1;
+	if ((text_color >> 24) == 0U) {
+		list_rect(walk, area.x, area.y, area.width, area.height, list_caret_clear(ground));
+		return;
+	}
 	list_rect(walk, area.x, area.y, area.width, area.height, ground);
 	list_clip_rect(walk, &area);
 	list_units_line(walk, line, paint_contrast_ink(ground), text_x, baseline);
 	list_unclip(walk);
-	walk->list->caret_blocked = 1;
 }
 
 /* Gives the ink a character reads in on a ground of a color (0xAARRGGBB): black or white, whichever contrasts more. */

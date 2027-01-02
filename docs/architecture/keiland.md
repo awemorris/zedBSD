@@ -197,7 +197,12 @@ libkeiland's field and text area draw it (rounded by 1.5 px), from
   field scrolls to show it whole.  While text is composed it covers the next
   character of the shown text, in the composed one or after it, over the
   composed text's grounds; at a line's end of an editing host it stays the
-  caret's colour.  A vertical line keeps the bar.  The program tells its view
+  caret's colour.  Over a character narrower than half of one (0.5 em: a
+  space, an i, an l) it is half a character wide, reaching away from the caret
+  over the text beside.  Where the page's text does not show (a clear text
+  over which the page draws its own) the block has half the caret colour's
+  alpha and no character is drawn in it, so that what the page shows there is
+  read through it.  A vertical line keeps the bar.  The program tells its view
   with `browser_view_text_mode`, and no page script hears of it.
   `browser_view_compose` takes an end of -2 as the composed text on no ground
   (below): the page draws no ground and no underline for it.

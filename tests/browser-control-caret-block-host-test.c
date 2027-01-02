@@ -10,9 +10,10 @@
  * over the next character of a field, a textarea and an editing host, one
  * character wide at a line's end and in an empty field, and the usual line
  * where the block is not (a password's, read-only, a selection, composed
- * text, a color that does not show, vertical text, the other modes).  What a
- * block covers is taken from where the usual caret stands before and after
- * the character, so that it depends on no font's measures.  The frame of
+ * text, a caret's color that does not show, vertical text, the other modes).
+ * What a block covers is taken from where the usual caret stands before and
+ * after the character, so that it depends on no font's measures; it is half a
+ * character wide at least, and half clear over text that does not show.  The frame of
  * another origin is checked by its pixels.
  *
  *   browser-control-caret-block-host-test BUILD_DIR BASE_URL
@@ -46,6 +47,9 @@
 #define BLACK		"#ff000000"
 #define YELLOW		"#ffffe000"
 #define RED		"#ffff0000"
+
+/* The red caret's block over text that does not show. */
+#define CLEAR_RED	"#7fff0000"
 
 /* A character's width at the pages' font size. */
 #define EM		16.0f
@@ -99,6 +103,9 @@ static void check_wide(const char *label, const char *html, const char *setup, f
 static void check_plain(const char *label, const char *html, const char *setup);
 static void test_fields(void);
 static void test_hosts(void);
+static void check_clear(const char *label, const char *html, const char *first, const char *second, const char *empty);
+static void test_narrow(void);
+static void test_clear(void);
 static void test_frames(void);
 static void test_plain(void);
 static int block_or_wide(const char *color, struct item *block);
@@ -138,6 +145,9 @@ static const char page_tail[] = "</script></body></html>";
 
 /* The style of a field, a textarea and an editing host with nothing around their text. */
 #define BARE	"border:0;padding:0;outline:0;margin:0;font:16px/20px monospace;color:#123456"
+
+/* The same in a proportional font, whose space, i and l are narrower than half a character. */
+#define NARROW	"border:0;padding:0;outline:0;margin:0;font:16px/20px sans-serif;color:#123456"
 
 #define FIELD	"<input class=h style='" BARE ";width:300px;height:20px' "
 #define AREA	"<textarea class=h style='" BARE ";width:300px;height:80px' "
@@ -218,6 +228,8 @@ run_suites(
 	/* The suites, each case in a page of its own. */
 	test_fields();
 	test_hosts();
+	test_narrow();
+	test_clear();
 	test_frames();
 	test_plain();
 	test_composing();
@@ -517,6 +529,113 @@ test_hosts(void)
 	mode(BROWSER_TEXT_MODE_DIRECT);
 }
 
+/* Tests the block over a narrow character: half a character wide, over the next one or past the line's end. */
+static void
+test_narrow(void)
+{
+	struct item block;
+	struct item caret;
+	int found;
+	int have;
+
+	/* A space, an i and an l of a proportional font, inside a line and at its end. */
+	check_over("area-narrow-space", "<textarea class=h style='" NARROW ";width:300px;height:80px'>a bc</textarea>", "at(1)", "at(2)");
+	check_over("area-narrow-i", "<textarea class=h style='" NARROW ";width:300px;height:80px'>aibc</textarea>", "at(1)", "at(2)");
+	check_over("area-narrow-l", "<textarea class=h style='" NARROW ";width:300px;height:80px'>albc</textarea>", "at(1)", "at(2)");
+	check_over("area-narrow-end", "<textarea class=h style='" NARROW ";width:300px;height:80px'>al</textarea>", "at(1)", "at(2)");
+	check_over("host-narrow-space", "<div class=h contenteditable style='" NARROW ";width:300px'>a bc</div>", "co(h.firstChild,1)", "co(h.firstChild,2)");
+	check_over("host-narrow-i", "<div class=h contenteditable style='" NARROW ";width:300px'>aibc</div>", "co(h.firstChild,1)", "co(h.firstChild,2)");
+	check_over("host-narrow-l", "<div class=h contenteditable style='" NARROW ";width:300px'>albc</div>", "co(h.firstChild,1)", "co(h.firstChild,2)");
+	check_over("host-narrow-end", "<div class=h contenteditable style='" NARROW ";width:300px'>al</div>", "co(h.firstChild,1)", "co(h.firstChild,2)");
+	check_over("host-narrow-node", "<div class=h contenteditable style='" NARROW ";width:300px'>a<b>l</b>mn</div>", "co(h.firstChild,1)", "co(h.childNodes[1].firstChild,1)");
+
+	/* On a right-to-left line it is wider to the left: its right is the caret's place. */
+	load("<textarea class=h dir=rtl style='" NARROW ";width:300px;height:80px'>\xd7\x90 \xd7\x91</textarea>", "steps=[function(){at(1)}];");
+	named("F2");
+	read_list();
+	have = caret_line(PAGE_INK, &caret);
+	mode(BROWSER_TEXT_MODE_KANA);
+	read_list();
+	found = caret_block(PAGE_INK, &block, WHITE);
+	truth("area-rtl-narrow", have && found && block.width > EM / 2.0f - 0.1f && block.width < EM / 2.0f + 0.1f &&
+	      block.x + block.width > caret.x - 1.1f && block.x + block.width < caret.x + 1.1f);
+	mode(BROWSER_TEXT_MODE_DIRECT);
+
+	/* The same in an editing host. */
+	load("<div class=h contenteditable dir=rtl style='" NARROW ";width:300px'>\xd7\x90 \xd7\x91</div>", "steps=[function(){co(h.firstChild,1)}];");
+	named("F2");
+	read_list();
+	have = caret_line(PAGE_INK, &caret);
+	mode(BROWSER_TEXT_MODE_KANA);
+	read_list();
+	found = caret_block(PAGE_INK, &block, WHITE);
+	truth("host-rtl-narrow", have && found && block.width > EM / 2.0f - 0.1f && block.width < EM / 2.0f + 0.1f &&
+	      block.x + block.width > caret.x - 1.1f && block.x + block.width < caret.x + 1.1f);
+	mode(BROWSER_TEXT_MODE_DIRECT);
+}
+
+/*
+ * Checks the half clear block of an element whose text is clear while it is
+ * not empty: a block when empty (the script empty), past the first letter
+ * typed, and over a character (the script first) and past the last one (the
+ * script second).
+ */
+static void
+check_clear(
+	const char *label,
+	const char *html,
+	const char *first,
+	const char *second,
+	const char *empty)
+{
+	struct item caret;
+	char setup[512];
+	char name[96];
+	int count;
+	int index;
+	int step;
+	float width;
+	static const char *const steps[] = { "empty", "typed", "moved", "end" };
+
+	/* Each step draws one block of the clear color, and neither a line nor the color whole. */
+	snprintf(setup, sizeof(setup), "steps=[function(){%s},function(){document.execCommand('insertText',false,'b')},function(){%s},function(){%s}];",
+	    empty, first, second);
+	load(html, setup);
+	mode(BROWSER_TEXT_MODE_KANA);
+	for (step = 0; step < 4; step++) {
+		named("F2");
+		read_list();
+		count = 0;
+		width = 0.0f;
+		for (index = 0; index < (int)item_count; index++) {
+			if (items[index].kind != ITEM_RECT || strcmp(items[index].color, CLEAR_RED) != 0)
+				continue;
+			width = items[index].width;
+			count++;
+		}
+		snprintf(name, sizeof(name), "%s-%s", label, steps[step]);
+		truth(name, count == 1 && !caret_line(RED, &caret) && count_blocks(RED) == 0 &&
+		      (step == 2 ? width > EM / 2.0f - 0.1f && width < EM - 1.0f : width > EM - 0.1f && width < EM + 0.1f));
+	}
+	mode(BROWSER_TEXT_MODE_DIRECT);
+}
+
+/* Tests the block where the page shows its text by other means, its own being clear. */
+static void
+test_clear(void)
+{
+	check_clear("area-clear", "<textarea class=h style='" BARE ";color:transparent;caret-color:#ff0000;width:300px;height:80px'></textarea>",
+	    "at(0)", "at(1)", "0");
+	check_clear("input-clear", "<input class=h style='" BARE ";color:transparent;caret-color:#ff0000;width:300px;height:20px'>",
+	    "at(0)", "at(1)", "0");
+	check_clear("host-clear", "<div class=h contenteditable style='" BARE ";color:transparent;caret-color:#ff0000;width:300px'><br></div>",
+	    "co(h.firstChild,0)", "co(h.firstChild,1)", "co(h,0)");
+	check_clear("area-clear-fill", "<textarea class=h style='" BARE ";-webkit-text-fill-color:transparent;caret-color:#ff0000;width:300px;height:80px'></textarea>",
+	    "at(0)", "at(1)", "0");
+	check_clear("host-clear-fill", "<div class=h contenteditable style='" BARE ";-webkit-text-fill-color:transparent;caret-color:#ff0000;width:300px'><br></div>",
+	    "co(h.firstChild,0)", "co(h.firstChild,1)", "co(h,0)");
+}
+
 /* Tests the block in an iframe of the page's own origin, painted into the page's list. */
 static void
 test_frames(void)
@@ -554,8 +673,6 @@ test_plain(void)
 	check_plain("area-transparent", "<textarea class=h style='" BARE ";caret-color:transparent;width:300px;height:80px'>abc</textarea>", "at(1)");
 	check_plain("host-transparent", "<div class=h contenteditable style='" BARE ";caret-color:transparent;width:300px'>abc</div>", "co(h.firstChild,1)");
 	check_plain("text-transparent", "<input class=h style='" BARE ";color:transparent;width:300px;height:20px' value=abc>", "at(1)");
-	check_plain("input-transparent-text-red-caret", "<input class=h style='" BARE ";color:transparent;caret-color:#ff0000;width:300px;height:20px' value=abc>", "at(1)");
-	check_plain("host-transparent-text-red-caret", "<div class=h contenteditable style='" BARE ";color:transparent;caret-color:#ff0000;width:300px'>abc</div>", "co(h.firstChild,1)");
 	check_plain("host-vertical", "<div class=h contenteditable style='" BARE ";writing-mode:vertical-rl;height:200px'>abc</div>", "co(h.firstChild,1)");
 	check_plain("input-vertical", "<input class=h style='" BARE ";writing-mode:vertical-rl;height:200px' value=abc>", "at(1)");
 	check_plain("plain-host", "<div class=h tabindex=0>abc</div>", "0");
@@ -1357,7 +1474,8 @@ caret_line(
 /*
  * Finds the one block of a color: a rectangle with a clip of the same place
  * after it, what text is drawn inside the clip in the ink given, and no line
- * of the color beside it.
+ * of the color beside it.  A block wider than its character may have a part of
+ * its own over the text beside, which is taken with it.
  */
 static int
 caret_block(
@@ -1368,6 +1486,7 @@ caret_block(
 	struct item line;
 	size_t index;
 	size_t inside;
+	float right;
 	int found;
 
 	found = 0;
@@ -1380,6 +1499,18 @@ caret_block(
 		for (inside = index + 2; inside < item_count && items[inside].kind != ITEM_UNCLIP; inside++) {
 			if (items[inside].kind == ITEM_TEXT && strcmp(items[inside].color, ink) != 0)
 				return 0;
+		}
+
+		/* The part over the text of the fragment beside lies in the block, or touches it. */
+		if (found == 1 && items[index].x < block->x + block->width + 0.1f && items[index].x + items[index].width > block->x - 0.1f &&
+		    items[index].y == block->y && items[index].height == block->height) {
+			right = block->x + block->width;
+			if (items[index].x + items[index].width > right)
+				right = items[index].x + items[index].width;
+			if (items[index].x < block->x)
+				block->x = items[index].x;
+			block->width = right - block->x;
+			continue;
 		}
 		*block = items[index];
 		found++;
@@ -1432,8 +1563,8 @@ layout_count(void)
 /*
  * Checks a block over one character: where the usual caret stands before it
  * (the script first) and after it (the script second) gives its left and
- * width, and the caret before it gives its top and height; direct input again
- * draws the same as before.
+ * width (half a character at least), and the caret before it gives its top and
+ * height; direct input again draws the same as before.
  */
 static void
 check_over(
@@ -1471,6 +1602,8 @@ check_over(
 	read_list();
 	found = caret_block(PAGE_INK, &block, WHITE);
 	width = after.x - before.x;
+	if (width < EM / 2.0f)
+		width = EM / 2.0f;
 	if (!have_before || !have_after || !found || block.x < before.x - 0.1f || block.x > before.x + 0.1f ||
 	    block.width < width - 0.1f || block.width > width + 0.1f || block.y != before.y || block.height != before.height) {
 		printf("  %s: before %d (%.2f %.2f) after %d (%.2f) block %d (%.2f %.2f %.2f %.2f)\n", label, have_before,
