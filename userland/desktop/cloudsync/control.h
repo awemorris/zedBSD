@@ -34,8 +34,8 @@ struct ol_worker;
 /*
  * The answer to one of the operations above but MOUNTS and those of
  * cl_control_command, on the daemon's main thread and never waiting for the
- * network.  Returns 0 with
- * *answer set, or the errno value answered; ENOTSUP for another operation.
+ * network.  Returns 0 with *answer set, or the errno value answered; ENOTSUP
+ * for another operation.
  */
 int cl_control(struct ol_worker *worker, unsigned op, struct mj_value *json, struct mj_value **answer);
 
