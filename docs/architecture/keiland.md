@@ -2693,11 +2693,12 @@ tall:
 | Cloud and Notifications | How far the sync has come, the newest notifications (without cloud storage, the notifications alone) |
 | More | The input language, screen recording, the power mode on a machine with a battery |
 | Wi-Fi | The network in use with its addresses; the other networks and the field for a key |
+| Sound | The output and the microphone to use; the volume and mute in the head |
 
 - A tile's "›" opens the Wi-Fi page for the network, and for the others the
-  popup the subject has of its own (Bluetooth, Cloud Storage, the power mode;
-  the sound's "›" the volume's), and the rest of the tile acts. The foot has a
-  button that opens Settings.
+  popup the subject has of its own (Bluetooth, Cloud Storage, the power mode),
+  and the rest of the tile acts. The "›" of the volume opens the Sound page.
+  The foot has a button that opens Settings.
 - The line at the bottom names the three pages. A finger that draws the popup
   aside, or two fingers on a touch pad, go to the page beside. A page longer
   than the popup scrolls within it, by a finger, the wheel or a touch pad.
@@ -2723,6 +2724,13 @@ the three top pages are in `status-top.c`, and the Wi-Fi page is in
 radios scanning and reads the addresses again each second. A key typed on it is
 wiped when its field or the page goes, by whatever way, and is in no log and in
 no item's name.
+
+The Sound page is in `volume.c`, with the volume's state. It lists the sound
+service's outputs on the left and its inputs on the right, and a press uses
+that one; the check moves only when the service reports the new route. The
+endpoints can be chosen without a sound device too, so that one given up can be
+taken back. The left pane says why there is no sound, and that a choice could
+not be asked for. No device's name goes into the log.
 
 **Cloud Storage popup.** The "›" of the Cloud Storage tile, and the cloud pane
 of the second page, open the popup (`cloud-bar.c`), the second level of the
