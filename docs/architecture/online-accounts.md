@@ -23,6 +23,10 @@ installed on premises, national clouds, the services' data itself and general
 IMAP accounts are outside it. On other operating systems libkeiland answers
 `ENOTSUP`.
 
+Settings, Welcome and Mail show the four as `Entra ID (Azure AD)`, `Microsoft
+Account`, `Google Account` and `Apple Account`. A Microsoft account is one
+choice for its mail, its calendar and its OneDrive together.
+
 ## The shape
 
 One daemon, `accountd` (`/usr/sbin/accountd`), holds every secret. A program

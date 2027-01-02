@@ -885,19 +885,17 @@ msg	Choose a service	サービスを選ぶ
 # userland/desktop/settings/page-cloud.c:1562
 msg	iCloud Calendar (with an app-specific password)	iCloud カレンダー（App 用パスワードを使います）
 # userland/desktop/settings/page-cloud.c:1670
-msg	Work or school account	会社や学校のアカウント
+msg	Work or school. Mail, calendar, OneDrive	会社や学校。メール・カレンダー・OneDrive
 # userland/desktop/settings/page-cloud.c:1672
-msg	Personal Microsoft account	個人の Microsoft アカウント
+msg	Personal. Mail, calendar, OneDrive	個人。メール・カレンダー・OneDrive
 # userland/desktop/settings/page-cloud.c:1674
-msg	Gmail, Google Calendar, Google Drive	Gmail、Google カレンダー、Google ドライブ
-# userland/desktop/settings/page-cloud.c:1680
-msg	iCloud Calendar	iCloud カレンダー
+msg	Mail, calendar, Drive	メール・カレンダー・ドライブ
 # userland/desktop/settings/page-cloud.c:1805
-msg	Microsoft 365 · Exchange · OneDrive	Microsoft 365・Exchange・OneDrive
+msg	Entra ID (Azure AD)	Entra ID（Azure AD）
 # userland/desktop/settings/page-cloud.c:1807
-msg	Outlook.com · Personal OneDrive	Outlook.com・個人用 OneDrive
+msg	Microsoft Account	Microsoft アカウント
 # userland/desktop/settings/page-cloud.c:1809
-msg	Google	Google
+msg	Google Account	Google アカウント
 # userland/desktop/settings/page-cloud.c:1811
 msg	Apple Account	Apple Account
 # userland/desktop/settings/page-cloud.c:1849

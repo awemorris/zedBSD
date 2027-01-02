@@ -112,7 +112,7 @@ struct ml_place {
  */
 struct ml_shown {
 	char id[33];
-	char *name;		/* "Microsoft 365", "Outlook.com", ... */
+	char *name;		/* "Entra ID", "Microsoft Account", ... (English; translated as drawn) */
 	char *address;
 	unsigned allowed;	/* ML_ALLOW_* */
 	unsigned can;		/* MB_CAN_* */
