@@ -146,10 +146,12 @@ kl_window_text_input(
 {
 	int held;
 
-	/* On a plain compositor the library's title bar has the text input while its field is edited. */
+	/* On a plain compositor the library's title bar has the text input while its field is edited: the request is kept for after. */
 	held = keiui_chrome_held(window);
-	if (held)
+	if (held) {
+		window->text_kept.wanted = enabled != 0;
 		return;
+	}
 
 	/* The same as before: nothing to say. */
 	enabled = enabled != 0;
@@ -265,9 +267,18 @@ kl_window_text_cursor(
 	int32_t sent_height;
 	int held;
 
-	/* On a plain compositor the library's title bar has the text input while its field is edited. */
+	/* On a plain compositor the library's title bar has the text input while its field is edited: the caret is kept for after. */
 	held = keiui_chrome_held(window);
-	if (held)
+	if (held) {
+		window->text_kept.cursor[0] = x;
+		window->text_kept.cursor[1] = y;
+		window->text_kept.cursor[2] = width;
+		window->text_kept.cursor[3] = height;
+		return;
+	}
+
+	/* The title bar asks for its field's text: the widgets give the caret in the bar, which the bar moves up and tells itself. */
+	if (window->text_caret_skip)
 		return;
 
 	/* The same as before: nothing to say. */
@@ -319,11 +330,6 @@ kl_window_text_context(
 	int queued;
 	int held;
 
-	/* On a plain compositor the library's title bar has the text input while its field is edited. */
-	held = keiui_chrome_held(window);
-	if (held)
-		return;
-
 	/* A secret field's text is not kept or sent, whatever the caller passes. */
 	secret = text_is_secret(hint, purpose);
 	if (secret)
@@ -344,6 +350,18 @@ kl_window_text_context(
 		anchor = cursor;
 	} else {
 		anchor -= start;
+	}
+
+	/* On a plain compositor the library's title bar has the text input while its field is edited: the context is kept for after. */
+	held = keiui_chrome_held(window);
+	if (held) {
+		window->text_kept.context_set = text != NULL;
+		memcpy(window->text_kept.surrounding, part, sizeof(part));
+		window->text_kept.surrounding_cursor = (uint32_t)cursor;
+		window->text_kept.surrounding_anchor = (uint32_t)anchor;
+		window->text_kept.hint = hint;
+		window->text_kept.purpose = purpose;
+		return;
 	}
 
 	/* An answer is owed once the program has taken the commit or the deletion. */
@@ -482,7 +500,6 @@ text_preedit(
 	text_copy(window->text_preedit, sizeof(window->text_preedit), text);
 	window->text_preedit_begin = begin;
 	window->text_preedit_end = end;
-	window->text_preedit_set = 1;
 }
 
 /* The text to commit, kept for the done. */
@@ -544,11 +561,12 @@ text_done(
 		text_queue_edit(window);
 
 	/*
-	 * The text being composed, when it came or when one shown goes; none
-	 * once the text input is off (a done already on its way then would
-	 * leave a composed text that nothing ends).
+	 * The text being composed, or an empty one when one shown goes: a done
+	 * without a preedit_string says there is none.  None once the text
+	 * input is off (a done already on its way then would leave a composed
+	 * text that nothing ends).
 	 */
-	if (!late && window->text_enabled && window->text_preedit_set && (window->text_preedit[0] != '\0' || window->text_preedit_shown)) {
+	if (!late && window->text_enabled && (window->text_preedit[0] != '\0' || window->text_preedit_shown)) {
 		event = keiui_window_push(window, KL_WINDOW_TEXT_PREEDIT);
 		if (event != NULL) {
 			text_copy(event->text, sizeof(event->text), window->text_preedit);
@@ -568,7 +586,8 @@ text_done(
 	/* Nothing is kept for the next done. */
 	window->text_commit[0] = '\0';
 	window->text_preedit[0] = '\0';
-	window->text_preedit_set = 0;
+	window->text_preedit_begin = 0;
+	window->text_preedit_end = 0;
 	window->text_before = 0U;
 	window->text_after = 0U;
 }

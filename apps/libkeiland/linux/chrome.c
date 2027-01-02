@@ -22,7 +22,8 @@
  * the navigation, a box with the location and its load, and buttons with
  * labels, placed by titlebar-place.c.  A compositor that frames the window
  * has its own title bar; the bar under it then has the controls alone, and
- * there is no bar while the program has none.
+ * there is no bar while the program has none.  A box pressed is edited in
+ * place (chrome-edit.c).
  */
 
 #include "apps/libkeiland/linux/chrome-private.h"
@@ -56,10 +57,11 @@
 /* The room the window's buttons take at the bar's right end, with the gaps between them. */
 #define CHROME_BUTTONS_WIDTH	(CHROME_BUTTONS * CHROME_BUTTON_SIDE + (CHROME_BUTTONS - 1) * CHROME_BUTTON_GAP)
 
-/* The ids the window's buttons, the picture controls and the controls with labels have among the bar's widgets (a control's own id tells its apart). */
+/* The ids the window's buttons, the picture controls, the controls with labels and the boxes have among the bar's widgets (a control's own id tells its apart). */
 #define CHROME_ID_BUTTONS	1U
 #define CHROME_ID_PICTURES	2U
 #define CHROME_ID_LABELS	3U
+#define CHROME_ID_BOXES		4U
 
 /* The picture's side on a control, the size a label is measured at, and the box's text size and its room at each side. */
 #define CHROME_PICTURE_SIZE	16
@@ -98,7 +100,7 @@ static pthread_mutex_t chrome_list_lock = PTHREAD_MUTEX_INITIALIZER;
 static int chrome_keiland(struct kl_window *window);
 static int chrome_controls_shown(const struct keiui_chrome *chrome);
 static void chrome_controls(struct keiui_chrome *chrome, struct kl_style *style, int width, uint32_t *pressed);
-static void chrome_box(struct keiui_chrome *chrome, struct kl_canvas *canvas, const struct kl_theme *theme, const struct chrome_control *control);
+static void chrome_box(struct keiui_chrome *chrome, const struct kl_style *style, const struct chrome_control *control);
 static void chrome_control_button(struct keiui_chrome *chrome, struct kl_style *style, const struct chrome_control *control, uint32_t *pressed);
 static void chrome_title_draw(struct keiui_chrome *chrome, struct kl_canvas *canvas, int width, kl_color ink);
 static void chrome_list_remove(struct keiui_chrome *chrome);
@@ -246,6 +248,9 @@ keiui_chrome_controls_clear(
 	struct keiui_chrome *chrome)
 {
 	unsigned index;
+
+	/* A box being edited is among them. */
+	keiui_chrome_edit_drop(chrome);
 
 	/* Each control's copy of its text. */
 	for (index = 0U; index < chrome->control_count; index++)
@@ -510,21 +515,6 @@ keiui_chrome_owns(
 }
 
 /*
- * Takes no input: every one is the program's.
- */
-int
-keiui_chrome_take(
-	struct kl_window *window,
-	const struct kl_window_event *event)
-{
-	UNUSED_PARAMETER(window);
-	UNUSED_PARAMETER(event);
-
-	/* The program's. */
-	return 0;
-}
-
-/*
  * Draws the bar again when what it shows changed: a bar that came or went
  * without a configure, a screen of another scale, a title or a state.
  */
@@ -543,6 +533,9 @@ keiui_chrome_update(
 	chrome = window->chrome;
 	if (chrome == NULL || !window->configured || chrome->updating)
 		return;
+
+	/* A keyboard or a bar gone ends the editing of a box. */
+	keiui_chrome_edit_update(chrome);
 
 	/* A bar that came or went without a configure: the window keeps its outer size. */
 	top = keiui_chrome_top(window);
@@ -574,19 +567,6 @@ keiui_chrome_update(
 	}
 
 	keiui_chrome_draw(chrome);
-}
-
-/*
- * Reports that the bar never holds the text input.
- */
-int
-keiui_chrome_held(
-	struct kl_window *window)
-{
-	UNUSED_PARAMETER(window);
-
-	/* The program has it. */
-	return 0;
 }
 
 /*
@@ -711,6 +691,9 @@ keiui_chrome_draw(
 
 	/* What a click asked for changes the window only once the frame is out. */
 	chrome_act(chrome, clicked);
+
+	/* So do the field's text input, what the program hears of it, and a box pressed. */
+	keiui_chrome_edit_drawn(chrome);
 
 	/* The program hears of a clicked control last, since it may change the controls. */
 	if (pressed != 0U && chrome->titlebar != NULL)
@@ -1039,8 +1022,12 @@ chrome_paint(
 	style.theme = theme;
 	style.glass = 0;
 
-	/* The widgets of this frame, which a press is told apart from the bare bar by. */
+	/* The widgets of this frame, which a press is told apart from the bare bar by, and what it sees of the boxes. */
 	chrome->place_count = 0U;
+	chrome->box_clicked = 0U;
+	chrome->edit_drawn = 0;
+	chrome->edit_changes = 0U;
+	chrome->edit_typed = 0;
 	kl_ui_begin(chrome->ui, kl_clock_us());
 
 	/* The program's controls, else the title. */
@@ -1151,30 +1138,49 @@ chrome_controls(
 		if (control->role == KL_CONTROL_BREADCRUMB || control->role == KL_CONTROL_SEARCH)
 			box = 1;
 		if (box) {
-			chrome_box(chrome, style->canvas, style->theme, control);
+			chrome_box(chrome, style, control);
 		} else {
 			chrome_control_button(chrome, style, control, pressed);
 		}
 	}
 }
 
-/* Draws a box: its ground, filled from the left as far as a load has come, its edge, and its text (or faint placeholder). */
+/*
+ * Draws a box: its ground, filled from the left as far as a load has come,
+ * its edge, and its text (or faint placeholder); a press on it edits it.
+ * The box being edited is a field (chrome-edit.c).
+ */
 static void
 chrome_box(
 	struct keiui_chrome *chrome,
-	struct kl_canvas *canvas,
-	const struct kl_theme *theme,
+	const struct kl_style *style,
 	const struct chrome_control *control)
 {
+	const struct kl_theme *theme;
+	struct kl_canvas *canvas;
 	const struct kl_rect *place;
 	struct kl_rect loaded;
 	const char *string;
 	kl_color ink;
 	unsigned share;
+	unsigned hit;
 	int baseline;
 
-	/* The ground. */
+	/* The field takes the box's place while it is edited. */
+	if (chrome->editing && chrome->edit_id == control->id) {
+		keiui_chrome_edit_field(chrome, style, control);
+		return;
+	}
+
+	/* A press on a box that works edits it, once this frame is out. */
 	place = &control->place;
+	canvas = style->canvas;
+	theme = style->theme;
+	hit = kl_ui_hit(chrome->ui, CHROME_ID_BOXES, control->id, place);
+	if ((hit & KL_HIT_CLICKED) != 0U && control->enabled)
+		chrome->box_clicked = control->id;
+
+	/* The ground. */
 	kl_canvas_round(canvas, (float)place->x, (float)place->y, (float)place->width, (float)place->height, theme->control_radius, theme->control);
 
 	/* The load, a share in thousandths plus one (0: none), clipped from the left into the ground's shape. */

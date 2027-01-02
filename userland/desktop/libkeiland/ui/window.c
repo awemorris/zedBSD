@@ -5283,6 +5283,22 @@ window_xkb_text(
 		text[0] = '\0';
 }
 
+/*
+ * Reports whether the compositor's keymap is in use, so that a key's input
+ * carries the text it types; without one the US layout is assumed.
+ */
+int
+keiui_window_keymapped(
+	const struct kl_window *window)
+{
+	/* No keymap came, or nothing here reads one. */
+	if (window->xkb == NULL || window->xkb->state == NULL)
+		return 0;
+
+	/* The keymap gives the text. */
+	return 1;
+}
+
 /* Sends a cursor shape to the compositor, creating the pointer's device on demand. */
 static int
 window_cursor_apply(
