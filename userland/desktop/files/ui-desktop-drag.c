@@ -18,7 +18,7 @@
  * move into the folder, elsewhere they move to the cell under the pointer
  * (the pressed item there, the others keeping their places from it), and
  * the places are saved.  A drop of another window's items moves (or
- * copies) them into ~/Desktop or a folder item, the new items placed from
+ * copies) them into the user's desktop folder or a folder item, the new items placed from
  * the cell of the drop.  The target is lit while a drop is over the
  * desktop; the compositor draws what is carried.
  */
@@ -387,7 +387,7 @@ fm_desktop_drop_place(
 }
 
 /*
- * Places the items another window dropped into ~/Desktop, by their names:
+ * Places the items another window dropped into the user's desktop folder, by their names:
  * from the cell of the drop down its column and on to the left, in the
  * free cells.  The places are saved, so the items appear there when the
  * operation has made them.
@@ -485,11 +485,12 @@ drop_find(
 	app->drop_x = x;
 	app->drop_y = y;
 
-	/* A drag without file names, a picture or text has no target here. */
-	if (!app->drop_self && !app->drop_files && !app->drop_content) {
+	/* A drag without file names, a picture or text has no target here, nor any drag while the folder is waited for. */
+	if (desk->waiting || (!app->drop_self && !app->drop_files && !app->drop_content)) {
 		app->drag_target = FM_DRAG_NONE;
 		desk->drop_item = -1;
 		desk->drop_column = -1;
+		desk->drop_row = -1;
 		if (previous != app->drag_target)
 			app->drop_answer = 1;
 		return;

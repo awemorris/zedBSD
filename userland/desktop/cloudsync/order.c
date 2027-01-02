@@ -341,6 +341,38 @@ cl_order_drop(
 }
 
 /*
+ * Looks up again where the service has the object, and indexes its queued
+ * changes under the parent and the name that follow from it.
+ */
+int
+cl_order_look(
+	struct cl_order *order,
+	const char *object)
+{
+	struct order_obj *obj;
+	int error;
+
+	/* Refuses missing inputs. */
+	if (order == NULL || object == NULL || object[0] == '\0')
+		return EINVAL;
+
+	/* An object with nothing queued is in no index. */
+	obj = order_obj_find(order, order_resolve(order, object));
+	if (obj == NULL)
+		return 0;
+
+	/* Moves its changes to where they belong now. */
+	error = order_reindex_object(order, obj);
+	if (error != 0) {
+		order->broken = 1;
+		return error;
+	}
+
+	/* Succeeded: the changes are found under the place of now. */
+	return 0;
+}
+
+/*
  * Removes all queued changes while preserving became identity mappings.
  */
 void

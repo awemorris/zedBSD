@@ -37,6 +37,7 @@ struct cl_order_view {
 int cl_order_new(const struct cl_order_view *view, struct cl_order **order);
 int cl_order_put(struct cl_order *order, const struct cl_change *change);	/* new, or as it is now; ENOMEM: the index is as before and answers "cannot tell" until it is made anew */
 void cl_order_drop(struct cl_order *order, uint64_t seq);
+int cl_order_look(struct cl_order *order, const char *object);	/* its place at the service may have changed: its changes are put under the parent and the name of now; none waiting: nothing */
 void cl_order_clear(struct cl_order *order);	/* the changes; what became what is kept (on startup, load all became mappings before putting changes) */
 int cl_order_became(struct cl_order *order, const char *from, const char *to);	/* callers rebuilding from store must apply all became mappings before putting changes */
 int cl_order_of(struct cl_order *order, const char *object, size_t *at, const struct cl_change **change);	/* its changes, the earliest first, under the old name and the new; ENOENT: no more */

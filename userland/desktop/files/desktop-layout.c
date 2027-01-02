@@ -12,10 +12,12 @@
  * column is a cell's distance from the right edge, a row from the top.
  * Items are placed where the user put them (the layout file), and the
  * others fill the free cells from the top-right corner down a column,
- * then the next column to the left.  The layout file is
- * $XDG_CONFIG_HOME/keiland/desktop-layout (or ~/.config/...), one line an
- * item the user placed: NAME<TAB>COLUMN<TAB>ROW.  It is written to a new
- * file beside it and renamed over it.
+ * then the next column to the left.  Each folder shown has a layout file
+ * of its own: $XDG_CONFIG_HOME/keiland/desktop-layout (or ~/.config/...)
+ * for a folder of this computer, and the same name with -<account> after
+ * it for a folder of an online account.  It holds one line an item the
+ * user placed: NAME<TAB>COLUMN<TAB>ROW.  It is written to a new file beside
+ * it and renamed over it.
  *
  * The places the items are shown at are also kept by name in memory,
  * and a new layout keeps them after the saved ones, so that
@@ -236,22 +238,32 @@ fm_desktop_arrange(
 }
 
 /*
- * Finds the layout file's path: under $XDG_CONFIG_HOME, or ~/.config.
- * Returns 0, ENOENT without either, or ENAMETOOLONG.
+ * Finds the layout file's path of the folder the desktop shows: under
+ * $XDG_CONFIG_HOME, or ~/.config.  Returns 0, ENOENT without either, or
+ * ENAMETOOLONG.
  */
 int
 fm_desktop_layout_path(
+	const struct fm_desktop *desk,
 	char *path,
 	size_t size)
 {
+	char name[sizeof(LAYOUT_FILE) + sizeof(desk->account) + 1U];
 	const char *config;
 	const char *home;
 	int written;
 
+	/* A folder of an online account keeps its places apart from this computer's. */
+	written = snprintf(name, sizeof(name), "%s", LAYOUT_FILE);
+	if (desk->account[0] != '\0')
+		written = snprintf(name, sizeof(name), "%s-%s", LAYOUT_FILE, desk->account);
+	if (written < 0 || (size_t)written >= sizeof(name))
+		return ENAMETOOLONG;
+
 	/* $XDG_CONFIG_HOME, when it is set. */
 	config = getenv("XDG_CONFIG_HOME");
 	if (config != NULL && config[0] != '\0') {
-		written = snprintf(path, size, "%s/%s", config, LAYOUT_FILE);
+		written = snprintf(path, size, "%s/%s", config, name);
 		if (written < 0 || (size_t)written >= size)
 			return ENAMETOOLONG;
 
@@ -263,7 +275,7 @@ fm_desktop_layout_path(
 	home = getenv("HOME");
 	if (home == NULL || home[0] == '\0')
 		return ENOENT;
-	written = snprintf(path, size, "%s/.config/%s", home, LAYOUT_FILE);
+	written = snprintf(path, size, "%s/.config/%s", home, name);
 	if (written < 0 || (size_t)written >= size)
 		return ENAMETOOLONG;
 
@@ -478,7 +490,7 @@ fm_desktop_layout_set(
 	desk->laid_count = (size_t)-1;
 
 	/* The file. */
-	error = fm_desktop_layout_path(path, sizeof(path));
+	error = fm_desktop_layout_path(desk, path, sizeof(path));
 	if (error != 0)
 		return error;
 	error = fm_desktop_layout_write(path, desk->saved, desk->saved_count);
@@ -567,7 +579,7 @@ fm_desktop_clean_up(
 	desk->laid_count = (size_t)-1;
 
 	/* No file. */
-	error = fm_desktop_layout_path(path, sizeof(path));
+	error = fm_desktop_layout_path(desk, path, sizeof(path));
 	if (error != 0)
 		return error;
 	error = fm_desktop_layout_write(path, NULL, 0U);
@@ -608,7 +620,7 @@ fm_desktop_layout_rename(
 
 	/* The saved place under the new name, and the file. */
 	snprintf(desk->saved[found].name, sizeof(desk->saved[found].name), "%s", new_name);
-	error = fm_desktop_layout_path(path, sizeof(path));
+	error = fm_desktop_layout_path(desk, path, sizeof(path));
 	if (error != 0)
 		return error;
 	error = fm_desktop_layout_write(path, desk->saved, desk->saved_count);

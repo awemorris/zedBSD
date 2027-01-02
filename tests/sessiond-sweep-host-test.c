@@ -144,7 +144,7 @@ run(
 	struct world *world,
 	long long exit_at,
 	long long die_after,
-	int kill_now)
+	long long ask_ms)
 {
 	struct sessiond_sweep_ops ops;
 
@@ -156,7 +156,7 @@ run(
 	ops.remains = world_remains;
 	ops.pause = world_pause;
 	ops.now = world_now;
-	return sessiond_sweep_run(&ops, world, kill_now);
+	return sessiond_sweep_run(&ops, world, ask_ms);
 }
 
 /* One step of the wait for a session told to end, at a time, and what is expected of it. */
@@ -182,7 +182,7 @@ main(void)
 	int gone;
 
 	/* They exit at once: one TERM, no pause, no KILL. */
-	gone = run(&world, 0, 0, 0);
+	gone = run(&world, 0, 0, SESSIOND_SWEEP_LIMIT_MS);
 	check(gone == 1, "reported gone", "at once");
 	elapsed = world.clock - 1000000LL;
 	check(world.sent_count == 1U && world.sent[0] == SIGTERM, "only SIGTERM is sent", "at once");
@@ -190,7 +190,7 @@ main(void)
 	check(world.pauses == 0U, "no pause", "at once");
 
 	/* They exit part-way through: TERM, the wait of about the exit time, no KILL. */
-	gone = run(&world, 300, 0, 0);
+	gone = run(&world, 300, 0, SESSIOND_SWEEP_LIMIT_MS);
 	check(gone == 1, "reported gone", "part-way");
 	elapsed = world.clock - 1000000LL;
 	check(world.sent_count == 1U && world.sent[0] == SIGTERM, "only SIGTERM is sent", "part-way");
@@ -198,38 +198,53 @@ main(void)
 	check(world.pauses == 6U, "six pauses of a step", "part-way");
 
 	/* They ignore SIGTERM: TERM, the whole limit, then KILL. */
-	gone = run(&world, -1, 0, 0);
+	gone = run(&world, -1, 0, SESSIOND_SWEEP_LIMIT_MS);
 	check(gone == 1, "reported gone", "ignored");
 	elapsed = world.clock - 1000000LL;
 	check(world.sent_count == 2U && world.sent[0] == SIGTERM && world.sent[1] == SIGKILL, "SIGTERM then SIGKILL", "ignored");
 	check(elapsed >= SESSIOND_SWEEP_LIMIT_MS && elapsed < SESSIOND_SWEEP_LIMIT_MS + SESSIOND_SWEEP_STEP_MS, "elapsed the limit to one step more", "ignored");
 
 	/* They exit exactly as the limit comes: no KILL is needed (the last look is after the last wait). */
-	gone = run(&world, SESSIOND_SWEEP_LIMIT_MS, 0, 0);
+	gone = run(&world, SESSIOND_SWEEP_LIMIT_MS, 0, SESSIOND_SWEEP_LIMIT_MS);
 	check(gone == 1, "reported gone", "at the limit");
 	check(world.sent_count == 1U && world.sent[0] == SIGTERM, "only SIGTERM at the limit", "at the limit");
 
 	/* They go 200 ms after SIGKILL: reported gone, after the limit and that. */
-	gone = run(&world, -1, 200, 0);
+	gone = run(&world, -1, 200, SESSIOND_SWEEP_LIMIT_MS);
 	elapsed = world.clock - 1000000LL;
 	check(gone == 1, "reported gone", "slow to die");
 	check(elapsed == 2200, "2.2 seconds in all", "slow to die");
 
 	/* They never go: reported left after both limits, with SIGKILL sent again. */
-	gone = run(&world, -1, -1, 0);
+	gone = run(&world, -1, -1, SESSIOND_SWEEP_LIMIT_MS);
 	elapsed = world.clock - 1000000LL;
 	check(gone == 0, "reported left", "never");
 	check(elapsed == SESSIOND_SWEEP_LIMIT_MS + SESSIOND_SWEEP_KILL_MS, "5 seconds in all", "never");
 	check(world.terms == 1 && world.kills >= 2U, "one SIGTERM, SIGKILL again", "never");
 
 	/* Killing at once: no SIGTERM, and only the kill's limit. */
-	gone = run(&world, -1, -1, 1);
+	gone = run(&world, -1, -1, 0);
 	elapsed = world.clock - 1000000LL;
 	check(gone == 0, "reported left", "kill now");
 	check(world.terms == 0, "no SIGTERM", "kill now");
 	check(elapsed == SESSIOND_SWEEP_KILL_MS, "the kill's limit", "kill now");
-	gone = run(&world, -1, 0, 1);
+	gone = run(&world, -1, 0, 0);
 	check(gone == 1 && world.terms == 0 && world.kills == 1U, "one SIGKILL", "kill now, gone");
+
+	/* A shorter time to end, as while the machine stops: one that ends in it is not killed. */
+	gone = run(&world, 300, 0, 700);
+	elapsed = world.clock - 1000000LL;
+	check(gone == 1, "reported gone", "short time");
+	check(world.sent_count == 1U && world.sent[0] == SIGTERM, "only SIGTERM is sent", "short time");
+	check(elapsed == 300, "goes on as soon as none is left", "short time");
+
+	/* One that does not is killed when that time is over, within a second in all. */
+	gone = run(&world, -1, 50, 700);
+	elapsed = world.clock - 1000000LL;
+	check(gone == 1, "reported gone", "short time, ignored");
+	check(world.sent_count >= 2U && world.sent[0] == SIGTERM && world.sent[1] == SIGKILL, "SIGTERM then SIGKILL", "short time, ignored");
+	check(world.kill_at - 1000000LL == 700, "SIGKILL after 700 ms", "short time, ignored");
+	check(elapsed < 1000, "less than a second in all", "short time, ignored");
 
 	/* The wait for a session told to end. */
 	memset(&leave, 0, sizeof(leave));

@@ -64,7 +64,7 @@ struct sessiond_sweep_ops {
 	long long (*now)(void *context);
 };
 
-int sessiond_sweep_run(const struct sessiond_sweep_ops *ops, void *context, int kill_now);
+int sessiond_sweep_run(const struct sessiond_sweep_ops *ops, void *context, long long ask_ms);	/* ask_ms: the time after SIGTERM before SIGKILL; 0: SIGKILL at once */
 void sessiond_leave_ask(struct sessiond_leave *leave, long long now_ms);
 enum sessiond_leave_step sessiond_leave_step(struct sessiond_leave *leave, long long now_ms);
 

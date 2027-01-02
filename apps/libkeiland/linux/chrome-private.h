@@ -268,6 +268,13 @@ struct keiui_chrome {
 	int edit_drawn;
 	unsigned edit_changes;
 
+	/* The window's context menus, made at the first one (menu-popup.c), and its place for a menu (menu-window.c); NULL without. */
+	struct keiui_menus *menus;
+	struct kl_window_menu *window_menu;
+
+	/* 1 while an open context menu has the text input, whose requests are kept as while a box is edited. */
+	int menu_text;
+
 	/* The next record of the process's bars (chrome.c's list). */
 	struct keiui_chrome *next;
 };
@@ -277,6 +284,12 @@ uint32_t keiui_chrome_top(const struct kl_window *window);
 
 /* Finds the bar of the window a toplevel is, when the toplevel is a window of this library's with one; NULL otherwise (chrome.c). */
 struct keiui_chrome *keiui_chrome_find(struct xdg_toplevel *toplevel);
+
+/* Finds the bar of the window whose own surface this is; NULL otherwise (chrome.c). */
+struct keiui_chrome *keiui_chrome_find_surface(const struct wl_surface *surface);
+
+/* Reports the scale (120ths) pixels are drawn at for a surface of the window shown through a viewport; 100 % without one (chrome.c). */
+unsigned keiui_chrome_scale(const struct keiui_chrome *chrome, const struct wp_viewport *viewport);
 
 /* Takes every control away and shows the menu mode again (chrome.c). */
 void keiui_chrome_controls_clear(struct keiui_chrome *chrome);
@@ -313,6 +326,13 @@ void keiui_chrome_edit_drawn(struct keiui_chrome *chrome);
 
 /* Ends the editing when the window lost the keyboard or the bar is gone; before a draw (chrome-edit.c). */
 void keiui_chrome_edit_update(struct keiui_chrome *chrome);
+
+/*
+ * Keeps the program's requests of the text input and turns it off, for the
+ * bar's field or an open menu, and gives it back with them (chrome-edit.c).
+ */
+void keiui_chrome_text_lend(struct keiui_chrome *chrome);
+void keiui_chrome_text_return(struct keiui_chrome *chrome);
 
 /* Draws the field of the box being edited in a rectangle and takes its input; reports KL_FIELD_* bits (chrome-field.c). */
 unsigned keiui_chrome_field(struct kl_ui *ui, const struct kl_style *style, uint32_t id, const struct kl_rect *rect, struct chrome_field *field, const char *placeholder);

@@ -95,16 +95,6 @@ keiui_system_admin_withdraw(
 
 /* Not on Linux. */
 void
-kl_context_menu_destroy(
-	struct kl_context_menu *context_menu)
-{
-	(void)context_menu;
-
-	/* Nothing is done on Linux. */
-}
-
-/* Not on Linux. */
-void
 kl_desktop_ack(
 	struct kl_desktop *desktop,
 	uint32_t serial)
@@ -288,54 +278,6 @@ kl_keyboard_inset_destroy(
 	(void)inset;
 
 	/* Nothing is done on Linux. */
-}
-
-/* Not on Linux. */
-struct kl_context_menu *
-kl_menu_popup(
-	struct kl_menu_service *service,
-	struct kl_menu *menu,
-	struct wl_surface *surface,
-	int32_t x,
-	int32_t y,
-	struct wl_seat *seat,
-	uint32_t serial,
-	const struct kl_context_menu_listener *listener,
-	void *data)
-{
-	(void)service;
-	(void)menu;
-	(void)surface;
-	(void)x;
-	(void)y;
-	(void)seat;
-	(void)serial;
-	(void)listener;
-	(void)data;
-
-	/* Not on Linux. */
-	return NULL;
-}
-
-/* Not on Linux. */
-void
-kl_menu_service_close(
-	struct kl_menu_service *service)
-{
-	(void)service;
-
-	/* Nothing is done on Linux. */
-}
-
-/* Not on Linux. */
-struct kl_menu_service *
-kl_menu_service_open(
-	struct wl_display *display)
-{
-	(void)display;
-
-	/* Not on Linux. */
-	return NULL;
 }
 
 /* Not on Linux. */
@@ -3032,46 +2974,6 @@ kl_video_show(
 {
 	(void)video;
 	(void)picture;
-
-	/* Not on Linux. */
-	return ENOTSUP;
-}
-
-/* Not on Linux. */
-struct kl_window_menu *
-kl_window_menu_create(
-	struct kl_menu_service *service,
-	struct xdg_toplevel *toplevel,
-	const struct kl_window_menu_listener *listener,
-	void *data)
-{
-	(void)service;
-	(void)toplevel;
-	(void)listener;
-	(void)data;
-
-	/* Not on Linux. */
-	return NULL;
-}
-
-/* Not on Linux. */
-void
-kl_window_menu_destroy(
-	struct kl_window_menu *window_menu)
-{
-	(void)window_menu;
-
-	/* Nothing is done on Linux. */
-}
-
-/* Not on Linux. */
-int
-kl_window_menu_set(
-	struct kl_window_menu *window_menu,
-	struct kl_menu *menu)
-{
-	(void)window_menu;
-	(void)menu;
 
 	/* Not on Linux. */
 	return ENOTSUP;
