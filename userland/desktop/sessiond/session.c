@@ -179,13 +179,17 @@
  * STOP_GRACE_MS), and within them the session ends, what it left is swept
  * and the input nodes go back to the console: the session has
  * SESSION_STOP_END_MS after SIGTERM, then SIGKILL and SESSION_STOP_KILL_MS
- * more, and the sweep one run of SESSION_STOP_SWEEP_MS that kills at once;
- * 4 seconds together, the rest for the other cleaning up.  When a process
- * is still left then, the nodes stay root's.
+ * more, and the sweep one run of SESSION_STOP_SWEEP_MS; 4 seconds together,
+ * the rest for the other cleaning up.  The run asks the processes to end and
+ * gives them SESSION_STOP_ASK_MS for it, so that a program that runs beside
+ * the session can write what it keeps; what is left of the run is for
+ * SIGKILL and the look whether it worked.  When a process is still left
+ * then, the nodes stay root's.
  */
 #define SESSION_STOP_END_MS		2500LL
 #define SESSION_STOP_KILL_MS		500LL
 #define SESSION_STOP_SWEEP_MS		1000LL
+#define SESSION_STOP_ASK_MS		700LL
 
 /* The states of KERN_SYSTEM_GET_PROCESS for a process that no longer runs (enum process_state in the kernel). */
 #define SESSION_PROCESS_ZOMBIE		4U
@@ -213,7 +217,7 @@ static int session_leader_matches(pid_t leader, uid_t uid);
 static int session_leader_end(pid_t leader, uid_t uid);
 static int session_sweep(struct sessiond_account *account, pid_t leader);
 static int session_sweep_user(uid_t uid, pid_t leader);
-static pid_t session_sweep_start(uid_t uid, pid_t leader, int kill_now);
+static pid_t session_sweep_start(uid_t uid, pid_t leader, long long ask_ms);
 static int session_sweep_collect(pid_t child, long long limit_ms);
 static int session_sweep_wait(pid_t child, long long limit_ms, int *status);
 static void session_left(uid_t uid);
@@ -1752,7 +1756,7 @@ struct session_sweep_state {
  * The child runs as the user, so its word alone is not taken: when it says
  * that none is left, root counts the user's processes too.  The child runs
  * again when it does not say so or root still counts one; a sessiond that
- * is stopping runs it once, killing at once, and gives it less time.
+ * is stopping runs it once, and gives both the processes and it less time.
  *
  * Reports 1 when a child and the count agreed that none is left, 0 when they
  * never did.
@@ -1762,20 +1766,20 @@ session_sweep_user(
 	uid_t uid,
 	pid_t leader)
 {
+	long long ask_ms;
 	long long limit_ms;
 	pid_t child;
 	unsigned attempt;
 	int count;
-	int kill_now;
 	int gone;
 
 	/* The first run asks the processes to end; a later one kills at once; a run that says none is left is the last. */
 	gone = 0;
 	for (attempt = 0U; attempt < SESSION_SWEEP_TRIES && !gone; attempt++) {
-		kill_now = 0;
+		ask_ms = SESSIOND_SWEEP_LIMIT_MS;
 		limit_ms = SESSION_SWEEP_WAIT_MS;
 		if (attempt > 0U) {
-			kill_now = 1;
+			ask_ms = 0;
 			limit_ms = SESSION_SWEEP_KILL_WAIT_MS;
 		}
 
@@ -1783,12 +1787,12 @@ session_sweep_user(
 		if (sessiond_stopping) {
 			if (attempt > 0U)
 				break;
-			kill_now = 1;
+			ask_ms = SESSION_STOP_ASK_MS;
 			limit_ms = SESSION_STOP_SWEEP_MS;
 		}
 
 		/* A run that could not be started counts as one. */
-		child = session_sweep_start(uid, leader, kill_now);
+		child = session_sweep_start(uid, leader, ask_ms);
 		if (child < 0) {
 			sessiond_log("SESSIOND SESSION sweep fork errno=%d", errno);
 			continue;
@@ -1820,7 +1824,7 @@ static pid_t
 session_sweep_start(
 	uid_t uid,
 	pid_t leader,
-	int kill_now)
+	long long ask_ms)
 {
 	struct sessiond_sweep_ops ops;
 	struct session_sweep_state state;
@@ -1851,7 +1855,7 @@ session_sweep_start(
 	ops.remains = session_sweep_remains;
 	ops.pause = session_sweep_pause;
 	ops.now = session_sweep_now;
-	gone = sessiond_sweep_run(&ops, &state, kill_now);
+	gone = sessiond_sweep_run(&ops, &state, ask_ms);
 
 	/* Exits 0 only when none is left. */
 	if (!gone)

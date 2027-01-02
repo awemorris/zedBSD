@@ -608,6 +608,8 @@ msg	The security key request timed out.	セキュリティキーの要求は時�
 # userland/desktop/wayland/keyboard.c:2542
 msg	Keyboard	キーボード
 # userland/desktop/wayland/language.c:149
+ctx	month day	{1} {2}	{1}{2}日
+# userland/desktop/wayland/language.c:149
 ctx	long date	{1}, {2} {3}	{2}{3}日 {1}
 # userland/desktop/wayland/language.c:151
 ctx	short date	{1} {2} {3}  {4}	{2}{3}日({1})  {4}
@@ -761,6 +763,12 @@ msg	The Wi-Fi device failed while joining {1}; the key was not checked and not s
 msg	No notifications	通知はありません
 # userland/desktop/wayland/notify-log.c:234
 msg	Clear all notifications	通知をすべて消去
+# userland/desktop/wayland/notify-rules.c:198
+msg	Now	今
+# userland/desktop/wayland/notify-rules.c:206
+msg	{1} min ago	{1} 分前
+# userland/desktop/wayland/notify-rules.c:232
+msg	Yesterday	昨日
 # userland/desktop/wayland/notify-shell.c:211
 msg	System	システム
 # userland/desktop/wayland/notify-system.c:198, userland/desktop/wayland/record-panel.c:1264, userland/desktop/wayland/shell.c:5102

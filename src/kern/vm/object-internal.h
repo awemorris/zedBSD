@@ -76,6 +76,18 @@ _Static_assert(VM_OBJECT_CACHE_OBJECTS >= 16U &&
 /* How many busy files one reclaim of an object page passes over before it gives up. */
 #define VM_OBJECT_RECLAIM_BUSY_MAX	16U
 
+/* How many pages of the clock one search for an unused mapped page looks at. */
+#define VM_OBJECT_MAPPED_SCAN		512U
+
+/* How many pages one such search takes the mappings off before it gives up. */
+#define VM_OBJECT_MAPPED_REVOKES	64U
+
+/* A page with more mappings than this is left to the last stage of the reclaim. */
+#define VM_OBJECT_MAPPED_SHARERS	4U
+
+/* The least time from the start of one turn of that search to the next. */
+#define VM_OBJECT_MAPPED_TURN_MS	100U
+
 /*
  * Internal sync flag, above the msync() flags: no wait for the inode's I/O
  * lock or a transaction (EBUSY instead).

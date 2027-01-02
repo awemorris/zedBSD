@@ -25,10 +25,12 @@
  * labels, placed by titlebar-place.c.  A compositor that frames the window
  * has its own title bar; the bar under it then has the controls alone, and
  * there is no bar while the program has none.  A box pressed is edited in
- * place (chrome-edit.c).
+ * place (chrome-edit.c).  The window's context menus (menu-popup.c) hang from
+ * the record too, bar or no bar.
  */
 
 #include "apps/libkeiland/linux/chrome-private.h"
+#include "apps/libkeiland/linux/menu-popup.h"
 
 #include "userland/desktop/libkeiland/ui/window-scale.h"
 #include "userland/desktop/libwayland/viewporter-client-protocol.h"
@@ -110,7 +112,6 @@ static int chrome_subcompositor(struct keiui_chrome *chrome);
 static void chrome_destroy(struct keiui_chrome *chrome);
 static int chrome_surface(struct keiui_chrome *chrome);
 static void chrome_min_size(struct keiui_chrome *chrome, uint32_t top);
-static unsigned chrome_scale(const struct keiui_chrome *chrome);
 static int chrome_paint(struct keiui_chrome *chrome, struct keiui_shm_buffer *buffer, unsigned scale, enum chrome_button *clicked, uint32_t *pressed);
 static void chrome_buttons(struct keiui_chrome *chrome, struct kl_canvas *canvas, const struct kl_theme *theme, int width, enum chrome_button *clicked);
 static void chrome_button_icon(struct kl_canvas *canvas, enum chrome_button button, int maximized, float x, float y, kl_color ink);
@@ -233,6 +234,30 @@ keiui_chrome_find(
 
 	for (chrome = chrome_list; chrome != NULL; chrome = chrome->next) {
 		if ((const void *)chrome->window == data && chrome->window->toplevel == toplevel)
+			break;
+	}
+
+	(void)pthread_mutex_unlock(&chrome_list_lock);
+
+	/* NULL when none is. */
+	return chrome;
+}
+
+/*
+ * Finds the bar of the window whose own surface this is; another surface is
+ * only compared.
+ */
+struct keiui_chrome *
+keiui_chrome_find_surface(
+	const struct wl_surface *surface)
+{
+	struct keiui_chrome *chrome;
+
+	/* The bar whose window draws on it. */
+	(void)pthread_mutex_lock(&chrome_list_lock);
+
+	for (chrome = chrome_list; chrome != NULL; chrome = chrome->next) {
+		if (chrome->window->surface == surface)
 			break;
 	}
 
@@ -508,8 +533,8 @@ keiui_chrome_seat(
 }
 
 /*
- * Reports whether a surface is the window's bar or a strip round it, which a
- * compositor may give the keys and the text input.
+ * Reports whether a surface is the window's bar, a strip round it or a popup
+ * of its menu, which a compositor may give the keys and the text input.
  */
 int
 keiui_chrome_owns(
@@ -517,10 +542,18 @@ keiui_chrome_owns(
 	const struct wl_surface *surface)
 {
 	int strip;
+	int popup;
 
 	/* No bar, no surface. */
 	if (window->chrome == NULL || surface == NULL)
 		return 0;
+
+	/* A popup of the menu, or one closing. */
+	if (window->chrome->menus != NULL) {
+		popup = keiui_menus_owns(window->chrome->menus, surface);
+		if (popup)
+			return 1;
+	}
 
 	/* The bar's. */
 	if (surface == window->chrome->surface)
@@ -540,15 +573,27 @@ keiui_chrome_update(
 	struct kl_window *window)
 {
 	struct keiui_chrome *chrome;
+	int told;
 	uint32_t top;
 	uint32_t outer;
 	uint32_t height;
 	uint32_t floated;
 	unsigned scale;
 
-	/* A window with a bar that has had its first configure, not in the middle of a change of its controls. */
+	/* A window with a bar. */
 	chrome = window->chrome;
-	if (chrome == NULL || !window->configured || chrome->updating)
+	if (chrome == NULL)
+		return;
+
+	/* The menu is drawn even while the bar's controls are being changed; a program told that it closed may have taken the window. */
+	if (chrome->menus != NULL) {
+		told = keiui_menus_update(chrome->menus);
+		if (told)
+			return;
+	}
+
+	/* The bar waits for its first configure, and for the end of a change of its controls. */
+	if (!window->configured || chrome->updating)
 		return;
 
 	/* A keyboard or a bar gone ends the editing of a box. */
@@ -578,7 +623,7 @@ keiui_chrome_update(
 
 	/* A screen of another scale draws it again. */
 	if (chrome->shown_width != 0U) {
-		scale = chrome_scale(chrome);
+		scale = keiui_chrome_scale(chrome, chrome->viewport);
 		if (scale != chrome->shown_scale)
 			chrome->dirty = 1;
 	}
@@ -707,7 +752,7 @@ keiui_chrome_draw(
 
 	/* A change made while it is drawn is drawn after. */
 	chrome->dirty = 0;
-	scale = chrome_scale(chrome);
+	scale = keiui_chrome_scale(chrome, chrome->viewport);
 	buffer = keiui_chrome_buffer(chrome, chrome->buffers, (int)keiui_scale_pixels(window->width, scale), (int)keiui_scale_pixels(top, scale));
 	if (buffer == NULL) {
 		chrome->dirty = 1;
@@ -761,6 +806,58 @@ keiui_chrome_draw(
 	/* The program hears of a clicked control last, since it may change the controls. */
 	if (pressed != 0U && chrome->titlebar != NULL)
 		keiui_titlebar_activate(chrome->titlebar, pressed, window->seat, chrome->click_serial);
+}
+
+/*
+ * Reports the scale (120ths) pixels are drawn at for a surface of the window
+ * shown through a viewport: the one the compositor prefers for the window's
+ * surface, else the whole scale of the screen the window is on, else 100 %.
+ */
+unsigned
+keiui_chrome_scale(
+	const struct keiui_chrome *chrome,
+	const struct wp_viewport *viewport)
+{
+	const struct kl_window *window;
+	const struct keiui_output *screen;
+	uint64_t latest;
+	unsigned index;
+	unsigned scale;
+
+	/* Only a viewport shows pixels of another size than the units. */
+	window = chrome->window;
+	if (viewport == NULL)
+		return KEIUI_SCALE_ONE;
+
+	/* The compositor's word for the window. */
+	if (window->preferred120 != 0U) {
+		scale = keiui_scale_taken(window->preferred120);
+		return scale;
+	}
+
+	/* A window that hears of no screen. */
+	if (window->outputs == NULL)
+		return KEIUI_SCALE_ONE;
+
+	/* The screen entered last, else the first there is (as window.c picks one). */
+	screen = NULL;
+	latest = 0U;
+	for (index = 0U; index < KEIUI_OUTPUTS; index++) {
+		if (window->outputs->slots[index].output == NULL)
+			continue;
+
+		/* The first one, or one entered later. */
+		if (screen == NULL || window->entered_serial[index] > latest) {
+			latest = window->entered_serial[index];
+			screen = &window->outputs->slots[index];
+		}
+	}
+	if (screen == NULL || screen->scale <= 1)
+		return KEIUI_SCALE_ONE;
+
+	/* Reports the screen's whole scale. */
+	scale = keiui_scale_taken((uint32_t)screen->scale * KEIUI_SCALE_ONE);
+	return scale;
 }
 
 /* Reports whether the compositor is Keiland's, which draws the title bar itself. */
@@ -861,6 +958,12 @@ chrome_destroy(
 	struct keiui_chrome *chrome)
 {
 	int index;
+
+	/* The menu's popups go before the surfaces they hang from, and the window's place for a menu is parted. */
+	if (chrome->menus != NULL)
+		keiui_menus_destroy(chrome->menus);
+	chrome->menus = NULL;
+	keiui_window_menu_part(chrome);
 
 	/* The program's title bar, if it still holds one, is refused from now on. */
 	if (chrome->titlebar != NULL)
@@ -969,57 +1072,6 @@ chrome_surface(
 
 	/* Succeeded: a bar can be shown. */
 	return 0;
-}
-
-/*
- * Reports the scale the bar's pixels are drawn at (120ths): the one the
- * compositor prefers for the window's surface, else the whole scale of the
- * screen the window is on, else 100 %.
- */
-static unsigned
-chrome_scale(
-	const struct keiui_chrome *chrome)
-{
-	const struct kl_window *window;
-	const struct keiui_output *screen;
-	uint64_t latest;
-	unsigned index;
-	unsigned scale;
-
-	/* Only a viewport shows pixels of another size than the units. */
-	window = chrome->window;
-	if (chrome->viewport == NULL)
-		return KEIUI_SCALE_ONE;
-
-	/* The compositor's word for the window. */
-	if (window->preferred120 != 0U) {
-		scale = keiui_scale_taken(window->preferred120);
-		return scale;
-	}
-
-	/* A window that hears of no screen. */
-	if (window->outputs == NULL)
-		return KEIUI_SCALE_ONE;
-
-	/* The screen entered last, else the first there is (as window.c picks one). */
-	screen = NULL;
-	latest = 0U;
-	for (index = 0U; index < KEIUI_OUTPUTS; index++) {
-		if (window->outputs->slots[index].output == NULL)
-			continue;
-
-		/* The first one, or one entered later. */
-		if (screen == NULL || window->entered_serial[index] > latest) {
-			latest = window->entered_serial[index];
-			screen = &window->outputs->slots[index];
-		}
-	}
-	if (screen == NULL || screen->scale <= 1)
-		return KEIUI_SCALE_ONE;
-
-	/* Reports the screen's whole scale. */
-	scale = keiui_scale_taken((uint32_t)screen->scale * KEIUI_SCALE_ONE);
-	return scale;
 }
 
 /*

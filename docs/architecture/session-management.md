@@ -220,8 +220,10 @@ Once authenticated, `sessiond` launches the user's desktop environment:
    `SIGTERM` and, 5 seconds later, `SIGKILL`):
    - No more input devices are opened. In a session, the session is sent
      `SIGTERM`; one that has not ended after 2.5 seconds is killed and waited for
-     0.5 seconds more. What it left is then ended by one run of the sweep that
-     kills at once, at most 1 second, confirmed by the count as at a Log Out.
+     0.5 seconds more. What it left is then ended by one run of the sweep, at
+     most 1 second: `SIGTERM`, so that a program beside the session can write
+     what it keeps, then `SIGKILL` to what is left after 0.7 seconds, confirmed
+     by the count as at a Log Out.
    - The devices go back to the console. The event nodes become 0640 again only
      when nothing of a session before is left; otherwise they stay 0600 and the
      log says so. A `sessiond` killed before it could finish (a process stuck in

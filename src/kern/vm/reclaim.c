@@ -195,7 +195,8 @@ vm_reclaim_direct(
 }
 
 /*
- * Reclaims clean cache first, then private or writeback-backed pages.
+ * Reclaims, in order, disposable cache, an unused clean file page, a
+ * private page, and last a file page that may need writing back.
  *
  * Only the page-out worker calls this: writing a file's page back can need
  * a lock that another caller holds.
@@ -204,23 +205,47 @@ int
 vm_reclaim_one(
 	void)
 {
+	size_t released;
 	int result;
 
-	/* Disposable cache and private pages are the first choice. */
-	result = vm_reclaim_direct(NULL);
-	if (result == 0)
+	/* Returns disposable cache nobody maps, which costs nothing to lose. */
+	released = 0;
+	if (cache_memory_reclaim != NULL)
+		released = cache_memory_reclaim(PAGE_SIZE);
+	if (released != 0)
 		return 0;
 
+	/* Gives back a clean file page nobody has used for a while, mapped or not. */
+	result = vm_object_reclaim_mapped(0);
+
+	/* A private page goes to swap when no such file page is found. */
+	if (result != 0) {
+		result = vm_reclaim_private_one(NULL);
+		if (result == 0)
+			return 0;
+
+		/*
+		 * No private page could be taken, without swap for one: looks
+		 * again for an unused file page, through a whole turn of the
+		 * clock and without waiting for the next one.
+		 */
+		result = vm_object_reclaim_mapped(1);
+	}
+
 	/*
-	 * A file's page is next, whatever stopped the private ones: without
-	 * swap none of those may be taken while a file's page still can.
+	 * Any file page is the last choice, whatever stopped the private ones:
+	 * without swap none of those may be taken while a file's page still can.
 	 * Object writeback can sleep in VFS I/O.  It must not inherit either the
 	 * private-page queue lock or the global cross-VM metadata lock from the
 	 * candidate scan above.
 	 */
-	result = vm_object_reclaim_one();
-	if (result != 0)
-		return ENOMEM;
+	if (result != 0) {
+		result = vm_object_reclaim_one();
+		if (result != 0)
+			return ENOMEM;
+	}
+
+	/* Counts the object page given back. */
 	vm_metadata_enter();
 	mutex_lock(&reclaim_lock);
 

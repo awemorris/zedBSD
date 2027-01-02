@@ -20,7 +20,7 @@ mkdir -p "$1"
 OUT=$(cd "$1" && pwd -P)
 CC=${CC:-cc}
 
-FLAGS="-std=c11 -D_DEFAULT_SOURCE -O2 -g -Wall -Wextra -Werror -DCL_ARENA_TEST_HOOKS"
+FLAGS="-std=c11 -D_DEFAULT_SOURCE -O2 -g -Wall -Wextra -Werror -DCL_ARENA_TEST_HOOKS -DCL_TREE_TEST_HOOKS"
 ASAN="-DCL_ARENA_POISON -fsanitize=address,undefined -fno-sanitize-recover=all"
 
 build() {

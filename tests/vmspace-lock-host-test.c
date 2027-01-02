@@ -567,13 +567,33 @@ kern_ms_to_ticks(
 	return milliseconds;
 }
 
+/* The calls of the object reclaim, in order: 'o' the writeback one, '0' and '1' the mapped one. */
+static char object_order[16];
+static unsigned object_orders;
+
+/* What the mapped reclaim answers, by its urgent argument; no page unless a case says so. */
+static int mapped_answers[2] = { ENOMEM, ENOMEM };
+
 /* No object page can be reclaimed, and the calls are counted. */
 int
 vm_object_reclaim_one(
 	void)
 {
 	object_reclaims++;
+	if (object_orders < sizeof(object_order))
+		object_order[object_orders++] = 'o';
 	return EAGAIN;
+}
+
+/* Records the call and answers what the case set for its urgency. */
+int
+vm_object_reclaim_mapped(
+	int urgent)
+{
+	CHECK(urgent == 0 || urgent == 1);
+	if (object_orders < sizeof(object_order))
+		object_order[object_orders++] = (char)('0' + urgent);
+	return mapped_answers[urgent];
 }
 
 /* The fake file is open for reading only. */
@@ -3131,6 +3151,66 @@ run_no_swap_file_page(
 	swap_write_error = 0;
 }
 
+/* Checks the object reclaim calls made since the last check, in order. */
+static void
+expect_object_order(
+	const char *order)
+{
+	unsigned count;
+
+	for (count = 0; order[count] != '\0'; count++) {
+		CHECK(count < object_orders);
+		CHECK(object_order[count] == order[count]);
+	}
+	CHECK(object_orders == count);
+	object_orders = 0;
+}
+
+/*
+ * The page-out worker looks for an unused file page before it swaps, again
+ * only when no private page could be taken, and writes a file page back last.
+ */
+static void
+run_vm_reclaim_one_order(
+	void)
+{
+	struct vm_reclaim_stats before;
+	struct vm_reclaim_stats after;
+	struct vmspace *vm;
+
+	vm = setup(4);
+	fault_pages(vm, 0, 4);
+
+	/* An unused file page ends the call: nothing goes to swap. */
+	mapped_answers[0] = 0;
+	vm_reclaim_get_stats(&before);
+	CHECK(vm_reclaim_one() == 0);
+	vm_reclaim_get_stats(&after);
+	CHECK(swap_writes == 0);
+	CHECK(after.reclaims == before.reclaims + 1U);
+	expect_object_order("0");
+
+	/* No such page: a private page goes to swap, and nothing more is asked. */
+	mapped_answers[0] = ENOMEM;
+	CHECK(vm_reclaim_one() == 0);
+	CHECK(swap_writes == 1);
+	expect_object_order("0");
+
+	/* Without swap the urgent search follows, and the writeback last. */
+	swap_absent = 1;
+	CHECK(vm_reclaim_one() == ENOMEM);
+	expect_object_order("01o");
+
+	/* The urgent search finding a page ends the call. */
+	mapped_answers[1] = 0;
+	vm_reclaim_get_stats(&before);
+	CHECK(vm_reclaim_one() == 0);
+	vm_reclaim_get_stats(&after);
+	CHECK(after.reclaims == before.reclaims + 1U);
+	expect_object_order("01");
+	CHECK(swap_writes == 1);
+}
+
 /* How many anonymous pages stand before the one that can be given back. */
 #define SCAN_ANONYMOUS	1000U
 
@@ -3540,6 +3620,7 @@ static const struct test_case lock_cases[] = {
 	{ "no_swap_file_page", run_no_swap_file_page },
 	{ "no_swap_scan_bound", run_no_swap_scan_bound },
 	{ "no_swap_pinned_clean", run_no_swap_pinned_clean },
+	{ "vm_reclaim_one_order", run_vm_reclaim_one_order },
 };
 
 /*

@@ -41,6 +41,10 @@
 #include "reclaim-internal.h"
 #include "object-internal.h"
 
+/* What a search of the clock for an unused page found: a page to free, or one to unmap. */
+#define OBJECT_MAPPED_FREE	1
+#define OBJECT_MAPPED_REVOKE	2
+
 /*
  * Optional collaborators.
  *
@@ -49,6 +53,20 @@
  */
 extern void *io_pool_borrow(size_t, size_t *) __attribute__((weak));
 extern void io_pool_release(void *) __attribute__((weak));
+extern int vmspace_object_page_revoke(struct vm_object_page *, uint32_t *) __attribute__((weak));
+
+/*
+ * The pages of the clock that the running turn of the search for unused
+ * pages has still to look at; zero when no turn is running.  Only the
+ * page-out worker uses it, so it has no lock.
+ */
+static size_t mapped_turn_left;
+
+/*
+ * The tick from which a new turn of that search may begin, set when a turn
+ * begins.  Only the page-out worker uses it, so it has no lock.
+ */
+static uint64_t mapped_turn_next;
 
 static int object_cache_idle_cheap_locked(struct vm_object *object);
 static int object_cache_idle_locked(struct vm_object *object);
@@ -61,6 +79,10 @@ static int object_reclaimable_locked(struct vm_object *object);
 static int object_discard_mount_check_locked(struct mount *mount);
 static int object_discard_file_check(struct vm_object *, struct mount *, struct file *);
 static int cache_read_pages(struct vm_object *object, off_t offset, void *buffer, size_t length, off_t eof, uint64_t size_generation, uint64_t content_generation, ssize_t *result, int *handled);
+static size_t mapped_turn_budget(void);
+static int object_page_unused_mapped(const struct vm_object_page *page);
+static int object_mapped_select(size_t *budget, struct vm_object **selected, struct vm_object_page **selected_page);
+static void object_mapped_revoke(struct vm_object *object, struct vm_object_page *page);
 
 /*
  * The private frames of one absent run that the page cache reads from the
@@ -656,6 +678,76 @@ vm_object_reclaim_one(
 		/* The pages of one file sit together on the clock: passes them all over. */
 		busy_object = object;
 	}
+}
+
+/*
+ * Frees one clean file page that nobody has used for a while, taking the
+ * mappings off pages that are still mapped on the way.
+ *
+ * Nothing is written: a page that is dirty, under I/O, held, locked, mapped
+ * by many places or mapped for execution is passed over.  A page that loses
+ * its mappings stays resident and is freed only when the clock offers it
+ * again without its having been used.  Without urgency a call looks at a
+ * bounded number of pages and unmaps a bounded number, and a turn of the
+ * clock begins no sooner than a set time after the last; with urgency a call
+ * goes through one whole turn.  Only the page-out worker calls this, holding
+ * no lock.  Reports 0 when a page was freed and ENOMEM when none was found.
+ */
+int
+vm_object_reclaim_mapped(
+	int urgent)
+{
+	struct vm_object *object;
+	struct vm_object_page *page;
+	size_t left;
+	size_t step;
+	size_t before;
+	size_t looked;
+	unsigned revokes;
+	int found;
+
+	/* The pages this call may look at. */
+	if (urgent) {
+		left = vm_object_clock_count();
+	} else {
+		left = mapped_turn_budget();
+	}
+
+	/* Looks a stretch of the clock at a time, until a page is freed. */
+	revokes = 0;
+	while (left != 0) {
+		step = left;
+		if (step > VM_OBJECT_MAPPED_SCAN)
+			step = VM_OBJECT_MAPPED_SCAN;
+		before = step;
+		found = object_mapped_select(&step, &object, &page);
+		looked = before - step;
+		left -= looked;
+		if (!urgent)
+			mapped_turn_left -= looked;
+
+		/* A page nobody maps goes at once. */
+		if (found == OBJECT_MAPPED_FREE) {
+			vm_object_free_page(page);
+			return 0;
+		}
+
+		/* A mapped page loses its mappings and waits a turn. */
+		if (found == OBJECT_MAPPED_REVOKE) {
+			object_mapped_revoke(object, page);
+			revokes++;
+			if (!urgent && revokes == VM_OBJECT_MAPPED_REVOKES)
+				break;
+			continue;
+		}
+
+		/* An empty clock offers no page. */
+		if (looked == 0)
+			break;
+	}
+
+	/* No page was found within the bounds. */
+	return ENOMEM;
 }
 
 /*
@@ -1756,4 +1848,208 @@ object_reclaimable_locked(
 
 	/* Reports an object the registry alone holds. */
 	return 1;
+}
+
+/*
+ * Reports how many pages the next search for an unused page may look at,
+ * beginning a new turn of the clock when the last has ended and its time
+ * has come; zero means the caller has to wait.
+ */
+static size_t
+mapped_turn_budget(
+	void)
+{
+	uint64_t now;
+
+	/* Begins a turn over the clock as it is now, unless one began too recently. */
+	if (mapped_turn_left == 0) {
+		now = sched_ticks();
+		if (now < mapped_turn_next)
+			return 0;
+		mapped_turn_left = vm_object_clock_count();
+		mapped_turn_next = now + kern_ms_to_ticks(VM_OBJECT_MAPPED_TURN_MS);
+	}
+
+	/* A call looks at no more than one stretch of the turn. */
+	if (mapped_turn_left > VM_OBJECT_MAPPED_SCAN)
+		return VM_OBJECT_MAPPED_SCAN;
+
+	/* Reports what is left of the turn. */
+	return mapped_turn_left;
+}
+
+/*
+ * Tests, under the object lock and the metadata lock, whether a page may
+ * be unmapped and dropped: clean, used by no transaction, held or locked by
+ * nothing, and mapped by few places that can give it up.
+ */
+static int
+object_page_unused_mapped(
+	const struct vm_object_page *page)
+{
+	const struct vm_page *mapping;
+
+	/* A page that is dirty, busy, written back or in any other state is someone's. */
+	if ((page->flags &
+	    ~(VM_OBJECT_PAGE_ERROR | VM_OBJECT_PAGE_ISYNCED)) != 0)
+		return 0;
+
+	/* So is one that is held, pinned or covered by a locked range. */
+	if (page->hold_count != 0)
+		return 0;
+	if (page->pin_count != 0)
+		return 0;
+	if (page->locked != 0)
+		return 0;
+
+	/* A page many places share is costly to take from all of them. */
+	if (page->mapping_count > VM_OBJECT_MAPPED_SHARERS)
+		return 0;
+
+	/* Every mapping must be one that can be taken off. */
+	for (mapping = page->mappings; mapping != NULL; mapping = mapping->object_next) {
+		/* A fault or a copy on write is working on it. */
+		if ((mapping->flags & VM_MAPPING_BUSY) != 0)
+			return 0;
+
+		/* Without a page table entry, a store made before it went may be unrecorded. */
+		if ((mapping->flags & VM_MAPPING_MAPPED) == 0)
+			return 0;
+
+		/* A wired mapping stays in memory. */
+		if (mapping->wire_count != 0)
+			return 0;
+
+		/* A mapping outside any region is not understood. */
+		if (mapping->region == NULL)
+			return 0;
+
+		/* Code a program runs is the last thing to take away. */
+		if ((mapping->region->prot & HAL_SPACE_EXEC) != 0)
+			return 0;
+	}
+
+	/* Reports a page that may go. */
+	return 1;
+}
+
+/*
+ * Picks the next page of the clock that may be given up: one nobody maps is
+ * taken out of its object for the caller to free, and a mapped one is set
+ * busy, with its object's operation counted and referenced, for the caller
+ * to unmap.  Reports which, or 0 when the budget or the clock is spent.
+ */
+static int
+object_mapped_select(
+	size_t *budget,
+	struct vm_object **selected,
+	struct vm_object_page **selected_page)
+{
+	struct vm_object *object;
+	struct vm_object_page *candidate;
+	struct vm_object_page *page;
+	off_t offset;
+	unsigned long irq;
+	bool enabled;
+	int reserved;
+	int unused;
+	int found;
+	int error;
+
+	found = 0;
+
+	/* The metadata lock keeps the mappings and their regions in place while they are read. */
+	vm_metadata_enter();
+	enabled = vm_object_registry_lock();
+
+	/* Takes the pages the hand offers until one may go. */
+	while (found == 0) {
+		error = vm_object_clock_offer_locked(budget, &candidate,
+		    &object, &offset);
+		if (error != 0)
+			break;
+
+		/* Passes over an object that is leaving or changing. */
+		if (object == NULL)
+			continue;
+		reserved = vm_object_mount_reserved(object);
+		if (reserved)
+			continue;
+		if ((object->flags & (VM_OBJECT_DETACHING |
+		    VM_OBJECT_RESIZING | VM_OBJECT_CONTENT)) != 0)
+			continue;
+
+		/* Trusts the page only if the object still has it at the offset. */
+		irq = spin_lock_irqsave(&object->lock);
+
+		page = vm_object_find_page(object, offset);
+		unused = 0;
+		if (page == candidate)
+			unused = object_page_unused_mapped(page);
+
+		if (unused) {
+			*selected = object;
+			*selected_page = page;
+			if (page->mapping_count == 0 && page->mappings == NULL) {
+				/* Nothing maps it: it leaves the object now. */
+				vm_object_page_index_remove(object, page);
+				found = OBJECT_MAPPED_FREE;
+			} else {
+				/*
+				 * BUSY makes a fault wait while the mappings
+				 * go, and the counted operation keeps the object.
+				 */
+				page->flags |= VM_OBJECT_PAGE_BUSY;
+				object->active_operations++;
+				if (object->active_operations == 0)
+					HAL_FATAL("VM object operation counter overflow");
+				refcount_get(&object->refs);
+				found = OBJECT_MAPPED_REVOKE;
+			}
+		}
+
+		spin_unlock_irqrestore(&object->lock, irq);
+	}
+
+	vm_object_registry_unlock(enabled);
+	vm_metadata_leave();
+
+	/* Reports what was taken, if anything. */
+	return found;
+}
+
+/*
+ * Takes the mappings off a busy page, keeps what a store left in it, and
+ * lets the page and its object go.  The caller holds no lock.
+ */
+static void
+object_mapped_revoke(
+	struct vm_object *object,
+	struct vm_object_page *page)
+{
+	uint32_t observed;
+	unsigned long irq;
+
+	/* Revokes the mappings; one that cannot be taken off stays, and the page with it. */
+	observed = 0;
+	if (vmspace_object_page_revoke != NULL)
+		(void)vmspace_object_page_revoke(page, &observed);
+
+	irq = spin_lock_irqsave(&object->lock);
+
+	/*
+	 * A store seen in the revoked entries makes the page dirty before it
+	 * stops being busy, so that nobody can take it for clean and drop it.
+	 */
+	if ((observed & HAL_SPACE_PAGE_DIRTY) != 0)
+		vm_object_page_store_mark(page);
+	page->flags &= ~VM_OBJECT_PAGE_BUSY;
+	waitq_wake_all(&object->page_waitq);
+
+	spin_unlock_irqrestore(&object->lock, irq);
+
+	/* Ends the operation and drops the reference the selection took. */
+	vm_object_operation_end(object);
+	if (refcount_put(&object->refs))
+		vm_object_destroy(object);
 }

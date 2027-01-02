@@ -68,6 +68,8 @@ KEILAND_LINUX_FILES_SOURCES := \
 	userland/desktop/files/ui-desktop-actions.c \
 	userland/desktop/files/ui-desktop-drag.c \
 	userland/desktop/files/desktop-layout.c \
+	userland/desktop/files/desktop-folder.c \
+	userland/desktop/user-dirs-write.c \
 	userland/desktop/files/touch.c \
 	userland/desktop/artwork/mark.c \
 	userland/desktop/preview/client.c \

@@ -22,6 +22,12 @@
 #define TREE_ITEM_LIMIT		500000U
 #define TREE_FNV_OFFSET		14695981039346656037ULL
 #define TREE_FNV_PRIME		1099511628211ULL
+#define TREE_NAME_HEADS		64U	/* the heads of the name chains at first; always a power of two */
+
+#ifdef CL_TREE_TEST_HOOKS
+extern int cl_tree_test_grow(void);
+int cl_tree_test_chains(const struct cl_tree *tree);
+#endif
 
 struct tree_obj;
 
@@ -86,20 +92,6 @@ struct tree_stage {
 };
 
 /*
- * Hash slot in the case-folded service name index mapping (parent, folded name)
- * to the list of service items currently occupying that name.
- */
-struct tree_svc_slot {
-	struct tree_obj *parent;
-	char *folded_name;
-	uint64_t hash;
-	struct tree_obj **items;
-	size_t count;
-	size_t cap;
-	int state;	/* 0: empty, 1: occupied, 2: tombstone */
-};
-
-/*
  * Hash slot mapping a persistent or temporary object identifier to its object
  * node in the tree.
  */
@@ -154,6 +146,7 @@ struct tree_obj {
 	int has_entry;
 	int has_item;
 	unsigned item_kind;
+	uint32_t name_prev;		/* the one before in the chain of its folder and folded name; 0: the head */
 	uint64_t item_size;
 	int64_t item_modified;
 	int64_t item_created;
@@ -161,11 +154,13 @@ struct tree_obj {
 	uint32_t item_name;
 	uint32_t item_version;
 	uint32_t item_url;
+	uint32_t name_next;		/* the next in the chain of its folder and folded name; 0: the last */
+
+	/* The objects the service has in this one, and the place among its folder's. */
+	uint32_t svc_head;
+	uint32_t svc_prev;
+	uint32_t svc_next;
 	struct tree_obj *svc_parent_obj;
-	size_t svc_parent_idx;
-	struct tree_obj **svc_children;
-	size_t svc_children_count;
-	size_t svc_children_cap;
 
 	struct tree_edit *edits;
 	size_t edit_count;
@@ -257,10 +252,10 @@ struct cl_tree {
 	size_t node_count;
 	size_t node_used;
 
-	struct tree_svc_slot *svc_map;
-	size_t svc_cap;
-	size_t svc_count;
-	size_t svc_used;
+	/* The objects the service has, chained by folder and folded name; a head of 0 has none. */
+	uint32_t *name_heads;
+	size_t name_cap;
+	size_t name_count;
 
 	struct tree_obj **suppressed_objs;
 	size_t suppressed_count;
@@ -278,11 +273,10 @@ static void tree_item_name_set(struct cl_tree *tree, struct tree_obj *obj, uint3
 static void tree_item_text_set(struct cl_tree *tree, uint32_t *field, uint32_t text);
 static void tree_shown_name_set(struct cl_tree *tree, struct tree_obj *obj, uint32_t name);
 static uint64_t tree_hash_str(const char *text);
-static uint64_t tree_hash_folded(const char *text);
-static uint64_t tree_hash_svc_key(const struct tree_obj *parent, const char *folded);
+static uint64_t tree_hash_name(const struct tree_obj *parent, const char *name);
 static uint64_t tree_hash_u64(uint64_t value);
 static int tree_ascii_lower(int ch);
-static char *tree_fold_dup(const char *text);
+static struct tree_obj *tree_at(const struct cl_tree *tree, uint32_t number);
 static const char *tree_became_lookup_one(const struct cl_tree *tree, const char *id);
 static const char *tree_resolve(const struct cl_tree *tree, const char *id);
 static int tree_became_grow(struct cl_tree *tree);
@@ -295,11 +289,9 @@ static int tree_node_map_grow(struct cl_tree *tree, size_t need);
 static struct tree_obj *tree_node_find(const struct cl_tree *tree, uint64_t node);
 static int tree_node_insert(struct cl_tree *tree, uint64_t node, struct tree_obj *obj);
 static void tree_node_remove(struct cl_tree *tree, uint64_t node);
-static int tree_svc_map_grow(struct cl_tree *tree, size_t need);
-static int tree_svc_name_add(struct cl_tree *tree, struct tree_obj *parent, const char *name, struct tree_obj *obj);
-static void tree_svc_name_remove(struct cl_tree *tree, struct tree_obj *parent, const char *name, struct tree_obj *obj);
-static int tree_svc_child_add(struct tree_obj *parent, struct tree_obj *child);
-static void tree_svc_child_remove(struct tree_obj *parent, struct tree_obj *child);
+static void tree_name_grow(struct cl_tree *tree);
+static void tree_svc_attach(struct cl_tree *tree, struct tree_obj *parent, struct tree_obj *child);
+static void tree_svc_detach(struct cl_tree *tree, struct tree_obj *child);
 static int tree_obj_new(struct cl_tree *tree, const char *key, struct tree_obj **out);
 static int tree_obj_ensure(struct cl_tree *tree, const char *key, struct tree_obj **out);
 static void tree_free_stage(struct cl_tree *tree, struct tree_stage *stage);
@@ -368,6 +360,14 @@ cl_tree_new(
 		cl_tree_free(created);
 		return error;
 	}
+
+	/* Takes the smallest table of name chains, which a later put only widens. */
+	created->name_heads = calloc(TREE_NAME_HEADS, sizeof(*created->name_heads));
+	if (created->name_heads == NULL) {
+		cl_tree_free(created);
+		return ENOMEM;
+	}
+	created->name_cap = TREE_NAME_HEADS;
 
 	/* Initializes the root object node and maps its identifier and node 1. */
 	error = tree_obj_new(created, root, &root_obj);
@@ -465,14 +465,6 @@ cl_tree_put(
 		tree_free_stage(tree, &stage);
 		return error;
 	}
-	if (stage.has_item != 0 && stage.svc_parent_obj != NULL && stage.item_name != 0U) {
-		error = tree_svc_map_grow(tree, tree->svc_used + 1U);
-		if (error != 0) {
-			tree_free_stage(tree, &stage);
-			tree_try_gc_obj(tree, obj);
-			return error;
-		}
-	}
 
 	/* Pre-duplicates the previous visible attributes to detect folder changes. */
 	old_shown_parent = obj->shown_parent;
@@ -503,12 +495,8 @@ cl_tree_put(
 		}
 	}
 
-	/* Removes the previous service index entry before replacing item fields. */
-	if (obj->has_item != 0 && obj->svc_parent_obj != NULL) {
-		if (obj->item_name != 0U)
-			tree_svc_name_remove(tree, obj->svc_parent_obj, tree_text(tree, obj->item_name), obj);
-		tree_svc_child_remove(obj->svc_parent_obj, obj);
-	}
+	/* Takes the object out of the service's lists before its name or folder changes. */
+	tree_svc_detach(tree, obj);
 
 	/* Updates service item counters and replaces stored item, edit, and write records. */
 	old_has_item = obj->has_item;
@@ -529,25 +517,15 @@ cl_tree_put(
 	tree_item_name_set(tree, obj, stage.item_name);
 	tree_item_text_set(tree, &obj->item_version, stage.item_version);
 	tree_item_text_set(tree, &obj->item_url, stage.item_url);
-	obj->svc_parent_obj = stage.svc_parent_obj;
 	obj->edits = stage.edits;
 	obj->edit_count = stage.edit_count;
 	obj->write_rec = stage.write_rec;
 	obj->has_entry = (stage.has_item != 0 || stage.edit_count > 0U || stage.write_rec != NULL) ? 1 : 0;
 	obj->put_gen = tree->again_gen;
 
-	/* Inserts the updated service item into parent and case-folded name indexes. */
-	if (obj->has_item != 0 && obj->svc_parent_obj != NULL) {
-		error = tree_svc_child_add(obj->svc_parent_obj, obj);
-		if (error == 0 && obj->item_name != 0U)
-			error = tree_svc_name_add(tree, obj->svc_parent_obj, tree_text(tree, obj->item_name), obj);
-		if (error != 0) {
-			free(old_eff_name);
-			free(old_eff_ver);
-			free(old_eff_url);
-			return error;
-		}
-	}
+	/* Puts the object in its folder's list and in the chain of its name. */
+	if (stage.svc_parent_obj != NULL)
+		tree_svc_attach(tree, stage.svc_parent_obj, obj);
 
 	/* Recomputes the object's overlay and resolves any cycles or placement changes. */
 	old_eff_parent = NULL;
@@ -865,7 +843,6 @@ cl_tree_became(
 	struct tree_obj *repl;
 	struct tree_obj *seeds[2];
 	uint32_t new_object;
-	size_t idx;
 	int error;
 
 	/* Validates arguments: from must start with "new-" and cannot loop. */
@@ -944,18 +921,11 @@ cl_tree_became(
 		child = next;
 	}
 
-	/* Moves all service children and updates their case-folded service index keys. */
-	for (idx = obj_from->svc_children_count; idx > 0U; idx--) {
-		child = obj_from->svc_children[idx - 1U];
-		if (child->item_name != 0U)
-			tree_svc_name_remove(tree, obj_from, tree_text(tree, child->item_name), child);
-		tree_svc_child_remove(obj_from, child);
-		child->svc_parent_obj = obj_to;
-		error = tree_svc_child_add(obj_to, child);
-		if (error == 0 && child->item_name != 0U)
-			error = tree_svc_name_add(tree, obj_to, tree_text(tree, child->item_name), child);
-		if (error != 0)
-			return error;
+	/* Moves all service children, whose names are then chained under obj_to. */
+	while (obj_from->svc_head != 0U) {
+		child = tree_at(tree, obj_from->svc_head);
+		tree_svc_detach(tree, child);
+		tree_svc_attach(tree, obj_to, child);
 	}
 
 	/* Moves all replacement-target references from obj_from to obj_to. */
@@ -981,9 +951,7 @@ cl_tree_became(
 		tree->visible_count--;
 	}
 	if (obj_from->has_item != 0 && obj_from->svc_parent_obj != NULL) {
-		if (obj_from->item_name != 0U)
-			tree_svc_name_remove(tree, obj_from->svc_parent_obj, tree_text(tree, obj_from->item_name), obj_from);
-		tree_svc_child_remove(obj_from->svc_parent_obj, obj_from);
+		tree_svc_detach(tree, obj_from);
 		tree->service_item_count--;
 	}
 	tree_eff_detach(obj_from);
@@ -1367,18 +1335,12 @@ cl_tree_again_end(
 			tree_shown_detach(obj);
 			tree->visible_count--;
 		}
-		if (obj->has_item != 0) {
-			if (obj->svc_parent_obj != NULL) {
-				if (obj->item_name != 0U)
-					tree_svc_name_remove(tree, obj->svc_parent_obj, tree_text(tree, obj->item_name), obj);
-				tree_svc_child_remove(obj->svc_parent_obj, obj);
-			}
+		tree_svc_detach(tree, obj);
+		if (obj->has_item != 0)
 			tree->service_item_count--;
-		}
 		tree_item_name_set(tree, obj, 0U);
 		tree_item_text_set(tree, &obj->item_version, 0U);
 		tree_item_text_set(tree, &obj->item_url, 0U);
-		obj->svc_parent_obj = NULL;
 		obj->has_item = 0;
 		tree_free_edits(obj->edits, obj->edit_count);
 		obj->edits = NULL;
@@ -1441,14 +1403,8 @@ cl_tree_free(
 	free(tree->obj_map);
 	free(tree->node_map);
 
-	/* Releases the case-folded service name index slots. */
-	for (idx = 0U; idx < tree->svc_cap; idx++) {
-		if (tree->svc_map[idx].state == 1) {
-			free(tree->svc_map[idx].folded_name);
-			free(tree->svc_map[idx].items);
-		}
-	}
-	free(tree->svc_map);
+	/* Releases the heads of the name chains; the chains are in the objects. */
+	free(tree->name_heads);
 
 	/* Releases became mapping entries and auxiliary arrays. */
 	for (idx = 0U; idx < tree->became_cap; idx++) {
@@ -1513,10 +1469,10 @@ cl_tree_service_holder(
 	struct cl_tree *tree;
 	const char *resolved;
 	struct tree_obj *parent_obj;
-	char *folded;
+	struct tree_obj *obj;
 	uint64_t hash;
-	size_t mask;
-	size_t idx;
+	uint32_t number;
+	int same;
 
 	/* Validates arguments and locates the parent folder in the tree. */
 	if (context == NULL || parent == NULL || name == NULL ||
@@ -1525,37 +1481,39 @@ cl_tree_service_holder(
 	tree = (struct cl_tree *)context;
 	resolved = tree_resolve(tree, parent);
 	parent_obj = tree_obj_find(tree, resolved);
-	if (parent_obj == NULL || tree->svc_cap == 0U)
+	if (parent_obj == NULL)
 		return ENOENT;
 
-	/* Probes the case-folded service name table for matching items. */
-	folded = tree_fold_dup(name);
-	if (folded == NULL)
-		return ENOMEM;
-	hash = tree_hash_svc_key(parent_obj, folded);
-	mask = tree->svc_cap - 1U;
-	idx = (size_t)hash & mask;
-	for (;;) {
-		struct tree_svc_slot *slot;
-
-		slot = &tree->svc_map[idx];
-		if (slot->state == 0) {
-			free(folded);
+	/*
+	 * Starts at the head of the chain, or past the object given last, which
+	 * must still be there and in this folder.
+	 */
+	if (*at == 0U) {
+		hash = tree_hash_name(parent_obj, name);
+		number = tree->name_heads[(size_t)hash & (tree->name_cap - 1U)];
+	} else {
+		obj = tree_at(tree, (uint32_t)*at);
+		if (obj == NULL || obj->number == 0U || obj->svc_parent_obj != parent_obj)
 			return ENOENT;
-		}
-		if (slot->state == 1 &&
-		    slot->hash == hash &&
-		    slot->parent == parent_obj &&
-		    strcmp(slot->folded_name, folded) == 0) {
-			free(folded);
-			if (*at >= slot->count)
-				return ENOENT;
-			*object = tree_text(tree, slot->items[*at]->object);
-			(*at)++;
-			return 0;
-		}
-		idx = (idx + 1U) & mask;
+		number = obj->name_next;
 	}
+
+	/* A chain also holds other folders and names, which are passed over. */
+	while (number != 0U) {
+		obj = tree_at(tree, number);
+		if (obj->svc_parent_obj == parent_obj) {
+			same = cl_name_same_folded(tree_text(tree, obj->item_name), name);
+			if (same != 0) {
+				*object = tree_text(tree, obj->object);
+				*at = number;
+				return 0;
+			}
+		}
+		number = obj->name_next;
+	}
+
+	/* Reports that no other object there has the name. */
+	return ENOENT;
 }
 
 /*
@@ -1571,23 +1529,80 @@ cl_tree_service_inside(
 	struct cl_tree *tree;
 	const char *resolved;
 	struct tree_obj *folder_obj;
+	struct tree_obj *obj;
+	uint32_t number;
 
-	/* Validates arguments and locates the folder's service child array. */
+	/* Validates arguments and locates the folder. */
 	if (context == NULL || folder == NULL || at == NULL || object == NULL)
 		return EINVAL;
 	tree = (struct cl_tree *)context;
 	resolved = tree_resolve(tree, folder);
 	folder_obj = tree_obj_find(tree, resolved);
-	if (folder_obj == NULL || *at >= folder_obj->svc_children_count)
+	if (folder_obj == NULL)
 		return ENOENT;
 
-	/* Delivers the next direct child id in the service list. */
-	*object = tree_text(tree, folder_obj->svc_children[*at]->object);
-	(*at)++;
+	/*
+	 * Starts at the folder's first, or past the object given last, which must
+	 * still be there and in this folder.
+	 */
+	if (*at == 0U) {
+		number = folder_obj->svc_head;
+	} else {
+		obj = tree_at(tree, (uint32_t)*at);
+		if (obj == NULL || obj->number == 0U || obj->svc_parent_obj != folder_obj)
+			return ENOENT;
+		number = obj->svc_next;
+	}
+	if (number == 0U)
+		return ENOENT;
 
 	/* Succeeded: delivered one direct service child. */
+	obj = tree_at(tree, number);
+	*object = tree_text(tree, obj->object);
+	*at = number;
 	return 0;
 }
+
+#ifdef CL_TREE_TEST_HOOKS
+/*
+ * For the tests: 0 when every name chain is linked both ways, its heads have
+ * none before them, each object is under its own head, and the count is right.
+ */
+int
+cl_tree_test_chains(
+	const struct cl_tree *tree)
+{
+	struct tree_obj *obj;
+	uint64_t hash;
+	size_t idx;
+	size_t seen;
+	uint32_t number;
+	uint32_t before;
+
+	/* Walks every chain, stopping one that goes round. */
+	seen = 0U;
+	for (idx = 0U; idx < tree->name_cap; idx++) {
+		before = 0U;
+		for (number = tree->name_heads[idx]; number != 0U; number = obj->name_next) {
+			obj = tree_at(tree, number);
+			if (obj == NULL || obj->name_prev != before || obj->svc_parent_obj == NULL)
+				return 1;
+			hash = tree_hash_name(obj->svc_parent_obj, tree_text(tree, obj->item_name));
+			if (((size_t)hash & (tree->name_cap - 1U)) != idx)
+				return 1;
+			seen++;
+			if (seen > tree->name_count)
+				return 1;
+			before = number;
+		}
+	}
+	if (seen != tree->name_count)
+		return 1;
+
+	/* Succeeded: the chains are whole. */
+	return 0;
+}
+#endif
 
 /* Duplicates a non-null NUL-terminated string. */
 static char *
@@ -1718,30 +1733,32 @@ tree_hash_str(
 	return hash;
 }
 
-/* Computes FNV-1a 64-bit hash over an already-folded name string. */
+/* Hashes the ASCII-folded name together with the number of its folder. */
 static uint64_t
-tree_hash_folded(
-	const char *text)
-{
-	return tree_hash_str(text);
-}
-
-/* Combines parent pointer identity and folded name hash for service name lookup. */
-static uint64_t
-tree_hash_svc_key(
+tree_hash_name(
 	const struct tree_obj *parent,
-	const char *folded)
+	const char *name)
 {
+	const unsigned char *cursor;
 	uint64_t hash;
-	uintptr_t ptr_val;
-	size_t byte;
+	uint32_t number;
+	unsigned byte;
 
-	hash = tree_hash_folded(folded);
-	ptr_val = (uintptr_t)parent;
-	for (byte = 0U; byte < sizeof(ptr_val); byte++) {
-		hash ^= (uint64_t)((ptr_val >> (byte * 8U)) & 0xffU);
+	/* Takes the bytes of the name as cl_name_same_folded compares them. */
+	hash = TREE_FNV_OFFSET;
+	for (cursor = (const unsigned char *)name; *cursor != '\0'; cursor++) {
+		hash ^= (uint64_t)tree_ascii_lower(*cursor);
 		hash *= TREE_FNV_PRIME;
 	}
+
+	/* Adds the folder, so that one name in many folders spreads over the chains. */
+	number = parent->number;
+	for (byte = 0U; byte < 4U; byte++) {
+		hash ^= (uint64_t)((number >> (byte * 8U)) & 0xffU);
+		hash *= TREE_FNV_PRIME;
+	}
+
+	/* The hash of the pair. */
 	return hash;
 }
 
@@ -1768,23 +1785,17 @@ tree_ascii_lower(
 	return ch;
 }
 
-/* Allocates an ASCII case-folded copy of text. */
-static char *
-tree_fold_dup(
-	const char *text)
+/* Finds the object of a number of the arena's; NULL for 0. */
+static struct tree_obj *
+tree_at(
+	const struct cl_tree *tree,
+	uint32_t number)
 {
-	size_t len;
-	size_t idx;
-	char *out;
+	struct tree_obj *obj;
 
-	len = strlen(text);
-	out = malloc(len + 1U);
-	if (out == NULL)
-		return NULL;
-	for (idx = 0U; idx < len; idx++)
-		out[idx] = (char)tree_ascii_lower((unsigned char)text[idx]);
-	out[len] = '\0';
-	return out;
+	/* A link of 0 has no object behind it. */
+	obj = cl_arena_at(tree->arena, number);
+	return obj;
 }
 
 /* Looks up one hop in the became mapping table, returning NULL if unmapped. */
@@ -2193,219 +2204,165 @@ tree_node_remove(
 	}
 }
 
-/* Ensures the case-folded service name hash map has capacity for need slots. */
-static int
-tree_svc_map_grow(
-	struct cl_tree *tree,
-	size_t need)
-{
-	size_t new_cap;
-	struct tree_svc_slot *new_tbl;
-	size_t idx;
-	size_t mask;
-
-	if (tree->svc_cap > 0U && need * 10U <= tree->svc_cap * 7U)
-		return 0;
-	new_cap = tree->svc_cap == 0U ? 64U : tree->svc_cap;
-	while ((tree->svc_count + 2U) * 10U > new_cap * 7U)
-		new_cap *= 2U;
-	new_tbl = calloc(new_cap, sizeof(*new_tbl));
-	if (new_tbl == NULL)
-		return ENOMEM;
-	mask = new_cap - 1U;
-	for (idx = 0U; idx < tree->svc_cap; idx++) {
-		size_t pos;
-
-		if (tree->svc_map[idx].state != 1)
-			continue;
-		pos = (size_t)tree->svc_map[idx].hash & mask;
-		while (new_tbl[pos].state == 1)
-			pos = (pos + 1U) & mask;
-		new_tbl[pos] = tree->svc_map[idx];
-	}
-	free(tree->svc_map);
-	tree->svc_map = new_tbl;
-	tree->svc_cap = new_cap;
-	tree->svc_used = tree->svc_count;
-	return 0;
-}
-
-/* Adds obj to the case-folded service name bucket for (parent, name). */
-static int
-tree_svc_name_add(
-	struct cl_tree *tree,
-	struct tree_obj *parent,
-	const char *name,
-	struct tree_obj *obj)
-{
-	char *folded;
-	uint64_t hash;
-	size_t mask;
-	size_t pos;
-	size_t tomb;
-	int have_tomb;
-	int error;
-
-	error = tree_svc_map_grow(tree, tree->svc_used + 1U);
-	if (error != 0)
-		return error;
-	folded = tree_fold_dup(name);
-	if (folded == NULL)
-		return ENOMEM;
-	hash = tree_hash_svc_key(parent, folded);
-	mask = tree->svc_cap - 1U;
-	pos = (size_t)hash & mask;
-	tomb = 0U;
-	have_tomb = 0;
-	for (;;) {
-		struct tree_svc_slot *slot;
-
-		slot = &tree->svc_map[pos];
-		if (slot->state == 0) {
-			if (have_tomb != 0)
-				pos = tomb;
-			else
-				tree->svc_used++;
-			slot = &tree->svc_map[pos];
-			slot->items = malloc(sizeof(*slot->items));
-			if (slot->items == NULL) {
-				free(folded);
-				return ENOMEM;
-			}
-			slot->parent = parent;
-			slot->folded_name = folded;
-			slot->hash = hash;
-			slot->items[0] = obj;
-			slot->count = 1U;
-			slot->cap = 1U;
-			slot->state = 1;
-			tree->svc_count++;
-			return 0;
-		}
-		if (slot->state == 2 && have_tomb == 0) {
-			tomb = pos;
-			have_tomb = 1;
-		} else if (slot->state == 1 &&
-			   slot->hash == hash &&
-			   slot->parent == parent &&
-			   strcmp(slot->folded_name, folded) == 0) {
-			struct tree_obj **grown;
-			size_t new_cap;
-
-			free(folded);
-			if (slot->count == slot->cap) {
-				new_cap = slot->cap * 2U;
-				grown = realloc(slot->items, new_cap * sizeof(*grown));
-				if (grown == NULL)
-					return ENOMEM;
-				slot->items = grown;
-				slot->cap = new_cap;
-			}
-			slot->items[slot->count++] = obj;
-			return 0;
-		}
-		pos = (pos + 1U) & mask;
-	}
-}
-
-/* Removes obj from the case-folded service name bucket for (parent, name). */
+/* Doubles the heads of the name chains; without memory the table stays as it is. */
 static void
-tree_svc_name_remove(
-	struct cl_tree *tree,
-	struct tree_obj *parent,
-	const char *name,
-	struct tree_obj *obj)
+tree_name_grow(
+	struct cl_tree *tree)
 {
-	char *folded;
+	uint32_t *heads;
+	struct tree_obj *obj;
+	struct tree_obj *head;
 	uint64_t hash;
-	size_t mask;
-	size_t pos;
+	size_t cap;
 	size_t idx;
+	size_t pos;
+	uint32_t number;
+	uint32_t next;
+#ifdef CL_TREE_TEST_HOOKS
+	int refused;
 
-	if (tree->svc_cap == 0U || parent == NULL || name == NULL)
+	/* Lets a test refuse the wider table. */
+	refused = cl_tree_test_grow();
+	if (refused != 0)
 		return;
-	folded = tree_fold_dup(name);
-	if (folded == NULL)
-		return;
-	hash = tree_hash_svc_key(parent, folded);
-	mask = tree->svc_cap - 1U;
-	pos = (size_t)hash & mask;
-	for (;;) {
-		struct tree_svc_slot *slot;
+#endif
 
-		slot = &tree->svc_map[pos];
-		if (slot->state == 0) {
-			free(folded);
-			return;
-		}
-		if (slot->state == 1 &&
-		    slot->hash == hash &&
-		    slot->parent == parent &&
-		    strcmp(slot->folded_name, folded) == 0) {
-			free(folded);
-			for (idx = 0U; idx < slot->count; idx++) {
-				if (slot->items[idx] == obj) {
-					slot->items[idx] = slot->items[slot->count - 1U];
-					slot->count--;
-					break;
-				}
+	/* Takes a table of twice the heads; longer chains still answer rightly. */
+	cap = tree->name_cap * 2U;
+	heads = calloc(cap, sizeof(*heads));
+	if (heads == NULL)
+		return;
+
+	/* Moves every chained object to its head in the wider table. */
+	for (idx = 0U; idx < tree->name_cap; idx++) {
+		for (number = tree->name_heads[idx]; number != 0U; number = next) {
+			obj = tree_at(tree, number);
+			next = obj->name_next;
+			hash = tree_hash_name(obj->svc_parent_obj, tree_text(tree, obj->item_name));
+			pos = (size_t)hash & (cap - 1U);
+			obj->name_prev = 0U;
+			obj->name_next = heads[pos];
+			if (heads[pos] != 0U) {
+				head = tree_at(tree, heads[pos]);
+				head->name_prev = number;
 			}
-			if (slot->count == 0U) {
-				free(slot->folded_name);
-				free(slot->items);
-				slot->folded_name = NULL;
-				slot->items = NULL;
-				slot->parent = NULL;
-				slot->cap = 0U;
-				slot->state = 2;
-				tree->svc_count--;
-			}
-			return;
+			heads[pos] = number;
 		}
-		pos = (pos + 1U) & mask;
 	}
+
+	/* The wider table takes the old one's place. */
+	free(tree->name_heads);
+	tree->name_heads = heads;
+	tree->name_cap = cap;
 }
 
-/* Appends child to parent's direct service-children array. */
-static int
-tree_svc_child_add(
+/*
+ * Makes parent the service folder of child, in its list, and, when child has a
+ * stored name, puts child in the chain of the folder and the name.
+ */
+static void
+tree_svc_attach(
+	struct cl_tree *tree,
 	struct tree_obj *parent,
 	struct tree_obj *child)
 {
-	struct tree_obj **grown;
-	size_t new_cap;
+	struct tree_obj *first;
+	const char *name;
+	uint64_t hash;
+	size_t pos;
 
-	if (parent->svc_children_count == parent->svc_children_cap) {
-		new_cap = parent->svc_children_cap == 0U ? 4U : parent->svc_children_cap * 2U;
-		grown = realloc(parent->svc_children, new_cap * sizeof(*grown));
-		if (grown == NULL)
-			return ENOMEM;
-		parent->svc_children = grown;
-		parent->svc_children_cap = new_cap;
+	/* Says where the service has it. */
+	child->svc_parent_obj = parent;
+
+	/* Puts the object at the head of the folder's list. */
+	child->svc_prev = 0U;
+	child->svc_next = parent->svc_head;
+	if (parent->svc_head != 0U) {
+		first = tree_at(tree, parent->svc_head);
+		first->svc_prev = child->number;
 	}
-	child->svc_parent_idx = parent->svc_children_count;
-	parent->svc_children[parent->svc_children_count++] = child;
-	return 0;
+	parent->svc_head = child->number;
+
+	/* An object without a name is in no chain. */
+	name = tree_text(tree, child->item_name);
+	if (name == NULL)
+		return;
+
+	/* Widens the table so that there is no more than one object for each head. */
+	if (tree->name_count >= tree->name_cap)
+		tree_name_grow(tree);
+
+	/* Puts the object at the head of its chain. */
+	hash = tree_hash_name(parent, name);
+	pos = (size_t)hash & (tree->name_cap - 1U);
+	child->name_prev = 0U;
+	child->name_next = tree->name_heads[pos];
+	if (child->name_next != 0U) {
+		first = tree_at(tree, child->name_next);
+		first->name_prev = child->number;
+	}
+	tree->name_heads[pos] = child->number;
+	tree->name_count++;
 }
 
-/* Removes child from parent's direct service-children array in O(1). */
+/*
+ * Takes child out of its service folder, if it is in one.  Its stored name and
+ * folder must still be the ones it was attached with, or its chain would not be
+ * found.
+ */
 static void
-tree_svc_child_remove(
-	struct tree_obj *parent,
+tree_svc_detach(
+	struct cl_tree *tree,
 	struct tree_obj *child)
 {
-	size_t idx;
-	struct tree_obj *last;
+	struct tree_obj *parent;
+	struct tree_obj *other;
+	const char *name;
+	uint64_t hash;
 
-	if (parent == NULL || parent->svc_children_count == 0U)
+	/* An object in no service folder is in no chain either. */
+	parent = child->svc_parent_obj;
+	if (parent == NULL)
 		return;
-	idx = child->svc_parent_idx;
-	if (idx >= parent->svc_children_count || parent->svc_children[idx] != child)
-		return;
-	last = parent->svc_children[parent->svc_children_count - 1U];
-	parent->svc_children[idx] = last;
-	last->svc_parent_idx = idx;
-	parent->svc_children_count--;
+
+	/*
+	 * Joins its neighbours in the chain of its name.  Only the first of a chain
+	 * needs the name's hash, to find the head.
+	 */
+	name = tree_text(tree, child->item_name);
+	if (name != NULL) {
+		if (child->name_prev != 0U) {
+			other = tree_at(tree, child->name_prev);
+			other->name_next = child->name_next;
+		} else {
+			hash = tree_hash_name(parent, name);
+			tree->name_heads[(size_t)hash & (tree->name_cap - 1U)] = child->name_next;
+		}
+		if (child->name_next != 0U) {
+			other = tree_at(tree, child->name_next);
+			other->name_prev = child->name_prev;
+		}
+		child->name_prev = 0U;
+		child->name_next = 0U;
+		tree->name_count--;
+	}
+
+	/* Joins its neighbours in the folder's list. */
+	if (child->svc_prev != 0U) {
+		other = tree_at(tree, child->svc_prev);
+		other->svc_next = child->svc_next;
+	} else {
+		parent->svc_head = child->svc_next;
+	}
+	if (child->svc_next != 0U) {
+		other = tree_at(tree, child->svc_next);
+		other->svc_prev = child->svc_prev;
+	}
+	child->svc_prev = 0U;
+	child->svc_next = 0U;
+
+	/* The service's folder is left. */
+	child->svc_parent_obj = NULL;
 }
 
 /* Takes a record of zeroes from the arena for the identifier. */
@@ -2524,7 +2481,6 @@ tree_free_obj(
 {
 	if (obj == NULL)
 		return;
-	free(obj->svc_children);
 	tree_free_edits(obj->edits, obj->edit_count);
 	tree_free_write(obj->write_rec);
 	free(obj->cache);
@@ -3783,7 +3739,7 @@ tree_try_gc_obj(
 		return;
 	if (obj->has_entry != 0 ||
 	    obj->eff_children_head != NULL ||
-	    obj->svc_children_count > 0U ||
+	    obj->svc_head != 0U ||
 	    obj->replaced_by_count > 0U ||
 	    obj->shown_children_head != NULL)
 		return;

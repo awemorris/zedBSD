@@ -87,6 +87,11 @@ LIBKEILAND_LINUX_OWN_SOURCES := \
 	apps/libkeiland/linux/menu-model.c \
 	apps/libkeiland/linux/menu-rows.c \
 	apps/libkeiland/linux/menu-keys.c \
+	apps/libkeiland/linux/menu-popup.c \
+	apps/libkeiland/linux/menu-surface.c \
+	apps/libkeiland/linux/menu-paint.c \
+	apps/libkeiland/linux/menu-input.c \
+	apps/libkeiland/linux/menu-window.c \
 	apps/libkeiland/linux/chrome.c \
 	apps/libkeiland/linux/chrome-pointer.c \
 	apps/libkeiland/linux/chrome-edit.c \

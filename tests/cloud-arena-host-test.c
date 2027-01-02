@@ -14,11 +14,15 @@
 #include "userland/desktop/cloudsync/arena.h"
 
 #include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/types.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #ifdef CL_ARENA_POISON
@@ -73,6 +77,13 @@ static void test_sizes(void);
 static void test_refusal(void);
 static void test_random(void);
 static void test_unmapped(void);
+#ifdef CL_ARENA_POISON
+static int test_child(void (*act)(void));
+static void test_drop_twice(void);
+static void test_give_twice(void);
+static void test_short_again(void);
+static void test_given_twice(void);
+#endif
 
 /*
  * Runs every test of the arena and prints the final PASS or FAIL line.
@@ -88,6 +99,9 @@ main(void)
 	test_refusal();
 	test_random();
 	test_unmapped();
+#ifdef CL_ARENA_POISON
+	test_given_twice();
+#endif
 
 	/* Reports a failed run. */
 	if (test_failures != 0) {
@@ -792,3 +806,122 @@ test_unmapped(void)
 	if (answer == 0 || errno != ENOMEM)
 		test_fail("unmapped", "the piece of texts is still mapped");
 }
+
+#ifdef CL_ARENA_POISON
+/* Runs one act in a child with its error output thrown away; reports how it ended. */
+static int
+test_child(
+	void (*act)(void))
+{
+	pid_t child;
+	pid_t waited;
+	int sink;
+	int status;
+
+	/* What is buffered would otherwise be written twice. */
+	fflush(stdout);
+	child = fork();
+	if (child < 0)
+		return -1;
+
+	/* The child does the act; the report of a stop is not wanted. */
+	if (child == 0) {
+		sink = open("/dev/null", O_WRONLY);
+		if (sink >= 0)
+			(void)dup2(sink, 2);
+		act();
+		_exit(0);
+	}
+
+	/* Waits for the child and hands back its status. */
+	waited = waitpid(child, &status, 0);
+	if (waited != child)
+		return -1;
+	return status;
+}
+
+/* Drops one text twice. */
+static void
+test_drop_twice(void)
+{
+	struct cl_arena *arena;
+	uint32_t number;
+	int error;
+
+	error = cl_arena_new(16U, &arena);
+	if (error != 0)
+		return;
+	error = cl_arena_text(arena, "a text dropped twice", &number);
+	if (error != 0)
+		return;
+	cl_arena_drop(arena, number);
+	cl_arena_drop(arena, number);
+}
+
+/* Gives one record back twice. */
+static void
+test_give_twice(void)
+{
+	struct cl_arena *arena;
+	uint32_t number;
+	int error;
+
+	error = cl_arena_new(TEST_RECORD, &arena);
+	if (error != 0)
+		return;
+	error = cl_arena_take(arena, &number);
+	if (error != 0)
+		return;
+	cl_arena_give(arena, number);
+	cl_arena_give(arena, number);
+}
+
+/* Drops short texts and stores others in their places, which is allowed. */
+static void
+test_short_again(void)
+{
+	struct cl_arena *arena;
+	static const char *const words[3] = { "a", "bb", "ccc" };
+	uint32_t first;
+	uint32_t again;
+	size_t word;
+	unsigned round;
+	int error;
+
+	error = cl_arena_new(16U, &arena);
+	if (error != 0)
+		_exit(1);
+
+	/* Each round puts a short text, drops it, puts one of that size and drops it. */
+	for (round = 0U; round < 3U; round++) {
+		for (word = 0U; word < 3U; word++) {
+			error = cl_arena_text(arena, words[word], &first);
+			if (error != 0)
+				_exit(1);
+			cl_arena_drop(arena, first);
+			error = cl_arena_text(arena, words[word], &again);
+			if (error != 0 || again != first)
+				_exit(1);
+			cl_arena_drop(arena, again);
+		}
+	}
+	cl_arena_free(arena);
+}
+
+/* Checks that a place given back twice stops the program, and that reuse does not. */
+static void
+test_given_twice(void)
+{
+	int status;
+
+	status = test_child(test_drop_twice);
+	if (status < 0 || !WIFSIGNALED(status) || WTERMSIG(status) != SIGABRT)
+		test_fail("given twice", "a text dropped twice did not stop the program");
+	status = test_child(test_give_twice);
+	if (status < 0 || !WIFSIGNALED(status) || WTERMSIG(status) != SIGABRT)
+		test_fail("given twice", "a record given back twice did not stop the program");
+	status = test_child(test_short_again);
+	if (status < 0 || !WIFEXITED(status) || WEXITSTATUS(status) != 0)
+		test_fail("given twice", "short texts used again stopped the program");
+}
+#endif
