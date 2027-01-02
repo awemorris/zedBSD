@@ -2689,15 +2689,17 @@ tall:
 
 | Page | What it has |
 | --- | --- |
-| Controls | Tiles for the network, Bluetooth and Cloud Storage; the volume |
+| Controls | Tiles for the network, Bluetooth, Cloud Storage and the display; the volume and, beside it, a built-in panel's brightness |
 | Cloud and Notifications | How far the sync has come, the newest notifications (without cloud storage, the notifications alone) |
 | More | The input language, screen recording, the power mode on a machine with a battery |
 | Wi-Fi | The network in use with its addresses; the other networks and the field for a key |
 | Bluetooth | The devices connected, with a battery's charge where one tells it; the other devices; the switch |
 | Power Mode | The battery's charge and state; Power Saving, Balanced and Performance |
+| Display | The displays that show something; a built-in panel's brightness; the scale |
 
 - A tile's "›" opens the Wi-Fi page for the network, the Bluetooth page for
-  Bluetooth and the Power Mode page for the power mode, and for the others the
+  Bluetooth, the Power Mode page for the power mode and the Display page for the
+  display, and for the others the
   popup the subject has of its own (Cloud Storage; the sound's "›" the
   volume's), and the rest of the tile acts. The foot has a button that opens
   Settings.
@@ -2737,6 +2739,16 @@ Controls. Pairing is done in Settings, which the head opens.
 The Power Mode page is in `power-menu.c`. Where the machine offers no choice of
 mode it says so in place of the three. A machine without a battery says only
 that it is plugged in, when it says so at all.
+
+The Display page is in `status-display.c`, with the display's tile and the
+brightness box of the first page; what it shows and changes of the displays it
+asks of `displays-shell.c`, the side of the `kl_system_manager_v1` displays. It
+lists the outputs that show something (a network display among them), and is
+about the display the popup is on until another is chosen. The brightness of
+the built-in panel is set as the slider is dragged and kept when it is let go;
+the wheel keeps it a moment after its last step. A scale is chosen among the
+steps the display offers, and where none can be, the page says why in the words
+of Settings.
 
 **Cloud Storage popup.** The "›" of the Cloud Storage tile, and the cloud pane
 of the second page, open the popup (`cloud-bar.c`), the second level of the
