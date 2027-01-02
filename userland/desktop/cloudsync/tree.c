@@ -27,6 +27,7 @@
 #ifdef CL_TREE_TEST_HOOKS
 extern int cl_tree_test_grow(void);
 extern int cl_tree_test_local(void);
+extern uint32_t cl_tree_test_gen;
 int cl_tree_test_chains(const struct cl_tree *tree);
 size_t cl_tree_test_locals(const struct cl_tree *tree);
 #endif
@@ -152,74 +153,79 @@ struct tree_obj {
 	uint64_t node;
 	uint32_t number;		/* its own in the arena; 0: a free one */
 	uint32_t object;		/* the texts are numbers of the arena's */
-	uint64_t put_gen;
-	uint32_t object_next;		/* the next in the chain of its identifier; 0: the last */
-	uint32_t node_next;		/* the next in the chain of its node number; 0: the last */
 
-	/* Stored remote snapshot, local edits, and active write. */
-	int has_entry;
-	int has_item;
-	unsigned item_kind;
-	uint32_t name_prev;		/* the one before in the chain of its folder and folded name; 0: the head */
+	/* The item as the service holds it; all zero, and a file, when it holds none. */
 	uint64_t item_size;
 	int64_t item_modified;
 	int64_t item_created;
-	int item_read_only;
+	uint64_t changed;
+
+	struct tree_local *local;	/* NULL: no change, write or replacement */
+	uint32_t *cache;		/* the numbers of the listed children, in the order of their names */
+
 	uint32_t item_name;
 	uint32_t item_version;
 	uint32_t item_url;
 	uint32_t shown_name;		/* the stored name's own number while they are the same text */
-	uint32_t name_next;		/* the next in the chain of its folder and folded name; 0: the last */
 
-	/* The objects the service has in this one, and the place among its folder's. */
+	/* The folder the service has it in, and the objects it has in this one. */
+	uint32_t svc_parent;		/* 0: none */
 	uint32_t svc_head;
 	uint32_t svc_prev;
 	uint32_t svc_next;
-	uint32_t svc_parent;		/* the folder the service has it in; 0: none */
-
-	struct tree_local *local;	/* NULL: no change, write or replacement */
-
-	/* Effective overlay state derived from item, non-suppressed edits, and write. */
-	int exists;
-	int removed_locally;
-	int subtree_removed_locally;	/* placement: it or a folder above it was removed here */
-	int has_local_content;
-	int local_name_priority;
-	uint32_t eff_parent;		/* the folder it lies in once the changes are laid over; 0: none */
+	uint32_t name_next;		/* the next in the chain of its folder and folded name; 0: the last */
+	uint32_t name_prev;		/* the one before in that chain; 0: the head */
 
 	/* Intrusive effective-parent children list for subtree walks. */
+	uint32_t eff_parent;		/* the folder it lies in once the changes are laid over; 0: none */
 	uint32_t eff_children_head;
 	uint32_t eff_prev;
 	uint32_t eff_next;
 
-	/* Placement and cycle-tracking flags. */
-	int in_service_ring;
-	int in_suppressed_list;
-	int in_ring_list;
-	int reachable_from_root;	/* 2: through a folder made here that shows at the top */
-	int was_removed;
-	int was_stopped;		/* 1: nothing below shows through it; 2: it has local content */
-	uint64_t visit_gen;
-	uint64_t work_gen;
-	uint64_t bfs_gen;
-	uint64_t walk_pos;
-
-	/* Visible placement and per-folder lazy disambiguated name cache. */
+	/* Where it is listed, and what is listed in it. */
 	uint32_t shown_parent;		/* the folder it is listed in; 0: not to be seen */
 	uint32_t shown_children_head;
 	uint32_t shown_prev;
 	uint32_t shown_next;
-	size_t shown_children_count;
+	uint32_t shown_children_count;
 
-	uint32_t *cache;		/* the numbers of the listed children, in the order of their names */
-	size_t cache_count;
-	uint64_t changed;
-	int cache_dirty;
 	uint32_t object_hash;		/* rules others out on a chain without reading their text */
+	uint32_t object_next;		/* the next in the chain of its identifier; 0: the last */
+	uint32_t node_next;		/* the next in the chain of its node number; 0: the last */
+
+	/* The marks of passes over the tree. */
+	uint32_t put_gen;
+	uint32_t visit_gen;
+	uint32_t work_gen;
+	uint32_t bfs_gen;
+	uint32_t walk_pos;
+	uint32_t cache_count;
+
+	/* What is stored of it. */
+	uint8_t has_entry;
+	uint8_t has_item;
+	uint8_t item_kind;
+	uint8_t item_read_only;
+
+	/* What the item, the changes not set aside, and the write come to. */
+	uint8_t exists;
+	uint8_t removed_locally;
+	uint8_t has_local_content;
+	uint8_t local_name_priority;
+
+	/* Placement and cycle-tracking flags. */
+	uint8_t in_service_ring;
+	uint8_t in_suppressed_list;
+	uint8_t in_ring_list;
+	uint8_t reachable_from_root;	/* 2: through a folder made here that shows at the top */
+	uint8_t subtree_removed_locally;	/* placement: it or a folder above it was removed here */
+	uint8_t was_removed;
+	uint8_t was_stopped;		/* 1: nothing below shows through it; 2: it has local content */
+	uint8_t cache_dirty;
 };
 
-/* The objects are most of the tree's memory: on a 64-bit machine one is 272 bytes. */
-_Static_assert(sizeof(void *) != 8U || sizeof(struct tree_obj) == 272U, "a tree object keeps its size");
+/* The objects are most of the tree's memory: on a 64-bit machine one is 192 bytes. */
+_Static_assert(sizeof(void *) != 8U || sizeof(struct tree_obj) == 192U, "a tree object keeps its size");
 
 /*
  * Complete visible cloud tree state, indexes, and identity mapping tables.
@@ -230,10 +236,10 @@ struct cl_tree {
 	struct tree_obj *root;
 	uint64_t start;
 	uint32_t next_seq;
-	uint64_t visit_gen;
-	uint64_t bfs_gen;
-	uint64_t work_gen;
-	uint64_t again_gen;
+	uint32_t visit_gen;
+	uint32_t bfs_gen;
+	uint32_t work_gen;
+	uint32_t again_gen;
 	int in_again;
 	size_t service_item_count;
 	size_t visible_count;
@@ -277,6 +283,7 @@ static uint64_t tree_hash_name(const struct tree_obj *parent, const char *name);
 static uint64_t tree_hash_u64(uint64_t value);
 static int tree_ascii_lower(int ch);
 static struct tree_obj *tree_at(const struct cl_tree *tree, uint32_t number);
+static uint32_t tree_next_gen(struct cl_tree *tree, uint32_t *gen, size_t field);
 static unsigned tree_eff_kind(const struct tree_obj *obj);
 static uint64_t tree_eff_size(const struct tree_obj *obj);
 static int64_t tree_eff_modified(const struct tree_obj *obj);
@@ -329,9 +336,9 @@ static void tree_local_trim_targets(struct cl_tree *tree, const struct tree_edit
 static int tree_add_suppressed(struct cl_tree *tree, struct tree_obj *obj);
 static size_t tree_drop_listed(struct tree_obj **list, size_t count, const struct tree_obj *obj);
 static int tree_add_ring(struct cl_tree *tree, struct tree_obj *obj);
-static int tree_resolve_cycles_from(struct cl_tree *tree, struct tree_obj *start_obj, struct tree_obj ***touched, size_t *touched_count, size_t *touched_cap, uint64_t wgen);
+static int tree_resolve_cycles_from(struct cl_tree *tree, struct tree_obj *start_obj, struct tree_obj ***touched, size_t *touched_count, size_t *touched_cap, uint32_t wgen);
 static int tree_push_work(struct tree_obj ***list, size_t *count, size_t *cap, struct tree_obj *obj);
-static int tree_push_unique(struct tree_obj ***list, size_t *count, size_t *cap, struct tree_obj *obj, uint64_t wgen);
+static int tree_push_unique(struct tree_obj ***list, size_t *count, size_t *cap, struct tree_obj *obj, uint32_t wgen);
 static void tree_recompute_placement(struct cl_tree *tree, struct tree_obj *obj);
 static int tree_propagate_subtree(struct cl_tree *tree, struct tree_obj *root_sub);
 static int tree_cache_work_cmp(const void *a, const void *b);
@@ -377,7 +384,13 @@ cl_tree_new(
 	}
 	created->start = start;
 	created->next_seq = 2U;
-	created->again_gen = 1ULL;
+	created->again_gen = 1U;
+#ifdef CL_TREE_TEST_HOOKS
+	/* Lets a test start three of the pass counts near where they come round. */
+	created->visit_gen = cl_tree_test_gen;
+	created->bfs_gen = cl_tree_test_gen;
+	created->work_gen = cl_tree_test_gen;
+#endif
 
 	/* Makes the place the objects and their texts are kept in. */
 	error = cl_arena_new(sizeof(struct tree_obj), &created->arena);
@@ -1344,7 +1357,7 @@ cl_tree_again(
 	/* Advances the put generation so untouched entries are detected at end. */
 	if (tree == NULL)
 		return;
-	tree->again_gen++;
+	(void)tree_next_gen(tree, &tree->again_gen, offsetof(struct tree_obj, put_gen));
 	tree->in_again = 1;
 	tree->root->put_gen = tree->again_gen;
 }
@@ -2021,6 +2034,43 @@ tree_at(
 	/* A link of 0 has no object behind it. */
 	obj = cl_arena_at(tree->arena, number);
 	return obj;
+}
+
+/*
+ * Begins the next pass of one kind and gives its mark; field is the place in an
+ * object of that kind's mark.  When the count comes round, the marks of the kind
+ * are cleared on every object, so that an old one cannot be taken for a new one.
+ * The other kinds' marks, which an outer pass may be using, are left alone.
+ */
+static uint32_t
+tree_next_gen(
+	struct cl_tree *tree,
+	uint32_t *gen,
+	size_t field)
+{
+	struct tree_obj *obj;
+	uint32_t *mark;
+	uint32_t number;
+	uint32_t last;
+
+	/* 0 is the mark of an object no pass has been to, so it is never given. */
+	(*gen)++;
+	if (*gen != 0U)
+		return *gen;
+
+	/* Clears the mark of the kind on every object in use. */
+	last = cl_arena_last(tree->arena);
+	for (number = 1U; number <= last; number++) {
+		obj = tree_at(tree, number);
+		if (obj->number == 0U)
+			continue;
+		mark = (uint32_t *)((unsigned char *)obj + field);
+		*mark = 0U;
+	}
+
+	/* Succeeded: the count goes on from its first value. */
+	*gen = 1U;
+	return 1U;
 }
 
 /* The kind the object shows as. */
@@ -3079,7 +3129,9 @@ tree_stage_input(
 		stage->item_size = item->size;
 		stage->item_modified = item->modified;
 		stage->item_created = item->created;
-		stage->item_read_only = item->read_only;
+		stage->item_read_only = 0;
+		if (item->read_only != 0)
+			stage->item_read_only = 1;
 		error = cl_arena_text(tree->arena, item->name, &stage->item_name);
 		if (error == 0)
 			error = cl_arena_text(tree->arena, item->version, &stage->item_version);
@@ -3732,7 +3784,7 @@ tree_push_unique(
 	size_t *count,
 	size_t *cap,
 	struct tree_obj *obj,
-	uint64_t wgen)
+	uint32_t wgen)
 {
 	if (obj == NULL || obj->work_gen == wgen)
 		return 0;
@@ -3748,7 +3800,7 @@ tree_resolve_cycles_from(
 	struct tree_obj ***touched,
 	size_t *touched_count,
 	size_t *touched_cap,
-	uint64_t wgen)
+	uint32_t wgen)
 {
 	struct tree_obj **path;
 	size_t path_cap;
@@ -3766,10 +3818,9 @@ tree_resolve_cycles_from(
 		size_t cycle_start;
 		size_t idx;
 		size_t replacers;
-		uint64_t gen;
+		uint32_t gen;
 
-		tree->visit_gen++;
-		gen = tree->visit_gen;
+		gen = tree_next_gen(tree, &tree->visit_gen, offsetof(struct tree_obj, visit_gen));
 		path_len = 0U;
 		cur = start_obj;
 		cycle_start = 0U;
@@ -3787,7 +3838,7 @@ tree_resolve_cycles_from(
 				break;
 			}
 			cur->visit_gen = gen;
-			cur->walk_pos = path_len;
+			cur->walk_pos = (uint32_t)path_len;
 			error = tree_push_work(&path, &path_len, &path_cap, cur);
 			if (error != 0) {
 				free(path);
@@ -3880,7 +3931,7 @@ tree_recompute_placement(
 	struct tree_obj *old_shown_parent;
 	struct tree_obj *new_shown_parent;
 	struct tree_obj *cur;
-	uint64_t gen;
+	uint32_t gen;
 	size_t replacers;
 	int hit_removed;
 	int reached_root;
@@ -3903,8 +3954,7 @@ tree_recompute_placement(
 	 * and what lies under it is reached through it.
 	 */
 	under_local = 0;
-	tree->visit_gen++;
-	gen = tree->visit_gen;
+	gen = tree_next_gen(tree, &tree->visit_gen, offsetof(struct tree_obj, visit_gen));
 	replacers = tree_replaced_by_count(obj);
 	if (obj->exists != 0 && replacers == 0U) {
 		cur = tree_at(tree, obj->eff_parent);
@@ -3976,15 +4026,14 @@ tree_propagate_subtree(
 	size_t head;
 	size_t tail;
 	size_t cap;
-	uint64_t bfs_gen;
+	uint32_t bfs_gen;
 	int error;
 
 	queue = NULL;
 	head = 0U;
 	tail = 0U;
 	cap = 0U;
-	tree->bfs_gen++;
-	bfs_gen = tree->bfs_gen;
+	bfs_gen = tree_next_gen(tree, &tree->bfs_gen, offsetof(struct tree_obj, bfs_gen));
 
 	error = tree_push_work(&queue, &tail, &cap, root_sub);
 	if (error != 0)
@@ -4087,15 +4136,14 @@ tree_update_walk(
 	struct tree_obj **work;
 	size_t work_count;
 	size_t work_cap;
-	uint64_t wgen;
+	uint32_t wgen;
 	size_t idx;
 	int error;
 
 	work = NULL;
 	work_count = 0U;
 	work_cap = 0U;
-	tree->work_gen++;
-	wgen = tree->work_gen;
+	wgen = tree_next_gen(tree, &tree->work_gen, offsetof(struct tree_obj, work_gen));
 
 	/* Re-evaluates any previously suppressed MOVE objects whose cycle may have opened. */
 	for (idx = 0U; idx < tree->suppressed_count; idx++) {

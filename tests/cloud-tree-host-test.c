@@ -182,6 +182,12 @@ static unsigned long test_local_calls;
 
 int cl_tree_test_local(void);
 size_t cl_tree_test_locals(const struct cl_tree *tree);
+
+/* Where a new tree's pass counts begin; the build can set them near the end. */
+#ifndef TEST_TREE_GEN
+#define TEST_TREE_GEN		0U
+#endif
+uint32_t cl_tree_test_gen = TEST_TREE_GEN;
 #endif
 
 #ifdef CL_ARENA_TEST_HOOKS

@@ -5,8 +5,9 @@
 #
 #   sh tests/cloud-tree-host-test.sh OUTDIR
 #
-# It runs once plainly and once under ASan and UBSan with the given-back places
-# of the arena poisoned.  The last line is "cloud-tree: PASS" or "cloud-tree:
+# It runs once plainly, once under ASan and UBSan with the given-back places of
+# the arena poisoned, and once more under them with the tree's pass counts
+# starting near their end, so that they come round.  The last line is "cloud-tree: PASS" or "cloud-tree:
 # FAIL (number)".
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 set -eu
@@ -40,6 +41,8 @@ build() {
 build -o "$OUT/cloud-tree-host-test"
 # shellcheck disable=SC2086
 build $ASAN -o "$OUT/cloud-tree-host-test-asan"
+# shellcheck disable=SC2086
+build $ASAN -DTEST_TREE_GEN='(UINT32_MAX-1000U)' -o "$OUT/cloud-tree-host-test-round"
 
 echo "== cloud-tree-host-test"
 if ! timeout 120 "$OUT/cloud-tree-host-test"; then
@@ -48,6 +51,11 @@ if ! timeout 120 "$OUT/cloud-tree-host-test"; then
 fi
 echo "== cloud-tree-host-test-asan"
 if ! timeout 600 "$OUT/cloud-tree-host-test-asan"; then
+	echo "cloud-tree: FAIL (1)"
+	exit 1
+fi
+echo "== cloud-tree-host-test-round"
+if ! timeout 600 "$OUT/cloud-tree-host-test-round"; then
 	echo "cloud-tree: FAIL (1)"
 	exit 1
 fi
