@@ -511,6 +511,8 @@ places_add_folder(
 		if (match != 0)
 			continue;
 		icon = places_folders[index].icon;
+
+		/* The Desktop leads to the user's desktop folder. */
 		if (index == PLACES_DESKTOP)
 			desktop = 1;
 	}
@@ -540,6 +542,8 @@ places_add_folder(
 	place = places_add(places, FM_SECTION_FAVORITES, icon, label, FM_LOCATION_FOLDER, folder);
 	if (place == NULL)
 		return;
+
+	/* The writer of the list puts the Desktop's own line for it. */
 	place->desktop = desktop;
 
 	/* A folder a server holds is not asked about, so that a slow one does not hold the window: it is shown as there. */

@@ -74,6 +74,8 @@ user_dirs_line(
 {
 	char value[USER_DIRS_ROOM];
 	const char *at;
+	size_t key_length;
+	size_t variable_length;
 	size_t home_length;
 	size_t length;
 	int differs;
@@ -85,20 +87,22 @@ user_dirs_line(
 		at++;
 
 	/* Only the desktop folder's line, whose value is quoted (a comment starts with another character). */
-	differs = strncmp(at, "XDG_DESKTOP_DIR=\"", strlen("XDG_DESKTOP_DIR=\""));
+	key_length = strlen("XDG_DESKTOP_DIR=\"");
+	differs = strncmp(at, "XDG_DESKTOP_DIR=\"", key_length);
 	if (differs != 0)
 		return 0;
-	at += strlen("XDG_DESKTOP_DIR=\"");
+	at += key_length;
 
 	/* A folder is under the home, written $HOME, or an absolute path; no other form counts. */
 	length = 0;
-	differs = strncmp(at, "$HOME", strlen("$HOME"));
-	if (differs == 0 && (at[strlen("$HOME")] == '/' || at[strlen("$HOME")] == '"')) {
+	variable_length = strlen("$HOME");
+	differs = strncmp(at, "$HOME", variable_length);
+	if (differs == 0 && (at[variable_length] == '/' || at[variable_length] == '"')) {
 		written = snprintf(value, sizeof(value), "%s", home);
 		if (written < 0 || (size_t)written >= sizeof(value))
 			return 0;
 		length = (size_t)written;
-		at += strlen("$HOME");
+		at += variable_length;
 	} else if (*at != '/') {
 		return 0;
 	}
@@ -205,16 +209,14 @@ user_dirs_desktop(
 	if (file != NULL)
 		(void)fclose(file);
 
-	/* Succeeded: the folder the file names. */
-	if (found)
-		return 0;
-
 	/* No line named a folder: the usual one. */
-	error = user_dirs_desktop_home(home, folder, size);
-	if (error != 0)
-		return error;
+	if (!found) {
+		error = user_dirs_desktop_home(home, folder, size);
+		if (error != 0)
+			return error;
+	}
 
-	/* Succeeded: Desktop in the home. */
+	/* Succeeded: the folder is written, the file's or Desktop in the home. */
 	return 0;
 }
 
