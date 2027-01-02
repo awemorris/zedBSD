@@ -28,6 +28,12 @@
  * is not active (the login screen, a lock) may not change anything
  * (D-AUTH2).
  *
+ * The system indicator's popup (status-display.c), which is the
+ * compositor's own and closes on a lock, asks the same without an object:
+ * the displays that show something, the panel's light and a display's
+ * scale.  Its list of the displays is kept and made again only when what it
+ * says may have changed, since a display's scale is read from the driver.
+ *
  * A request's result says whether its choice was written to displays.conf;
  * the file I/O thread writes it (heads.c), so the result is held until the
  * writing that holds the choice is over, and, for a move of the output to
@@ -40,6 +46,8 @@
 #include "netdisp.h"
 
 #include "userland/desktop/libkeiland/system/kl-system-protocol.h"
+
+#include <keiland/keiland.h>
 
 #include <errno.h>
 #include <stdio.h>
@@ -78,6 +86,25 @@ static struct {
 	unsigned boot_light_done;
 	unsigned boot_light_tries;
 } displays_state;
+
+/*
+ * The popup's list of the displays and what it was made from: the
+ * snapshot's serial, the output's scale, the anchor and whether its output
+ * is open, the mode, the state of a trial of a resolution and whether a
+ * game is shown.  The event loop's thread's alone.
+ */
+static struct {
+	unsigned made;
+	uint32_t serial;
+	unsigned scale120;
+	VkDisplayKHR anchor;
+	unsigned open;
+	unsigned mode;
+	unsigned resolution;
+	unsigned game;
+	size_t count;
+	struct kwl_display_brief list[KWL_COMPOSE_DISPLAYS];
+} displays_briefs;
 
 /*
  * A result held back (in the order held): the object (its going forgets
@@ -140,6 +167,9 @@ static size_t displays_put_word(unsigned char *payload, size_t offset, uint32_t 
 static size_t displays_put_string(unsigned char *payload, size_t offset, const char *text);
 static uint32_t displays_word(const unsigned char *bytes, size_t offset);
 static void displays_pending_fired(void *context, struct kwl_timer *timer);
+static int displays_briefs_stale(struct kwl_server *server);
+static void displays_briefs_make(struct kwl_server *server);
+static struct kwl_display_brief *displays_brief_add(const char *key, unsigned slot);
 
 /*
  * Makes a displays object for a manager's get_displays (new id), and sends
@@ -525,6 +555,119 @@ kwl_displays_light_done(
 		printf("KWL DISPLAYS light error=%d percent=%u\n", error, percent);
 }
 
+/*
+ * Lists the displays that show something now for the system indicator's
+ * popup, at most capacity of them, and returns how many: the connected
+ * ones on the anchor's output or a head (not one turned off, unless the
+ * anchor shows it), then the network's.  Nothing without the device.
+ */
+size_t
+kwl_displays_briefs(
+	struct kwl_server *server,
+	struct kwl_display_brief *briefs,
+	size_t capacity)
+{
+	size_t count;
+	int stale;
+
+	/* Without the device there is nothing to list. */
+	if (server->compose == NULL)
+		return 0U;
+
+	/* Made again only when what it says may have changed. */
+	stale = displays_briefs_stale(server);
+	if (stale)
+		displays_briefs_make(server);
+
+	/* As many as the caller has room for. */
+	count = displays_briefs.count;
+	if (count > capacity)
+		count = capacity;
+	memcpy(briefs, displays_briefs.list, count * sizeof(briefs[0]));
+
+	/* Succeeded: how many were written. */
+	return count;
+}
+
+/*
+ * Gives the built-in panel's light: the display thread's last reading, or
+ * the one kept while the lid holds the panel out.  Returns 0, EAGAIN while
+ * it is opened, or the error of having none.
+ */
+int
+kwl_displays_light(
+	struct kwl_server *server,
+	unsigned *percent)
+{
+	int error;
+
+	/* As the snapshot reads it. */
+	error = displays_light_get(server, percent);
+	return error;
+}
+
+/*
+ * Sets the built-in panel's light as it is dragged (final 0: set, not
+ * written) and at its end (final: set, written to displays.conf and told to
+ * the displays objects).  Returns 0 or the error of having no light.
+ */
+int
+kwl_displays_light_slide(
+	struct kwl_server *server,
+	unsigned percent,
+	unsigned final)
+{
+	int saved;
+	int error;
+
+	/* Within the whole range. */
+	if (percent > 100U)
+		percent = 100U;
+
+	/* On the way it is only set, or kept for the opening while the lid holds the panel out. */
+	if (final == 0U) {
+		if (server->backlight_out) {
+			if (server->backlight_state == KWL_BACKLIGHT_NONE)
+				return server->backlight_error;
+			server->backlight_saved = percent;
+			return 0;
+		}
+
+		/* Set by the display thread. */
+		error = kwl_backlight_set(server, percent);
+		return error;
+	}
+
+	/* At the end it is set and kept. */
+	error = displays_light_set(server, percent, &saved);
+	printf("KWL DISPLAYS popup light percent=%u error=%d saved=%d\n", percent, error, saved);
+	if (error != 0)
+		return error;
+	kwl_displays_tell(server);
+
+	/* Succeeded: the light is set and told. */
+	return 0;
+}
+
+/*
+ * Chooses a display's scale (in 120ths) by its key, as set_scale does: shown
+ * at once, written for the monitor and told to the displays objects.
+ * Returns 0 or kwl_output_scale_set's error.
+ */
+int
+kwl_displays_choose_scale(
+	struct kwl_server *server,
+	const char *key,
+	unsigned scale120)
+{
+	int saved;
+	int error;
+
+	/* The choice's writing goes on by itself. */
+	error = kwl_output_scale_set(server, key, scale120, &saved);
+	return error;
+}
+
 /* Sends an object the snapshot: an output event for each display connected, then done. */
 static void
 displays_snapshot(
@@ -863,6 +1006,148 @@ displays_label(
 
 	/* Succeeded: the key itself. */
 	(void)snprintf(label, size, "%s", key);
+}
+
+/* Tells whether the popup's list of the displays may say something else by now. */
+static int
+displays_briefs_stale(
+	struct kwl_server *server)
+{
+	struct kwl_compose *compose;
+	unsigned game;
+
+	/* Never made, or the displays or their snapshot changed. */
+	compose = server->compose;
+	if (!displays_briefs.made || displays_briefs.serial != displays_state.serial)
+		return 1;
+
+	/* The anchor's output, its scale or the mode changed. */
+	if (displays_briefs.scale120 != server->scale120 ||
+	    displays_briefs.anchor != compose->display ||
+	    displays_briefs.open != compose->output_open ||
+	    displays_briefs.mode != compose->display_mode)
+		return 1;
+
+	/* A trial of a resolution or a game came or went, which keep a scale from being chosen. */
+	game = server->scanout != NULL;
+	if (displays_briefs.resolution != (unsigned)compose->resolution.state ||
+	    displays_briefs.game != game)
+		return 1;
+
+	/* Succeeded: it stands. */
+	return 0;
+}
+
+/* Makes the popup's list of the displays, asking the scale of each that shows something. */
+static void
+displays_briefs_make(
+	struct kwl_server *server)
+{
+	struct kwl_output_scale_state state;
+	struct kwl_display_brief *brief;
+	struct kwl_compose *compose;
+	const struct kwl_head *head;
+	const char *panel;
+	const char *key;
+	VkDisplayKHR display;
+	unsigned index;
+	unsigned slot;
+	unsigned step;
+	int anchor;
+	int off;
+
+	/* What the list is made from. */
+	compose = server->compose;
+	displays_briefs.made = 1U;
+	displays_briefs.serial = displays_state.serial;
+	displays_briefs.scale120 = server->scale120;
+	displays_briefs.anchor = compose->display;
+	displays_briefs.open = compose->output_open;
+	displays_briefs.mode = compose->display_mode;
+	displays_briefs.resolution = (unsigned)compose->resolution.state;
+	displays_briefs.game = server->scanout != NULL;
+	displays_briefs.count = 0U;
+
+	/* Each connected display that the anchor's output or a head shows. */
+	for (index = 0U; index < compose->display_count; index++) {
+		display = compose->displays[index];
+		key = compose->display_names[index];
+
+		/* The anchor's output, or the head that shows it. */
+		anchor = display == compose->display && compose->output_open;
+		slot = KWL_PLANE_SLOTS;
+		if (anchor)
+			slot = KWL_PLANE_ANCHOR;
+		for (step = 0U; step < KWL_HEADS && slot == KWL_PLANE_SLOTS; step++) {
+			head = &compose->heads[step];
+			if (head->open && !head->lost && !head->virtual_rdp && head->display == display)
+				slot = step + 1U;
+		}
+		if (slot == KWL_PLANE_SLOTS)
+			continue;
+
+		/* One turned off is left out, unless the desktop is on it still. */
+		off = kwl_displays_is_off(&compose->config, key);
+		if (off && !anchor)
+			continue;
+
+		/* Its label: the built-in panel's in the user's language. */
+		brief = displays_brief_add(key, slot);
+		if (brief == NULL)
+			break;
+		panel = strstr(key, ":edp:");
+		if (panel != NULL) {
+			(void)snprintf(brief->label, sizeof(brief->label), "%s", kl_tr("Built-in display"));
+		} else {
+			displays_label(key, brief->label, sizeof(brief->label));
+		}
+		brief->internal = (unsigned)kwl_output_display_internal(server, display);
+
+		/* Its scale, the steps it offers and why they cannot be chosen. */
+		kwl_output_scale_report(server, display, key, &state);
+		brief->why = state.why;
+		brief->current = state.current;
+		brief->scale = kwl_scale_percent(state.current);
+		brief->offered_count = state.offered_count;
+		for (step = 0U; step < state.offered_count && step < KWL_SCALE_STEPS; step++)
+			brief->offered[step] = state.offered[step];
+	}
+
+	/* Then the network's displays, whose scale is not chosen here. */
+	for (index = 0U; index < KWL_HEADS; index++) {
+		head = &compose->heads[index];
+		if (!head->open || !head->virtual_rdp)
+			continue;
+		brief = displays_brief_add(head->name, index + 1U);
+		if (brief == NULL)
+			break;
+		(void)snprintf(brief->label, sizeof(brief->label), "%s", kl_tr("Network Display"));
+		brief->why = KWL_SCALE_WHY_FIXED;
+		brief->current = head->scale120;
+		brief->scale = kwl_scale_percent(head->scale120);
+	}
+}
+
+/* Adds an empty entry of a key and a slot to the popup's list; NULL when it is full. */
+static struct kwl_display_brief *
+displays_brief_add(
+	const char *key,
+	unsigned slot)
+{
+	struct kwl_display_brief *brief;
+
+	/* No room past the displays there can be. */
+	if (displays_briefs.count >= KWL_COMPOSE_DISPLAYS)
+		return NULL;
+
+	/* The next entry, empty but for what it is. */
+	brief = &displays_briefs.list[displays_briefs.count++];
+	memset(brief, 0, sizeof(*brief));
+	brief->key = key;
+	brief->slot = slot;
+
+	/* Succeeded: the entry. */
+	return brief;
 }
 
 /* Reads the panel's light (the display thread's last reading): the one kept for the opening while the lid holds the panel out. */

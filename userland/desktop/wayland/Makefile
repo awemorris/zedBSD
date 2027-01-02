@@ -207,6 +207,7 @@ KEILAND_SOURCES := \
 	userland/desktop/wayland/text-wrap.c \
 	userland/desktop/wayland/typed-character.c \
 	userland/desktop/wayland/bluetooth-bar.c \
+	userland/desktop/wayland/status-display.c \
 	userland/desktop/wayland/status-draw.c \
 	userland/desktop/wayland/status-frame.c \
 	userland/desktop/wayland/status-input.c \

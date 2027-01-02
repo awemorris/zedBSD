@@ -1542,6 +1542,32 @@ void kwl_output_scale_report(struct kwl_server *server, VkDisplayKHR display, co
 int kwl_output_scale_set(struct kwl_server *server, const char *key, unsigned scale120, int *saved);
 void kwl_output_resolution_report(struct kwl_server *server, const char *key, unsigned *state, uint32_t *remaining_ms);
 
+/*
+ * One display as the system indicator's popup shows it (displays-shell.c):
+ * only a display that shows something now.  The key is the compositor's own
+ * and lasts until the displays change; the label is in the user's language.
+ * slot is the place in the plane of the output it shows (the anchor's or a
+ * head's), scale the percent it is shown at, why and offered as
+ * kwl_output_scale_report's (current and offered in 120ths, scale.h).
+ */
+struct kwl_display_brief {
+	const char *key;
+	char label[64];
+	unsigned internal;
+	unsigned slot;
+	unsigned scale;
+	unsigned why;
+	unsigned offered[KWL_SCALE_STEPS];
+	unsigned offered_count;
+	unsigned current;
+};
+
+/* The popup's view of the displays, and what it changes on them (displays-shell.c). */
+size_t kwl_displays_briefs(struct kwl_server *server, struct kwl_display_brief *briefs, size_t capacity);
+int kwl_displays_light(struct kwl_server *server, unsigned *percent);
+int kwl_displays_light_slide(struct kwl_server *server, unsigned percent, unsigned final);
+int kwl_displays_choose_scale(struct kwl_server *server, const char *key, unsigned scale120);
+
 /* The capture's copy of a frame's swapchain image (shot.c, ws173-p002). */
 void kwl_shot_record(struct kwl_server *server, struct kwl_list *command, VkImage image);
 void kwl_screenshot_record(struct kwl_server *server, struct kwl_list *command, VkImage image);

@@ -92,7 +92,11 @@ static const struct kwl_status_page_ops *const status_pages[KWL_STATUS_PAGES] = 
 	&kwl_status_controls_page,
 	&kwl_status_news_page,
 	&kwl_status_more_page,
-	&kwl_status_wifi_page
+	&kwl_status_wifi_page,
+	&kwl_status_bluetooth_page,
+	&kwl_status_sound_page,
+	&kwl_status_display_page,
+	&kwl_status_power_page
 };
 
 /* The names of the foot's titles in the log, in the order of the top pages. */

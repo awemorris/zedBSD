@@ -7,11 +7,12 @@
 
 /*
  * The host check of the three top pages of the system indicator's popup
- * (userland/desktop/wayland/status-top.c): their places, what they draw and
- * what a press, a drag or the wheel asks for.  The states of the network,
- * Bluetooth, the cloud, the sound, the input method, the recording, the
- * power and the notifications are stubs the cases set, and the drawing calls
- * of the glass are stubs that keep what they are asked to draw.
+ * (userland/desktop/wayland/status-top.c, with the display's tile and light
+ * box of status-display.c): their places, what they draw and what a press, a
+ * drag or the wheel asks for.  The states of the network, Bluetooth, the
+ * cloud, the sound, the displays, the input method, the recording, the power
+ * and the notifications are stubs the cases set, and the drawing calls of
+ * the glass are stubs that keep what they are asked to draw.
  *
  * The expected places are worked out by hand from the measures of the popup
  * (the comments show the arithmetic), not taken from what the code prints.
@@ -182,6 +183,7 @@ main(
 #include "userland/desktop/wayland/status-top.c"
 #include "userland/desktop/wayland/status-draw.c"
 #include "userland/desktop/wayland/status-rules.c"
+#include "userland/desktop/wayland/status-display.c"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -245,6 +247,12 @@ struct test_state {
 	unsigned phase;
 	int percent;
 	unsigned notices;
+	unsigned displays;
+	unsigned internal;
+	unsigned light;
+	int light_error;
+	unsigned popup_slot;
+	uint64_t now;
 };
 
 /* The state of the case. */
@@ -255,6 +263,10 @@ static struct kwl_server test_server;
 
 /* The notifications, newest first, as the stub log gives them. */
 static struct kwl_notification test_notices[5];
+
+/* The timer the light's keeping armed, or NULL, and the time it is due. */
+static struct kwl_timer *test_timer;
+static uint64_t test_timer_at;
 
 /* The model the stub log is asked of; only its address is used. */
 static struct kwl_notify_model test_model;
@@ -743,6 +755,102 @@ kwl_status_panel_dismiss(
 	test_call(via, 2U);
 }
 
+/* The displays shown: the built-in panel at 150% on the anchor, then an outside one at 100%. */
+size_t
+kwl_displays_briefs(
+	struct kwl_server *server,
+	struct kwl_display_brief *briefs,
+	size_t capacity)
+{
+	size_t index;
+
+	(void)server;
+	for (index = 0U; index < test_state.displays && index < capacity; index++) {
+		memset(&briefs[index], 0, sizeof(briefs[index]));
+		briefs[index].key = index == 0U ? "a:edp:1" : "b:dp:2";
+		briefs[index].internal = index == 0U ? test_state.internal : 0U;
+		briefs[index].slot = (unsigned)index;
+		briefs[index].scale = index == 0U ? 150U : 100U;
+	}
+
+	return index;
+}
+
+/* The panel's light. */
+int
+kwl_displays_light(
+	struct kwl_server *server,
+	unsigned *percent)
+{
+	(void)server;
+	if (test_state.light_error != 0)
+		return test_state.light_error;
+	*percent = test_state.light;
+	return 0;
+}
+
+/* The light asked for; the panel reports it only later, so the stub keeps its value. */
+int
+kwl_displays_light_slide(
+	struct kwl_server *server,
+	unsigned percent,
+	unsigned final)
+{
+	(void)server;
+	if (final != 0U)
+		test_call("light-final", percent);
+	else
+		test_call("light-step", percent);
+	return 0;
+}
+
+unsigned
+kwl_status_panel_open_output(
+	void)
+{
+	return test_state.popup_slot;
+}
+
+/* The clock and the timers. */
+uint64_t
+kwl_milliseconds(
+	void)
+{
+	return test_state.now;
+}
+
+void
+kwl_timer_init(
+	struct kwl_timer *timer,
+	const char *name,
+	kwl_timer_fire_fn *fire)
+{
+	memset(timer, 0, sizeof(*timer));
+	timer->name = name;
+	timer->fire = fire;
+}
+
+void
+kwl_timer_set(
+	struct kwl_server *server,
+	struct kwl_timer *timer,
+	uint64_t at_ms)
+{
+	(void)server;
+	test_timer = timer;
+	test_timer_at = at_ms;
+}
+
+void
+kwl_timer_disarm(
+	struct kwl_timers *timers,
+	struct kwl_timer *timer)
+{
+	(void)timers;
+	if (test_timer == timer)
+		test_timer = NULL;
+}
+
 /* A machine with everything, sound on at 40. */
 static void
 reset(
@@ -769,6 +877,14 @@ reset(
 	test_server.dirty = 0U;
 	test_draws = 0U;
 	test_call_count = 0U;
+
+	/* No display shown unless a case says so, and no light held. */
+	test_state.internal = 1U;
+	test_state.light = 78U;
+	test_state.now = 1000U;
+	test_timer = NULL;
+	memset(&display_view, 0, sizeof(display_view));
+	memset(&display_keep_timer, 0, sizeof(display_keep_timer));
 }
 
 /* Lays a pane of a page out as the frame does. */
@@ -1215,6 +1331,118 @@ case_controls_narrow(
 	check(test_list.height == 326, "two rows of tiles and the box");
 }
 
+/* The display's tile, and the light's box beside the sound's. */
+static void
+case_controls_display(
+	void)
+{
+	const struct kwl_status_item *item;
+
+	reset();
+	test_state.displays = 2U;
+	lay(&kwl_status_controls_page, 0U, 568);
+
+	/* Four tiles: (568 - 3*10) / 4 = 134, the last 568 - 3*144 = 136. */
+	check(test_list.count == 12U, "twelve places");
+	check(item_is(0U, "wifi", 0, 0, 134, 106) && item_is(4U, "cloud", 288, 0, 134, 106), "the tiles narrow to four");
+	check(item_is(6U, "display", 432, 0, 136, 106), "the display tile, with no corner");
+
+	/* The two boxes: (568 - 10) / 2 = 279, the light's from 289; both 94 high at y = 116. */
+	check(item_is(7U, "mute", 0, 116, 44, 44) && item_is(8U, "sound-more", 44, 116, 235, 44), "the sound's upper line");
+	check(item_is(9U, "volume", 14, 170, 251, 28), "the sound's track");
+	check(item_is(10U, "brightness-more", 289, 116, 279, 44), "the light's upper line");
+	check(item_is(11U, "brightness", 303, 170, 251, 28), "the light's track");
+	item = item_of("brightness");
+	check(item != NULL && item->flags == (KWL_STATUS_ITEM_SLIDER | KWL_STATUS_ITEM_WHEEL), "the light's track is a slider that takes the wheel");
+	check(test_list.height == 210, "106 + 10 + 94 high");
+
+	/* The tile's words, unlit; its mark like a corner's, 22 left of the tile's right edge. */
+	draw(&kwl_status_controls_page, 0U, 568);
+	check(text_of("Display") != NULL && coloured(text_of("Display"), kwl_status_ink, 1.0f), "the display tile's name, unlit");
+	check(text_of("Scale 150%") != NULL && icon_of(GLASS_ICON_MONITOR) != NULL, "the scale of the display the popup is on");
+
+	/* The light's box at 389, 316: the sun at 10, the name at 48, the value before the mark. */
+	check(icon_of(GLASS_ICON_SUN) != NULL && icon_of(GLASS_ICON_SUN)->x == 399.0f && icon_of(GLASS_ICON_SUN)->y == 326.0f, "the sun");
+	check(text_of("Brightness") != NULL && text_of("Brightness")->x == 437.0f && text_of("Brightness")->y == 344.0f, "the box's name");
+	check(text_of("78%") != NULL && text_of("78%")->x == 598.0f && coloured(text_of("78%"), kwl_status_soft, 1.0f), "the light's value");
+
+	/* On the other output the tile says that display's scale. */
+	test_state.popup_slot = 1U;
+	draw(&kwl_status_controls_page, 0U, 568);
+	check(text_of("Scale 100%") != NULL, "the popup's display's scale");
+	test_state.popup_slot = 0U;
+
+	/* Presses: the tile and the light's line open the page. */
+	press(&kwl_status_controls_page, "display", 10);
+	check(called(go_to(KWL_STATUS_DISPLAY), NULL), "the display tile opens the page");
+	press(&kwl_status_controls_page, "brightness-more", 10);
+	check(called(go_to(KWL_STATUS_DISPLAY), NULL), "the light's line opens the page");
+	press(&kwl_status_controls_page, "sound-more", 10);
+	check(called(go_to(KWL_STATUS_SOUND), NULL), "the sound page still");
+
+	/* A drag of the light: the ends of the knob's way, 14 and 251 - 14 = 237, are 0 and 100; only the end keeps it. */
+	item = item_of("brightness");
+	if (item == NULL) {
+		check(0, "the light's track is there");
+		return;
+	}
+
+	test_call_count = 0U;
+	kwl_status_controls_page.slide(&test_server, item, 14, 0U);
+	check(called("light-step 0", NULL), "a drag's step sets the light only");
+	test_call_count = 0U;
+	kwl_status_controls_page.slide(&test_server, item, 237, 1U);
+	check(called("light-final 100", NULL), "the drag's end keeps it");
+
+	/* The wheel: five a step, not kept until 400 ms after the last one, going on from the value asked for. */
+	test_state.now = 5000U;
+	test_call_count = 0U;
+	kwl_status_controls_page.wheel(&test_server, item, 1);
+	check(called("light-step 83", NULL) && test_timer != NULL && test_timer_at == 5400U, "a step up from 78, kept later");
+	test_state.now = 5100U;
+	test_call_count = 0U;
+	item = item_of("brightness-more");
+	kwl_status_controls_page.wheel(&test_server, item, -1);
+	check(called("light-step 78", NULL) && test_timer_at == 5500U, "the next step from the value asked for");
+	test_call_count = 0U;
+	if (test_timer != NULL)
+		test_timer->fire(&test_server, test_timer);
+	check(called("light-final 78", NULL), "kept once the wheel stops");
+
+	/* Past the ends. */
+	test_state.now = 9000U;
+	test_state.light = 98U;
+	test_call_count = 0U;
+	kwl_status_controls_page.wheel(&test_server, item, 1);
+	check(called("light-step 100", NULL), "up from 98 stops at 100");
+	test_state.now = 20000U;
+	test_state.light = 3U;
+	test_call_count = 0U;
+	kwl_status_controls_page.wheel(&test_server, item, -1);
+	check(called("light-step 0", NULL), "down from 3 stops at 0");
+
+	/* No light that can be set: the sound takes the width. */
+	reset();
+	test_state.displays = 2U;
+	test_state.light_error = ENOTSUP;
+	lay(&kwl_status_controls_page, 0U, 568);
+	check(test_list.count == 10U && item_is(9U, "volume", 14, 170, 540, 28), "without a light the sound is full width");
+	reset();
+	test_state.displays = 1U;
+	test_state.internal = 0U;
+	lay(&kwl_status_controls_page, 0U, 568);
+	check(test_list.count == 10U && item_of("brightness") == NULL, "an outside display has no light box");
+
+	/* The narrow popup: four tiles in two rows, then the light under the sound. */
+	reset();
+	test_state.displays = 1U;
+	lay(&kwl_status_controls_page, 0U, 352);
+	check(item_is(6U, "display", 181, 116, 171, 106), "the display tile on the second row");
+	check(item_is(9U, "volume", 14, 286, 324, 28), "the sound full width");
+	check(item_is(10U, "brightness-more", 0, 336, 352, 44) && item_is(11U, "brightness", 14, 390, 324, 28), "the light under it");
+	check(test_list.height == 430, "two rows and two boxes");
+}
+
 /* The more page. */
 static void
 case_more(
@@ -1345,6 +1573,7 @@ main(
 	case_controls_sound();
 	case_controls_words();
 	case_controls_narrow();
+	case_controls_display();
 	case_more();
 	case_news();
 

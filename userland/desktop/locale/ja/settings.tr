@@ -241,23 +241,23 @@ msg	Calendar	カレンダー
 msg	Phone	電話
 # userland/desktop/locale/settings.keys:129, userland/desktop/settings/page-notifications.c:96
 msg	Browser	ブラウザ
-# userland/desktop/locale/settings.keys:131, userland/desktop/settings/page-input.c:364
+# userland/desktop/locale/settings.keys:131, userland/desktop/settings/page-input.c:365
 msg	Output Device	出力デバイス
-# userland/desktop/locale/settings.keys:132, userland/desktop/settings/page-input.c:396
+# userland/desktop/locale/settings.keys:132, userland/desktop/settings/page-input.c:397
 msg	Input Device	入力デバイス
-# userland/desktop/locale/settings.keys:133, userland/desktop/settings/page-input.c:365
+# userland/desktop/locale/settings.keys:133, userland/desktop/settings/page-input.c:366
 msg	Sound service	サウンドサービス
-# userland/desktop/locale/settings.keys:134, userland/desktop/settings/page-bluetooth.c:779, userland/desktop/settings/page-input.c:367
+# userland/desktop/locale/settings.keys:134, userland/desktop/settings/page-bluetooth.c:779, userland/desktop/settings/page-input.c:368
 msg	Device	デバイス
-# userland/desktop/locale/settings.keys:135, userland/desktop/settings/page-input.c:367
+# userland/desktop/locale/settings.keys:135, userland/desktop/settings/page-input.c:368
 msg	No output devices	出力デバイスがありません
-# userland/desktop/locale/settings.keys:136, userland/desktop/settings/page-input.c:398
+# userland/desktop/locale/settings.keys:136, userland/desktop/settings/page-input.c:399
 msg	No input devices	入力デバイスがありません
-# userland/desktop/locale/settings.keys:137, userland/desktop/settings/page-input.c:430
+# userland/desktop/locale/settings.keys:137, userland/desktop/settings/page-input.c:431
 msg	Audio Format	音声フォーマット
-# userland/desktop/locale/settings.keys:138, userland/desktop/settings/page-input.c:432
+# userland/desktop/locale/settings.keys:138, userland/desktop/settings/page-input.c:433
 msg	Format	フォーマット
-# userland/desktop/locale/settings.keys:139, userland/desktop/settings/page-input.c:432
+# userland/desktop/locale/settings.keys:139, userland/desktop/settings/page-input.c:433
 msg	No audio formats	音声フォーマットがありません
 # userland/desktop/locale/settings.keys:141
 msg	Chinese (Pinyin)	中国語（ピンイン）
@@ -1493,15 +1493,15 @@ msg	Online	オンライン
 msg	Opaque windows	不透明なウインドウ
 # userland/desktop/settings/page-home.c:283
 msg	{1} available	空き {1}
-# userland/desktop/settings/page-home.c:294, userland/desktop/settings/page-input.c:340, userland/desktop/settings/page-network.c:408
+# userland/desktop/settings/page-home.c:294, userland/desktop/settings/page-input.c:341, userland/desktop/settings/page-network.c:408
 msg	Not available on this desktop	このデスクトップでは利用できません
 # userland/desktop/settings/page-home.c:296
 msg	No sound service	音声サービスがありません
-# userland/desktop/settings/page-home.c:298, userland/desktop/settings/page-input.c:342
+# userland/desktop/settings/page-home.c:298, userland/desktop/settings/page-input.c:343
 msg	Running, no sound output	実行中（音声出力なし）
-# userland/desktop/settings/page-home.c:300, userland/desktop/settings/page-input.c:311
+# userland/desktop/settings/page-home.c:300, userland/desktop/settings/page-input.c:312
 msg	Muted	消音
-# userland/desktop/settings/page-home.c:302, userland/desktop/settings/page-input.c:303
+# userland/desktop/settings/page-home.c:302, userland/desktop/settings/page-input.c:304
 msg	Volume	音量
 # userland/desktop/settings/page-home.c:304
 msg	Sound service running	音声サービスは動作中
@@ -1517,72 +1517,76 @@ msg	No Wi-Fi radio	Wi-Fi の装置がありません
 msg	Searching	検索中
 # userland/desktop/settings/page-home.c:385
 msg	On, not connected	オン・未接続
-# userland/desktop/settings/page-input.c:136, userland/desktop/settings/page-input.c:162
+# userland/desktop/settings/page-input.c:137, userland/desktop/settings/page-input.c:163
 msg	Pointer	ポインター
-# userland/desktop/settings/page-input.c:136
-msg	The content moves the way the wheel turns.	ホイールの回転方向にコンテンツがスクロールします。
 # userland/desktop/settings/page-input.c:137
+msg	The content moves the way the wheel turns.	ホイールの回転方向にコンテンツがスクロールします。
+# userland/desktop/settings/page-input.c:138
 msg	These apply to a mouse. A touch pad has its own page; a touch screen or a tablet places the pointer where it is touched.	マウスに適用されます。タッチパッドには専用ページがあり、タッチスクリーンやタブレットは触れた位置にポインターを置きます。
-# userland/desktop/settings/page-input.c:162
+# userland/desktop/settings/page-input.c:163
 msg	The content moves with two fingers, as on a phone.	スマートフォンのように 2 本指でコンテンツがスクロールします。
-# userland/desktop/settings/page-input.c:164
+# userland/desktop/settings/page-input.c:165
 msg	Gestures	ジェスチャー
-# userland/desktop/settings/page-input.c:165
+# userland/desktop/settings/page-input.c:166
 msg	Click	クリック
-# userland/desktop/settings/page-input.c:165
+# userland/desktop/settings/page-input.c:166
 msg	Tap with one finger	1 本指でタップ
-# userland/desktop/settings/page-input.c:166
+# userland/desktop/settings/page-input.c:167
 msg	Scroll	スクロール
-# userland/desktop/settings/page-input.c:166
+# userland/desktop/settings/page-input.c:167
 msg	Move two fingers	2 本指で動かす
-# userland/desktop/settings/page-input.c:167
+# userland/desktop/settings/page-input.c:168
 msg	Switch windows	ウインドウを切り替え
-# userland/desktop/settings/page-input.c:167
+# userland/desktop/settings/page-input.c:168
 msg	Tap with three fingers	3 本指でタップ
-# userland/desktop/settings/page-input.c:168
+# userland/desktop/settings/page-input.c:169
 msg	Wiseview, the desktop	Wiseview（デスクトップ一覧）
-# userland/desktop/settings/page-input.c:168
+# userland/desktop/settings/page-input.c:169
 msg	Two fingers in from an edge; at the top, hold first	端から 2 本指でスワイプ（上端では少し止めてから）
-# userland/desktop/settings/page-input.c:196
+# userland/desktop/settings/page-input.c:197
 msg	Key Repeat	キーリピート
-# userland/desktop/settings/page-input.c:208
+# userland/desktop/settings/page-input.c:209
 msg	Modifier Keys	修飾キー
-# userland/desktop/settings/page-input.c:212
-msg	Ctrl Caps Swapping	Ctrl と Caps Lock の入れ替え
 # userland/desktop/settings/page-input.c:213
+msg	Ctrl Caps Swapping	Ctrl と Caps Lock の入れ替え
+# userland/desktop/settings/page-input.c:214
 msg	Swap Left Ctrl and Caps Lock	左 Ctrl キーと Caps Lock キーを入れ替えます
-# userland/desktop/settings/page-input.c:218
-msg	Alt Super Swapping	Alt と Super の入れ替え
 # userland/desktop/settings/page-input.c:219
+msg	Alt Super Swapping	Alt と Super の入れ替え
+# userland/desktop/settings/page-input.c:220
 msg	Swap Alt and Super	Alt キーと Super キーを入れ替えます
-# userland/desktop/settings/page-input.c:228
+# userland/desktop/settings/page-input.c:229
 msg	Applications started from now on repeat keys this way.	これから起動するアプリケーションはこの通りキーをリピートします。
-# userland/desktop/settings/page-input.c:258
+# userland/desktop/settings/page-input.c:259
 msg	Keyboard Layout	キーボード配列
-# userland/desktop/settings/page-input.c:306
+# userland/desktop/settings/page-input.c:307
 msg	Output volume	出力音量
-# userland/desktop/settings/page-input.c:323, userland/desktop/settings/page-input.c:323
+# userland/desktop/settings/page-input.c:324, userland/desktop/settings/page-input.c:324
 msg	Quiet	小
-# userland/desktop/settings/page-input.c:324, userland/desktop/settings/page-input.c:324, userland/desktop/settings/page-input.c:325
+# userland/desktop/settings/page-input.c:325, userland/desktop/settings/page-input.c:325, userland/desktop/settings/page-input.c:326
 msg	Loud	大
-# userland/desktop/settings/page-input.c:331
-msg	Mute	消音
 # userland/desktop/settings/page-input.c:332
+msg	Mute	消音
+# userland/desktop/settings/page-input.c:333
 msg	No sound plays while it is on.	オンの間は音声が再生されません。
-# userland/desktop/settings/page-input.c:338
+# userland/desktop/settings/page-input.c:339
 msg	Not running	停止中
-# userland/desktop/settings/page-input.c:344, userland/desktop/settings/page-remote-desktop.c:97, userland/desktop/settings/page-sharing.c:92
+# userland/desktop/settings/page-input.c:345, userland/desktop/settings/page-remote-desktop.c:97, userland/desktop/settings/page-sharing.c:92
 msg	Running	実行中
-# userland/desktop/settings/page-input.c:469
+# userland/desktop/settings/page-input.c:470
 msg	The system bar's volume icon changes the same volume.	システムバーの音量アイコンも同じ音量を変更します。
-# userland/desktop/settings/page-input.c:471
+# userland/desktop/settings/page-input.c:472
 msg	The sound is set from this desktop's own settings.	サウンドはこのデスクトップ独自の設定で管理されています。
-# userland/desktop/settings/page-input.c:473
+# userland/desktop/settings/page-input.c:474
 msg	The volume can be changed when the sound service runs with a sound output.	サウンドサービスが音声出力付きで動作しているときに音量を変更できます。
-# userland/desktop/settings/page-input.c:645
+# userland/desktop/settings/page-input.c:646
 msg	{1} a second	{1} 回/秒
-# userland/desktop/settings/page-input.c:651
+# userland/desktop/settings/page-input.c:652
 msg	{1} ms	{1} ms
+# userland/desktop/settings/page-input.c:823
+msg	Speaker	スピーカー
+# userland/desktop/settings/page-input.c:826
+msg	Microphone	マイク
 # userland/desktop/settings/page-languages.c:113
 msg	Input method	入力方式
 # userland/desktop/settings/page-languages.c:113
@@ -2405,6 +2409,3 @@ msg	This desktop cannot change the wired settings.	このデスクトップで�
 msg	Another network change is under way. Try again in a moment.	別のネットワーク変更が進行中です。しばらくしてからやり直してください。
 # userland/desktop/settings/wired.c:270
 msg	The settings could not be applied.	設定を適用できませんでした。
-
-# Not asked for by the source any more (kept for a text that comes back):
-# msg	Not synced yet	まだ同期していません

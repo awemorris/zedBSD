@@ -26,7 +26,11 @@
 
 #ifdef CL_TREE_TEST_HOOKS
 extern int cl_tree_test_grow(void);
+extern int cl_tree_test_local(void);
+extern uint32_t cl_tree_test_gen;
 int cl_tree_test_chains(const struct cl_tree *tree);
+size_t cl_tree_test_locals(const struct cl_tree *tree);
+void cl_tree_test_counts(struct cl_tree *tree, uint32_t value);
 #endif
 
 struct tree_obj;
@@ -69,6 +73,34 @@ struct tree_write {
 	char *name;
 	char *replaces;
 	int64_t modified;
+};
+
+/*
+ * What only a thing with a waiting change, a write, or a replacement has.  A
+ * thing without it shows what the service holds of it.
+ */
+struct tree_local {
+	struct tree_edit *edits;
+	size_t edit_count;
+	struct tree_write *write_rec;
+
+	/* What shows of the thing: its item with the changes and the write over it. */
+	const char *eff_name;
+	const char *eff_version;
+	const char *eff_url;
+	uint64_t eff_size;
+	int64_t eff_modified;
+	int64_t eff_created;
+	unsigned eff_kind;
+	int eff_read_only;
+	unsigned eff_waiting;
+
+	/* The thing it stands for, and those that stand for it. */
+	uint32_t replaces;
+	uint32_t repl_head;
+	uint32_t repl_prev;
+	uint32_t repl_next;
+	uint32_t replaced_by_count;
 };
 
 /*
@@ -122,92 +154,79 @@ struct tree_obj {
 	uint64_t node;
 	uint32_t number;		/* its own in the arena; 0: a free one */
 	uint32_t object;		/* the texts are numbers of the arena's */
-	uint64_t put_gen;
-	uint32_t object_next;		/* the next in the chain of its identifier; 0: the last */
-	uint32_t node_next;		/* the next in the chain of its node number; 0: the last */
 
-	/* Stored remote snapshot, local edits, and active write. */
-	int has_entry;
-	int has_item;
-	unsigned item_kind;
-	uint32_t name_prev;		/* the one before in the chain of its folder and folded name; 0: the head */
+	/* The item as the service holds it; all zero, and a file, when it holds none. */
 	uint64_t item_size;
 	int64_t item_modified;
 	int64_t item_created;
-	int item_read_only;
+	uint64_t changed;
+
+	struct tree_local *local;	/* NULL: no change, write or replacement */
+	uint32_t *cache;		/* the numbers of the listed children, in the order of their names */
+
 	uint32_t item_name;
 	uint32_t item_version;
 	uint32_t item_url;
 	uint32_t shown_name;		/* the stored name's own number while they are the same text */
-	uint32_t name_next;		/* the next in the chain of its folder and folded name; 0: the last */
 
-	/* The objects the service has in this one, and the place among its folder's. */
+	/* The folder the service has it in, and the objects it has in this one. */
+	uint32_t svc_parent;		/* 0: none */
 	uint32_t svc_head;
 	uint32_t svc_prev;
 	uint32_t svc_next;
-	uint32_t svc_parent;		/* the folder the service has it in; 0: none */
-
-	struct tree_edit *edits;
-	size_t edit_count;
-	struct tree_write *write_rec;
-
-	/* Effective overlay state derived from item, non-suppressed edits, and write. */
-	int exists;
-	int removed_locally;
-	int subtree_removed_locally;	/* placement: it or a folder above it was removed here */
-	int has_local_content;
-	int local_name_priority;
-	unsigned eff_kind;
-	uint64_t eff_size;
-	int64_t eff_modified;
-	int64_t eff_created;
-	int eff_read_only;
-	unsigned eff_waiting;
-	const char *eff_name;
-	const char *eff_version;
-	const char *eff_url;
-	uint32_t eff_parent;		/* the folder it lies in once the changes are laid over; 0: none */
-	uint32_t replaces;		/* the object it takes the place of; 0: none */
+	uint32_t name_next;		/* the next in the chain of its folder and folded name; 0: the last */
+	uint32_t name_prev;		/* the one before in that chain; 0: the head */
 
 	/* Intrusive effective-parent children list for subtree walks. */
+	uint32_t eff_parent;		/* the folder it lies in once the changes are laid over; 0: none */
 	uint32_t eff_children_head;
 	uint32_t eff_prev;
 	uint32_t eff_next;
 
-	/* Intrusive replacement-target tracking list. */
-	uint32_t repl_head;
-	uint32_t repl_prev;
-	uint32_t repl_next;
-	size_t replaced_by_count;
-
-	/* Placement and cycle-tracking flags. */
-	int in_service_ring;
-	int in_suppressed_list;
-	int in_ring_list;
-	int reachable_from_root;	/* 2: through a folder made here that shows at the top */
-	int was_removed;
-	int was_stopped;		/* 1: nothing below shows through it; 2: it has local content */
-	uint64_t visit_gen;
-	uint64_t work_gen;
-	uint64_t bfs_gen;
-	uint64_t walk_pos;
-
-	/* Visible placement and per-folder lazy disambiguated name cache. */
+	/* Where it is listed, and what is listed in it. */
 	uint32_t shown_parent;		/* the folder it is listed in; 0: not to be seen */
 	uint32_t shown_children_head;
 	uint32_t shown_prev;
 	uint32_t shown_next;
-	size_t shown_children_count;
+	uint32_t shown_children_count;
 
-	uint32_t *cache;		/* the numbers of the listed children, in the order of their names */
-	size_t cache_count;
-	uint64_t changed;
-	int cache_dirty;
 	uint32_t object_hash;		/* rules others out on a chain without reading their text */
+	uint32_t object_next;		/* the next in the chain of its identifier; 0: the last */
+	uint32_t node_next;		/* the next in the chain of its node number; 0: the last */
+
+	/* The marks of passes over the tree. */
+	uint32_t put_gen;
+	uint32_t visit_gen;
+	uint32_t work_gen;
+	uint32_t bfs_gen;
+	uint32_t walk_pos;
+	uint32_t cache_count;
+
+	/* What is stored of it. */
+	uint8_t has_entry;
+	uint8_t has_item;
+	uint8_t item_kind;
+	uint8_t item_read_only;
+
+	/* What the item, the changes not set aside, and the write come to. */
+	uint8_t exists;
+	uint8_t removed_locally;
+	uint8_t has_local_content;
+	uint8_t local_name_priority;
+
+	/* Placement and cycle-tracking flags. */
+	uint8_t in_service_ring;
+	uint8_t in_suppressed_list;
+	uint8_t in_ring_list;
+	uint8_t reachable_from_root;	/* 2: through a folder made here that shows at the top */
+	uint8_t subtree_removed_locally;	/* placement: it or a folder above it was removed here */
+	uint8_t was_removed;
+	uint8_t was_stopped;		/* 1: nothing below shows through it; 2: it has local content */
+	uint8_t cache_dirty;
 };
 
-/* The objects are most of the tree's memory: on a 64-bit machine one is 368 bytes. */
-_Static_assert(sizeof(void *) != 8U || sizeof(struct tree_obj) == 368U, "a tree object keeps its size");
+/* The objects are most of the tree's memory: on a 64-bit machine one is 192 bytes. */
+_Static_assert(sizeof(void *) != 8U || sizeof(struct tree_obj) == 192U, "a tree object keeps its size");
 
 /*
  * Complete visible cloud tree state, indexes, and identity mapping tables.
@@ -218,10 +237,10 @@ struct cl_tree {
 	struct tree_obj *root;
 	uint64_t start;
 	uint32_t next_seq;
-	uint64_t visit_gen;
-	uint64_t bfs_gen;
-	uint64_t work_gen;
-	uint64_t again_gen;
+	uint32_t visit_gen;
+	uint32_t bfs_gen;
+	uint32_t work_gen;
+	uint32_t again_gen;
 	int in_again;
 	size_t service_item_count;
 	size_t visible_count;
@@ -265,6 +284,19 @@ static uint64_t tree_hash_name(const struct tree_obj *parent, const char *name);
 static uint64_t tree_hash_u64(uint64_t value);
 static int tree_ascii_lower(int ch);
 static struct tree_obj *tree_at(const struct cl_tree *tree, uint32_t number);
+static uint32_t tree_next_gen(struct cl_tree *tree, uint32_t *gen, size_t field);
+static unsigned tree_eff_kind(const struct tree_obj *obj);
+static uint64_t tree_eff_size(const struct tree_obj *obj);
+static int64_t tree_eff_modified(const struct tree_obj *obj);
+static int64_t tree_eff_created(const struct tree_obj *obj);
+static int tree_eff_read_only(const struct tree_obj *obj);
+static unsigned tree_eff_waiting(const struct tree_obj *obj);
+static const char *tree_eff_name(const struct cl_tree *tree, const struct tree_obj *obj);
+static const char *tree_eff_version(const struct cl_tree *tree, const struct tree_obj *obj);
+static const char *tree_eff_url(const struct cl_tree *tree, const struct tree_obj *obj);
+static uint32_t tree_replaces(const struct tree_obj *obj);
+static size_t tree_replaced_by_count(const struct tree_obj *obj);
+static size_t tree_edit_count(const struct tree_obj *obj);
 static const char *tree_became_lookup_one(const struct cl_tree *tree, const char *id);
 static const char *tree_resolve(const struct cl_tree *tree, const char *id);
 static int tree_became_grow(struct cl_tree *tree);
@@ -294,13 +326,20 @@ static void tree_repl_detach(struct cl_tree *tree, struct tree_obj *replacer);
 static void tree_shown_attach(struct cl_tree *tree, struct tree_obj *parent, struct tree_obj *child);
 static void tree_shown_detach(struct cl_tree *tree, struct tree_obj *child);
 static void tree_mark_folder_dirty(struct cl_tree *tree, struct tree_obj *folder, int bump_changed);
-static void tree_compute_overlay(struct cl_tree *tree, struct tree_obj *obj, struct tree_obj **old_eff_parent_out, struct tree_obj **old_repl_out, int *repl_changed_out);
+static int tree_compute_overlay(struct cl_tree *tree, struct tree_obj *obj, struct tree_obj **old_eff_parent_out, struct tree_obj **old_repl_out, int *repl_changed_out);
+static void tree_local_show_service(const struct cl_tree *tree, struct tree_obj *obj);
+static int tree_local_ensure(struct cl_tree *tree, struct tree_obj *obj);
+static void tree_local_trim(struct tree_obj *obj);
+static int tree_local_ensure_named(struct cl_tree *tree, const char *id);
+static void tree_local_trim_named(struct cl_tree *tree, const char *id);
+static int tree_local_reserve(struct cl_tree *tree, struct tree_obj *obj, const struct tree_stage *stage);
+static void tree_local_trim_targets(struct cl_tree *tree, const struct tree_edit *edits, size_t count, const struct tree_write *write_rec);
 static int tree_add_suppressed(struct cl_tree *tree, struct tree_obj *obj);
 static size_t tree_drop_listed(struct tree_obj **list, size_t count, const struct tree_obj *obj);
 static int tree_add_ring(struct cl_tree *tree, struct tree_obj *obj);
-static int tree_resolve_cycles_from(struct cl_tree *tree, struct tree_obj *start_obj, struct tree_obj ***touched, size_t *touched_count, size_t *touched_cap, uint64_t wgen);
+static int tree_resolve_cycles_from(struct cl_tree *tree, struct tree_obj *start_obj, struct tree_obj ***touched, size_t *touched_count, size_t *touched_cap, uint32_t wgen);
 static int tree_push_work(struct tree_obj ***list, size_t *count, size_t *cap, struct tree_obj *obj);
-static int tree_push_unique(struct tree_obj ***list, size_t *count, size_t *cap, struct tree_obj *obj, uint64_t wgen);
+static int tree_push_unique(struct tree_obj ***list, size_t *count, size_t *cap, struct tree_obj *obj, uint32_t wgen);
 static void tree_recompute_placement(struct cl_tree *tree, struct tree_obj *obj);
 static int tree_propagate_subtree(struct cl_tree *tree, struct tree_obj *root_sub);
 static int tree_cache_work_cmp(const void *a, const void *b);
@@ -310,6 +349,8 @@ static void tree_fill_seen(const struct cl_tree *tree, const struct tree_obj *ob
 static void tree_alloc_node(struct cl_tree *tree, struct tree_obj *obj);
 static void tree_try_gc_obj(struct cl_tree *tree, struct tree_obj *obj);
 static int tree_update_after_mutation(struct cl_tree *tree, struct tree_obj **seeds, size_t seed_count);
+static int tree_update_walk(struct cl_tree *tree, struct tree_obj **seeds, size_t seed_count);
+static void tree_mark_listed(struct cl_tree *tree);
 #ifdef CL_TREE_TEST_HOOKS
 static int tree_test_object_chains(const struct cl_tree *tree);
 static int tree_test_node_chains(const struct cl_tree *tree);
@@ -344,7 +385,13 @@ cl_tree_new(
 	}
 	created->start = start;
 	created->next_seq = 2U;
-	created->again_gen = 1ULL;
+	created->again_gen = 1U;
+#ifdef CL_TREE_TEST_HOOKS
+	/* Lets a test start three of the pass counts near where they come round. */
+	created->visit_gen = cl_tree_test_gen;
+	created->bfs_gen = cl_tree_test_gen;
+	created->work_gen = cl_tree_test_gen;
+#endif
 
 	/* Makes the place the objects and their texts are kept in. */
 	error = cl_arena_new(sizeof(struct tree_obj), &created->arena);
@@ -385,7 +432,6 @@ cl_tree_new(
 	}
 	root_obj->has_entry = 1;
 	root_obj->exists = 1;
-	root_obj->eff_kind = CL_FOLDER;
 	root_obj->item_kind = CL_FOLDER;
 	root_obj->reachable_from_root = 1;
 	root_obj->cache_dirty = 1;
@@ -419,8 +465,10 @@ cl_tree_put(
 	struct tree_obj *old_repl;
 	struct tree_obj *repl;
 	struct tree_obj *seeds[4];
+	uint32_t replaces;
 	size_t seed_count;
 	struct tree_stage stage;
+	int fresh;
 	int old_has_item;
 	unsigned old_kind;
 	uint64_t old_size;
@@ -432,6 +480,9 @@ cl_tree_put(
 	char *old_eff_name;
 	char *old_eff_ver;
 	char *old_eff_url;
+	const char *new_eff_name;
+	const char *new_eff_ver;
+	const char *new_eff_url;
 	uint64_t old_node;
 	int repl_changed;
 	int visible_changed;
@@ -449,6 +500,9 @@ cl_tree_put(
 
 	/* Checks the 500,000 service-item cap before allocating new state. */
 	obj = tree_obj_find(tree, object);
+	fresh = 0;
+	if (obj == NULL)
+		fresh = 1;
 	if (item != NULL &&
 	    (obj == NULL || obj->has_item == 0) &&
 	    tree->service_item_count >= TREE_ITEM_LIMIT)
@@ -471,12 +525,12 @@ cl_tree_put(
 
 	/* Pre-duplicates the previous visible attributes to detect folder changes. */
 	old_shown_parent = tree_at(tree, obj->shown_parent);
-	old_kind = obj->eff_kind;
-	old_size = obj->eff_size;
-	old_modified = obj->eff_modified;
-	old_created = obj->eff_created;
-	old_read_only = obj->eff_read_only;
-	old_waiting = obj->eff_waiting;
+	old_kind = tree_eff_kind(obj);
+	old_size = tree_eff_size(obj);
+	old_modified = tree_eff_modified(obj);
+	old_created = tree_eff_created(obj);
+	old_read_only = tree_eff_read_only(obj);
+	old_waiting = tree_eff_waiting(obj);
 	old_prio = obj->local_name_priority;
 	old_node = obj->node;
 	old_eff_name = NULL;
@@ -484,11 +538,11 @@ cl_tree_put(
 	old_eff_url = NULL;
 	if (old_shown_parent != NULL) {
 		error = 0;
-		old_eff_name = tree_strdup_opt(obj->eff_name, &error);
+		old_eff_name = tree_strdup_opt(tree_eff_name(tree, obj), &error);
 		if (error == 0)
-			old_eff_ver = tree_strdup_opt(obj->eff_version, &error);
+			old_eff_ver = tree_strdup_opt(tree_eff_version(tree, obj), &error);
 		if (error == 0)
-			old_eff_url = tree_strdup_opt(obj->eff_url, &error);
+			old_eff_url = tree_strdup_opt(tree_eff_url(tree, obj), &error);
 		if (error != 0) {
 			free(old_eff_name);
 			free(old_eff_ver);
@@ -496,6 +550,23 @@ cl_tree_put(
 			tree_free_stage(tree, &stage);
 			return ENOMEM;
 		}
+	}
+
+	/*
+	 * Takes the records the update needs while nothing of the object has
+	 * changed yet, so that a failure leaves every answer as it was.
+	 */
+	error = tree_local_reserve(tree, obj, &stage);
+	if (error != 0) {
+		tree_local_trim_targets(tree, stage.edits, stage.edit_count, stage.write_rec);
+		tree_local_trim(obj);
+		free(old_eff_name);
+		free(old_eff_ver);
+		free(old_eff_url);
+		tree_free_stage(tree, &stage);
+		if (fresh != 0)
+			tree_try_gc_obj(tree, obj);
+		return error;
 	}
 
 	/* Takes the object out of the service's lists before its name or folder changes. */
@@ -508,11 +579,18 @@ cl_tree_put(
 	} else if (old_has_item == 0 && stage.has_item != 0) {
 		tree->service_item_count++;
 	}
-	tree_free_edits(obj->edits, obj->edit_count);
-	tree_free_write(obj->write_rec);
+	if (obj->local != NULL) {
+		tree_free_edits(obj->local->edits, obj->local->edit_count);
+		tree_free_write(obj->local->write_rec);
+		obj->local->edits = stage.edits;
+		obj->local->edit_count = stage.edit_count;
+		obj->local->write_rec = stage.write_rec;
+	}
 
 	obj->has_item = stage.has_item;
 	obj->item_kind = stage.item_kind;
+	if (stage.has_item == 0)
+		obj->item_kind = CL_FILE;
 	obj->item_size = stage.item_size;
 	obj->item_modified = stage.item_modified;
 	obj->item_created = stage.item_created;
@@ -520,9 +598,6 @@ cl_tree_put(
 	tree_item_name_set(tree, obj, stage.item_name);
 	tree_item_text_set(tree, &obj->item_version, stage.item_version);
 	tree_item_text_set(tree, &obj->item_url, stage.item_url);
-	obj->edits = stage.edits;
-	obj->edit_count = stage.edit_count;
-	obj->write_rec = stage.write_rec;
 	obj->has_entry = (stage.has_item != 0 || stage.edit_count > 0U || stage.write_rec != NULL) ? 1 : 0;
 	obj->put_gen = tree->again_gen;
 
@@ -534,12 +609,19 @@ cl_tree_put(
 	old_eff_parent = NULL;
 	old_repl = NULL;
 	repl_changed = 0;
-	tree_compute_overlay(tree, obj, &old_eff_parent, &old_repl, &repl_changed);
+	error = tree_compute_overlay(tree, obj, &old_eff_parent, &old_repl, &repl_changed);
+	if (error != 0) {
+		free(old_eff_name);
+		free(old_eff_ver);
+		free(old_eff_url);
+		return error;
+	}
 	seed_count = 0U;
 	seeds[seed_count++] = obj;
 	if (old_repl != NULL && old_repl != obj)
 		seeds[seed_count++] = old_repl;
-	repl = tree_at(tree, obj->replaces);
+	replaces = tree_replaces(obj);
+	repl = tree_at(tree, replaces);
 	if (repl != NULL && repl != obj && repl != old_repl)
 		seeds[seed_count++] = repl;
 	if (old_eff_parent != NULL && old_eff_parent != obj && old_eff_parent != tree->root)
@@ -560,23 +642,26 @@ cl_tree_put(
 	/* Bumps the parent folder change counter when visible attributes changed. */
 	if (old_shown_parent != NULL && obj->shown_parent == old_shown_parent->number) {
 		visible_changed = 0;
-		if (old_kind != obj->eff_kind ||
-		    old_size != obj->eff_size ||
-		    old_modified != obj->eff_modified ||
-		    old_created != obj->eff_created ||
-		    old_read_only != obj->eff_read_only ||
-		    old_waiting != obj->eff_waiting ||
+		new_eff_name = tree_eff_name(tree, obj);
+		new_eff_ver = tree_eff_version(tree, obj);
+		new_eff_url = tree_eff_url(tree, obj);
+		if (old_kind != tree_eff_kind(obj) ||
+		    old_size != tree_eff_size(obj) ||
+		    old_modified != tree_eff_modified(obj) ||
+		    old_created != tree_eff_created(obj) ||
+		    old_read_only != tree_eff_read_only(obj) ||
+		    old_waiting != tree_eff_waiting(obj) ||
 		    old_prio != obj->local_name_priority ||
 		    old_node != obj->node) {
 			visible_changed = 1;
-		} else if ((old_eff_name == NULL) != (obj->eff_name == NULL) ||
-			   (old_eff_name != NULL && strcmp(old_eff_name, obj->eff_name) != 0)) {
+		} else if ((old_eff_name == NULL) != (new_eff_name == NULL) ||
+			   (old_eff_name != NULL && strcmp(old_eff_name, new_eff_name) != 0)) {
 			visible_changed = 1;
-		} else if ((old_eff_ver == NULL) != (obj->eff_version == NULL) ||
-			   (old_eff_ver != NULL && strcmp(old_eff_ver, obj->eff_version) != 0)) {
+		} else if ((old_eff_ver == NULL) != (new_eff_ver == NULL) ||
+			   (old_eff_ver != NULL && strcmp(old_eff_ver, new_eff_ver) != 0)) {
 			visible_changed = 1;
-		} else if ((old_eff_url == NULL) != (obj->eff_url == NULL) ||
-			   (old_eff_url != NULL && strcmp(old_eff_url, obj->eff_url) != 0)) {
+		} else if ((old_eff_url == NULL) != (new_eff_url == NULL) ||
+			   (old_eff_url != NULL && strcmp(old_eff_url, new_eff_url) != 0)) {
 			visible_changed = 1;
 		}
 		if (visible_changed != 0)
@@ -586,6 +671,13 @@ cl_tree_put(
 	free(old_eff_name);
 	free(old_eff_ver);
 	free(old_eff_url);
+
+	/* Gives back the records that hold nothing now, the former target's and the unused ones'. */
+	if (obj->local != NULL)
+		tree_local_trim_targets(tree, obj->local->edits, obj->local->edit_count, obj->local->write_rec);
+	if (old_repl != NULL)
+		tree_local_trim(old_repl);
+	tree_local_trim(obj);
 
 	/* Reclaims the object record if it now holds no entry, children, or replacers. */
 	tree_try_gc_obj(tree, obj);
@@ -825,6 +917,7 @@ cl_tree_became(
 	struct tree_obj *folder;
 	uint64_t moved;
 	uint32_t new_object;
+	size_t replacers;
 	int error;
 
 	/* Validates arguments: from must start with "new-" and cannot loop. */
@@ -846,16 +939,34 @@ cl_tree_became(
 		return EINVAL;
 	}
 
+	/* Looks up the objects of both identifiers. */
+	obj_from = tree_obj_find(tree, from);
+	obj_to = tree_obj_find(tree, final_to);
+
+	/*
+	 * Takes the record that "to" needs for the replacements moved to it while
+	 * nothing has changed yet.
+	 */
+	if (obj_from != NULL && obj_to != NULL) {
+		replacers = tree_replaced_by_count(obj_from);
+		if (replacers > 0U) {
+			error = tree_local_ensure(tree, obj_to);
+			if (error != 0)
+				return error;
+		}
+	}
+
 	/* Inserts the mapping before transferring object state. */
 	error = tree_became_insert(tree, from, to);
-	if (error != 0)
+	if (error != 0) {
+		if (obj_to != NULL)
+			tree_local_trim(obj_to);
 		return error;
+	}
 
-	/* Checks whether objects exist for from and final_to. */
-	obj_from = tree_obj_find(tree, from);
+	/* An object that was never told of has no state to transfer. */
 	if (obj_from == NULL)
 		return 0;
-	obj_to = tree_obj_find(tree, final_to);
 
 	/* Re-keys obj_from directly to final_to when final_to has no entry yet. */
 	if (obj_to == NULL) {
@@ -903,9 +1014,11 @@ cl_tree_became(
 	}
 
 	/* Moves all replacement-target references from obj_from to obj_to. */
-	repl = tree_at(tree, obj_from->repl_head);
+	repl = NULL;
+	if (obj_from->local != NULL)
+		repl = tree_at(tree, obj_from->local->repl_head);
 	while (repl != NULL) {
-		next = tree_at(tree, repl->repl_next);
+		next = tree_at(tree, repl->local->repl_next);
 		tree_repl_detach(tree, repl);
 		tree_repl_attach(tree, obj_to, repl);
 		repl = next;
@@ -925,10 +1038,9 @@ cl_tree_became(
 		tree_shown_detach(tree, obj_from);
 		tree->visible_count--;
 	}
-	if (obj_from->has_item != 0 && obj_from->svc_parent != 0U) {
-		tree_svc_detach(tree, obj_from);
+	tree_svc_detach(tree, obj_from);
+	if (obj_from->has_item != 0)
 		tree->service_item_count--;
-	}
 	tree_eff_detach(tree, obj_from);
 	tree_repl_detach(tree, obj_from);
 	tree_object_unlink(tree, obj_from);
@@ -948,6 +1060,9 @@ cl_tree_became(
 		if (error != 0)
 			return error;
 	}
+
+	/* Gives back the record of "to" if the moves left it nothing to hold. */
+	tree_local_trim(obj_to);
 
 	/* Succeeded: all references to from now resolve to to. */
 	return 0;
@@ -1243,7 +1358,7 @@ cl_tree_again(
 	/* Advances the put generation so untouched entries are detected at end. */
 	if (tree == NULL)
 		return;
-	tree->again_gen++;
+	(void)tree_next_gen(tree, &tree->again_gen, offsetof(struct tree_obj, put_gen));
 	tree->in_again = 1;
 	tree->root->put_gen = tree->again_gen;
 }
@@ -1264,6 +1379,7 @@ cl_tree_again_end(
 	size_t idx;
 	uint32_t number;
 	uint32_t last;
+	uint32_t replaces;
 	struct tree_obj *obj;
 	int error;
 
@@ -1301,8 +1417,9 @@ cl_tree_again_end(
 	seed_cap = 0U;
 	for (idx = 0U; idx < stale_count; idx++) {
 		obj = stale[idx];
-		if (obj->replaces != 0U) {
-			error = tree_push_work(&seeds, &seed_count, &seed_cap, tree_at(tree, obj->replaces));
+		replaces = tree_replaces(obj);
+		if (replaces != 0U) {
+			error = tree_push_work(&seeds, &seed_count, &seed_cap, tree_at(tree, replaces));
 			if (error != 0) {
 				free(stale);
 				free(seeds);
@@ -1321,19 +1438,27 @@ cl_tree_again_end(
 		tree_item_text_set(tree, &obj->item_version, 0U);
 		tree_item_text_set(tree, &obj->item_url, 0U);
 		obj->has_item = 0;
-		tree_free_edits(obj->edits, obj->edit_count);
-		obj->edits = NULL;
-		obj->edit_count = 0U;
-		tree_free_write(obj->write_rec);
-		obj->write_rec = NULL;
+		obj->item_kind = CL_FILE;
+		obj->item_size = 0ULL;
+		obj->item_modified = 0;
+		obj->item_created = 0;
+		obj->item_read_only = 0;
+		if (obj->local != NULL) {
+			tree_free_edits(obj->local->edits, obj->local->edit_count);
+			obj->local->edits = NULL;
+			obj->local->edit_count = 0U;
+			tree_free_write(obj->local->write_rec);
+			obj->local->write_rec = NULL;
+		}
 		obj->has_entry = 0;
 		obj->exists = 0;
 		obj->removed_locally = 0;
 		obj->has_local_content = 0;
 		obj->local_name_priority = 0;
-		obj->eff_name = NULL;
-		obj->eff_version = NULL;
-		obj->eff_url = NULL;
+
+		/* A record kept for a replacement shows the nothing that is left. */
+		if (obj->local != NULL)
+			tree_local_show_service(tree, obj);
 		tree_eff_detach(tree, obj);
 		tree_repl_detach(tree, obj);
 		tree_node_set(tree, obj, 0ULL);
@@ -1601,6 +1726,52 @@ cl_tree_test_chains(
 
 	/* Succeeded: the chains are whole. */
 	return 0;
+}
+
+/*
+ * For the tests: how many objects have a record of a change, a write or a
+ * replacement.
+ */
+size_t
+cl_tree_test_locals(
+	const struct cl_tree *tree)
+{
+	const struct tree_obj *obj;
+	size_t held;
+	uint32_t number;
+	uint32_t last;
+
+	/* Counts the records of the objects in use. */
+	held = 0U;
+	last = cl_arena_last(tree->arena);
+	for (number = 1U; number <= last; number++) {
+		obj = tree_at(tree, number);
+		if (obj->number != 0U && obj->local != NULL)
+			held++;
+	}
+
+	/* Succeeded: counted them. */
+	return held;
+}
+
+/*
+ * For the tests: moves the pass counts of a tree forward to value, between two
+ * calls, so that they can be made to come round often.  A count already past
+ * value stays: a count moved back would give a mark a second time.
+ */
+void
+cl_tree_test_counts(
+	struct cl_tree *tree,
+	uint32_t value)
+{
+	if (tree->visit_gen < value)
+		tree->visit_gen = value;
+	if (tree->bfs_gen < value)
+		tree->bfs_gen = value;
+	if (tree->work_gen < value)
+		tree->work_gen = value;
+	if (tree->again_gen < value)
+		tree->again_gen = value;
 }
 
 /* Checks that every object in use is in the chain of its identifier, and nothing else is. */
@@ -1884,6 +2055,403 @@ tree_at(
 	/* A link of 0 has no object behind it. */
 	obj = cl_arena_at(tree->arena, number);
 	return obj;
+}
+
+/*
+ * Begins the next pass of one kind and gives its mark; field is the place in an
+ * object of that kind's mark.  When the count comes round, the marks of the kind
+ * are cleared on every object, so that an old one cannot be taken for a new one.
+ * The other kinds' marks, which an outer pass may be using, are left alone.
+ */
+static uint32_t
+tree_next_gen(
+	struct cl_tree *tree,
+	uint32_t *gen,
+	size_t field)
+{
+	struct tree_obj *obj;
+	uint32_t *mark;
+	uint32_t number;
+	uint32_t last;
+
+	/* 0 is the mark of an object no pass has been to, so it is never given. */
+	(*gen)++;
+	if (*gen != 0U)
+		return *gen;
+
+	/* Clears the mark of the kind on every object in use. */
+	last = cl_arena_last(tree->arena);
+	for (number = 1U; number <= last; number++) {
+		obj = tree_at(tree, number);
+		if (obj->number == 0U)
+			continue;
+		mark = (uint32_t *)((unsigned char *)obj + field);
+		*mark = 0U;
+	}
+
+	/* Succeeded: the count goes on from its first value. */
+	*gen = 1U;
+	return 1U;
+}
+
+/* The kind the object shows as. */
+static unsigned
+tree_eff_kind(
+	const struct tree_obj *obj)
+{
+	/* A record holds what shows with the changes laid over. */
+	if (obj->local != NULL)
+		return obj->local->eff_kind;
+
+	/* Without one the service's own shows. */
+	return obj->item_kind;
+}
+
+/* The size the object shows. */
+static uint64_t
+tree_eff_size(
+	const struct tree_obj *obj)
+{
+	/* A record holds what shows with the changes laid over. */
+	if (obj->local != NULL)
+		return obj->local->eff_size;
+
+	/* Without one the service's own shows. */
+	return obj->item_size;
+}
+
+/* The time of change the object shows. */
+static int64_t
+tree_eff_modified(
+	const struct tree_obj *obj)
+{
+	/* A record holds what shows with the changes laid over. */
+	if (obj->local != NULL)
+		return obj->local->eff_modified;
+
+	/* Without one the service's own shows. */
+	return obj->item_modified;
+}
+
+/* The time of making the object shows. */
+static int64_t
+tree_eff_created(
+	const struct tree_obj *obj)
+{
+	/* A record holds what shows with the changes laid over. */
+	if (obj->local != NULL)
+		return obj->local->eff_created;
+
+	/* Without one the service's own shows. */
+	return obj->item_created;
+}
+
+/* Whether the object shows as one that cannot be written. */
+static int
+tree_eff_read_only(
+	const struct tree_obj *obj)
+{
+	/* A record holds what shows with the changes laid over. */
+	if (obj->local != NULL)
+		return obj->local->eff_read_only;
+
+	/* Without one the service's own shows. */
+	return obj->item_read_only;
+}
+
+/* Whether a change or a write of the object waits for the service. */
+static unsigned
+tree_eff_waiting(
+	const struct tree_obj *obj)
+{
+	/* Only a record can hold something that waits. */
+	if (obj->local != NULL)
+		return obj->local->eff_waiting;
+
+	/* Nothing waits. */
+	return 0U;
+}
+
+/* The name the object shows before it is made unlike its neighbours'; NULL: none. */
+static const char *
+tree_eff_name(
+	const struct cl_tree *tree,
+	const struct tree_obj *obj)
+{
+	const char *text;
+
+	/* A record holds what shows with the changes laid over. */
+	if (obj->local != NULL)
+		return obj->local->eff_name;
+
+	/* Without one the service's own shows. */
+	text = tree_text(tree, obj->item_name);
+	return text;
+}
+
+/* The version the object shows; NULL: none. */
+static const char *
+tree_eff_version(
+	const struct cl_tree *tree,
+	const struct tree_obj *obj)
+{
+	const char *text;
+
+	/* A record holds what shows with the changes laid over. */
+	if (obj->local != NULL)
+		return obj->local->eff_version;
+
+	/* Without one the service's own shows. */
+	text = tree_text(tree, obj->item_version);
+	return text;
+}
+
+/* The address the object shows; NULL: none. */
+static const char *
+tree_eff_url(
+	const struct cl_tree *tree,
+	const struct tree_obj *obj)
+{
+	const char *text;
+
+	/* A record holds what shows with the changes laid over. */
+	if (obj->local != NULL)
+		return obj->local->eff_url;
+
+	/* Without one the service's own shows. */
+	text = tree_text(tree, obj->item_url);
+	return text;
+}
+
+/* The number of the object this one takes the place of; 0: none. */
+static uint32_t
+tree_replaces(
+	const struct tree_obj *obj)
+{
+	/* Only a record can name one. */
+	if (obj->local != NULL)
+		return obj->local->replaces;
+
+	/* The object takes no one's place. */
+	return 0U;
+}
+
+/* How many objects take the place of this one. */
+static size_t
+tree_replaced_by_count(
+	const struct tree_obj *obj)
+{
+	/* Only a record can count them. */
+	if (obj->local != NULL)
+		return obj->local->replaced_by_count;
+
+	/* No object takes its place. */
+	return 0U;
+}
+
+/* How many waiting changes the object has. */
+static size_t
+tree_edit_count(
+	const struct tree_obj *obj)
+{
+	/* Only a record can hold changes. */
+	if (obj->local != NULL)
+		return obj->local->edit_count;
+
+	/* The object has none. */
+	return 0U;
+}
+
+/* Sets what the object's record shows to what the service holds of it. */
+static void
+tree_local_show_service(
+	const struct cl_tree *tree,
+	struct tree_obj *obj)
+{
+	struct tree_local *local;
+
+	/* The same values as are read from an object without a record. */
+	local = obj->local;
+	local->eff_kind = obj->item_kind;
+	local->eff_size = obj->item_size;
+	local->eff_modified = obj->item_modified;
+	local->eff_created = obj->item_created;
+	local->eff_read_only = obj->item_read_only;
+	local->eff_waiting = 0U;
+	local->eff_name = tree_text(tree, obj->item_name);
+	local->eff_version = tree_text(tree, obj->item_version);
+	local->eff_url = tree_text(tree, obj->item_url);
+}
+
+/*
+ * Gives obj its record of what only a thing with a waiting change, a write or a
+ * replacement has, if it has none.  A new one shows what the service holds, so
+ * taking it changes no answer.
+ */
+static int
+tree_local_ensure(
+	struct cl_tree *tree,
+	struct tree_obj *obj)
+{
+	struct tree_local *local;
+#ifdef CL_TREE_TEST_HOOKS
+	int refused;
+#endif
+
+	/* One record serves all of them. */
+	if (obj->local != NULL)
+		return 0;
+
+#ifdef CL_TREE_TEST_HOOKS
+	/* Lets a test refuse the record. */
+	refused = cl_tree_test_local();
+	if (refused != 0)
+		return ENOMEM;
+#endif
+
+	/* Takes a record of zeroes: no change, no write, no replacement. */
+	local = calloc(1U, sizeof(*local));
+	if (local == NULL)
+		return ENOMEM;
+	obj->local = local;
+	tree_local_show_service(tree, obj);
+
+	/* Succeeded: the object has its record. */
+	return 0;
+}
+
+/*
+ * Frees obj's record if it holds no change, write or replacement.  Never called
+ * while a list of replacers is walked.
+ */
+static void
+tree_local_trim(
+	struct tree_obj *obj)
+{
+	struct tree_local *local;
+
+	/* An object without a record has nothing to give back. */
+	local = obj->local;
+	if (local == NULL)
+		return;
+
+	/* Anything still held keeps the record. */
+	if (local->edit_count > 0U)
+		return;
+	if (local->write_rec != NULL)
+		return;
+	if (local->replaces != 0U)
+		return;
+	if (local->replaced_by_count > 0U)
+		return;
+
+	/* What the object shows is read from the service's fields from now on. */
+	free(local);
+	obj->local = NULL;
+}
+
+/* Gives a record to the object id names as replaced; no name or no object: nothing. */
+static int
+tree_local_ensure_named(
+	struct cl_tree *tree,
+	const char *id)
+{
+	const char *resolved;
+	struct tree_obj *target;
+	int error;
+
+	/* No name replaces nothing. */
+	if (id == NULL || id[0] == '\0')
+		return 0;
+
+	/* Finds the object as the overlay does. */
+	resolved = tree_resolve(tree, id);
+	target = tree_obj_find(tree, resolved);
+	if (target == NULL)
+		return 0;
+
+	/* Takes its record. */
+	error = tree_local_ensure(tree, target);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the object can be linked to without another allocation. */
+	return 0;
+}
+
+/* Gives back the record of the object id names as replaced, if it holds nothing. */
+static void
+tree_local_trim_named(
+	struct cl_tree *tree,
+	const char *id)
+{
+	const char *resolved;
+	struct tree_obj *target;
+
+	/* No name replaces nothing. */
+	if (id == NULL || id[0] == '\0')
+		return;
+
+	/* Finds the object as the overlay does. */
+	resolved = tree_resolve(tree, id);
+	target = tree_obj_find(tree, resolved);
+	if (target != NULL)
+		tree_local_trim(target);
+}
+
+/*
+ * Takes every record that laying stage over obj can need: obj's own for the
+ * changes and the write, and one for each object they name as replaced.
+ */
+static int
+tree_local_reserve(
+	struct cl_tree *tree,
+	struct tree_obj *obj,
+	const struct tree_stage *stage)
+{
+	size_t idx;
+	int error;
+
+	/* A thing with neither a waiting change nor a write needs none. */
+	if (stage->edit_count == 0U && stage->write_rec == NULL)
+		return 0;
+	error = tree_local_ensure(tree, obj);
+	if (error != 0)
+		return error;
+
+	/* The overlay links the object to one of the things its changes name. */
+	for (idx = 0U; idx < stage->edit_count; idx++) {
+		error = tree_local_ensure_named(tree, stage->edits[idx].replaces);
+		if (error != 0)
+			return error;
+	}
+
+	/* The write can name one too. */
+	if (stage->write_rec != NULL) {
+		error = tree_local_ensure_named(tree, stage->write_rec->replaces);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: laying the changes over obj allocates no record. */
+	return 0;
+}
+
+/* Gives back the records of the objects the changes and the write name, where they hold nothing. */
+static void
+tree_local_trim_targets(
+	struct cl_tree *tree,
+	const struct tree_edit *edits,
+	size_t count,
+	const struct tree_write *write_rec)
+{
+	size_t idx;
+
+	/* A target the object is linked to still counts it and keeps its record. */
+	for (idx = 0U; idx < count; idx++)
+		tree_local_trim_named(tree, edits[idx].replaces);
+	if (write_rec != NULL)
+		tree_local_trim_named(tree, write_rec->replaces);
 }
 
 /* Looks up one hop in the became mapping table, returning NULL if unmapped. */
@@ -2522,8 +3090,12 @@ tree_free_obj(
 {
 	if (obj == NULL)
 		return;
-	tree_free_edits(obj->edits, obj->edit_count);
-	tree_free_write(obj->write_rec);
+	if (obj->local != NULL) {
+		tree_free_edits(obj->local->edits, obj->local->edit_count);
+		tree_free_write(obj->local->write_rec);
+		free(obj->local);
+		obj->local = NULL;
+	}
 	free(obj->cache);
 
 	/* The shown name is a text of its own only when it is not the stored one. */
@@ -2578,7 +3150,9 @@ tree_stage_input(
 		stage->item_size = item->size;
 		stage->item_modified = item->modified;
 		stage->item_created = item->created;
-		stage->item_read_only = item->read_only;
+		stage->item_read_only = 0;
+		if (item->read_only != 0)
+			stage->item_read_only = 1;
 		error = cl_arena_text(tree->arena, item->name, &stage->item_name);
 		if (error == 0)
 			error = cl_arena_text(tree->arena, item->version, &stage->item_version);
@@ -2747,30 +3321,36 @@ tree_repl_attach(
 	struct tree_obj *replacer)
 {
 	struct tree_obj *first;
+	struct tree_local *local;
+	struct tree_local *held;
 	uint32_t number;
+	uint32_t replaces;
 
 	/* A replacer already on the target stays where it is; no target is number 0. */
 	number = 0U;
 	if (target != NULL)
 		number = target->number;
-	if (replacer->replaces == number)
+	replaces = tree_replaces(replacer);
+	if (replaces == number)
 		return;
 
-	/* Leaves the old target's list and takes the new target. */
+	/* Leaves the old target's list; the callers have given both sides their records. */
 	tree_repl_detach(tree, replacer);
-	replacer->replaces = number;
 	if (target == NULL)
 		return;
+	local = replacer->local;
+	held = target->local;
+	local->replaces = number;
 
 	/* Puts the replacer at the head of the target's list. */
-	replacer->repl_prev = 0U;
-	replacer->repl_next = target->repl_head;
-	if (target->repl_head != 0U) {
-		first = tree_at(tree, target->repl_head);
-		first->repl_prev = replacer->number;
+	local->repl_prev = 0U;
+	local->repl_next = held->repl_head;
+	if (held->repl_head != 0U) {
+		first = tree_at(tree, held->repl_head);
+		first->local->repl_prev = replacer->number;
 	}
-	target->repl_head = replacer->number;
-	target->replaced_by_count++;
+	held->repl_head = replacer->number;
+	held->replaced_by_count++;
 }
 
 /* Unlinks replacer from its current replacement target. */
@@ -2781,30 +3361,36 @@ tree_repl_detach(
 {
 	struct tree_obj *target;
 	struct tree_obj *other;
+	struct tree_local *local;
+	struct tree_local *held;
+	uint32_t replaces;
 
 	/* An object that replaces nothing is in no list. */
-	target = tree_at(tree, replacer->replaces);
+	replaces = tree_replaces(replacer);
+	target = tree_at(tree, replaces);
 	if (target == NULL)
 		return;
+	local = replacer->local;
+	held = target->local;
 
 	/* Joins its neighbours, or gives the target the next one as its first. */
-	if (replacer->repl_prev != 0U) {
-		other = tree_at(tree, replacer->repl_prev);
-		other->repl_next = replacer->repl_next;
+	if (local->repl_prev != 0U) {
+		other = tree_at(tree, local->repl_prev);
+		other->local->repl_next = local->repl_next;
 	} else {
-		target->repl_head = replacer->repl_next;
+		held->repl_head = local->repl_next;
 	}
-	if (replacer->repl_next != 0U) {
-		other = tree_at(tree, replacer->repl_next);
-		other->repl_prev = replacer->repl_prev;
+	if (local->repl_next != 0U) {
+		other = tree_at(tree, local->repl_next);
+		other->local->repl_prev = local->repl_prev;
 	}
-	replacer->repl_prev = 0U;
-	replacer->repl_next = 0U;
+	local->repl_prev = 0U;
+	local->repl_next = 0U;
 
 	/* The target is left, and counts one replacer fewer. */
-	replacer->replaces = 0U;
-	if (target->replaced_by_count > 0U)
-		target->replaced_by_count--;
+	local->replaces = 0U;
+	if (held->replaced_by_count > 0U)
+		held->replaced_by_count--;
 }
 
 /* Links child into parent's intrusive visible-children list. */
@@ -2891,8 +3477,11 @@ tree_mark_folder_dirty(
 		folder->changed++;
 }
 
-/* Recomputes obj's overlay state from item, non-suppressed edits, and write. */
-static void
+/*
+ * Recomputes obj's overlay state from item, non-suppressed edits, and write.
+ * ENOMEM: nothing of obj has been written.
+ */
+static int
 tree_compute_overlay(
 	struct cl_tree *tree,
 	struct tree_obj *obj,
@@ -2904,83 +3493,103 @@ tree_compute_overlay(
 	struct tree_obj *eff_replaces;
 	struct tree_obj *prev_eff_parent;
 	struct tree_obj *prev_repl;
+	struct tree_local next;
+	struct tree_local *local;
+	const struct tree_write *write_rec;
+	uint32_t replaces;
+	int exists;
+	int removed_locally;
+	int has_local_content;
+	int local_name_priority;
 	size_t idx;
+	size_t edit_count;
 	size_t prev_repl_count_old;
 	size_t prev_repl_count_new;
+	size_t count_now;
+	int error;
 
 	prev_eff_parent = tree_at(tree, obj->eff_parent);
-	prev_repl = tree_at(tree, obj->replaces);
+	replaces = tree_replaces(obj);
+	prev_repl = tree_at(tree, replaces);
 	if (old_eff_parent_out != NULL)
 		*old_eff_parent_out = prev_eff_parent;
 	if (old_repl_out != NULL)
 		*old_repl_out = prev_repl;
 
-	obj->exists = 0;
-	obj->removed_locally = 0;
-	obj->has_local_content = 0;
-	obj->local_name_priority = 0;
-	obj->eff_kind = CL_FILE;
-	obj->eff_size = 0ULL;
-	obj->eff_modified = 0;
-	obj->eff_created = 0;
-	obj->eff_read_only = 0;
-	obj->eff_waiting = (obj->edit_count > 0U || obj->write_rec != NULL) ? 1U : 0U;
-	obj->eff_name = NULL;
-	obj->eff_version = NULL;
-	obj->eff_url = NULL;
+	/* The changes and the write are read from the record; without one there are none. */
+	edit_count = tree_edit_count(obj);
+	write_rec = NULL;
+	if (obj->local != NULL)
+		write_rec = obj->local->write_rec;
+
+	/* The result is built here and written only once nothing can fail. */
+	memset(&next, 0, sizeof(next));
+	exists = 0;
+	removed_locally = 0;
+	has_local_content = 0;
+	local_name_priority = 0;
+	next.eff_kind = CL_FILE;
+	next.eff_size = 0ULL;
+	next.eff_modified = 0;
+	next.eff_created = 0;
+	next.eff_read_only = 0;
+	next.eff_waiting = (edit_count > 0U || write_rec != NULL) ? 1U : 0U;
+	next.eff_name = NULL;
+	next.eff_version = NULL;
+	next.eff_url = NULL;
 	eff_parent = NULL;
 	eff_replaces = NULL;
 
 	if (obj->has_item != 0) {
-		obj->exists = 1;
-		obj->eff_kind = obj->item_kind;
-		obj->eff_size = obj->item_size;
-		obj->eff_modified = obj->item_modified;
-		obj->eff_created = obj->item_created;
-		obj->eff_read_only = obj->item_read_only;
-		obj->eff_name = tree_text(tree, obj->item_name);
-		obj->eff_version = tree_text(tree, obj->item_version);
-		obj->eff_url = tree_text(tree, obj->item_url);
+		exists = 1;
+		next.eff_kind = obj->item_kind;
+		next.eff_size = obj->item_size;
+		next.eff_modified = obj->item_modified;
+		next.eff_created = obj->item_created;
+		next.eff_read_only = obj->item_read_only;
+		next.eff_name = tree_text(tree, obj->item_name);
+		next.eff_version = tree_text(tree, obj->item_version);
+		next.eff_url = tree_text(tree, obj->item_url);
 		eff_parent = tree_at(tree, obj->svc_parent);
 	}
 
 	/* Overlays non-suppressed changes in seq order. */
-	for (idx = 0U; idx < obj->edit_count; idx++) {
+	for (idx = 0U; idx < edit_count; idx++) {
 		const struct tree_edit *ed;
 
-		ed = &obj->edits[idx];
+		ed = &obj->local->edits[idx];
 		if (ed->suppressed != 0)
 			continue;
 		if (ed->op == CL_MAKE) {
-			obj->exists = 1;
-			obj->removed_locally = 0;
-			obj->has_local_content = 1;
-			obj->eff_kind = ed->folder != 0 ? CL_FOLDER : CL_FILE;
-			obj->eff_size = ed->size;
-			obj->eff_version = ed->version;
+			exists = 1;
+			removed_locally = 0;
+			has_local_content = 1;
+			next.eff_kind = ed->folder != 0 ? CL_FOLDER : CL_FILE;
+			next.eff_size = ed->size;
+			next.eff_version = ed->version;
 			if (ed->modified >= 0)
-				obj->eff_modified = ed->modified;
+				next.eff_modified = ed->modified;
 			if (ed->parent != NULL && ed->parent[0] != '\0')
 				eff_parent = tree_obj_find(tree, tree_resolve(tree, ed->parent));
 			if (ed->name != NULL && ed->name[0] != '\0') {
-				obj->eff_name = ed->name;
-				obj->local_name_priority = 1;
+				next.eff_name = ed->name;
+				local_name_priority = 1;
 			}
 			if (ed->replaces != NULL && ed->replaces[0] != '\0')
 				eff_replaces = tree_obj_find(tree, tree_resolve(tree, ed->replaces));
 		} else if (ed->op == CL_CONTENT) {
-			obj->exists = 1;
-			obj->removed_locally = 0;
-			obj->has_local_content = 1;
-			obj->eff_size = ed->size;
-			obj->eff_version = ed->version;
+			exists = 1;
+			removed_locally = 0;
+			has_local_content = 1;
+			next.eff_size = ed->size;
+			next.eff_version = ed->version;
 			if (ed->modified >= 0)
-				obj->eff_modified = ed->modified;
+				next.eff_modified = ed->modified;
 			if (ed->parent != NULL && ed->parent[0] != '\0')
 				eff_parent = tree_obj_find(tree, tree_resolve(tree, ed->parent));
 			if (ed->name != NULL && ed->name[0] != '\0') {
-				obj->eff_name = ed->name;
-				obj->local_name_priority = 1;
+				next.eff_name = ed->name;
+				local_name_priority = 1;
 			}
 			if (ed->replaces != NULL && ed->replaces[0] != '\0')
 				eff_replaces = tree_obj_find(tree, tree_resolve(tree, ed->replaces));
@@ -2988,77 +3597,121 @@ tree_compute_overlay(
 			if (ed->parent != NULL && ed->parent[0] != '\0')
 				eff_parent = tree_obj_find(tree, tree_resolve(tree, ed->parent));
 			if (ed->name != NULL && ed->name[0] != '\0') {
-				obj->eff_name = ed->name;
-				obj->local_name_priority = 1;
+				next.eff_name = ed->name;
+				local_name_priority = 1;
 			}
-			if (obj->exists != 0 && ed->modified >= 0)
-				obj->eff_modified = ed->modified;
+			if (exists != 0 && ed->modified >= 0)
+				next.eff_modified = ed->modified;
 			if (ed->replaces != NULL && ed->replaces[0] != '\0')
 				eff_replaces = tree_obj_find(tree, tree_resolve(tree, ed->replaces));
 		} else if (ed->op == CL_REMOVE) {
-			obj->exists = 0;
-			obj->removed_locally = 1;
-			obj->has_local_content = 0;
-			obj->local_name_priority = 0;
+			exists = 0;
+			removed_locally = 1;
+			has_local_content = 0;
+			local_name_priority = 0;
 			eff_replaces = NULL;
 		}
 	}
 
 	/* Overlays any active local write record on top of queued changes. */
-	if (obj->write_rec != NULL) {
+	if (write_rec != NULL) {
 		int base_empty;
 
-		obj->exists = 1;
-		obj->removed_locally = 0;
-		obj->has_local_content = 1;
-		obj->eff_version = "";
-		if (obj->write_rec->modified >= 0)
-			obj->eff_modified = obj->write_rec->modified;
-		base_empty = (obj->write_rec->base == NULL || obj->write_rec->base[0] == '\0') ? 1 : 0;
+		exists = 1;
+		removed_locally = 0;
+		has_local_content = 1;
+		next.eff_version = "";
+		if (write_rec->modified >= 0)
+			next.eff_modified = write_rec->modified;
+		base_empty = (write_rec->base == NULL || write_rec->base[0] == '\0') ? 1 : 0;
 		if (base_empty != 0) {
-			if (obj->write_rec->parent != NULL && obj->write_rec->parent[0] != '\0')
-				eff_parent = tree_obj_find(tree, tree_resolve(tree, obj->write_rec->parent));
-			if (obj->write_rec->name != NULL && obj->write_rec->name[0] != '\0') {
-				obj->eff_name = obj->write_rec->name;
-				obj->local_name_priority = 1;
+			if (write_rec->parent != NULL && write_rec->parent[0] != '\0')
+				eff_parent = tree_obj_find(tree, tree_resolve(tree, write_rec->parent));
+			if (write_rec->name != NULL && write_rec->name[0] != '\0') {
+				next.eff_name = write_rec->name;
+				local_name_priority = 1;
 			}
 		} else {
 			if (eff_parent == NULL &&
-			    obj->write_rec->parent != NULL &&
-			    obj->write_rec->parent[0] != '\0')
-				eff_parent = tree_obj_find(tree, tree_resolve(tree, obj->write_rec->parent));
-			if ((obj->eff_name == NULL || obj->eff_name[0] == '\0') &&
-			    obj->write_rec->name != NULL &&
-			    obj->write_rec->name[0] != '\0') {
-				obj->eff_name = obj->write_rec->name;
-				obj->local_name_priority = 1;
+			    write_rec->parent != NULL &&
+			    write_rec->parent[0] != '\0')
+				eff_parent = tree_obj_find(tree, tree_resolve(tree, write_rec->parent));
+			if ((next.eff_name == NULL || next.eff_name[0] == '\0') &&
+			    write_rec->name != NULL &&
+			    write_rec->name[0] != '\0') {
+				next.eff_name = write_rec->name;
+				local_name_priority = 1;
 			}
 		}
-		if (obj->write_rec->replaces != NULL && obj->write_rec->replaces[0] != '\0')
-			eff_replaces = tree_obj_find(tree, tree_resolve(tree, obj->write_rec->replaces));
+		if (write_rec->replaces != NULL && write_rec->replaces[0] != '\0')
+			eff_replaces = tree_obj_find(tree, tree_resolve(tree, write_rec->replaces));
 	}
 
-	if (obj->exists == 0)
+	if (exists == 0)
 		eff_replaces = NULL;
+
+	/* A replacement is linked through the records of both sides, taken before anything is written. */
+	if (eff_replaces != NULL) {
+		error = tree_local_ensure(tree, obj);
+		if (error != 0)
+			return error;
+		error = tree_local_ensure(tree, eff_replaces);
+		if (error != 0)
+			return error;
+	}
+
+	/*
+	 * Writes the result.  Without a record there is no change and no write, so
+	 * what shows is the service's own, which is read from the object itself.
+	 */
+	obj->exists = exists;
+	obj->removed_locally = removed_locally;
+	obj->has_local_content = has_local_content;
+	obj->local_name_priority = local_name_priority;
+	local = obj->local;
+	if (local != NULL) {
+		local->eff_kind = next.eff_kind;
+		local->eff_size = next.eff_size;
+		local->eff_modified = next.eff_modified;
+		local->eff_created = next.eff_created;
+		local->eff_read_only = next.eff_read_only;
+		local->eff_waiting = next.eff_waiting;
+		local->eff_name = next.eff_name;
+		local->eff_version = next.eff_version;
+		local->eff_url = next.eff_url;
+	}
 
 	/* Updates parent and replacement linkage while tracking whether replacement visibility toggled. */
 	if (eff_parent != prev_eff_parent) {
 		tree_eff_detach(tree, obj);
 		tree_eff_attach(tree, eff_parent, obj);
 	}
-	prev_repl_count_old = prev_repl != NULL ? prev_repl->replaced_by_count : 0U;
-	prev_repl_count_new = eff_replaces != NULL ? eff_replaces->replaced_by_count : 0U;
+	prev_repl_count_old = 0U;
+	if (prev_repl != NULL)
+		prev_repl_count_old = tree_replaced_by_count(prev_repl);
+	prev_repl_count_new = 0U;
+	if (eff_replaces != NULL)
+		prev_repl_count_new = tree_replaced_by_count(eff_replaces);
 	if (eff_replaces != prev_repl) {
 		tree_repl_detach(tree, obj);
 		tree_repl_attach(tree, eff_replaces, obj);
 	}
 	if (repl_changed_out != NULL) {
 		*repl_changed_out = 0;
-		if (prev_repl != NULL && ((prev_repl_count_old > 0U) != (prev_repl->replaced_by_count > 0U)))
-			*repl_changed_out = 1;
-		if (eff_replaces != NULL && ((prev_repl_count_new > 0U) != (eff_replaces->replaced_by_count > 0U)))
-			*repl_changed_out = 1;
+		if (prev_repl != NULL) {
+			count_now = tree_replaced_by_count(prev_repl);
+			if ((prev_repl_count_old > 0U) != (count_now > 0U))
+				*repl_changed_out = 1;
+		}
+		if (eff_replaces != NULL) {
+			count_now = tree_replaced_by_count(eff_replaces);
+			if ((prev_repl_count_new > 0U) != (count_now > 0U))
+				*repl_changed_out = 1;
+		}
 	}
+
+	/* Succeeded: the object shows its item with the changes and the write over it. */
+	return 0;
 }
 
 /* Appends obj to tree->suppressed_objs if not already tracked there. */
@@ -3152,7 +3805,7 @@ tree_push_unique(
 	size_t *count,
 	size_t *cap,
 	struct tree_obj *obj,
-	uint64_t wgen)
+	uint32_t wgen)
 {
 	if (obj == NULL || obj->work_gen == wgen)
 		return 0;
@@ -3168,7 +3821,7 @@ tree_resolve_cycles_from(
 	struct tree_obj ***touched,
 	size_t *touched_count,
 	size_t *touched_cap,
-	uint64_t wgen)
+	uint32_t wgen)
 {
 	struct tree_obj **path;
 	size_t path_cap;
@@ -3185,10 +3838,10 @@ tree_resolve_cycles_from(
 		int found_move;
 		size_t cycle_start;
 		size_t idx;
-		uint64_t gen;
+		size_t replacers;
+		uint32_t gen;
 
-		tree->visit_gen++;
-		gen = tree->visit_gen;
+		gen = tree_next_gen(tree, &tree->visit_gen, offsetof(struct tree_obj, visit_gen));
 		path_len = 0U;
 		cur = start_obj;
 		cycle_start = 0U;
@@ -3196,15 +3849,17 @@ tree_resolve_cycles_from(
 
 		/* Walks active parent links until root, gap, ring, or a repeated object. */
 		while (cur != NULL && cur != tree->root &&
-		       cur->exists != 0 && cur->replaced_by_count == 0U &&
-		       cur->in_service_ring == 0) {
+		       cur->exists != 0 && cur->in_service_ring == 0) {
+			replacers = tree_replaced_by_count(cur);
+			if (replacers > 0U)
+				break;
 			if (cur->visit_gen == gen) {
 				cycle_start = cur->walk_pos;
 				found_move = 1;
 				break;
 			}
 			cur->visit_gen = gen;
-			cur->walk_pos = path_len;
+			cur->walk_pos = (uint32_t)path_len;
 			error = tree_push_work(&path, &path_len, &path_cap, cur);
 			if (error != 0) {
 				free(path);
@@ -3223,14 +3878,16 @@ tree_resolve_cycles_from(
 		for (idx = cycle_start; idx < path_len; idx++) {
 			struct tree_obj *node;
 			size_t eidx;
+			size_t edit_count;
 
 			node = path[idx];
-			for (eidx = 0U; eidx < node->edit_count; eidx++) {
-				if (node->edits[eidx].op == CL_MOVE &&
-				    node->edits[eidx].suppressed == 0) {
-					if (found_move == 0 || node->edits[eidx].seq > best_seq) {
+			edit_count = tree_edit_count(node);
+			for (eidx = 0U; eidx < edit_count; eidx++) {
+				if (node->local->edits[eidx].op == CL_MOVE &&
+				    node->local->edits[eidx].suppressed == 0) {
+					if (found_move == 0 || node->local->edits[eidx].seq > best_seq) {
 						found_move = 1;
-						best_seq = node->edits[eidx].seq;
+						best_seq = node->local->edits[eidx].seq;
 						best_owner = node;
 						best_edit_idx = eidx;
 					}
@@ -3241,9 +3898,10 @@ tree_resolve_cycles_from(
 		/* Suppresses the latest local MOVE, or marks a service-only ring. */
 		if (found_move != 0) {
 			struct tree_obj *old_rep;
+			uint32_t replaces;
 
 			old_rep = NULL;
-			best_owner->edits[best_edit_idx].suppressed = 1;
+			best_owner->local->edits[best_edit_idx].suppressed = 1;
 			error = tree_add_suppressed(tree, best_owner);
 			if (error == 0)
 				error = tree_push_unique(touched, touched_count, touched_cap, best_owner, wgen);
@@ -3251,12 +3909,18 @@ tree_resolve_cycles_from(
 				free(path);
 				return error;
 			}
-			tree_compute_overlay(tree, best_owner, NULL, &old_rep, NULL);
+			error = tree_compute_overlay(tree, best_owner, NULL, &old_rep, NULL);
+			if (error != 0) {
+				free(path);
+				return error;
+			}
 			if (best_owner->shown_parent != 0U)
 				tree_mark_folder_dirty(tree, tree_at(tree, best_owner->shown_parent), 1);
 			error = tree_push_unique(touched, touched_count, touched_cap, old_rep, wgen);
-			if (error == 0)
-				error = tree_push_unique(touched, touched_count, touched_cap, tree_at(tree, best_owner->replaces), wgen);
+			if (error == 0) {
+				replaces = tree_replaces(best_owner);
+				error = tree_push_unique(touched, touched_count, touched_cap, tree_at(tree, replaces), wgen);
+			}
 			if (error != 0) {
 				free(path);
 				return error;
@@ -3288,7 +3952,8 @@ tree_recompute_placement(
 	struct tree_obj *old_shown_parent;
 	struct tree_obj *new_shown_parent;
 	struct tree_obj *cur;
-	uint64_t gen;
+	uint32_t gen;
+	size_t replacers;
 	int hit_removed;
 	int reached_root;
 	int under_local;
@@ -3310,9 +3975,9 @@ tree_recompute_placement(
 	 * and what lies under it is reached through it.
 	 */
 	under_local = 0;
-	tree->visit_gen++;
-	gen = tree->visit_gen;
-	if (obj->exists != 0 && obj->replaced_by_count == 0U) {
+	gen = tree_next_gen(tree, &tree->visit_gen, offsetof(struct tree_obj, visit_gen));
+	replacers = tree_replaced_by_count(obj);
+	if (obj->exists != 0 && replacers == 0U) {
 		cur = tree_at(tree, obj->eff_parent);
 		while (cur != NULL) {
 			if (cur == tree->root) {
@@ -3328,7 +3993,8 @@ tree_recompute_placement(
 				hit_removed = 1;
 				break;
 			}
-			if (cur->exists == 0 || cur->replaced_by_count > 0U || cur->in_service_ring != 0)
+			replacers = tree_replaced_by_count(cur);
+			if (cur->exists == 0 || replacers > 0U || cur->in_service_ring != 0)
 				break;
 			if (cur->has_local_content != 0)
 				under_local = 1;
@@ -3381,15 +4047,14 @@ tree_propagate_subtree(
 	size_t head;
 	size_t tail;
 	size_t cap;
-	uint64_t bfs_gen;
+	uint32_t bfs_gen;
 	int error;
 
 	queue = NULL;
 	head = 0U;
 	tail = 0U;
 	cap = 0U;
-	tree->bfs_gen++;
-	bfs_gen = tree->bfs_gen;
+	bfs_gen = tree_next_gen(tree, &tree->bfs_gen, offsetof(struct tree_obj, bfs_gen));
 
 	error = tree_push_work(&queue, &tail, &cap, root_sub);
 	if (error != 0)
@@ -3400,6 +4065,7 @@ tree_propagate_subtree(
 	while (head < tail) {
 		struct tree_obj *cur;
 		struct tree_obj *child;
+		size_t replacers;
 		int old_reach;
 		int old_rem;
 		int old_self_rem;
@@ -3412,7 +4078,8 @@ tree_propagate_subtree(
 		old_self_rem = cur->was_removed;
 		old_stopped = cur->was_stopped;
 		tree_recompute_placement(tree, cur);
-		new_stopped = (cur->exists == 0 || cur->replaced_by_count > 0U || cur->in_service_ring != 0) ? 1 : 0;
+		replacers = tree_replaced_by_count(cur);
+		new_stopped = (cur->exists == 0 || replacers > 0U || cur->in_service_ring != 0) ? 1 : 0;
 		if (cur->has_local_content != 0)
 			new_stopped |= 2;
 		cur->was_removed = cur->removed_locally;
@@ -3448,38 +4115,85 @@ tree_update_after_mutation(
 	struct tree_obj **seeds,
 	size_t seed_count)
 {
+	int error;
+
+	/* A walk that stops part way leaves the two lists as they were. */
+	error = tree_update_walk(tree, seeds, seed_count);
+	if (error != 0) {
+		tree_mark_listed(tree);
+		return error;
+	}
+
+	/* Succeeded: cycles and placements are up to date. */
+	return 0;
+}
+
+/*
+ * Gives every object on the two lists its mark back.  An object that lost it
+ * could be reclaimed while a list still leads to it.
+ */
+static void
+tree_mark_listed(
+	struct cl_tree *tree)
+{
+	size_t idx;
+
+	/* The objects whose move is set aside. */
+	for (idx = 0U; idx < tree->suppressed_count; idx++)
+		tree->suppressed_objs[idx]->in_suppressed_list = 1;
+
+	/* The objects in a ring of the service's folders. */
+	for (idx = 0U; idx < tree->ring_count; idx++)
+		tree->ring_objs[idx]->in_ring_list = 1;
+}
+
+/* Does the walk of tree_update_after_mutation. */
+static int
+tree_update_walk(
+	struct cl_tree *tree,
+	struct tree_obj **seeds,
+	size_t seed_count)
+{
 	struct tree_obj **work;
 	size_t work_count;
 	size_t work_cap;
-	uint64_t wgen;
+	uint32_t wgen;
 	size_t idx;
 	int error;
 
 	work = NULL;
 	work_count = 0U;
 	work_cap = 0U;
-	tree->work_gen++;
-	wgen = tree->work_gen;
+	wgen = tree_next_gen(tree, &tree->work_gen, offsetof(struct tree_obj, work_gen));
 
 	/* Re-evaluates any previously suppressed MOVE objects whose cycle may have opened. */
 	for (idx = 0U; idx < tree->suppressed_count; idx++) {
 		struct tree_obj *obj;
 		struct tree_obj *old_rep;
 		size_t eidx;
+		size_t edit_count;
+		uint32_t replaces;
 
 		obj = tree->suppressed_objs[idx];
 		obj->in_suppressed_list = 0;
-		for (eidx = 0U; eidx < obj->edit_count; eidx++)
-			obj->edits[eidx].suppressed = 0;
+		edit_count = tree_edit_count(obj);
+		for (eidx = 0U; eidx < edit_count; eidx++)
+			obj->local->edits[eidx].suppressed = 0;
 		old_rep = NULL;
-		tree_compute_overlay(tree, obj, NULL, &old_rep, NULL);
+		error = tree_compute_overlay(tree, obj, NULL, &old_rep, NULL);
+		if (error != 0) {
+			free(work);
+			return error;
+		}
 		if (obj->shown_parent != 0U)
 			tree_mark_folder_dirty(tree, tree_at(tree, obj->shown_parent), 1);
 		error = tree_push_unique(&work, &work_count, &work_cap, obj, wgen);
 		if (error == 0)
 			error = tree_push_unique(&work, &work_count, &work_cap, old_rep, wgen);
-		if (error == 0)
-			error = tree_push_unique(&work, &work_count, &work_cap, tree_at(tree, obj->replaces), wgen);
+		if (error == 0) {
+			replaces = tree_replaces(obj);
+			error = tree_push_unique(&work, &work_count, &work_cap, tree_at(tree, replaces), wgen);
+		}
 		if (error != 0) {
 			free(work);
 			return error;
@@ -3524,6 +4238,7 @@ tree_update_after_mutation(
 	/* Propagates reachability and local-remove status down each affected subtree. */
 	for (idx = 0U; idx < work_count; idx++) {
 		struct tree_obj *obj;
+		size_t replacers;
 		int old_reach;
 		int old_rem;
 		int old_self_rem;
@@ -3536,7 +4251,8 @@ tree_update_after_mutation(
 		old_self_rem = obj->was_removed;
 		old_stopped = obj->was_stopped;
 		tree_recompute_placement(tree, obj);
-		new_stopped = (obj->exists == 0 || obj->replaced_by_count > 0U || obj->in_service_ring != 0) ? 1 : 0;
+		replacers = tree_replaced_by_count(obj);
+		new_stopped = (obj->exists == 0 || replacers > 0U || obj->in_service_ring != 0) ? 1 : 0;
 		if (obj->has_local_content != 0)
 			new_stopped |= 2;
 		obj->was_removed = obj->removed_locally;
@@ -3582,9 +4298,9 @@ tree_cache_work_cmp(
 		return cmp;
 	if (left->obj->local_name_priority != right->obj->local_name_priority)
 		return left->obj->local_name_priority > right->obj->local_name_priority ? -1 : 1;
-	if (left->obj->eff_created < right->obj->eff_created)
+	if (tree_eff_created(left->obj) < tree_eff_created(right->obj))
 		return -1;
-	if (left->obj->eff_created > right->obj->eff_created)
+	if (tree_eff_created(left->obj) > tree_eff_created(right->obj))
 		return 1;
 	return strcmp(left->object, right->object);
 }
@@ -3669,6 +4385,8 @@ tree_build_folder_cache(
 	size_t undo;
 	uint32_t *new_names;
 	const char *stored;
+	const char *eff_name;
+	unsigned eff_kind;
 	int differs;
 	int error;
 
@@ -3703,8 +4421,10 @@ tree_build_folder_cache(
 
 		work[idx].obj = child;
 		work[idx].object = tree_text(tree, child->object);
-		cl_name_shown(child->eff_name != NULL ? child->eff_name : "", work[idx].object, shown_buf);
-		if (child->eff_kind == CL_DOCUMENT || child->eff_kind == CL_SHORTCUT)
+		eff_name = tree_eff_name(tree, child);
+		cl_name_shown(eff_name != NULL ? eff_name : "", work[idx].object, shown_buf);
+		eff_kind = tree_eff_kind(child);
+		if (eff_kind == CL_DOCUMENT || eff_kind == CL_SHORTCUT)
 			cl_name_link(shown_buf, work[idx].base_name);
 		else
 			memcpy(work[idx].base_name, shown_buf, strlen(shown_buf) + 1U);
@@ -3749,7 +4469,7 @@ tree_build_folder_cache(
 				char num_tag[24];
 
 				snprintf(num_tag, sizeof(num_tag), "%u", seq);
-				cl_name_beside(cand16, work[idx].obj->eff_kind == CL_FOLDER ? 1 : 0, num_tag, cand);
+				cl_name_beside(cand16, tree_eff_kind(work[idx].obj) == CL_FOLDER ? 1 : 0, num_tag, cand);
 				if (tree_name_set_has(used, used_cap, cand) == 0) {
 					memcpy(work[idx].final_name, cand, strlen(cand) + 1U);
 					(void)tree_name_set_claim(used, used_cap, work[idx].final_name);
@@ -3834,13 +4554,13 @@ tree_fill_seen(
 	seen->name = tree_text(tree, obj->shown_name);
 	if (seen->name == NULL)
 		seen->name = "";
-	seen->kind = obj->eff_kind;
-	seen->size = obj->eff_size;
-	seen->modified = obj->eff_modified;
-	seen->version = obj->eff_version;
-	seen->url = obj->eff_url;
-	seen->read_only = obj->eff_read_only;
-	seen->waiting = obj->eff_waiting;
+	seen->kind = tree_eff_kind(obj);
+	seen->size = tree_eff_size(obj);
+	seen->modified = tree_eff_modified(obj);
+	seen->version = tree_eff_version(tree, obj);
+	seen->url = tree_eff_url(tree, obj);
+	seen->read_only = tree_eff_read_only(obj);
+	seen->waiting = tree_eff_waiting(obj);
 }
 
 /* Allocates and indexes a fresh 64-bit node number for obj. */
@@ -3867,12 +4587,16 @@ tree_try_gc_obj(
 	struct cl_tree *tree,
 	struct tree_obj *obj)
 {
+	size_t replacers;
+
 	if (obj == NULL || obj == tree->root)
 		return;
+	tree_local_trim(obj);
+	replacers = tree_replaced_by_count(obj);
 	if (obj->has_entry != 0 ||
 	    obj->eff_children_head != 0U ||
 	    obj->svc_head != 0U ||
-	    obj->replaced_by_count > 0U ||
+	    replacers > 0U ||
 	    obj->shown_children_head != 0U)
 		return;
 	if (obj->in_suppressed_list != 0 || obj->in_ring_list != 0)

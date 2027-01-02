@@ -127,10 +127,21 @@ void kwl_damage_rect(struct kwl_server *server, int32_t left, int32_t top, int32
 void kwl_online_bar_panel_state(unsigned *usable, unsigned *on, unsigned *alert, char *text, size_t size) { *usable = 1U; *on = 1U; *alert = 0U; (void)snprintf(text, size, "Up to date"); }
 void kwl_volume_panel_state(unsigned *value, unsigned *muted, int *sound) { *value = 50U; *muted = 0U; *sound = 1; }
 void kwl_volume_panel_slide(struct kwl_server *server, unsigned value, unsigned final) { (void)server; (void)value; (void)final; test_slides++; }
+
+/* The display's parts of the popup (status-display.c) are not part of this check: no page, no tile and no light box. */
+const struct kwl_status_page_ops kwl_status_display_page;
+unsigned kwl_status_display_words(struct kwl_server *s, char *label, size_t label_size, char *words, size_t words_size) { (void)s; (void)label; (void)label_size; (void)words; (void)words_size; return 0U; }
+int32_t kwl_status_display_boxes(struct kwl_server *s, int32_t width, int32_t top, struct kwl_status_rect *light) { (void)s; memset(light, 0, sizeof(*light)); light->y = top; light->height = KWL_STATUS_SLIDER_HEIGHT; return width; }
+void kwl_status_display_light_layout(struct kwl_status_list *list, const struct kwl_status_rect *light) { (void)list; (void)light; }
+void kwl_status_display_light_draw(struct kwl_server *s, struct kwl_list *command, const struct kwl_status_area *area, const struct kwl_status_rect *light) { (void)s; (void)command; (void)area; (void)light; }
+void kwl_status_display_light_act(struct kwl_server *s, const struct kwl_status_item *item) { (void)s; (void)item; }
+void kwl_status_display_light_slide(struct kwl_server *s, const struct kwl_status_item *item, int32_t x, unsigned final) { (void)s; (void)item; (void)x; (void)final; }
+void kwl_status_display_light_wheel(struct kwl_server *s, const struct kwl_status_item *item, int32_t steps) { (void)s; (void)item; (void)steps; }
 int kwl_record_panel_is_open(void) { return 0; }
 int kwl_notify_log_showing(void) { return 0; }
 void kwl_system_bar_saved(struct kwl_server *server) { (void)server; }
 void kwl_bluetooth_bar_watch(unsigned on) { (void)on; }
+size_t kwl_bluetooth_view(struct kl_backend_bluetooth_state *state, struct kl_backend_bluetooth_device *devices, size_t capacity) { (void)devices; (void)capacity; memset(state, 0, sizeof(*state)); state->reachable = 1U; state->state = KL_BACKEND_BT_ON; return 0U; }
 const char *kl_tr(const char *english) { return english; }
 struct kl_backend_online_status_watch *kwl_online_bar_watch(void) { return NULL; }
 void kwl_timer_wake_at(struct kwl_server *server, struct kwl_timer *timer, const char *name, uint64_t at_ms) { (void)server; (void)timer; (void)name; (void)at_ms; }
@@ -720,12 +731,20 @@ place_open(
 	if (place == TEST_PLACE_WIFI)
 		return kwl_status_panel_showing(KWL_STATUS_WIFI);
 	if (place == TEST_PLACE_BLUETOOTH)
-		return kwl_bluetooth_is_open();
+		return kwl_status_panel_showing(KWL_STATUS_BLUETOOTH);
 	if (place == TEST_PLACE_CLOUD)
 		return kwl_cloud_is_open();
 	if (place == TEST_PLACE_SOUND)
-		return kwl_volume_is_open();
-	return kwl_power_menu_is_open();
+		return kwl_status_panel_showing(KWL_STATUS_SOUND);
+	return kwl_status_panel_showing(KWL_STATUS_POWER);
+}
+
+/* Tells whether a place opens a page of the panel rather than a menu of its own. */
+static int
+place_is_page(
+	enum test_place place)
+{
+	return place == TEST_PLACE_WIFI || place == TEST_PLACE_BLUETOOTH || place == TEST_PLACE_SOUND || place == TEST_PLACE_BATTERY;
 }
 
 /* A tap on a place of the status panel opens its menu, and a touch after it moves on without closing it. */
@@ -751,7 +770,7 @@ test_row_stays(
 
 		/* The tap opens the menu, and the finger comes back and moves on. */
 		tap();
-		check(place_open(place) && (place == TEST_PLACE_WIFI || !kwl_status_panel_is_open()), where, "the tap opens the menu");
+		check(place_open(place) && (place_is_page(place) || !kwl_status_panel_is_open()), where, "the tap opens the menu");
 		test_now += gap;
 		finger(TEST_TO_ROW, 20);
 		check(place_open(place), where, "it stays open while the finger moves");
@@ -892,10 +911,10 @@ main(void)
 	test_popup_stays(TEST_CLIENT, "client's popup");
 	test_popup_inside();
 	test_row_stays(TEST_PLACE_WIFI, "Wi-Fi page");
-	test_row_stays(TEST_PLACE_BLUETOOTH, "bluetooth menu");
+	test_row_stays(TEST_PLACE_BLUETOOTH, "bluetooth page");
 	test_row_stays(TEST_PLACE_CLOUD, "cloud popup");
-	test_row_stays(TEST_PLACE_SOUND, "volume popup");
-	test_row_stays(TEST_PLACE_BATTERY, "power menu");
+	test_row_stays(TEST_PLACE_SOUND, "sound page");
+	test_row_stays(TEST_PLACE_BATTERY, "power mode page");
 
 	/* The result. */
 	printf("wayland-menu-tap: %u checks, %u failures\n", test_checks, test_failures);

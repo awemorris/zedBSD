@@ -322,7 +322,11 @@ from the last request, or from the end of the last chunk, gets the following
 chunk read ahead.  Chunks of a `source` content come from the payload, with no
 network.  Other chunks look the item up (at most once a minute) and fail when
 its version is no longer the one opened.  A chunk may take as long as its bytes
-keep coming (`cl_line.progress`); only a minute without one ends it.
+keep coming (`cl_line.progress`); only a minute without one ends it.  The
+kernel gives a program's read up after a minute in which no part came, so a
+chunk a program waits for is no larger than what came in 20 seconds lately
+(64 KiB to 8 MiB; 1 MiB before the speed is known).  A whole file no program
+has open is fetched 8 MiB at a time.
 
 **Files asked for.**  DOWNLOAD leaves out the files already here whole (same
 size and version).  A folder, a file asked while eight or more are being

@@ -1166,6 +1166,7 @@ model_read(
 	/* Takes a copy of the bytes, so that the sink runs without the model's lock. */
 	(void)pthread_mutex_lock(&m->lock);
 	m->read_count++;
+	m->read_length = length;
 	it = model_find_id_locked(m, id);
 	if (it == NULL || model_is_trashed_locked(m, it) != 0) {
 		(void)pthread_mutex_unlock(&m->lock);

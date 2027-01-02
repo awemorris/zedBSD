@@ -191,7 +191,9 @@ top_controls_layout(
 	struct kwl_status_list *list)
 {
 	struct top_tile tiles[TOP_TILES_MOST];
+	struct kwl_status_rect light;
 	unsigned count;
+	int32_t sound;
 	int32_t top;
 	int error;
 
@@ -201,24 +203,26 @@ top_controls_layout(
 	count = top_controls_tiles(server, tiles);
 	top_list_tiles(list, tiles, count, width);
 
-	/* The sound's box starts under the tiles. */
+	/* The sound's box starts under the tiles, beside the light's when there is one. */
 	top = kwl_status_tiles_height(width, count) + KWL_STATUS_TILE_GAP;
+	sound = kwl_status_display_boxes(server, width, top, &light);
 
 	/* The mute button and the rest of the upper line, over which the wheel turns the volume. */
 	error = kwl_status_list_add(list, TOP_ACT_MUTE, 0U, "mute", 0, top, TOP_MUTE_SIDE, TOP_MUTE_SIDE);
 	if (error == 0)
 		list->items[list->count - 1U].flags = KWL_STATUS_ITEM_WHEEL;
-	error = kwl_status_list_add(list, TOP_ACT_SOUND_MORE, 0U, "sound-more", TOP_MUTE_SIDE, top, width - TOP_MUTE_SIDE, TOP_MUTE_SIDE);
+	error = kwl_status_list_add(list, TOP_ACT_SOUND_MORE, 0U, "sound-more", TOP_MUTE_SIDE, top, sound - TOP_MUTE_SIDE, TOP_MUTE_SIDE);
 	if (error == 0)
 		list->items[list->count - 1U].flags = KWL_STATUS_ITEM_WHEEL;
 
 	/* The track, which is dragged. */
-	error = kwl_status_list_add(list, TOP_ACT_VOLUME, 0U, "volume", TOP_TRACK_LEFT, top + TOP_TRACK_TOP, width - 2 * TOP_TRACK_LEFT, KWL_STATUS_KNOB);
+	error = kwl_status_list_add(list, TOP_ACT_VOLUME, 0U, "volume", TOP_TRACK_LEFT, top + TOP_TRACK_TOP, sound - 2 * TOP_TRACK_LEFT, KWL_STATUS_KNOB);
 	if (error == 0)
 		list->items[list->count - 1U].flags = KWL_STATUS_ITEM_SLIDER | KWL_STATUS_ITEM_WHEEL;
 
-	/* The tiles, the gap and the box. */
-	list->height = top + KWL_STATUS_SLIDER_HEIGHT;
+	/* The light's box, beside the sound's or under it; the page ends with the lower of the two. */
+	kwl_status_display_light_layout(list, &light);
+	list->height = light.y + light.height;
 }
 
 /* Draws the first page. */
@@ -231,7 +235,9 @@ top_controls_draw(
 	const struct kwl_status_list *list)
 {
 	struct top_tile tiles[TOP_TILES_MOST];
+	struct kwl_status_rect light;
 	unsigned count;
+	int32_t sound;
 	int32_t top;
 
 	(void)pane;
@@ -241,9 +247,11 @@ top_controls_draw(
 	count = top_controls_tiles(server, tiles);
 	top_draw_tiles(server, command, area, tiles, count);
 
-	/* The sound's box under them. */
-	top = area->y + kwl_status_tiles_height(area->width, count) + KWL_STATUS_TILE_GAP;
-	top_draw_sound(server, command, area->x, top, area->width);
+	/* The sound's box and the light's under them. */
+	top = kwl_status_tiles_height(area->width, count) + KWL_STATUS_TILE_GAP;
+	sound = kwl_status_display_boxes(server, area->width, top, &light);
+	top_draw_sound(server, command, area->x, area->y + top, sound);
+	kwl_status_display_light_draw(server, command, area, &light);
 }
 
 /* Acts on a press let go on a place of the first page. */
@@ -276,6 +284,7 @@ top_controls_act(
 		kwl_status_panel_go(server, KWL_STATUS_SOUND);
 		break;
 	default:
+		kwl_status_display_light_act(server, item);
 		break;
 	}
 }
@@ -291,7 +300,8 @@ top_controls_slide(
 	struct kwl_status_rect track;
 	unsigned value;
 
-	/* Only the track is a slider. */
+	/* The light's slider, which takes only its own; the sound's track is the other. */
+	kwl_status_display_light_slide(server, item, x, final);
 	if (item->action != TOP_ACT_VOLUME)
 		return;
 
@@ -318,7 +328,8 @@ top_controls_wheel(
 	int32_t wanted;
 	int sound;
 
-	/* The wheel over anything else does nothing. */
+	/* The light's places take their own turns; the wheel over anything else does nothing. */
+	kwl_status_display_light_wheel(server, item, steps);
 	if (item->action != TOP_ACT_MUTE &&
 	    item->action != TOP_ACT_SOUND_MORE &&
 	    item->action != TOP_ACT_VOLUME)
@@ -520,8 +531,8 @@ top_more_act(
 
 /*
  * Makes the first page's tiles from the state: Wi-Fi (or the wired
- * network), Bluetooth while there is a controller, and the cloud while it
- * is set up.  Returns how many.
+ * network), Bluetooth while there is a controller, the cloud while it is
+ * set up, and the display while one is shown.  Returns how many.
  */
 static unsigned
 top_controls_tiles(
@@ -592,6 +603,11 @@ top_controls_tiles(
 		if (usable != 0U && on != 0U)
 			tile->lit = 1U;
 	}
+
+	/* The display, while one shows: its scale, and a press opens its page. */
+	top_tile_start(&tiles[count], "display", GLASS_ICON_MONITOR);
+	tiles[count].page = KWL_STATUS_DISPLAY;
+	count += kwl_status_display_words(server, tiles[count].label, sizeof(tiles[count].label), tiles[count].words, sizeof(tiles[count].words));
 
 	/* Succeeded: the tiles that show. */
 	return count;
@@ -854,10 +870,11 @@ top_act_tile(
 		return;
 	}
 
-	/* The corner, the power mode and what cannot be switched open the page. */
+	/* The corner, the power mode, the display and what cannot be switched open the page. */
 	if (item->action == TOP_ACT_MORE ||
 	    tile->usable == 0U ||
-	    tile->page == KWL_STATUS_POWER) {
+	    tile->page == KWL_STATUS_POWER ||
+	    tile->page == KWL_STATUS_DISPLAY) {
 		kwl_status_panel_go(server, (enum kwl_status_page)tile->page);
 		return;
 	}

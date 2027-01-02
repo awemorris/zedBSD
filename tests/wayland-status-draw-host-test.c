@@ -22,6 +22,7 @@
 #include "userland/desktop/wayland/status-rules.c"
 #include "userland/desktop/wayland/icons.c"
 
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -84,6 +85,7 @@ static void check_word(unsigned index, enum test_kind kind, float x, float basel
 static void check_probe(unsigned index, int32_t x, int32_t y, int32_t width, int32_t height, const char *name);
 static void case_list(void);
 static void case_card(void);
+static void case_plate_ground(void);
 static void case_switch(void);
 static void case_slider(void);
 static void case_bar(void);
@@ -320,6 +322,7 @@ main(
 		printf("-- dark %d\n", dark);
 		test_server.dark = dark;
 		case_card();
+		case_plate_ground();
 		case_switch();
 		case_slider();
 		case_bar();
@@ -556,6 +559,33 @@ case_card(
 	check(test_draws == 1U, "lit card: one shape, no white");
 	check_solid(0U, 10.0f, 20.0f, 100.0f, 60.0f, 14.0f, "lit card: its place and corners");
 	check(accent_is(test_drawn[0].color, KWL_ACCENT_FILL, 1.0f) && test_drawn[0].kept == 1U, "lit card: the accent's fill as it is");
+}
+
+/* The empty card on the popup's ground: lighter than the ground in either appearance. */
+static void
+case_plate_ground(
+	void)
+{
+	/* The popup's ground (0.90, 0.93, 0.98), and the dark glass the glass draws for it at 0.86. */
+	static const float grounds[2][3] = { { 0.90f, 0.93f, 0.98f }, { 0.0905f, 0.1109f, 0.1502f } };
+	static const float weights[3] = { 0.2126f, 0.7152f, 0.0722f };
+	float *got = test_drawn[0].color;
+	float ground = 0.0f;
+	float plate = 0.0f;
+	float shift = 0.0f;
+	unsigned index;
+
+	begin();
+	kwl_status_draw_plate(&test_server, NULL, 0, 0, 100, 60, 14.0f);
+	/* In the dark, a colourless shape not kept has its lightness turned over. */
+	if (test_server.dark && !test_drawn[0].kept)
+		shift = 1.0f - (fmaxf(got[0], fmaxf(got[1], got[2])) + fminf(got[0], fminf(got[1], got[2])));
+	for (index = 0U; index < 3U; index++) {
+		ground += weights[index] * grounds[test_server.dark][index];
+		plate += weights[index] * (fminf(1.0f, fmaxf(0.0f, got[index] + shift)) * got[3] + grounds[test_server.dark][index] * (1.0f - got[3]));
+	}
+	check(plate - ground >= 0.03f, "plate: stands off the ground");
+	check(!test_server.dark || plate > 0.05f, "plate: not black in the dark");
 }
 
 /* The switch: off and on, usable and not. */
