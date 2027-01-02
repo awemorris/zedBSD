@@ -6,686 +6,1006 @@
  */
 
 /*
- * Host test for bar popup mutual exclusion, pill toggle, bar-press
- * dismissal, per-output retreat dismissal, and Esc release suppression.
+ * Host test of the bar's popups and of the frame of the system indicator's
+ * popup (userland/desktop/wayland/status-panel.c): the popups' mutual
+ * exclusion, the pill's toggle, the bar presses, the retreat of an output and
+ * Esc's release; the frame's places, presses, pages, bridge to the other
+ * popups, Settings, head, recording band, damage and closing.
+ *
+ * The rules, the drawn parts and the top pages are the compositor's own; the
+ * widgets that own the states, the other popups and the glass are stubs that
+ * record what they are asked.  The places are read from the frame's log and
+ * compared with the ones worked out by hand from the popup's measures (the
+ * comments show the sums).  The stub text is eight units a byte wide.
  *
  * Built and run by tests/bar-popups-host-test.sh.
  */
 
-#include "userland/desktop/wayland/status-panel.c"
+#include "status-panel-under-test.c"
 
+#include "compose.h"
 #include "glass.h"
-#include "ime.h"
-#include "notify-view.h"
-#include "record.h"
+#include "notify.h"
 
-#include <assert.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
+/* The other popups: open, on which output, and how often opened. */
 static int stub_network_open;
 static unsigned stub_network_output;
+static unsigned stub_network_opens;
 static int stub_bluetooth_open;
 static unsigned stub_bluetooth_output;
+static unsigned stub_bluetooth_opens;
 static int stub_volume_open;
 static unsigned stub_volume_output;
-static int stub_arrange_open;
-static unsigned stub_arrange_output;
+static unsigned stub_volume_opens;
+static int stub_power_open;
+static unsigned stub_power_opens;
+static unsigned stub_power_slot;
+static unsigned stub_cloud_opens;
 static int stub_notify_log_open;
 
-static int32_t stub_island_x;
-static int32_t stub_island_top;
-static int stub_island_placed;
+/* The states the pages are made from. */
+static int stub_bluetooth_width = 20;
+static int stub_cloud_width = 20;
+static unsigned stub_recording;
+static unsigned stub_wifi_switches;
+static unsigned stub_bluetooth_switches;
+static unsigned stub_cloud_switches;
+static unsigned stub_mutes;
+static unsigned stub_records;
+static unsigned stub_record_phase_now;
+static unsigned stub_alt;
 
-int
-kwl_network_is_open(void)
-{
-	return stub_network_open;
-}
+/* The volume the slider was asked for, each time. */
+static unsigned stub_slides;
+static unsigned stub_slide_values[16];
+static unsigned stub_slide_finals[16];
 
+/* The commands started, the window raised and the damage asked for. */
+static unsigned stub_spawns;
+static char stub_spawned[256];
+static unsigned stub_raises;
+static unsigned stub_damages;
+static int32_t stub_damage[4];
+static int32_t stub_box[4];
+
+/* What was drawn: the words, the battery, the recording marks and the scissor. */
+static char stub_words[64][96];
+static unsigned stub_word_count;
+static int stub_battery_percent;
+static unsigned stub_dots;
+static unsigned stub_microphones;
+static VkRect2D stub_scissors[32];
+static unsigned stub_scissor_count;
+
+/* The gpu's record the frame cuts in, and the log the frame writes. */
+static struct kwl_compose stub_compose;
+static struct kwl_notify_model stub_model;
+static struct kwl_server server;
+static int test_output = -1;
+static FILE *test_log;
+static const char *test_log_path;
+static unsigned test_failures;
+
+/* The opened and closed calls, and the act and slide calls, of the page put in the table. */
+static unsigned stub_opened;
+static unsigned stub_closed;
+static unsigned stub_acts;
+static unsigned stub_act_index;
+static unsigned stub_page_slides;
+static unsigned stub_page_slide_final;
+static unsigned stub_head_acts;
+static unsigned stub_head_slides;
+static unsigned stub_head_value;
+static unsigned stub_head_final;
+static enum kwl_status_head_kind stub_head_kind;
+static unsigned stub_head_usable = 1U;
+
+/* Network. */
+int kwl_network_is_open(void) { return stub_network_open; }
+void kwl_network_dismiss(struct kwl_server *s, const char *via) { (void)s; (void)via; stub_network_open = 0; }
+unsigned kwl_network_open_output(void) { return stub_network_open ? stub_network_output : KWL_PLANE_SLOTS; }
+void kwl_network_panel_open(struct kwl_server *s, unsigned slot) { (void)s; stub_network_open = 1; stub_network_output = slot; stub_network_opens++; }
+void kwl_network_panel_state(unsigned *usable, unsigned *on, char *text, size_t size) { *usable = 1U; *on = 1U; (void)snprintf(text, size, "Connected"); }
+void kwl_network_panel_switch(struct kwl_server *s) { (void)s; stub_wifi_switches++; }
+void kwl_network_tile_words(char *text, size_t size) { (void)snprintf(text, size, "home"); }
+
+/* Bluetooth. */
+int kwl_bluetooth_is_open(void) { return stub_bluetooth_open; }
+void kwl_bluetooth_dismiss(struct kwl_server *s, const char *via) { (void)s; (void)via; stub_bluetooth_open = 0; }
+unsigned kwl_bluetooth_open_output(void) { return stub_bluetooth_open ? stub_bluetooth_output : KWL_PLANE_SLOTS; }
+void kwl_bluetooth_panel_open(struct kwl_server *s, unsigned slot) { (void)s; stub_bluetooth_open = 1; stub_bluetooth_output = slot; stub_bluetooth_opens++; }
+void kwl_bluetooth_panel_state(unsigned *usable, unsigned *on, char *text, size_t size) { *usable = 1U; *on = 0U; (void)snprintf(text, size, "Off"); }
+void kwl_bluetooth_panel_switch(struct kwl_server *s) { (void)s; stub_bluetooth_switches++; }
+int kwl_bluetooth_bar_width(void) { return stub_bluetooth_width; }
+
+/* Cloud. */
+int kwl_cloud_is_open(void) { return 0; }
+unsigned kwl_cloud_open_output(void) { return KWL_PLANE_SLOTS; }
+void kwl_cloud_dismiss(struct kwl_server *s, const char *via) { (void)s; (void)via; }
+int kwl_online_bar_width(struct kwl_server *s) { (void)s; return stub_cloud_width; }
+void kwl_online_bar_panel_state(unsigned *usable, unsigned *on, unsigned *alert, char *text, size_t size) { *usable = 1U; *on = 1U; *alert = 0U; (void)snprintf(text, size, "Up to date"); }
+void kwl_online_bar_panel_brief(char *text, size_t size) { (void)snprintf(text, size, "%s", ""); }
+void kwl_online_bar_panel_switch(struct kwl_server *s) { (void)s; stub_cloud_switches++; }
+void kwl_online_bar_panel_open(struct kwl_server *s, unsigned slot) { (void)s; (void)slot; stub_cloud_opens++; }
+
+/* Sound. */
+int kwl_volume_is_open(void) { return stub_volume_open; }
+void kwl_volume_dismiss(struct kwl_server *s, const char *via) { (void)s; (void)via; stub_volume_open = 0; }
+unsigned kwl_volume_open_output(void) { return stub_volume_open ? stub_volume_output : KWL_PLANE_SLOTS; }
+void kwl_volume_panel_open(struct kwl_server *s, unsigned slot) { (void)s; stub_volume_open = 1; stub_volume_output = slot; stub_volume_opens++; }
+void kwl_volume_panel_state(unsigned *value, unsigned *muted, int *sound) { *value = 50U; *muted = 0U; *sound = 1; }
+void kwl_volume_panel_mute(struct kwl_server *s) { (void)s; stub_mutes++; }
+int kwl_volume_output_name(char *text, size_t size) { (void)snprintf(text, size, "Speaker"); return 0; }
 void
-kwl_network_dismiss(struct kwl_server *server, const char *via)
+kwl_volume_panel_slide(struct kwl_server *s, unsigned value, unsigned final)
 {
-	(void)server;
-	(void)via;
-	stub_network_open = 0;
-}
-
-unsigned
-kwl_network_open_output(void)
-{
-	return stub_network_open ? stub_network_output : KWL_PLANE_SLOTS;
-}
-
-int
-kwl_bluetooth_is_open(void)
-{
-	return stub_bluetooth_open;
-}
-
-void
-kwl_bluetooth_dismiss(struct kwl_server *server, const char *via)
-{
-	(void)server;
-	(void)via;
-	stub_bluetooth_open = 0;
-}
-
-unsigned
-kwl_bluetooth_open_output(void)
-{
-	return stub_bluetooth_open ? stub_bluetooth_output : KWL_PLANE_SLOTS;
-}
-
-int
-kwl_volume_is_open(void)
-{
-	return stub_volume_open;
-}
-
-void
-kwl_volume_dismiss(struct kwl_server *server, const char *via)
-{
-	(void)server;
-	(void)via;
-	stub_volume_open = 0;
-}
-
-unsigned
-kwl_volume_open_output(void)
-{
-	return stub_volume_open ? stub_volume_output : KWL_PLANE_SLOTS;
-}
-
-void
-kwl_arrange_menu_dismiss(struct kwl_server *server, const char *via)
-{
-	(void)server;
-	(void)via;
-	stub_arrange_open = 0;
-}
-
-unsigned
-kwl_arrange_menu_open_output(void)
-{
-	return stub_arrange_open ? stub_arrange_output : KWL_PLANE_SLOTS;
-}
-
-void
-kwl_notify_log_show(struct kwl_server *server)
-{
-	(void)server;
-	stub_notify_log_open = 1;
-}
-
-size_t
-kwl_notify_log_length(void)
-{
-	return 0U;
-}
-
-void
-kwl_notify_log_dismiss(struct kwl_server *server, const char *via)
-{
-	(void)server;
-	(void)via;
-	stub_notify_log_open = 0;
-}
-
-void
-kwl_volume_panel_state(unsigned *value, unsigned *muted, int *sound)
-{
-	if (value != NULL)
-		*value = 50U;
-	if (muted != NULL)
-		*muted = 0U;
-	if (sound != NULL)
-		*sound = 1;
-}
-
-void
-kwl_volume_panel_slide(struct kwl_server *server, unsigned value, unsigned final)
-{
-	(void)server;
-	(void)value;
-	(void)final;
-}
-
-void
-kwl_volume_panel_mute(struct kwl_server *server)
-{
-	(void)server;
-}
-
-void
-kwl_network_panel_state(unsigned *usable, unsigned *on, char *text, size_t size)
-{
-	if (usable != NULL)
-		*usable = 1U;
-	if (on != NULL)
-		*on = 1U;
-	if (text != NULL && size > 0U)
-		text[0] = '\0';
-}
-
-void
-kwl_network_panel_switch(struct kwl_server *server)
-{
-	(void)server;
-}
-
-void
-kwl_network_panel_open(struct kwl_server *server, unsigned slot)
-{
-	(void)server;
-	stub_network_open = 1;
-	stub_network_output = slot;
-}
-
-void
-kwl_bluetooth_panel_state(unsigned *usable, unsigned *on, char *text, size_t size)
-{
-	if (usable != NULL)
-		*usable = 1U;
-	if (on != NULL)
-		*on = 0U;
-	if (text != NULL && size > 0U)
-		text[0] = '\0';
-}
-
-void
-kwl_bluetooth_panel_switch(struct kwl_server *server)
-{
-	(void)server;
-}
-
-void
-kwl_bluetooth_panel_open(struct kwl_server *server, unsigned slot)
-{
-	(void)server;
-	stub_bluetooth_open = 1;
-	stub_bluetooth_output = slot;
-}
-
-unsigned
-kwl_recording_bar_state(
-	void)
-{
-	/* Nothing is recorded. */
-	return 0U;
-}
-
-int
-kwl_bluetooth_bar_width(void)
-{
-	return 20;
-}
-
-int
-kwl_online_bar_width(struct kwl_server *server)
-{
-	(void)server;
-	return 0;
-}
-
-void
-kwl_online_bar_panel_state(unsigned *usable, unsigned *on, unsigned *alert, char *text, size_t size)
-{
-	if (usable != NULL)
-		*usable = 0U;
-	if (on != NULL)
-		*on = 0U;
-	if (alert != NULL)
-		*alert = 0U;
-	if (text != NULL && size > 0U)
-		text[0] = '\0';
-}
-
-void
-kwl_online_bar_panel_switch(struct kwl_server *server)
-{
-	(void)server;
-}
-
-void
-kwl_online_bar_panel_open(struct kwl_server *server, unsigned slot)
-{
-	(void)server;
-	(void)slot;
-}
-
-int
-kwl_cloud_is_open(void)
-{
-	return 0;
-}
-
-unsigned
-kwl_cloud_open_output(void)
-{
-	return KWL_PLANE_SLOTS;
-}
-
-void
-kwl_cloud_dismiss(struct kwl_server *server, const char *via)
-{
-	(void)server;
-	(void)via;
-}
-
-/* Nothing is recorded, and the panel's row starts nothing. */
-unsigned
-kwl_record_phase(void)
-{
-	return KWL_RECORD_IDLE;
-}
-
-void
-kwl_record_toggle(struct kwl_server *server, const char *why)
-{
-	(void)server;
-	(void)why;
-}
-
-/* Reports whether the notifications' log is open. */
-int
-kwl_notify_log_showing(void)
-{
-	return stub_notify_log_open;
-}
-
-/* The screen recording's panel is never open here. */
-int
-kwl_record_panel_is_open(void)
-{
-	return 0;
-}
-
-unsigned
-kwl_record_panel_open_output(void)
-{
-	return KWL_PLANE_SLOTS;
-}
-
-void
-kwl_record_panel_dismiss(struct kwl_server *server, const char *via)
-{
-	(void)server;
-	(void)via;
-}
-
-int
-kwl_ime_indicator_width(struct kwl_server *server)
-{
-	(void)server;
-	return 24;
-}
-
-int
-kwl_ime_panel_label(struct kwl_server *server, char *text, size_t size)
-{
-	(void)server;
-	if (text != NULL && size > 0U)
-		text[0] = '\0';
-	return 0;
-}
-
-void
-kwl_ime_panel_next(struct kwl_server *server)
-{
-	(void)server;
-}
-
-int
-kwl_input_alt_held(const struct kwl_server *server)
-{
-	(void)server;
-	return 0;
-}
-
-int
-kwl_output_rect(struct kwl_server *server, unsigned slot, struct kwl_plane_rect *rect)
-{
-	(void)server;
-	(void)slot;
-	rect->x = 0;
-	rect->y = 0;
-	rect->width = 1920U;
-	rect->height = 1080U;
-	return 1;
-}
-
-void
-kwl_plane_place(struct kwl_plane_places *places, unsigned slot, int32_t x, int32_t y)
-{
-	(void)places;
-	(void)slot;
-	stub_island_x = x;
-	stub_island_top = y;
-	stub_island_placed = 1;
-}
-
-int
-kwl_plane_placed(const struct kwl_plane_places *places, unsigned slot, int32_t *x, int32_t *y)
-{
-	(void)places;
-	(void)slot;
-	if (!stub_island_placed)
-		return 0;
-	if (x != NULL)
-		*x = stub_island_x;
-	if (y != NULL)
-		*y = stub_island_top;
-	return 1;
-}
-
-void
-kwl_accent_colour(const struct kwl_server *server, int dark_ground, unsigned part, float alpha, float *out)
-{
-	(void)server;
-	(void)dark_ground;
-	(void)part;
-	(void)alpha;
-	if (out != NULL) {
-		out[0] = 0.0f;
-		out[1] = 0.0f;
-		out[2] = 0.0f;
-		out[3] = 1.0f;
+	(void)s;
+	if (stub_slides < 16U) {
+		stub_slide_values[stub_slides] = value;
+		stub_slide_finals[stub_slides] = final;
 	}
+	stub_slides++;
 }
 
-unsigned
-kwl_accent_as_is(struct kwl_server *server)
+/* Power, input, recording and notifications. */
+const char *kwl_power_menu_strategy_label(void) { return "Balanced"; }
+int kwl_power_menu_is_open(void) { return stub_power_open; }
+unsigned kwl_power_menu_open_output(void) { return KWL_PLANE_SLOTS; }
+void kwl_power_menu_dismiss(struct kwl_server *s, const char *via) { (void)s; (void)via; stub_power_open = 0; }
+void kwl_power_menu_open(struct kwl_server *s, unsigned slot) { (void)s; stub_power_opens++; stub_power_slot = slot; }
+int32_t kwl_ime_indicator_width(struct kwl_server *s) { (void)s; return 24; }
+int kwl_ime_panel_label(struct kwl_server *s, char *text, size_t size) { (void)s; (void)snprintf(text, size, "EN"); return 1; }
+void kwl_ime_panel_next(struct kwl_server *s) { (void)s; }
+unsigned kwl_record_phase(void) { return stub_record_phase_now; }
+void kwl_record_toggle(struct kwl_server *s, const char *why) { (void)s; (void)why; stub_records++; }
+int kwl_record_panel_is_open(void) { return 0; }
+unsigned kwl_record_panel_open_output(void) { return KWL_PLANE_SLOTS; }
+void kwl_record_panel_dismiss(struct kwl_server *s, const char *via) { (void)s; (void)via; }
+unsigned kwl_recording_bar_state(void) { return stub_recording; }
+void kwl_record_draw_dot(struct kwl_server *s, struct kwl_list *c, float x, float y) { (void)s; (void)c; (void)x; (void)y; stub_dots++; }
+void kwl_record_draw_microphone(struct kwl_server *s, struct kwl_list *c, float x, float y) { (void)s; (void)c; (void)x; (void)y; stub_microphones++; }
+void kwl_notify_log_show(struct kwl_server *s) { (void)s; stub_notify_log_open = 1; }
+size_t kwl_notify_log_length(void) { return 0U; }
+int kwl_notify_log_showing(void) { return stub_notify_log_open; }
+void kwl_notify_log_dismiss(struct kwl_server *s, const char *via) { (void)s; (void)via; stub_notify_log_open = 0; }
+struct kwl_notify_model *kwl_notify_model(void) { return &stub_model; }
+size_t kwl_notify_log(const struct kwl_notify_model *model, const struct kwl_notification **log, size_t capacity) { (void)model; (void)log; (void)capacity; return 0U; }
+
+/* The arrangement menu, Alt, the outputs, the spawns, windows and damage. */
+void kwl_arrange_menu_dismiss(struct kwl_server *s, const char *via) { (void)s; (void)via; }
+unsigned kwl_arrange_menu_open_output(void) { return KWL_PLANE_SLOTS; }
+int kwl_input_alt_held(const struct kwl_server *s) { (void)s; return (int)stub_alt; }
+int kwl_output_rect(struct kwl_server *s, unsigned slot, struct kwl_plane_rect *rect) { (void)s; (void)slot; rect->x = 0; rect->y = 0; rect->width = 1920U; rect->height = 1080U; return 1; }
+int kwl_spawn(struct kwl_server *s, const char *command, kwl_spawn_fn *then, void *context) { (void)s; (void)then; (void)context; stub_spawns++; (void)snprintf(stub_spawned, sizeof(stub_spawned), "%s", command); return 0; }
+void kwl_glass_raise(struct kwl_server *s, struct kwl_object *surface) { (void)s; (void)surface; stub_raises++; }
+void kwl_damage_rect(struct kwl_server *s, int32_t left, int32_t top, int32_t right, int32_t bottom) { (void)s; stub_damages++; stub_damage[0] = left; stub_damage[1] = top; stub_damage[2] = right; stub_damage[3] = bottom; }
+void kwl_overlay_box_add_shadowed(struct kwl_overlay_box *box, int32_t x, int32_t y, uint32_t width, uint32_t height, int32_t drop, int32_t margin) { (void)box; (void)drop; (void)margin; stub_box[0] = x; stub_box[1] = y; stub_box[2] = (int32_t)width; stub_box[3] = (int32_t)height; }
+
+/* The words. */
+const char *kl_tr(const char *msgid) { return msgid; }
+const char *kl_trn(const char *singular, const char *plural, unsigned long count) { return count == 1UL ? singular : plural; }
+int kl_tr_format(char *out, size_t size, const char *pattern, ...) { (void)snprintf(out, size, "%s", pattern); return 0; }
+
+/* The accent, the glass and the gpu's scissor. */
+void kwl_accent_colour(const struct kwl_server *s, int dark, unsigned part, float alpha, float *out) { (void)s; (void)dark; out[0] = (float)part; out[1] = 0.0f; out[2] = 0.0f; out[3] = alpha; }
+unsigned kwl_accent_as_is(struct kwl_server *s) { (void)s; return 0U; }
+void kwl_accent_done(struct kwl_server *s, unsigned previous) { (void)s; (void)previous; }
+unsigned kwl_shell_battery_plugged(const struct kwl_server *s) { (void)s; return 0U; }
+void kwl_hover_probe(struct kwl_server *s, int32_t x, int32_t y, int32_t w, int32_t h) { (void)s; (void)x; (void)y; (void)w; (void)h; }
+void glass_shape_init(struct glass_shape *shape, float x, float y, float width, float height) { memset(shape, 0, sizeof(*shape)); shape->quad[0] = x; shape->quad[1] = y; shape->quad[2] = width; shape->quad[3] = height; }
+void glass_shape_draw(struct kwl_server *s, struct kwl_list *c, const struct glass_shape *shape) { (void)s; (void)c; (void)shape; }
+void glass_draw_solid(struct kwl_server *s, struct kwl_list *c, float x, float y, float w, float h, float r, const float *color) { (void)s; (void)c; (void)x; (void)y; (void)w; (void)h; (void)r; (void)color; }
+int32_t glass_text_width(struct kwl_server *s, enum glass_size size, const char *text) { (void)s; (void)size; return 8 * (int32_t)strlen(text); }
+int32_t glass_glyph_advance(struct kwl_server *s, enum glass_size size, unsigned index) { (void)s; (void)size; (void)index; return 8; }
+void glass_draw_glyph(struct kwl_server *s, struct kwl_list *c, enum glass_size size, unsigned index, int32_t x, int32_t y, const float *color) { (void)s; (void)c; (void)size; (void)index; (void)x; (void)y; (void)color; }
+void glass_draw_icon(struct kwl_server *s, struct kwl_list *c, unsigned icon, int32_t x, int32_t y, unsigned pixels, const float *color) { (void)s; (void)c; (void)icon; (void)x; (void)y; (void)pixels; (void)color; }
+void glass_draw_battery(struct kwl_server *s, struct kwl_list *c, int32_t x, int32_t middle, int percent, unsigned plugged, const float *ink) { (void)s; (void)c; (void)x; (void)middle; (void)plugged; (void)ink; stub_battery_percent = percent; }
+static void
+stub_word(const char *text)
 {
-	(void)server;
-	return 0U;
+	if (stub_word_count < 64U)
+		(void)snprintf(stub_words[stub_word_count], sizeof(stub_words[0]), "%s", text);
+	stub_word_count++;
 }
-
+void glass_draw_text(struct kwl_server *s, struct kwl_list *c, enum glass_size size, int32_t x, int32_t baseline, const char *text, int32_t limit, const float *color) { (void)s; (void)c; (void)size; (void)x; (void)baseline; (void)limit; (void)color; stub_word(text); }
+void glass_draw_text_centred(struct kwl_server *s, struct kwl_list *c, enum glass_size size, int32_t centre, int32_t baseline, const char *text, int32_t limit, const float *color) { (void)s; (void)c; (void)size; (void)centre; (void)baseline; (void)limit; (void)color; stub_word(text); }
+void kwl_batch_flush(struct kwl_server *s, struct kwl_list *c) { (void)s; (void)c; }
+int32_t kwl_compose_pass_pixel(const struct kwl_server *s, int32_t plane) { (void)s; return plane; }
 void
-kwl_accent_done(struct kwl_server *server, unsigned previous)
-{
-	(void)server;
-	(void)previous;
-}
-
-int
-kwl_text_width(const struct kwl_server *server, const char *text, int size, int bold)
-{
-	(void)server;
-	(void)text;
-	(void)size;
-	(void)bold;
-	return 40;
-}
-
-int
-kwl_list_add_rect(struct kwl_list *list, int32_t x, int32_t y, int32_t width, int32_t height, uint32_t colour)
+kwl_list_set_scissor(struct kwl_list *list, uint32_t first, uint32_t count, const VkRect2D *scissors)
 {
 	(void)list;
-	(void)x;
-	(void)y;
-	(void)width;
-	(void)height;
-	(void)colour;
+	(void)first;
+	(void)count;
+	if (stub_scissor_count < 32U)
+		stub_scissors[stub_scissor_count] = *scissors;
+	stub_scissor_count++;
+}
+
+/* The page put under the top ones for the checks of the head and the way back. */
+static const char *test_page_title(void) { return "Fake"; }
+static void
+test_page_layout(struct kwl_server *s, unsigned pane, int32_t width, struct kwl_status_list *list)
+{
+	int error;
+
+	(void)s;
+
+	/* A row at the left, a slider at the right. */
+	if (pane == 0U) {
+		(void)kwl_status_list_add(list, 1U, 7U, "fake-row", 0, 0, width, 36);
+		list->height = 36;
+		return;
+	}
+	error = kwl_status_list_add(list, 2U, 0U, "fake-slider", 0, 0, width, 28);
+	if (error == 0)
+		list->items[list->count - 1U].flags = KWL_STATUS_ITEM_SLIDER;
+	list->height = 28;
+}
+static void test_page_draw(struct kwl_server *s, struct kwl_list *c, unsigned pane, const struct kwl_status_area *area, const struct kwl_status_list *list) { (void)s; (void)c; (void)pane; (void)area; (void)list; }
+static void test_page_act(struct kwl_server *s, const struct kwl_status_item *item, int32_t x) { (void)s; (void)x; stub_acts++; stub_act_index = item->index; }
+static void test_page_slide(struct kwl_server *s, const struct kwl_status_item *item, int32_t x, unsigned final) { (void)s; (void)item; (void)x; stub_page_slides++; stub_page_slide_final = final; }
+static void test_page_opened(struct kwl_server *s) { (void)s; stub_opened++; }
+static void test_page_closed(struct kwl_server *s) { (void)s; stub_closed++; }
+static void
+test_page_head(struct kwl_server *s, struct kwl_status_head *head)
+{
+	(void)s;
+	head->kind = stub_head_kind;
+	head->usable = stub_head_usable;
+	head->on = 1U;
+	head->value = 40U;
+	head->muted = 0U;
+	head->word = "Clear All";
+}
+static void test_page_head_act(struct kwl_server *s) { (void)s; stub_head_acts++; }
+static void test_page_head_slide(struct kwl_server *s, unsigned value, unsigned final) { (void)s; stub_head_slides++; stub_head_value = value; stub_head_final = final; }
+
+static struct kwl_status_page_ops test_page = {
+	"wifi", "wifi", KWL_STATUS_SIDE, 1U,
+	test_page_title, test_page_layout, test_page_draw, test_page_act,
+	test_page_slide, NULL, NULL, test_page_opened, test_page_closed,
+	test_page_head, test_page_head_act, test_page_head_slide
+};
+
+/* Checks one thing, said on the test's own output. */
+static void
+check(int good, const char *what)
+{
+	if (!good)
+		test_failures++;
+	(void)dprintf(test_output, "%s: %s\n", good ? "ok" : "FAIL", what);
+}
+
+/* Reads the log written since a mark into a static buffer. */
+static const char *
+log_since(long mark)
+{
+	static char text[65536];
+	size_t got;
+
+	(void)fflush(stdout);
+	(void)fseek(test_log, mark, SEEK_SET);
+	got = fread(text, 1U, sizeof(text) - 1U, test_log);
+	text[got] = '\0';
+	(void)fseek(test_log, 0L, SEEK_END);
+	return text;
+}
+
+/* Marks the log's end. */
+static long
+log_mark(void)
+{
+	(void)fflush(stdout);
+	(void)fseek(test_log, 0L, SEEK_END);
+	return ftell(test_log);
+}
+
+/* Tells whether the log since a mark has a line. */
+static int
+logged(long mark, const char *line)
+{
+	return strstr(log_since(mark), line) != NULL;
+}
+
+/* Finds the last place of an item logged since a mark. */
+static int
+item_at(long mark, const char *name, struct kwl_status_rect *rect)
+{
+	const char *at;
+	const char *found;
+	char key[96];
+	int x, y, w, h;
+
+	(void)snprintf(key, sizeof(key), "KWL STATUS item name=%s x=", name);
+	at = log_since(mark);
+	found = NULL;
+	while ((at = strstr(at, key)) != NULL) {
+		found = at;
+		at++;
+	}
+	if (found == NULL)
+		return 0;
+	if (sscanf(found + strlen(key), "%d y=%d width=%d height=%d", &x, &y, &w, &h) != 4)
+		return 0;
+	rect->x = x;
+	rect->y = y;
+	rect->width = w;
+	rect->height = h;
+	return 1;
+}
+
+/* Checks an item's place against the one worked out by hand. */
+static void
+check_item(long mark, const char *name, int32_t x, int32_t y, int32_t width, int32_t height)
+{
+	struct kwl_status_rect rect;
+	char what[128];
+	int found;
+
+	memset(&rect, 0, sizeof(rect));
+	found = item_at(mark, name, &rect);
+	(void)snprintf(what, sizeof(what), "item %s at %d,%d %dx%d (got %d,%d %dx%d)", name, x, y, width, height, rect.x, rect.y, rect.width, rect.height);
+	check(found && rect.x == x && rect.y == y && rect.width == width && rect.height == height, what);
+}
+
+/* Moves the pointer and gives a button there. */
+static int
+button_at(int32_t x, int32_t y, uint32_t button, uint32_t state)
+{
+	server.pointer_x = x;
+	server.pointer_y = y;
+	return kwl_status_panel_button(&server, button, state);
+}
+
+/* A left press and release at one point. */
+static void
+click(int32_t x, int32_t y)
+{
+	(void)button_at(x, y, KWL_BUTTON_LEFT, 1U);
+	(void)button_at(x, y, KWL_BUTTON_LEFT, 0U);
+}
+
+/* Clicks the middle of an item logged since a mark; 0 when there is none. */
+static int
+click_item(long mark, const char *name)
+{
+	struct kwl_status_rect rect;
+
+	if (!item_at(mark, name, &rect))
+		return 0;
+	click(rect.x + rect.width / 2, rect.y + rect.height / 2);
+	return 1;
+}
+
+/* Closes everything and forgets what the stubs saw; opens on the anchor at the page. */
+static long
+reopen(enum kwl_status_page page)
+{
+	long mark;
+
+	kwl_bar_popups_dismiss(&server, KWL_BAR_POPUP_NONE, "test");
+	stub_network_open = 0;
+	stub_bluetooth_open = 0;
+	stub_volume_open = 0;
+	stub_notify_log_open = 0;
+	stub_network_opens = 0U;
+	stub_bluetooth_opens = 0U;
+	stub_volume_opens = 0U;
+	stub_power_opens = 0U;
+	stub_cloud_opens = 0U;
+	stub_spawns = 0U;
+	stub_raises = 0U;
+	stub_slides = 0U;
+	stub_acts = 0U;
+	stub_page_slides = 0U;
+	stub_head_acts = 0U;
+	stub_head_slides = 0U;
+	stub_wifi_switches = 0U;
+	stub_bluetooth_switches = 0U;
+	stub_cloud_switches = 0U;
+	stub_mutes = 0U;
+	mark = log_mark();
+	server.pointer_output = KWL_PLANE_ANCHOR;
+	kwl_status_panel_open_page(&server, KWL_PLANE_ANCHOR, page, "test");
+	return mark;
+}
+
+/* Draws the open popup once and keeps its words. */
+static void
+draw(void)
+{
+	struct kwl_list command;
+
+	memset(&command, 0, sizeof(command));
+	stub_word_count = 0U;
+	stub_dots = 0U;
+	stub_microphones = 0U;
+	stub_scissor_count = 0U;
+	stub_battery_percent = -1;
+	kwl_status_panel_draw(&server, &command);
+}
+
+/* Tells whether the words were drawn. */
+static int
+drawn(const char *text)
+{
+	unsigned index;
+
+	for (index = 0U; index < stub_word_count && index < 64U; index++) {
+		if (strcmp(stub_words[index], text) == 0)
+			return 1;
+	}
 	return 0;
 }
 
-int
-kwl_list_add_round(struct kwl_list *list, int32_t x, int32_t y, int32_t width, int32_t height, float radius, uint32_t colour)
+/* The popups' exclusion, the pill and the Esc release. */
+static void
+test_popups(void)
 {
-	(void)list;
-	(void)x;
-	(void)y;
-	(void)width;
-	(void)height;
-	(void)radius;
-	(void)colour;
-	return 0;
-}
-
-int
-kwl_list_add_text(struct kwl_list *list, int32_t x, int32_t y, const char *text, int size, int bold, uint32_t colour)
-{
-	(void)list;
-	(void)x;
-	(void)y;
-	(void)text;
-	(void)size;
-	(void)bold;
-	(void)colour;
-	return 0;
-}
-
-int
-kwl_list_add_icon(struct kwl_list *list, int32_t x, int32_t y, unsigned icon, int size, uint32_t colour)
-{
-	(void)list;
-	(void)x;
-	(void)y;
-	(void)icon;
-	(void)size;
-	(void)colour;
-	return 0;
-}
-
-void
-glass_shape_init(struct glass_shape *shape, float x, float y, float width, float height)
-{
-	memset(shape, 0, sizeof(*shape));
-	shape->quad[0] = x;
-	shape->quad[1] = y;
-	shape->quad[2] = width;
-	shape->quad[3] = height;
-}
-
-void
-glass_shape_draw(struct kwl_server *server, struct kwl_list *command, const struct glass_shape *shape)
-{
-	(void)server;
-	(void)command;
-	(void)shape;
-}
-
-void
-glass_draw_solid(struct kwl_server *server, struct kwl_list *command, float x, float y, float width, float height, float radius, const float *color)
-{
-	(void)server;
-	(void)command;
-	(void)x;
-	(void)y;
-	(void)width;
-	(void)height;
-	(void)radius;
-	(void)color;
-}
-
-int32_t
-glass_text_width(struct kwl_server *server, enum glass_size size, const char *text)
-{
-	(void)server;
-	(void)size;
-	(void)text;
-	return 40;
-}
-
-void
-glass_draw_text(struct kwl_server *server, struct kwl_list *command, enum glass_size size, int32_t x, int32_t baseline, const char *text, int32_t limit, const float *color)
-{
-	(void)server;
-	(void)command;
-	(void)size;
-	(void)x;
-	(void)baseline;
-	(void)text;
-	(void)limit;
-	(void)color;
-}
-
-void
-glass_draw_text_centred(struct kwl_server *server, struct kwl_list *command, enum glass_size size, int32_t centre, int32_t baseline, const char *text, int32_t limit, const float *color)
-{
-	(void)server;
-	(void)command;
-	(void)size;
-	(void)centre;
-	(void)baseline;
-	(void)text;
-	(void)limit;
-	(void)color;
-}
-
-/* The panel's other neighbours, which these checks do not reach. */
-void
-glass_draw_icon(struct kwl_server *server, struct kwl_list *command, unsigned icon, int32_t x, int32_t y, unsigned pixels, const float *color)
-{
-	(void)server;
-	(void)command;
-	(void)icon;
-	(void)x;
-	(void)y;
-	(void)pixels;
-	(void)color;
-}
-
-void
-kwl_glass_raise(struct kwl_server *server, struct kwl_object *surface)
-{
-	(void)server;
-	(void)surface;
-}
-
-void
-kwl_overlay_box_add_shadowed(struct kwl_overlay_box *box, int32_t x, int32_t y, uint32_t width, uint32_t height, int32_t drop, int32_t margin)
-{
-	(void)box;
-	(void)x;
-	(void)y;
-	(void)width;
-	(void)height;
-	(void)drop;
-	(void)margin;
-}
-
-int
-kwl_spawn(struct kwl_server *server, const char *command, kwl_spawn_fn *then, void *context)
-{
-	(void)server;
-	(void)command;
-	(void)then;
-	(void)context;
-	return 0;
-}
-
-void
-kwl_volume_panel_open(struct kwl_server *server, unsigned slot)
-{
-	(void)server;
-	(void)slot;
-}
-
-void
-kwl_power_menu_open(struct kwl_server *server, unsigned slot)
-{
-	(void)server;
-	(void)slot;
-}
-
-void
-kwl_power_menu_dismiss(struct kwl_server *server, const char *via)
-{
-	(void)server;
-	(void)via;
-}
-
-int
-kwl_power_menu_is_open(void)
-{
-	return 0;
-}
-
-unsigned
-kwl_power_menu_open_output(void)
-{
-	return KWL_PLANE_SLOTS;
-}
-
-const char *
-kl_tr(const char *msgid)
-{
-	return msgid;
-}
-
-const char *
-kl_trn(const char *singular, const char *plural, unsigned long count)
-{
-	return count == 1UL ? singular : plural;
-}
-
-int
-kl_tr_format(char *out, size_t size, const char *pattern, ...)
-{
-	/* The words themselves are not looked at here. */
-	return snprintf(out, size, "%s", pattern);
-}
-
-int
-main(void)
-{
-	struct kwl_server server;
 	int taken;
 
-	memset(&server, 0, sizeof(server));
-	kwl_status_panel_place(&server, 0U, 1700, 0, 120, 1900);
-
-	/* (a) Wi-Fi menu is open; clicking the pill closes it, returns 1, and leaves panel closed. */
+	/* (a) Wi-Fi's menu is open: a press on the pill closes it and opens nothing. */
 	stub_network_open = 1;
 	stub_network_output = 0U;
 	server.pointer_output = 0U;
-	server.pointer_x = 1750;
-	server.pointer_y = 10;
-	taken = kwl_status_panel_button(&server, KWL_BUTTON_LEFT, 1U);
-	assert(taken == 1);
-	assert(stub_network_open == 0);
-	assert(kwl_status_panel_is_open() == 0);
+	taken = button_at(1750, 10, KWL_BUTTON_LEFT, 1U);
+	check(taken == 1 && stub_network_open == 0 && !kwl_status_panel_is_open(), "the pill closes an open menu and opens nothing");
 
-	/* (b) Wi-Fi menu is open; opening volume dismisses Wi-Fi. */
+	/* (b) Opening the volume dismisses Wi-Fi. */
 	stub_network_open = 1;
-	stub_network_output = 0U;
 	kwl_bar_popups_dismiss(&server, KWL_BAR_POPUP_VOLUME, "other");
-	assert(stub_network_open == 0);
+	check(stub_network_open == 0, "keeping the volume dismisses Wi-Fi");
 
-	/* (c) slot 1 popup closes on dismiss_output(1); slot 0 popup remains. */
+	/* (c) An output's popups close on its retreat; another output's stay. */
 	stub_network_open = 1;
 	stub_network_output = 0U;
 	stub_volume_open = 1;
 	stub_volume_output = 1U;
 	kwl_bar_popups_dismiss_output(&server, 1U, "retreat");
-	assert(stub_volume_open == 0);
-	assert(stub_network_open == 1);
+	check(stub_volume_open == 0 && stub_network_open == 1, "a retreat closes only its output's popups");
 	stub_network_open = 0;
 
-	/* (d) Press on bar outside the pill dismisses open popup and returns 0. */
+	/* (d) A press elsewhere on the bar closes an open popup and goes on. */
 	stub_bluetooth_open = 1;
 	stub_bluetooth_output = 0U;
-	server.pointer_output = 0U;
 	server.pointer_x = 100;
 	server.pointer_y = 10;
 	taken = kwl_bar_popups_bar_press(&server, KWL_BUTTON_LEFT, 1U);
-	assert(taken == 0);
-	assert(stub_bluetooth_open == 0);
+	check(taken == 0 && stub_bluetooth_open == 0, "a press on the bar closes the popup and goes on");
 
-	/* (e) Esc press on open status panel suppresses the matching Esc release once. */
+	/* (e) The release of an Esc that closed the popup is taken once. */
+	(void)button_at(1750, 10, KWL_BUTTON_LEFT, 1U);
+	check(kwl_status_panel_is_open() == 1, "the pill opens the popup");
+	taken = kwl_status_panel_key(&server, 1U, 1U);
+	check(taken == 1 && !kwl_status_panel_is_open(), "Esc closes it");
+	check(kwl_bar_popups_take_esc_release(1U, 0U) == 1 && kwl_bar_popups_take_esc_release(1U, 0U) == 0, "its release is taken once");
+}
+
+/* Opening by the pill, closing, and the Alt press. */
+static void
+test_pill(void)
+{
+	long mark;
+	int taken;
+
+	/* A left press on the pill opens the controls. */
+	mark = log_mark();
+	server.pointer_output = 0U;
+	taken = button_at(1750, 10, KWL_BUTTON_LEFT, 1U);
+	(void)button_at(1750, 10, KWL_BUTTON_LEFT, 0U);
+	check(taken == 1 && kwl_status_panel_showing(KWL_STATUS_CONTROLS), "the pill opens the controls");
+	check(kwl_status_panel_open_output() == 0U, "on that output");
+
+	/* Right edge 1900 (the island's), width 600: x 1300; under the bar (44 + 6); 292 high. */
+	(void)kwl_status_panel_box(&server, &(struct kwl_overlay_box){ 0, 0, 0U, 0U });
+	check(stub_box[0] == 1300 && stub_box[1] == 50 && stub_box[2] == 600 && stub_box[3] == 292, "the popup is 600x292 at 1300,50");
+	check(logged(mark, "KWL STATUS panel open output=0 x=1300 y=50 width=600 height=292 sound=1 page=controls via=island\n"), "the open line");
+
+	/* The pill again closes it. */
+	mark = log_mark();
+	click(1750, 10);
+	check(!kwl_status_panel_is_open() && logged(mark, "KWL STATUS panel close via=island\n"), "the pill closes it");
+
+	/* A press outside closes it; the release of that press goes on. */
+	click(1750, 10);
+	mark = log_mark();
+	taken = button_at(100, 900, KWL_BUTTON_LEFT, 1U);
+	check(taken == 1 && !kwl_status_panel_is_open() && logged(mark, "KWL STATUS panel close via=outside\n"), "a press outside closes it and goes no further");
+
+	/* Another button inside does nothing and is the popup's. */
+	click(1750, 10);
+	taken = button_at(1400, 100, 0x111U, 1U);
+	check(taken == 1 && kwl_status_panel_is_open() && stub_wifi_switches == 0U, "a right press inside is the popup's and does nothing");
+	taken = button_at(1400, 100, 0x111U, 0U);
+	check(taken == 1, "its release is the popup's");
+
+	/* Alt on the pill with the popup open closes it like any press. */
+	stub_alt = 1U;
+	click(1750, 10);
+	check(!kwl_status_panel_is_open(), "Alt and the pill close the open popup");
+
+	/* Alt on the pill with nothing open goes on to the pill's icons; with a menu, closes it. */
 	server.pointer_x = 1750;
 	server.pointer_y = 10;
 	taken = kwl_status_panel_button(&server, KWL_BUTTON_LEFT, 1U);
-	assert(taken == 1);
-	assert(kwl_status_panel_is_open() == 1);
-	taken = kwl_status_panel_key(&server, 1U, 1U);
-	assert(taken == 1);
-	assert(kwl_status_panel_is_open() == 0);
-	assert(kwl_bar_popups_take_esc_release(1U, 0U) == 1);
-	assert(kwl_bar_popups_take_esc_release(1U, 0U) == 0);
+	check(taken == 0 && !kwl_status_panel_is_open(), "Alt and the pill go on to the pill's icons");
+	stub_network_open = 1;
+	taken = kwl_status_panel_button(&server, KWL_BUTTON_LEFT, 1U);
+	check(taken == 1 && stub_network_open == 0 && !kwl_status_panel_is_open(), "Alt and the pill close an open menu");
+	stub_alt = 0U;
+}
 
-	printf("PASS\n");
+/* The places of the controls page and of the foot, and what a press does on them. */
+static void
+test_controls(void)
+{
+	long mark;
+
+	mark = reopen(KWL_STATUS_CONTROLS);
+	check(logged(mark, "page=controls via=test"), "opened by the page call");
+
+	/*
+	 * Contents 568 wide from 1316, 66: three tiles (568 - 2*10) / 3 = 182, the
+	 * last to 568; 106 high.  Corners 44x44 at their top right.
+	 */
+	check_item(mark, "wifi", 1316, 66, 182, 106);
+	check_item(mark, "wifi-more", 1454, 66, 44, 44);
+	check_item(mark, "bluetooth", 1508, 66, 182, 106);
+	check_item(mark, "bluetooth-more", 1646, 66, 44, 44);
+	check_item(mark, "cloud", 1700, 66, 184, 106);
+	check_item(mark, "cloud-more", 1840, 66, 44, 44);
+
+	/* The sound's box under the tiles at 66 + 116: mute, the rest of the line, the track. */
+	check_item(mark, "mute", 1316, 182, 44, 44);
+	check_item(mark, "sound-more", 1360, 182, 524, 44);
+	check_item(mark, "volume", 1330, 236, 540, 28);
+
+	/*
+	 * The foot at 66 + 210 + 16 = 292: the battery 104 wide, Settings 104 wide
+	 * at the right (1884 - 104); the titles 64, 184 and 32 with gaps of 26 in
+	 * 1420..1780 start at 1420 + (360 - 332) / 2 = 1434; each takes half a gap
+	 * on each side.
+	 */
+	check_item(mark, "battery-more", 1316, 292, 104, 34);
+	check_item(mark, "settings", 1780, 292, 104, 34);
+	check_item(mark, "tab-controls", 1421, 292, 90, 34);
+	check_item(mark, "tab-news", 1511, 292, 210, 34);
+	check_item(mark, "tab-more", 1721, 292, 58, 34);
+
+	/* A press and a release on Wi-Fi's tile switch it, and log it. */
+	mark = log_mark();
+	click(1400, 150);
+	check(stub_wifi_switches == 1U && logged(mark, "KWL STATUS act name=wifi\n"), "the Wi-Fi tile switches");
+	check(kwl_status_panel_is_open() == 1, "and the popup stays");
+
+	/* Nothing on the press alone, nor when let go on another place. */
+	(void)button_at(1400, 150, KWL_BUTTON_LEFT, 1U);
+	check(stub_wifi_switches == 1U, "nothing on the press");
+	(void)button_at(1600, 150, KWL_BUTTON_LEFT, 0U);
+	check(stub_wifi_switches == 1U && stub_bluetooth_switches == 0U, "nothing when let go elsewhere");
+	click(1600, 150);
+	check(stub_bluetooth_switches == 1U, "Bluetooth's tile switches");
+
+	/* A tile that has gone by the release does nothing: Bluetooth goes, the cloud takes its place. */
+	(void)button_at(1600, 150, KWL_BUTTON_LEFT, 1U);
+	stub_bluetooth_width = 0;
+	(void)button_at(1600, 150, KWL_BUTTON_LEFT, 0U);
+	check(stub_bluetooth_switches == 1U && stub_cloud_switches == 0U, "a tile moved under the release does nothing");
+	stub_bluetooth_width = 20;
+
+	/* The mute button. */
+	click(1338, 204);
+	check(stub_mutes == 1U, "the mute button mutes");
+
+	/* The track: the press sets the value (x 1600: (1600 - 1330 - 14) * 100 / 512 = 50), a move follows, the release ends it. */
+	mark = reopen(KWL_STATUS_CONTROLS);
+	(void)button_at(1600, 250, KWL_BUTTON_LEFT, 1U);
+	check(stub_slides == 1U && stub_slide_values[0] == 50U && stub_slide_finals[0] == 0U, "the press on the track sets 50, not final");
+	check(logged(mark, "KWL STATUS act name=volume\n"), "and logs the act");
+	stub_damages = 0U;
+	server.dirty = 0;
+	server.pointer_x = 1856;
+	check(kwl_status_panel_motion(&server) == 1 && stub_slides == 2U && stub_slide_values[1] == 100U && stub_slide_finals[1] == 0U, "a move sets 100");
+	check(stub_damages == 1U && server.dirty == 0, "and damages the popup alone");
+	(void)button_at(1330, 400, KWL_BUTTON_LEFT, 0U);
+	check(stub_slides == 3U && stub_slide_values[2] == 0U && stub_slide_finals[2] == 1U, "the release ends at the pointer, final");
+	stub_slides = 0U;
+	server.pointer_x = 1600;
+	(void)kwl_status_panel_motion(&server);
+	check(stub_slides == 0U, "after the release a move sets nothing");
+
+	/* A drag held when the popup closes ends with its value. */
+	(void)button_at(1600, 250, KWL_BUTTON_LEFT, 1U);
+	stub_slides = 0U;
+	(void)kwl_status_panel_key(&server, 1U, 1U);
+	check(stub_slides == 1U && stub_slide_finals[0] == 1U, "closing during a drag ends it");
+	(void)kwl_bar_popups_take_esc_release(1U, 0U);
+
+	/* While a press is held the places do not move: the recording's band waits. */
+	mark = reopen(KWL_STATUS_CONTROLS);
+	(void)button_at(1600, 250, KWL_BUTTON_LEFT, 1U);
+	stub_recording = KWL_RECORDING_MICROPHONE;
+	kwl_status_panel_place(&server, 0U, 1700, 0, 120, 1900);
+	draw();
+	(void)kwl_status_panel_box(&server, &(struct kwl_overlay_box){ 0, 0, 0U, 0U });
+	check(stub_box[3] == 292, "no relayout while a press is held");
+	(void)button_at(1600, 250, KWL_BUTTON_LEFT, 0U);
+	draw();
+	(void)kwl_status_panel_box(&server, &(struct kwl_overlay_box){ 0, 0, 0U, 0U });
+	check(stub_box[3] == 330, "the band comes after it (292 + 38)");
+	stub_recording = 0U;
+
+	/* A place logged anew when the places moved. */
+	mark = log_mark();
+	kwl_status_panel_place(&server, 0U, 1700, 0, 120, 1900);
+	check(logged(mark, "KWL STATUS item name=wifi x=1316 y=66 "), "moved places are logged again");
+	mark = log_mark();
+	kwl_status_panel_place(&server, 0U, 1700, 0, 120, 1900);
+	check(!logged(mark, "KWL STATUS item"), "unmoved places are not");
+}
+
+/* The pages, the bridge to the popups not yet pages, and Settings. */
+static void
+test_pages(void)
+{
+	long mark;
+
+	/* A tab moves to its page; released elsewhere it does not. */
+	mark = reopen(KWL_STATUS_CONTROLS);
+	(void)button_at(1750, 300, KWL_BUTTON_LEFT, 1U);
+	(void)button_at(1600, 300, KWL_BUTTON_LEFT, 0U);
+	check(kwl_status_panel_showing(KWL_STATUS_CONTROLS), "a tab let go elsewhere does nothing");
+	mark = log_mark();
+	click(1750, 300);
+	check(kwl_status_panel_showing(KWL_STATUS_MORE), "the third tab opens More");
+	check(logged(mark, "KWL STATUS act name=tab-more\n") && logged(mark, "KWL STATUS page name=more via=tab\n"), "and logs it");
+
+	/* More's tiles: the input method, the recording, the power mode (no corners). */
+	check_item(mark, "input", 1316, 66, 182, 106);
+	check_item(mark, "record", 1508, 66, 182, 106);
+	check_item(mark, "battery", 1700, 66, 184, 106);
+
+	/* The recording's tile closes the popup and starts it. */
+	mark = log_mark();
+	click(1600, 120);
+	check(!kwl_status_panel_is_open() && stub_records == 1U && logged(mark, "KWL STATUS panel close via=item\n"), "the recording's tile closes and starts");
+
+	/* The power mode's tile goes to the menu until it is a page. */
+	mark = reopen(KWL_STATUS_MORE);
+	click(1780, 120);
+	check(!kwl_status_panel_is_open() && stub_power_opens == 1U && stub_power_slot == 0U, "the power mode's tile opens the power menu");
+
+	/* The corners of the tiles bridge to the menus of now. */
+	mark = reopen(KWL_STATUS_CONTROLS);
+	click(1476, 88);
+	check(!kwl_status_panel_is_open() && stub_network_opens == 1U && stub_network_output == 0U, "Wi-Fi's corner opens its menu");
+	check(logged(mark, "KWL STATUS act name=wifi-more\n") && logged(mark, "KWL STATUS panel close via=item\n"), "the lines say so");
+	(void)reopen(KWL_STATUS_CONTROLS);
+	click(1668, 88);
+	check(!kwl_status_panel_is_open() && stub_bluetooth_opens == 1U, "Bluetooth's corner opens its menu");
+	(void)reopen(KWL_STATUS_CONTROLS);
+	click(1862, 88);
+	check(!kwl_status_panel_is_open() && stub_cloud_opens == 1U, "the cloud's corner opens its popup");
+	(void)reopen(KWL_STATUS_CONTROLS);
+	click(1600, 204);
+	check(!kwl_status_panel_is_open() && stub_volume_opens == 1U, "the sound's line opens the volume's popup");
+
+	/* The foot's battery. */
+	(void)reopen(KWL_STATUS_CONTROLS);
+	click(1360, 308);
+	check(!kwl_status_panel_is_open() && stub_power_opens == 1U, "the battery opens the power menu");
+
+	/* The news page: the cloud's pane and the notifications'. */
+	mark = reopen(KWL_STATUS_CONTROLS);
+	mark = log_mark();
+	click(1616, 300);
+	check(kwl_status_panel_showing(KWL_STATUS_NEWS), "the second tab opens news");
+	/* Panes of 278 with cards, their contents 6 in: 266 wide from 1322 and 1612. */
+	check_item(mark, "cloud-more", 1322, 72, 266, 86);
+	check_item(mark, "notifications", 1612, 72, 266, 38);
+	click(1700, 90);
+	check(!kwl_status_panel_is_open() && stub_notify_log_open == 1, "the notifications open their log");
+
+	/* Settings on a top page: no window yet, so it is started. */
+	mark = reopen(KWL_STATUS_CONTROLS);
+	click(1830, 308);
+	check(!kwl_status_panel_is_open() && stub_spawns == 1U && strcmp(stub_spawned, KEILAND_BINDIR "/settings") == 0, "Settings is started");
+	check(logged(mark, "KWL STATUS panel close via=settings\n") && logged(mark, "KWL STATUS act name=settings\n"), "the lines say so");
+
+	/* Settings already open is brought to the front. */
+	{
+		struct kwl_client client;
+		struct kwl_object window;
+		struct kwl_role role;
+
+		memset(&client, 0, sizeof(client));
+		memset(&window, 0, sizeof(window));
+		memset(&role, 0, sizeof(role));
+		role.top = &window;
+		window.kind = KWL_SURFACE;
+		window.mapped = 1U;
+		window.minimized = 1U;
+		window.role = &role;
+		(void)snprintf(window.app_id, sizeof(window.app_id), "settings");
+		client.objects = &window;
+		server.clients = &client;
+		server.desktop = 2U;
+		(void)reopen(KWL_STATUS_CONTROLS);
+		click(1830, 308);
+		check(stub_raises == 1U && stub_spawns == 0U && window.minimized == 0U && window.desktop == 2U, "an open Settings is raised");
+		server.clients = NULL;
+	}
+
+	/* Without the cloud the second page is the notifications alone. */
+	stub_cloud_width = 0;
+	mark = reopen(KWL_STATUS_CONTROLS);
+	/* Titles 64, 104 and 32 with gaps of 26: 252 in 1420..1780 from 1420 + 54 = 1474. */
+	check_item(mark, "tab-news", 1551, 292, 130, 34);
+	mark = log_mark();
+	click(1610, 308);
+	check(kwl_status_panel_showing(KWL_STATUS_NEWS) && logged(mark, "KWL STATUS page name=news via=tab\n"), "the second tab opens it");
+	check_item(mark, "notifications", 1322, 72, 556, 38);
+	draw();
+	check(drawn("Notifications") && !drawn("Cloud and Notifications") && !drawn("Cloud"), "it is named Notifications, without the cloud");
+	stub_cloud_width = 20;
+}
+
+/* A page under the top ones: its head, its way back and its Settings. */
+static void
+test_lower(void)
+{
+	long mark;
+
+	status_pages[KWL_STATUS_WIFI] = &test_page;
+
+	/* Directly: the head and no foot; back leads to the controls. */
+	stub_head_kind = KWL_STATUS_HEAD_SWITCH;
+	stub_opened = 0U;
+	stub_closed = 0U;
+	mark = reopen(KWL_STATUS_WIFI);
+	check(stub_opened == 1U && kwl_status_panel_showing(KWL_STATUS_WIFI), "a lower page opens directly");
+	check_item(mark, "back", 1316, 66, 38, 38);
+	check_item(mark, "settings", 1792, 68, 92, 34);
+	/* The switch 12 left of Settings (1780 - 52). */
+	check_item(mark, "head", 1728, 69, 52, 32);
+	/* Panes: 236 and the rest (568 - 236 - 12 = 320), cards inset 6, from 66 + 38 + 8 = 112. */
+	check_item(mark, "fake-row", 1322, 118, 224, 36);
+	check_item(mark, "fake-slider", 1570, 118, 308, 28);
+	check(!logged(mark, "name=tab-") && !logged(mark, "name=battery-more"), "no foot on a lower page");
+
+	/* The head's switch. */
+	click(1754, 85);
+	check(stub_head_acts == 1U, "the switch asks the page");
+	stub_head_usable = 0U;
+	click(1754, 85);
+	check(stub_head_acts == 1U, "one that cannot be used does nothing");
+	stub_head_usable = 1U;
+
+	/* Its row and its slider. */
+	click(1400, 130);
+	check(stub_acts == 1U && stub_act_index == 7U, "the row acts with its index");
+	(void)button_at(1700, 130, KWL_BUTTON_LEFT, 1U);
+	check(stub_page_slides == 1U && stub_page_slide_final == 0U, "the page's slider follows from the press");
+	(void)kwl_status_panel_motion(&server);
+	(void)button_at(1700, 130, KWL_BUTTON_LEFT, 0U);
+	check(stub_page_slides == 3U && stub_page_slide_final == 1U, "to its final");
+
+	/* Back from a page opened directly leads to the controls. */
+	mark = log_mark();
+	click(1335, 85);
+	check(kwl_status_panel_showing(KWL_STATUS_CONTROLS) && stub_closed == 1U, "back leads to the controls, closing the page");
+	check(logged(mark, "KWL STATUS act name=back\n") && logged(mark, "KWL STATUS page name=controls via=back\n"), "and says so");
+
+	/* From a top page, back leads to that page. */
+	(void)reopen(KWL_STATUS_MORE);
+	kwl_status_panel_go(&server, KWL_STATUS_WIFI);
+	click(1335, 85);
+	check(kwl_status_panel_showing(KWL_STATUS_MORE), "back leads to the page it came from");
+
+	/* Settings of a lower page opens its page. */
+	(void)reopen(KWL_STATUS_WIFI);
+	click(1838, 85);
+	check(!kwl_status_panel_is_open() && strcmp(stub_spawned, KEILAND_BINDIR "/settings wifi") == 0, "a lower page's Settings opens its page");
+	test_page.settings = NULL;
+	(void)reopen(KWL_STATUS_WIFI);
+	click(1838, 85);
+	check(strcmp(stub_spawned, KEILAND_BINDIR "/settings") == 0, "one without a page opens Settings as a top page does");
+	test_page.settings = "wifi";
+
+	/* A word in the head. */
+	stub_head_kind = KWL_STATUS_HEAD_WORD;
+	mark = reopen(KWL_STATUS_WIFI);
+	/* "Clear All" is 72 wide, the box 84, ending at 1780. */
+	check_item(mark, "head", 1696, 68, 84, 34);
+	click(1738, 85);
+	check(stub_head_acts == 1U, "the word asks the page");
+
+	/* A slider in the head: 280 wide ending at 1780, the mute button then the track after a gap of 8. */
+	stub_head_kind = KWL_STATUS_HEAD_SLIDER;
+	mark = reopen(KWL_STATUS_WIFI);
+	check_item(mark, "head-mute", 1500, 68, 34, 34);
+	check_item(mark, "head-slider", 1542, 71, 238, 28);
+	click(1517, 85);
+	check(stub_head_acts == 1U, "the mute asks the page");
+	(void)button_at(1542 + 14 + 105, 85, KWL_BUTTON_LEFT, 1U);
+	check(stub_head_slides == 1U && stub_head_value == 50U && stub_head_final == 0U, "the press on the track sets 50");
+	check(logged(mark, "KWL STATUS act name=head-slider\n"), "and logs it");
+	(void)button_at(1790, 85, KWL_BUTTON_LEFT, 0U);
+	check(stub_head_slides == 2U && stub_head_value == 100U && stub_head_final == 1U, "the release ends it at the pointer");
+
+	/* The draw calls both the head and the panes. */
+	draw();
+	check(drawn("Fake") && drawn("Settings"), "the head is drawn");
+
+	/* Every way of closing calls closed once. */
+	stub_closed = 0U;
+	(void)reopen(KWL_STATUS_WIFI);
+	click(100, 900);
+	check(stub_closed == 1U, "a press outside");
+	(void)reopen(KWL_STATUS_WIFI);
+	(void)kwl_status_panel_key(&server, 1U, 1U);
+	(void)kwl_bar_popups_take_esc_release(1U, 0U);
+	check(stub_closed == 2U, "Esc");
+	(void)reopen(KWL_STATUS_WIFI);
+	kwl_status_panel_dismiss(&server, "lock");
+	check(stub_closed == 3U, "a dismiss");
+	(void)reopen(KWL_STATUS_WIFI);
+	kwl_bar_popups_dismiss_output(&server, 0U, "retreat");
+	check(stub_closed == 4U, "the output's retreat");
+	(void)reopen(KWL_STATUS_WIFI);
+	kwl_status_panel_go(&server, KWL_STATUS_MORE);
+	check(stub_closed == 5U, "a move to another page");
+	(void)reopen(KWL_STATUS_WIFI);
+	kwl_status_panel_go(&server, KWL_STATUS_BLUETOOTH);
+	check(stub_closed == 6U && stub_bluetooth_opens == 1U && !kwl_status_panel_is_open(), "the bridge");
+	kwl_status_panel_dismiss(&server, "test");
+	check(stub_closed == 6U, "closed only once");
+
+	status_pages[KWL_STATUS_WIFI] = NULL;
+}
+
+/* The page calls: toggle, has, showing, and slots without a pill. */
+static void
+test_calls(void)
+{
+	long mark;
+
+	check(kwl_status_panel_has(KWL_STATUS_CONTROLS) && kwl_status_panel_has(KWL_STATUS_MORE) && !kwl_status_panel_has(KWL_STATUS_WIFI), "only the top pages are there");
+
+	/* Toggle: controls closes any page; another page moves, the same closes. */
+	kwl_status_panel_dismiss(&server, "test");
+	server.pointer_output = 0U;
+	kwl_status_panel_toggle(&server, KWL_STATUS_CONTROLS, "key");
+	check(kwl_status_panel_showing(KWL_STATUS_CONTROLS), "toggle opens");
+	mark = log_mark();
+	kwl_status_panel_toggle(&server, KWL_STATUS_MORE, "key");
+	check(kwl_status_panel_showing(KWL_STATUS_MORE) && logged(mark, "KWL STATUS page name=more via=key\n"), "toggle of another page moves");
+	kwl_status_panel_toggle(&server, KWL_STATUS_MORE, "key");
+	check(!kwl_status_panel_is_open(), "toggle of the same page closes");
+	kwl_status_panel_toggle(&server, KWL_STATUS_MORE, "key");
+	kwl_status_panel_toggle(&server, KWL_STATUS_CONTROLS, "key");
+	check(!kwl_status_panel_is_open(), "toggle of the controls closes any page");
+	check(!kwl_status_panel_showing(KWL_STATUS_CONTROLS), "nothing shows closed");
+
+	/* A slot without a pill uses the anchor's. */
+	kwl_status_panel_open_page(&server, 3U, KWL_STATUS_CONTROLS, "key");
+	check(kwl_status_panel_open_output() == 0U, "a slot without a pill opens on the anchor");
+	kwl_status_panel_dismiss(&server, "test");
+
+	/* Opening dismisses the other popups. */
+	stub_network_open = 1;
+	kwl_status_panel_open_page(&server, 0U, KWL_STATUS_CONTROLS, "key");
+	check(!stub_network_open, "opening dismisses the menus");
+	kwl_status_panel_dismiss(&server, "test");
+}
+
+/* The damage, the drawing and the recording's band. */
+static void
+test_draw(void)
+{
+	(void)reopen(KWL_STATUS_CONTROLS);
+	stub_damages = 0U;
+	server.dirty = 0;
+	kwl_status_panel_damage(&server);
+	/* The box with its shadow: 40 at the sides, 34 above, 46 below. */
+	check(stub_damages == 1U && stub_damage[0] == 1260 && stub_damage[1] == 16 && stub_damage[2] == 1940 && stub_damage[3] == 388 && server.dirty == 0, "the damage is the box and its shadow");
+	kwl_status_panel_damage_page(&server, KWL_STATUS_MORE);
+	check(stub_damages == 1U, "no damage for a page not shown");
+	kwl_status_panel_damage_page(&server, KWL_STATUS_CONTROLS);
+	check(stub_damages == 2U, "damage for the page shown");
+	kwl_status_panel_dismiss(&server, "test");
+	kwl_status_panel_damage(&server);
+	check(stub_damages == 2U, "none when closed");
+
+	/* The controls drawn: the tiles, the foot's words and battery, and one cut for the pane. */
+	(void)reopen(KWL_STATUS_CONTROLS);
+	draw();
+	check(drawn("Wi-Fi") && drawn("Bluetooth") && drawn("Volume") && drawn("Controls") && drawn("Cloud and Notifications") && drawn("More") && drawn("Settings") && drawn("82%"), "the controls are drawn");
+	check(stub_battery_percent == 82, "with the battery");
+	/* The pane without a card is cut 2 wider than itself: 1314, 64, 572 x 214. */
+	check(stub_scissor_count == 2U && stub_scissors[0].offset.x == 1314 && stub_scissors[0].offset.y == 64 && stub_scissors[0].extent.width == 572U && stub_scissors[0].extent.height == 214U, "the pane is cut");
+	check(stub_scissors[1].offset.x == 0 && stub_scissors[1].extent.width == 1920U, "and the scissor is given back");
+	check(server.compose->scissor_now.extent.width == 1920U, "the record of it too");
+
+	/* Not on another output. */
+	server.view_output = 1U;
+	draw();
+	check(stub_word_count == 0U, "not drawn on another output");
+	server.view_output = 0U;
+
+	/* The recording's band: both make one line with the microphone's mark; the sound alone has the dot. */
+	stub_recording = KWL_RECORDING_MICROPHONE | KWL_RECORDING_SOUND;
+	draw();
+	check(drawn("The microphone is in use \xc2\xb7 The sound of this device is being recorded"), "both recordings are said in one line");
+	check(stub_microphones == 1U && stub_dots == 0U, "with the microphone");
+	(void)kwl_status_panel_box(&server, &(struct kwl_overlay_box){ 0, 0, 0U, 0U });
+	check(stub_box[3] == 330, "the popup grows by the band");
+	stub_recording = KWL_RECORDING_SOUND;
+	draw();
+	check(drawn("The sound of this device is being recorded") && stub_dots == 1U && stub_microphones == 0U, "the sound alone has the dot");
+	stub_recording = KWL_RECORDING_MICROPHONE;
+	draw();
+	check(drawn("The microphone is in use") && stub_microphones == 1U, "the microphone alone");
+	stub_recording = 0U;
+
+	/* Without a battery there is no battery at the foot nor a power tile. */
+	server.power.percent = -1;
+	{
+		long mark;
+		struct kwl_status_rect rect;
+
+		mark = reopen(KWL_STATUS_CONTROLS);
+		check(!item_at(mark, "battery-more", &rect), "no battery, no battery place");
+		draw();
+		check(stub_battery_percent == -1 && !drawn("82%"), "nor its words");
+		mark = reopen(KWL_STATUS_MORE);
+		check(!item_at(mark, "battery", &rect) && item_at(mark, "record", &rect), "no power mode without one");
+	}
+	server.power.percent = 82;
+	kwl_status_panel_dismiss(&server, "test");
+}
+
+int
+main(int argc, char **argv)
+{
+	if (argc < 2)
+		return 2;
+
+	/* The frame's log goes to a file, the checks to the terminal. */
+	test_log_path = argv[1];
+	test_output = dup(1);
+	if (freopen(test_log_path, "w", stdout) == NULL)
+		return 2;
+	(void)setvbuf(stdout, NULL, _IOLBF, 0);
+	test_log = fopen(test_log_path, "r");
+	if (test_log == NULL)
+		return 2;
+
+	memset(&server, 0, sizeof(server));
+	stub_compose.scissor_now.extent.width = 1920U;
+	stub_compose.scissor_now.extent.height = 1080U;
+	server.compose = &stub_compose;
+	server.power.percent = 82;
+	kwl_status_panel_place(&server, 0U, 1700, 0, 120, 1900);
+
+	test_popups();
+	test_pill();
+	test_controls();
+	test_pages();
+	test_lower();
+	test_calls();
+	test_draw();
+
+	if (test_failures != 0U) {
+		(void)dprintf(test_output, "bar-popups-host-test: %u FAIL\n", test_failures);
+		return 1;
+	}
+	(void)dprintf(test_output, "PASS\n");
 	return 0;
 }
