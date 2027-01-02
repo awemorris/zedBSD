@@ -514,13 +514,13 @@ msg	File exists	Datei existiert bereits
 msg	Is a directory	Ist ein Verzeichnis
 msg	Operation not permitted	Vorgang nicht erlaubt
 msg	Cannot allocate memory	Speicher kann nicht zugewiesen werden
-# userland/desktop/files/desktop-folder.c:696
+# userland/desktop/files/desktop-folder.c:699
 msg	cloud storage	Cloud-Speicher
-# userland/desktop/files/desktop-folder.c:754, userland/desktop/files/desktop-folder.c:898
+# userland/desktop/files/desktop-folder.c:757, userland/desktop/files/desktop-folder.c:901
 msg	Getting the {1} desktop ready...	Der {1}-Schreibtisch wird vorbereitet …
-# userland/desktop/files/desktop-folder.c:994
+# userland/desktop/files/desktop-folder.c:997
 msg	The {1} desktop cannot be shown	Der {1}-Schreibtisch kann nicht angezeigt werden
-# userland/desktop/files/desktop-folder.c:995
+# userland/desktop/files/desktop-folder.c:998
 msg	Your files are still in {1}. It comes back by itself when it can be shown.	Ihre Dateien sind weiterhin in {1}. Er kommt von selbst zurück, sobald er angezeigt werden kann.
-# userland/desktop/files/desktop-folder.c:1009
+# userland/desktop/files/desktop-folder.c:1012
 msg	Use the Desktop on This Computer	Schreibtisch dieses Computers verwenden
