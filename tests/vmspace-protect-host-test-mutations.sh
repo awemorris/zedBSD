@@ -128,6 +128,18 @@ MUTATIONS = [
      "(whole->backing == VM_BACKING_FILE ||\n\t     whole->object != NULL) &&",
      "whole->object != NULL &&",
      "the right part of a file mapping without an object starts at the whole one's offset"),
+    ("M22", UNMAP,
+     "\t\t\tfor (page = region->pages; page != NULL; page = page->next)\n\t\t\t\tobject_mapping_note_dirty(page);\n",
+     "",
+     "an mprotect drops the stores of a shared mapping"),
+    ("M23", UNMAP,
+     "\tif ((prot & HAL_SPACE_WRITE) == 0) {\n\t\tfor (region = first;",
+     "\tif (prot == 0) {\n\t\tfor (region = first;",
+     "an mprotect that leaves read drops the stores of a shared mapping"),
+    ("M24", UNMAP,
+     "\t\t\t    (page->flags & (VM_MAPPING_MAPPED | VM_MAPPING_COW)) == VM_MAPPING_MAPPED)\n\t\t\t\tvm_object_mark_dirty",
+     "\t\t\t    (page->flags & VM_MAPPING_MAPPED) == 0)\n\t\t\t\tvm_object_mark_dirty",
+     "a failed mprotect drops the stores it let through"),
 ]
 
 bad = 0
