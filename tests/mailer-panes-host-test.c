@@ -96,6 +96,10 @@ ml_offers_close(
 #define TEST_ID_SUBJECT		12U
 #define TEST_ID_PANE		200U
 
+/* The middle of Cancel of a new message in an 1180x740 window. */
+#define TEST_CANCEL_X		1030.0
+#define TEST_CANCEL_Y		32.0
+
 /* Evdev key codes for typing into the compose Subject field. */
 #define TEST_KEY_H		35U
 #define TEST_KEY_I		23U
@@ -217,6 +221,7 @@ static void test_ungrabbable_states(void);
 static void test_question_interrupts_drag(void);
 static void test_tab_order_and_keys(void);
 static void test_compose_focus_preserved(void);
+static void test_compose_cancel_drawn(void);
 static void test_persistence_and_report(void);
 static void test_account_save_keeps_lines(const char *home);
 static void test_form_servers(void);
@@ -1250,6 +1255,7 @@ main(
 	test_question_interrupts_drag();
 	test_tab_order_and_keys();
 	test_compose_focus_preserved();
+	test_compose_cancel_drawn();
 	test_persistence_and_report();
 	test_pointer_shape();
 	test_account_save_keeps_lines(argv[3]);
@@ -2730,6 +2736,42 @@ test_compose_focus_preserved(void)
 	harness_draw(&mailer);
 	check("compose Subject still receives keys after drag",
 	      strcmp(mailer.view.subject.text, "Draft!hi") == 0);
+
+	harness_release(&mailer);
+}
+
+/* Verifies Cancel of a new message is followed by a frame without it, with no other input. */
+static void
+test_compose_cancel_drawn(void)
+{
+	struct ml_window mailer;
+	struct kl_window_event ev;
+	int status;
+
+	/* Starts a new message in an 1180x740 window. */
+	status = harness_init(&mailer, 1180U, 740U, 1);
+	check("compose cancel init", status == 0);
+	if (status != 0)
+		return;
+	ml_view_action(&mailer.view, ML_ACTION_NEW, test_now_us);
+	mailer.dirty = 1;
+	harness_draw(&mailer);
+	harness_draw(&mailer);
+	check("compose open and settled", mailer.view.composing && !mailer.dirty);
+
+	/* Clicks Cancel, left of Send at the top right. */
+	ev = ev_button(KL_BUTTON_LEFT, 1, TEST_CANCEL_X, TEST_CANCEL_Y);
+	ml_input(&mailer, &ev);
+	harness_draw(&mailer);
+	ev = ev_button(KL_BUTTON_LEFT, 0, TEST_CANCEL_X, TEST_CANCEL_Y);
+	ml_input(&mailer, &ev);
+	harness_draw(&mailer);
+	check("compose Cancel closes the message", !mailer.view.composing);
+
+	/* The frame that took the click showed the message still: another is due, and only one. */
+	check("compose Cancel wants another frame", mailer.dirty && ml_wait(&mailer, test_now_us) == 0);
+	harness_draw(&mailer);
+	check("compose Cancel settles after it", !mailer.dirty);
 
 	harness_release(&mailer);
 }
