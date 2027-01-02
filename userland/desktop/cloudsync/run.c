@@ -42,6 +42,7 @@
 #include "userland/desktop/cloudsync/onedrive.h"
 #include "userland/desktop/cloudsync/remote.h"
 #include "userland/desktop/cloudsync/store.h"
+#include "userland/desktop/cloudsync/stream.h"
 #include "userland/desktop/libonline/tls.h"
 #include "userland/desktop/portable.h"
 #include "userland/base/libuserfs/userfs.h"
@@ -234,6 +235,7 @@ struct cl_run {
 static pthread_mutex_t run_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t run_idle = PTHREAD_COND_INITIALIZER;	/* a run's users went to none; with run_lock */
 static struct cl_run *runs;			/* guarded by run_lock */
+static struct cl_run_stream *run_streams;	/* the stream's calls under way; guarded by run_lock */
 static pthread_mutex_t place_lock = PTHREAD_MUTEX_INITIALIZER;	/* one place chosen at a time; before run_lock */
 static pthread_mutex_t words_lock = PTHREAD_MUTEX_INITIALIZER;	/* the catalogs are the process's: one thread at a time; taken last */
 static char boot_value[RUN_BOOT_BYTES + 1U];	/* guarded by place_lock; "" until read */
@@ -256,6 +258,9 @@ static int run_quiet(struct cl_run *run);
 static int run_send_enter(struct cl_run *run);
 static int run_send_leave(struct cl_run *run);
 static void run_view(struct cl_run *run, struct cl_run_view *view);
+static int run_stream_usable(const struct cl_run *run);
+static void run_users_done_locked(struct cl_run *run);
+static void run_streams_stop_locked(const struct cl_run *run);
 static void run_jobs(struct cl_run *run, struct cl_line *line);
 static void run_drop_jobs(struct cl_run *run);
 static struct cl_account *run_published(void *context);
@@ -359,8 +364,10 @@ cl_run_begin(
 		run_close(run);
 		return error;
 	}
-	if (known == 0)
+	if (known == 0) {
+		(void)cl_stream_begin();
 		return 0;
+	}
 
 	/* The rest of the account; a busy mount is tried again from the rounds. */
 	error = run_assemble(run);
@@ -370,6 +377,9 @@ cl_run_begin(
 		run_close(run);
 		return error;
 	}
+
+	/* The port that reads without a copy, for all accounts; the account goes on without it. */
+	(void)cl_stream_begin();
 
 	/* Succeeded: the account is mounted, or waits for its mount. */
 	return 0;
@@ -677,6 +687,117 @@ cl_run_local_names(
 }
 
 /*
+ * Holds the account of an id for one call of the stream's, against its end,
+ * and fills the view and the line's session.  The caller made line.cancel and
+ * gives it again at each call; the line's connection is opened the first time.
+ * ENETDOWN when there is no such account now or its fetches are closed.
+ */
+int
+cl_run_stream_begin(
+	struct cl_run_stream *use,
+	const char *id)
+{
+	struct cl_run *run;
+	int differs;
+	int usable;
+	int error;
+
+	/* The account by its id, with one more user. */
+	(void)pthread_mutex_lock(&run_lock);
+
+	for (run = runs; run != NULL; run = run->next) {
+		differs = strcmp(run->id, id);
+		if (differs != 0)
+			continue;
+		usable = run_stream_usable(run);
+		if (usable != 0)
+			break;
+	}
+	if (run != NULL)
+		run->users++;
+
+	(void)pthread_mutex_unlock(&run_lock);
+	if (run == NULL)
+		return ENETDOWN;
+
+	/* The view, the account's session and a connection of the call's own, without the list's lock. */
+	run_view(run, &use->view);
+	use->line.session = ol_worker_session(run->worker);
+	error = 0;
+	if (use->line.session == NULL)
+		error = ENETDOWN;
+	else if (use->line.http == NULL)
+		error = ol_http_open(run->row->ca_file, &use->line.http);
+
+	/* Listed only while the account is still usable, so that its end finds the call. */
+	(void)pthread_mutex_lock(&run_lock);
+
+	if (error == 0) {
+		usable = run_stream_usable(run);
+		if (usable == 0)
+			error = ENETDOWN;
+	}
+	if (error == 0) {
+		use->ended = 0;
+		use->next = run_streams;
+		run_streams = use;
+	} else {
+		run_users_done_locked(run);
+	}
+
+	(void)pthread_mutex_unlock(&run_lock);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the account stays until the call ends. */
+	return 0;
+}
+
+/*
+ * Ends a call cl_run_stream_begin allowed; ended says after it whether the
+ * account's end cancelled the call.
+ */
+void
+cl_run_stream_end(
+	struct cl_run_stream *use)
+{
+	struct cl_run_stream **link;
+
+	(void)pthread_mutex_lock(&run_lock);
+
+	for (link = &run_streams; *link != NULL; link = &(*link)->next) {
+		if (*link == use) {
+			*link = use->next;
+			break;
+		}
+	}
+	run_users_done_locked(use->view.run);
+
+	(void)pthread_mutex_unlock(&run_lock);
+}
+
+/* Closes the connection of a stream's line; not between begin and end. */
+void
+cl_run_stream_close(
+	struct cl_run_stream *use)
+{
+	if (use->line.http != NULL)
+		ol_http_close(use->line.http);
+	use->line.http = NULL;
+}
+
+/*
+ * Wakes the account's round, because the service has another version of a file
+ * than the tree; between begin and end.
+ */
+void
+cl_run_stream_changed(
+	struct cl_run_stream *use)
+{
+	ol_worker_wake(use->view.run->worker, NULL);
+}
+
+/*
  * The queue's functions of the daemon's kind.
  */
 const struct ol_queue_ops *
@@ -847,9 +968,10 @@ cl_run_hold_quiet(
 	if (run->unfetched != 0)
 		return;
 
-	/* The control's calls end, and later ones get no fetches. */
+	/* The control's calls end, and later ones get no fetches; the stream's are cancelled first. */
 	(void)pthread_mutex_lock(&run_lock);
 	run->unfetched = 1;
+	run_streams_stop_locked(run);
 	while (run->users > 0U)
 		(void)pthread_cond_wait(&run_idle, &run_lock);
 	(void)pthread_mutex_unlock(&run_lock);
@@ -1517,10 +1639,11 @@ run_disassemble(
 	ssize_t written;
 	int at;
 
-	/* Nothing new finds it, and the calls of the control's under way end. */
+	/* Nothing new finds it, and the calls under way end; the stream's are cancelled first. */
 	(void)pthread_mutex_lock(&run_lock);
 	run->ready = 0;
 	run->published = NULL;
+	run_streams_stop_locked(run);
 	while (run->users > 0U)
 		(void)pthread_cond_wait(&run_idle, &run_lock);
 	(void)pthread_mutex_unlock(&run_lock);
@@ -3678,6 +3801,45 @@ run_view(
 	view->path = run->mount_path;
 	view->run = run;
 	view->paused = ol_worker_paused(run->worker);
+}
+
+/* Reports 1 while a call of the stream's may use the account; run_lock is held. */
+static int
+run_stream_usable(
+	const struct cl_run *run)
+{
+	/* A mounted account whose fetches are not closed; one being taken away is still read. */
+	if (run->ready == 0)
+		return 0;
+	if (run->unfetched != 0)
+		return 0;
+
+	return 1;
+}
+
+/* Gives back one use of a run and tells who waits for none; run_lock is held. */
+static void
+run_users_done_locked(
+	struct cl_run *run)
+{
+	run->users--;
+	if (run->users == 0U)
+		(void)pthread_cond_broadcast(&run_idle);
+}
+
+/* Cancels the stream's calls of an account that ends, so that the wait for them is short; run_lock is held. */
+static void
+run_streams_stop_locked(
+	const struct cl_run *run)
+{
+	struct cl_run_stream *use;
+
+	for (use = run_streams; use != NULL; use = use->next) {
+		if (use->view.run != run)
+			continue;
+		use->ended = 1;
+		ol_cancel_set(use->line.cancel);
+	}
 }
 
 /* Does the jobs waiting, one after another, on a sending thread. */

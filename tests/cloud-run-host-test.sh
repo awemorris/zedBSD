@@ -22,6 +22,7 @@ OUT=$(cd "$1" && pwd -P)
 export TMPDIR="$OUT"
 CC=${CC:-cc}
 TIME_DIV=${CLOUD_RUN_TIME_DIV:-120}
+SANITIZE=${CLOUD_RUN_SANITIZE:-address,undefined}
 # tests/cloud-control-host-test.sh runs this one with its own test program.
 NAME=${CLOUD_DAEMON_TEST:-cloud-run}
 
@@ -78,7 +79,7 @@ STUB
 KEILAND="$ROOT/userland/desktop/libkeiland"
 ONLINE="$ROOT/userland/desktop/libonline"
 CLOUD="$ROOT/userland/desktop/cloudsync"
-FLAGS="-std=c11 -D_DEFAULT_SOURCE -O1 -g -Wall -Wextra -Werror -fno-sanitize-recover=all -fsanitize=address,undefined -I$ROOT -I$ROOT/apps/keiland/include -I$OUT/shim"
+FLAGS="-std=c11 -D_DEFAULT_SOURCE -O1 -g -Wall -Wextra -Werror -fno-sanitize-recover=all -fsanitize=$SANITIZE -I$ROOT -I$ROOT/apps/keiland/include -I$OUT/shim"
 
 "$CC" $FLAGS -D_GNU_SOURCE -c "$KEILAND/platform/platform-posix.c" -o "$OUT/platform-posix.o"
 "$CC" $FLAGS -D_GNU_SOURCE -c "$KEILAND/online-account/connection.c" -o "$OUT/connection.o"
@@ -90,14 +91,17 @@ mkdir -p "$OUT/data/keiland/locale/ja"
 cp "$ROOT/userland/desktop/locale/ja/cloudsync.tr" "$OUT/data/keiland/locale/ja/"
 "$CC" $FLAGS -D_GNU_SOURCE -DKEILAND_DATADIR="\"$OUT/data\"" -c "$KEILAND/translate.c" -o "$OUT/translate.o"
 "$CC" $FLAGS -Dmain=cloudsync_main -c "$CLOUD/main.c" -o "$OUT/main.o"
+# The stream asks who its peer is; its times are the stream test's to shorten.
+"$CC" $FLAGS -pthread -D_GNU_SOURCE -include "$ROOT/tests/accountd-peer-host.h" ${CLOUD_STREAM_FLAGS:-} -c "$CLOUD/stream.c" -o "$OUT/stream.o"
+"$CC" $FLAGS -pthread -D_GNU_SOURCE ${CLOUD_STREAM_FLAGS:-} -c "$CLOUD/stream-serve.c" -o "$OUT/stream-serve.o"
 
-"$CC" $FLAGS -pthread -Wl,--wrap=cl_tree_each \
+"$CC" $FLAGS -pthread -Wl,--wrap=cl_tree_each ${CLOUD_STREAM_LINK:-} \
 	-DOL_DAEMON_TIME_DIV="${TIME_DIV}LL" -DCL_STORE_TEST_HOOKS -DCL_MOUNT_TEST_HOOKS \
 	"$ROOT/tests/$NAME-host-test.c" \
 	"$ROOT/tests/cloud-daemon-driver.c" \
 	"$ROOT/tests/cloud-kernel-fake.c" \
 	"$ROOT/tests/cloudsync-services.c" \
-	"$OUT/main.o" \
+	"$OUT/main.o" "$OUT/stream.o" "$OUT/stream-serve.o" \
 	"$CLOUD/run.c" "$CLOUD/control.c" "$CLOUD/local.c" "$CLOUD/leave.c" "$CLOUD/account.c" "$CLOUD/engine.c" "$CLOUD/store.c" "$CLOUD/tree.c" "$CLOUD/arena.c" "$CLOUD/order.c" \
 	"$CLOUD/item.c" "$CLOUD/ranges.c" "$CLOUD/hash.c" "$CLOUD/names.c" "$CLOUD/digest.c" \
 	"$CLOUD/fetch.c" "$CLOUD/mount-read.c" "$CLOUD/mount-write.c" "$CLOUD/numbers.c" \

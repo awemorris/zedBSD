@@ -376,6 +376,93 @@ evicting copies), `ETIMEDOUT` (no byte for a minute; the transfer is
 cancelled) and `EIO` otherwise, and are kept in the account's list of failed
 downloads.
 
+## Reading without a copy
+
+A program that wants some bytes of a file that is not on this computer, and no
+copy of it (a player of a long video), asks the daemon directly on
+`stream.sock` in the kind's directory (`~/.local/share/keiland/cloud/`).  The
+daemon fetches the range from the service and hands it over in memory.  A
+program that reads the file as any file still gets it through the mount, and a
+copy as always.  The messages are in `cloudsync/stream-wire.h`; `stream.c` is
+the thread that listens, `stream-serve.c` the thread of one connection.
+
+One connection is one file.  Its first request is `OPEN` with an absolute path.
+The answer is `LOCAL` (read it through the file system), `REMOTE` (the size,
+the time and a mark of the version; `READ` follows) or an `errno` value; after
+anything but `REMOTE` the daemon closes.  `READ` takes a range inside the size,
+of 1 byte to 4 MiB.  A new `READ`, a `CANCEL` or the end of the connection
+cancels the call under way, and the reading before is answered `ECANCELED`.
+
+**`LOCAL`** is the answer for a file the user has bytes of or that has nothing
+to fetch: a file being written, one with a change not yet sent, one
+the service does not have yet, one whose whole copy of the version the tree
+shows is here (answered without the network), an empty file, a document or a
+shortcut, and a file without a version to check.  So what the user wrote is
+always what is read.  A folder is `EISDIR`.
+
+**One version.**  A file has no hash to check a range against, so:
+
+- `OPEN` asks the service for the item once, and its version and size are the
+  connection's.  A tree that is behind gets a round woken (a paused account
+  reads all the same).
+- Every `READ` looks at the tree: the object is still there, nothing waits to be
+  sent, and its version is the one of the `OPEN` or the service's.
+- A `READ` a minute or more after the last look asks the service for the item
+  again.
+- The service's `Content-Range` must name the size.
+
+Otherwise the answer is `ESTALE`, and stays so on that connection; a new `OPEN`
+reads the file as it is then.  A change of the same size can go unseen for up to
+a minute, and the ranges read in that time can be of two versions.
+
+**An account that ends** must not wait for a program.  The connection holds the
+account only during one call (`cl_run_stream_begin`), and the account's end
+cancels the calls before it waits for its users.  An account whose fetches are
+closed (it is being taken away), or that is removed or rebuilt, answers
+`ENETDOWN`, also to a call its end cancelled that the program did not ask to
+cancel.  `ENETDOWN` is not kept: when the
+removal is given up, the next `READ` fetches.
+
+**Nothing is written** to the disk or the table: no copy, no row, no file of
+`cache/`, `edit/` or `payload/`.  The bytes are in memory only while one answer
+is made and written.
+
+**Who may ask.**  The daemon uses the account's token for the caller, so one
+rule holds: what can be read here is what the same process could read by
+`open` and `read` through the mount, or less.  No token, address or object id is
+in an answer.
+
+- Only processes of the daemon's effective user: the directory is 0700, the
+  socket 0600, and `getpeereid` is asked at `accept`; another's connection is
+  closed before a byte of it is read.  Another user and root cannot read the
+  mount either.  A sandboxed process has no `socket`, `connect` or `open`.  No
+  other machine reaches a local socket.
+- Programs of the same user are not told apart, as the mount does not.
+
+**What may be asked.**
+
+- An absolute path only; no object id, URL or address of the service.
+- Only under the mount of an account the daemon has mounted, followed in the
+  tree name by name.  The tree holds only the names the user sees, so `..`, `.`
+  and anything outside are not found (`ENOENT`).  No symbolic link is followed,
+  and the daemon opens no local file for this socket.  Only `$HOME`'s real path
+  is taken once, so that a path without links names the same file.
+- The bytes of a regular file only: no listing, trash, sharing or other
+  versions.  What the service does not hand over (`unsafe`) is `EACCES`.
+- A `READ` is held to the size of the `OPEN`, the sum checked for overflow.
+- No request writes, removes, renames or sets anything.
+
+**Limits.**  Eight connections; a ninth is answered `EMFILE`.  One request of
+one connection at a time, of 4 MiB at most, so the daemon holds some 64 MiB at
+most.  Every call goes through the account's session (the calls at once, the
+requests a minute, the waits after a failure), so a `READ` can wait as the
+account's other calls do, until the program cancels it.  A connection is closed
+when no `OPEN` comes in 10 seconds, when a request stops half-way for 10 seconds
+or an answer for 30, and after 5 minutes without a request.
+
+Only programs that ask this way are spared a copy; two windows of one file fetch
+it twice.
+
 ## What each service is like
 
 | Service | Name rules | Hash (`cl_remote.hash`) | `same_folded` | Duplicate names in one folder |
@@ -489,7 +576,10 @@ four that serve the mount; the daemon's own thread for the account runs the
 rounds that read the service's changes, and sends what waits around them.  The
 queue gives a change to one thread only, so a large file does not hold up the
 small ones.  Every thread that calls the service has its own connection and
-cancel: three fetches, three senders and the round, seven at most at once.
+cancel: three fetches, three senders and the round.  The account's session
+admits nine calls at once: these seven, and two more for the connections of
+"Reading without a copy", which have threads of their own (they can use more
+while the seven are idle).
 
 When the mount answers `EBUSY` (a program still holds an earlier mount), the
 account begins anyway and is shown as `waiting`: nothing is read from the
@@ -722,6 +812,12 @@ details, and opens `http:`/`https:` `.url` files directly via `browser`.
   writing while held; the copy, again, with no room, and killed at each of its
   steps; a move under way; reading while held; an account not listed any more,
   never mounted, or with a damaged table; a hold longer than the daemon waits.
+- `tests/cloud-stream-host-test.{c,sh}`: reading without a copy against both
+  fakes: the ranges' bytes and nothing kept on the disk; every `LOCAL` case; the
+  refusals of another user, of paths outside and of requests out of order;
+  changes before and after the `OPEN`; a slow download ended by `CANCEL`, a new
+  `READ` or the end of the connection; an account removed or held while read.
+  With `CLOUD_RUN_SANITIZE=thread` it runs under ThreadSanitizer.
 - `tests/cloud-parts-host-test.{c,sh}` and
   `tests/cloud-parts-host-test-mutations.sh`: test QuickXorHash vectors, chunk
   splitting, slow-reference equivalence, and same-QuickXorHash/different-SHA-256

@@ -17,6 +17,7 @@
 
 #include "userland/desktop/cloudsync/control.h"
 #include "userland/desktop/cloudsync/run.h"
+#include "userland/desktop/cloudsync/stream.h"
 
 #include "userland/desktop/cloudsync/gdrive.h"
 
@@ -25,7 +26,7 @@
 #include <errno.h>
 #include <syslog.h>
 
-#define CLOUD_PARALLEL		7U	/* three fetches, the round, three senders */
+#define CLOUD_PARALLEL		9U	/* three fetches, the round, three senders, two for the stream */
 #define CLOUD_FRONT_MS		30000
 #define CLOUD_BACK_MS		300000
 #define CLOUD_BATTERY_MS	900000
@@ -70,6 +71,9 @@ main(
 	kind.services = cl_services(&kind.service_count);
 	kind.queue = cl_run_queue_ops();
 	status = ol_daemon_main(&kind, argc, argv);
+
+	/* The accounts have ended; the stream's connections and its socket go too. */
+	cl_stream_end();
 
 	/* Succeeded: the loop's own exit status. */
 	return status;
