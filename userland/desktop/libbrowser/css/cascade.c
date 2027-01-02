@@ -1954,6 +1954,7 @@ static int cascade_has_user_may(struct css_engine *engine, const struct dom_elem
 static int cascade_has_mark_subtree(struct css_engine *engine, size_t number, struct dom_node *root, unsigned bits, size_t *budget);
 static void cascade_has_mark_children(struct css_engine *engine, size_t number, struct dom_node *parent, unsigned bits);
 static int cascade_has_mark(struct css_engine *engine, size_t number, struct dom_element *start, int children, struct dom_node *child, unsigned bits, size_t *budget);
+static unsigned cascade_has_bits(const struct css_engine *engine, size_t number, unsigned bits);
 static void cascade_has_doubt(struct css_engine *engine, size_t number, struct dom_element *element, unsigned bits);
 static uint32_t *cascade_has_answer(struct css_engine *engine, size_t number, struct dom_element *element, int make);
 static struct cascade_has_known *cascade_has_place_of(struct css_engine *engine, const struct dom_element *element);
@@ -26960,6 +26961,7 @@ cascade_has_doubt(
 	answer = NULL;
 	if (!engine->shadow_scopes || cascade_tree_scope(element) == NULL)
 		answer = cascade_has_answer(engine, number, element, 1);
+	bits = cascade_has_bits(engine, number, bits);
 	if (answer == NULL) {
 		dom_changes_mark_style(&element->node, bits);
 		return;
@@ -26980,6 +26982,21 @@ cascade_has_doubt(
 		dom_changes_mark_style(&element->node, DOM_CHANGED_STYLE_DOUBT);
 	else
 		dom_changes_mark_style(&element->node, bits);
+}
+
+/* Gives what hangs on the answer of a :has() (DOM_CHANGED_STYLE_*) of what may hang on any: the anchor's own style alone when its rule styles the anchor (what is inherited from it follows by itself). */
+static unsigned
+cascade_has_bits(
+	const struct css_engine *engine,
+	size_t number,
+	unsigned bits)
+{
+	/* A rule that styles another element than the anchor. */
+	if ((engine->has_entries[number]->flags & CSS_HAS_SUBJECT) == 0U)
+		return bits;
+
+	/* The anchor. */
+	return DOM_CHANGED_STYLE;
 }
 
 /* Finds the answer of a :has() on an element, or makes one that is not told when make is set (NULL: none, or no room). */
@@ -27268,6 +27285,7 @@ cascade_has_settle(
 			bits = DOM_CHANGED_STYLE_SUBTREE;
 			if ((engine->features & CASCADE_FEATURE_SIBLING) != 0U && (entry->flags & CSS_HAS_ANCHOR_ALONE) == 0U)
 				bits |= DOM_CHANGED_STYLE_SIBLINGS;
+			bits = cascade_has_bits(engine, before >> CASCADE_HAS_SHIFT, bits);
 			dom_changes_mark_style(&known->element->node, bits);
 		}
 	}

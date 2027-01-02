@@ -54,8 +54,8 @@ static size_t index_count_keys(const struct index_item *items, size_t count, int
 static void index_features_selector(const struct css_selector *selector, unsigned *features);
 static unsigned index_features(const struct css_sheet *sheet);
 static int index_has_build(struct css_sheet *sheet);
-static int index_has_selector(struct css_sheet *sheet, struct wb_vector *list, const struct css_selector *selector, int special, const struct css_compound *outer, unsigned *features);
-static int index_has_make(struct css_sheet *sheet, struct wb_vector *list, const struct css_compound *anchor, const struct css_compound *outer, const struct css_simple *has, int alone, unsigned *features);
+static int index_has_selector(struct css_sheet *sheet, struct wb_vector *list, const struct css_selector *selector, int special, int subject, const struct css_compound *outer, unsigned *features);
+static int index_has_make(struct css_sheet *sheet, struct wb_vector *list, const struct css_compound *anchor, const struct css_compound *outer, const struct css_simple *has, int alone, int subject, unsigned *features);
 static int index_has_arguments(const struct css_selector *selector, int in_pseudo, unsigned *flags, struct wb_vector *names);
 static int index_has_name(struct wb_vector *names, int kind, struct vm_string *name);
 static void index_positions_build(struct css_sheet *sheet);
@@ -700,7 +700,7 @@ index_has_build(
 
 		/* Walks the selectors of one rule. */
 		for (at = 0; at < rule->selector_count; at++) {
-			error = index_has_selector(sheet, &list, &rule->selectors[at], 0, NULL, &sheet->features);
+			error = index_has_selector(sheet, &list, &rule->selectors[at], 0, 1, NULL, &sheet->features);
 			if (error != 0) {
 				wb_vector_release(&list);
 				return error;
@@ -711,7 +711,7 @@ index_has_build(
 		for (scope = rule->scope; scope != NULL; scope = scope->parent) {
 			/* Walks the roots of the scope. */
 			for (at = 0; at < scope->root_count; at++) {
-				error = index_has_selector(sheet, &list, &scope->roots[at], 1, NULL, &sheet->features);
+				error = index_has_selector(sheet, &list, &scope->roots[at], 1, 0, NULL, &sheet->features);
 				if (error != 0) {
 					wb_vector_release(&list);
 					return error;
@@ -720,7 +720,7 @@ index_has_build(
 
 			/* Walks the limits of the scope. */
 			for (at = 0; at < scope->limit_count; at++) {
-				error = index_has_selector(sheet, &list, &scope->limits[at], 1, NULL, &sheet->features);
+				error = index_has_selector(sheet, &list, &scope->limits[at], 1, 0, NULL, &sheet->features);
 				if (error != 0) {
 					wb_vector_release(&list);
 					return error;
@@ -751,6 +751,8 @@ index_has_build(
  * selector around it is not known here).  outer is then the compound the
  * :is() or :not() is written in, which the element a :has() in the last
  * compound of the argument is asked of matches as well (NULL when not known).
+ * subject says that the selector's last compound is matched against the
+ * element the rule styles.
  */
 static int
 index_has_selector(
@@ -758,6 +760,7 @@ index_has_selector(
 	struct wb_vector *list,
 	const struct css_selector *selector,
 	int special,
+	int subject,
 	const struct css_compound *outer,
 	unsigned *features)
 {
@@ -768,11 +771,21 @@ index_has_selector(
 	size_t argument;
 	int inner;
 	int alone;
+	int styled;
 	int error;
 
 	/* Walks the compounds of the selector. */
 	for (index = 0; index < selector->count; index++) {
 		compound = &selector->compounds[index];
+
+		/* Whether the compound is matched against the element the rule styles; a ::part(), a ::slotted() and the pseudo-elements of a view transition style others. */
+		styled = subject && index + 1U == selector->count;
+		if (compound->pseudo_element >= CSS_PSEUDO_ELEMENT_VT_ROOT && compound->pseudo_element <= CSS_PSEUDO_ELEMENT_VT_NEW)
+			styled = 0;
+		for (at = 0; at < compound->count; at++) {
+			if (compound->simples[at].kind == CSS_SIMPLE_PART || compound->simples[at].kind == CSS_SIMPLE_SLOTTED)
+				styled = 0;
+		}
 
 		/* Walks the simple selectors of the compound. */
 		for (at = 0; at < compound->count; at++) {
@@ -787,14 +800,14 @@ index_has_selector(
 					if (index + 1U < selector->count && (selector->compounds[index + 1U].combinator == CSS_COMBINATOR_NEXT ||
 					    selector->compounds[index + 1U].combinator == CSS_COMBINATOR_SUBSEQUENT))
 						alone = 0;
-					error = index_has_make(sheet, list, compound, special == 2 && index + 1U == selector->count ? outer : NULL, simple, alone, features);
+					error = index_has_make(sheet, list, compound, special == 2 && index + 1U == selector->count ? outer : NULL, simple, alone, styled, features);
 					if (error != 0)
 						return error;
 				}
 
 				/* Any :has() among its arguments cannot be traced. */
 				for (argument = 0; argument < simple->argument_count; argument++) {
-					error = index_has_selector(sheet, list, &simple->arguments[argument], 1, NULL, features);
+					error = index_has_selector(sheet, list, &simple->arguments[argument], 1, 0, NULL, features);
 					if (error != 0)
 						return error;
 				}
@@ -808,7 +821,7 @@ index_has_selector(
 
 			/* Walks the selectors it holds. */
 			for (argument = 0; argument < simple->argument_count; argument++) {
-				error = index_has_selector(sheet, list, &simple->arguments[argument], inner, inner == 2 ? compound : NULL, features);
+				error = index_has_selector(sheet, list, &simple->arguments[argument], inner, styled && inner == 2, inner == 2 ? compound : NULL, features);
 				if (error != 0)
 					return error;
 			}
@@ -820,7 +833,8 @@ index_has_selector(
 /*
  * Makes the entry of one :has() in the compound anchor, or marks the features when it cannot be traced.  outer is the
  * compound around the :is() or :not() the anchor is the last compound of, which the anchor's element matches too (NULL
- * for none).  alone says that no + or ~ follows the anchor's compound in its selector.
+ * for none).  alone says that no + or ~ follows the anchor's compound in its selector, and subject that the anchor is the
+ * element the rule styles.
  */
 static int
 index_has_make(
@@ -830,6 +844,7 @@ index_has_make(
 	const struct css_compound *outer,
 	const struct css_simple *has,
 	int alone,
+	int subject,
 	unsigned *features)
 {
 	struct css_has_entry entry;
@@ -906,6 +921,8 @@ index_has_make(
 		flags |= CSS_HAS_SIBLINGS_ONLY;
 	if (alone)
 		flags |= CSS_HAS_ANCHOR_ALONE;
+	if (subject)
+		flags |= CSS_HAS_SUBJECT;
 	if (child_lead && (flags & CSS_HAS_SIBLING) == 0U)
 		flags |= CSS_HAS_CHILD_LEAD;
 
