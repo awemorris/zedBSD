@@ -262,6 +262,7 @@ write_change(
 		return ENAMETOOLONG;
 
 	/* Held from the reading to the writing, so that another writer waits. */
+	lock = -1;
 	error = write_lock(config, &lock);
 	if (error != 0)
 		return error;
