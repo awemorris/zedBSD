@@ -263,8 +263,8 @@ css_index_find(
 }
 
 /*
- * Hashes a name (an atom) for the cascade's ancestor filter: 24 bits, two
- * counters of 12 bits each, and the top bit set so that no hash is 0.
+ * Hashes a name (an atom) for the cascade's ancestor filter: 28 bits, two
+ * counters of 14 bits each, and the top bit set so that no hash is 0.
  */
 uint32_t
 css_index_name_hash(
@@ -274,7 +274,38 @@ css_index_name_hash(
 
 	/* The atom's address stands for the name. */
 	bits = ((uint64_t)(uintptr_t)name >> 4) * 0x9e3779b97f4a7c15ULL;
-	return (uint32_t)(bits >> 40) | 0x80000000U;
+	return (uint32_t)(bits >> 36) | 0x80000000U;
+}
+
+/*
+ * Hashes the name of an attribute (an atom) with its value for the cascade's
+ * ancestor filter, as css_index_name_hash; the value's ASCII case is left out,
+ * which some selectors do not look at.  Reports 0 for a value longer than
+ * CSS_INDEX_VALUE_MAX.
+ */
+uint32_t
+css_index_value_hash(
+	const struct vm_string *name,
+	const struct vm_string *value)
+{
+	uint64_t bits;
+	size_t index;
+	uint16_t unit;
+
+	/* A long value is not told apart. */
+	if (value->length > CSS_INDEX_VALUE_MAX)
+		return 0U;
+
+	/* The name's address, then each character. */
+	bits = ((uint64_t)(uintptr_t)name >> 4) + 1U;
+	for (index = 0; index < value->length; index++) {
+		unit = vm_string_at(value, index);
+		if (unit >= 'A' && unit <= 'Z')
+			unit = (uint16_t)(unit + 0x20U);
+		bits = (bits ^ unit) * 0x100000001b3ULL;
+	}
+	bits = (bits ^ (bits >> 29)) * 0x9e3779b97f4a7c15ULL;
+	return (uint32_t)(bits >> 36) | 0x80000000U;
 }
 
 /*
@@ -400,7 +431,11 @@ index_ancestors_add(
 			kind = simple->kind;
 			if (above && (kind == CSS_SIMPLE_ID || kind == CSS_SIMPLE_CLASS || kind == CSS_SIMPLE_TYPE || kind == CSS_SIMPLE_ATTRIBUTE) &&
 			    simple->name != NULL) {
-				hashes[*found] = css_index_name_hash(simple->name);
+				hashes[*found] = 0U;
+				if (kind == CSS_SIMPLE_ATTRIBUTE && simple->match == CSS_MATCH_EQUAL)
+					hashes[*found] = css_index_value_hash(simple->name, simple->value);
+				if (hashes[*found] == 0U)
+					hashes[*found] = css_index_name_hash(simple->name);
 				(*found)++;
 			}
 
