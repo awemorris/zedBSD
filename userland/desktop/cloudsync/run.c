@@ -798,6 +798,18 @@ cl_run_stream_changed(
 }
 
 /*
+ * Ends the wait the account's session keeps after the network failed, so that
+ * the next call is tried at once; a wait the service asked for stays.  Between
+ * begin and end.
+ */
+void
+cl_run_stream_again(
+	struct cl_run_stream *use)
+{
+	ol_session_network_changed(use->line.session);
+}
+
+/*
  * The queue's functions of the daemon's kind.
  */
 const struct ol_queue_ops *
@@ -3790,10 +3802,12 @@ run_view(
 {
 	view->account = run->account;
 	view->mount = run->mount;
+
+	/* The fetches, not even looked at while they are closed: a hold closes them without the list's lock. */
+	view->fetch = NULL;
 	(void)pthread_mutex_lock(&run_lock);
-	view->fetch = run->fetch;
-	if (run->unfetched != 0)
-		view->fetch = NULL;
+	if (run->unfetched == 0)
+		view->fetch = run->fetch;
 	(void)pthread_mutex_unlock(&run_lock);
 	view->store = run->store;
 	view->queue = ol_worker_queue(run->worker);

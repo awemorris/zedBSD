@@ -17,6 +17,13 @@
  * account only during one call (cl_run_stream_begin), so that an account can
  * end while a program reads.
  *
+ * At most two connections use the service at once, so that the sends and the
+ * rounds are not held up; the others wait in the order they came
+ * (cl_stream_enter).  A turn is taken before the account is held and given
+ * back before the answer is written.  From its turn on, a request has
+ * CL_STREAM_LIMIT_MS (stream-serve.c): the listener cancels it when that
+ * passes.
+ *
  * Only processes of the daemon's effective user may ask: the socket is 0600 in
  * a 0700 directory, and the peer's user is checked before a byte is read.
  * Only a file the tree of a mounted account shows can be asked for, by its
@@ -56,6 +63,8 @@
 #endif
 
 #define STREAM_PEERS		8		/* connections at once */
+#define STREAM_FLOWS		2U		/* connections that use the service at once */
+#define STREAM_ACCEPT_REST_MS	1000		/* the socket is left alone after accept failed for want of something */
 #define STREAM_BURST		64		/* requests taken from one connection before the others have a turn */
 
 static pthread_mutex_t stream_lock = PTHREAD_MUTEX_INITIALIZER;	/* begin and end; guards stream_started */
@@ -68,6 +77,14 @@ static char stream_socket_path[sizeof(((struct sockaddr_un *)0)->sun_path)];	/* 
 static char stream_home[PATH_MAX];		/* $HOME as the mounts are named; fixed while started */
 static char stream_real_home[PATH_MAX];		/* the same without links, as a program's path begins */
 static struct stream_peer *stream_peers[STREAM_PEERS];	/* the listener's own */
+static int64_t stream_accept_after;		/* the listener's own: no accept before this */
+
+/* The turns at the service.  stream_turn_lock is never held together with a connection's lock. */
+static pthread_mutex_t stream_turn_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t stream_turn = PTHREAD_COND_INITIALIZER;
+static unsigned stream_flows;			/* guarded by stream_turn_lock: how many use the service */
+static uint64_t stream_next;			/* guarded by stream_turn_lock: the last number handed out */
+static uint64_t stream_waiting[STREAM_PEERS];	/* guarded by stream_turn_lock: the numbers that wait; 0: free */
 
 static int stream_start(void);
 static int stream_socket_open(void);
@@ -87,6 +104,9 @@ static int stream_head_good(const struct stream_peer *peer, const struct cl_stre
 static int stream_path_good(struct stream_peer *peer, size_t length);
 static int stream_hand(struct stream_peer *peer, const struct cl_stream_request *request);
 static void stream_cancel_locked(struct stream_peer *peer);
+static void stream_limit_locked(struct stream_peer *peer, int64_t now);
+static int stream_first_locked(uint64_t number);
+static void stream_turns_wake(void);
 
 /*
  * Makes the stream socket and the thread that listens on it, once; any
@@ -155,6 +175,79 @@ cl_stream_wake_listener(void)
 	do {
 		written = write(stream_wake_fds[1], "", 1U);
 	} while (written < 0 && errno == EINTR);
+}
+
+/*
+ * Waits until fewer than STREAM_FLOWS connections use the service and every
+ * connection that came before has had its turn.  Ends with ECANCELED when
+ * cancel is set while waiting; whoever sets it calls stream_turns_wake.
+ */
+int
+cl_stream_enter(
+	struct ol_cancel *cancel)
+{
+	uint64_t number;
+	int canceled;
+	int first;
+	int error;
+	int at;
+
+	(void)pthread_mutex_lock(&stream_turn_lock);
+
+	/* A number in the order of arrival; there is a place for every connection. */
+	stream_next++;
+	number = stream_next;
+	for (at = 0; at < STREAM_PEERS; at++) {
+		if (stream_waiting[at] == 0U)
+			break;
+	}
+	if (at == STREAM_PEERS) {
+		(void)pthread_mutex_unlock(&stream_turn_lock);
+
+		return EAGAIN;
+	}
+	stream_waiting[at] = number;
+
+	/* Until there is room and no one who came before waits. */
+	for (;;) {
+		canceled = ol_cancel_is_set(cancel);
+		if (canceled != 0) {
+			error = ECANCELED;
+			break;
+		}
+		first = stream_first_locked(number);
+		if (first != 0 && stream_flows < STREAM_FLOWS) {
+			stream_flows++;
+			error = 0;
+			break;
+		}
+		(void)pthread_cond_wait(&stream_turn, &stream_turn_lock);
+	}
+
+	/* The next in line may have room too. */
+	stream_waiting[at] = 0U;
+	(void)pthread_cond_broadcast(&stream_turn);
+
+	(void)pthread_mutex_unlock(&stream_turn_lock);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: one of the turns is held. */
+	return 0;
+}
+
+/*
+ * Gives back a turn cl_stream_enter gave.
+ */
+void
+cl_stream_leave(void)
+{
+	(void)pthread_mutex_lock(&stream_turn_lock);
+
+	stream_flows--;
+	(void)pthread_cond_broadcast(&stream_turn);
+
+	(void)pthread_mutex_unlock(&stream_turn_lock);
 }
 
 /* Writes a program's path with $HOME as the mounts are named, when it begins with the home without links. */
@@ -335,11 +428,15 @@ stream_run(
 		if (stopping != 0)
 			break;
 
-		/* The wake pipe, the socket, and every connection that is still read. */
+		/* The wake pipe, the socket unless accept is resting, and every connection still read. */
+		now = ol_clock_ms();
 		polled[0].fd = stream_wake_fds[0];
 		polled[0].events = POLLIN;
 		polled[1].fd = stream_listen_fd;
 		polled[1].events = POLLIN;
+		polled[1].revents = 0;
+		if (now < stream_accept_after)
+			polled[1].fd = -1;
 		for (at = 0; at < STREAM_PEERS; at++) {
 			peer = stream_peers[at];
 			polled[2 + at].fd = -1;
@@ -351,7 +448,6 @@ stream_run(
 			if (peer->held == 0)
 				polled[2 + at].events = POLLIN;
 		}
-		now = ol_clock_ms();
 		timeout = stream_wait_ms(now);
 		ready = poll(polled, 2 + STREAM_PEERS, timeout);
 		if (ready < 0)
@@ -384,6 +480,9 @@ stream_run(
 			}
 			if (goes_on != 0) {
 				(void)pthread_mutex_lock(&peer->lock);
+
+				/* A request past its limit is cancelled before the connection's own time is looked at. */
+				stream_limit_locked(peer, now);
 				deadline = stream_deadline_locked(peer);
 				(void)pthread_mutex_unlock(&peer->lock);
 				if (deadline != 0 && now >= deadline)
@@ -416,7 +515,7 @@ stream_run(
 	return NULL;
 }
 
-/* Reports how long the listener may sleep: to the earliest deadline of a connection, -1 without one. */
+/* Reports how long the listener may sleep: to the earliest deadline or limit, -1 without one. */
 static int
 stream_wait_ms(
 	int64_t now)
@@ -426,13 +525,20 @@ stream_wait_ms(
 	int64_t deadline;
 	int at;
 
+	/* The socket again once accept has rested. */
 	earliest = 0;
+	if (now < stream_accept_after)
+		earliest = stream_accept_after;
+
 	for (at = 0; at < STREAM_PEERS; at++) {
 		peer = stream_peers[at];
 		if (peer == NULL || peer->dead != 0)
 			continue;
 		(void)pthread_mutex_lock(&peer->lock);
 		deadline = stream_deadline_locked(peer);
+		if (peer->due != 0 &&
+		    (deadline == 0 || peer->due < deadline))
+			deadline = peer->due;
 		(void)pthread_mutex_unlock(&peer->lock);
 		if (deadline != 0 && (earliest == 0 || deadline < earliest))
 			earliest = deadline;
@@ -491,8 +597,16 @@ stream_accept(void)
 	own = geteuid();
 	for (;;) {
 		fd = accept(stream_listen_fd, NULL, NULL);
-		if (fd < 0)
+		if (fd < 0) {
+			/* Out of descriptors or memory: the socket stays readable, so it is left alone a while. */
+			error = errno;
+			if (error != EAGAIN &&
+			    error != EWOULDBLOCK &&
+			    error != EINTR &&
+			    error != ECONNABORTED)
+				stream_accept_after = ol_clock_ms() + STREAM_ACCEPT_REST_MS;
 			break;
+		}
 
 		/* Only the daemon's own user; nothing of another's is read. */
 		status = getpeereid(fd, &user, &group);
@@ -601,6 +715,8 @@ stream_peer_stop(
 
 	(void)pthread_mutex_unlock(&peer->lock);
 
+	/* Its reading may be waiting for a turn. */
+	stream_turns_wake();
 	(void)shutdown(peer->fd, SHUT_RDWR);
 	peer->dead = 1;
 }
@@ -717,13 +833,14 @@ stream_head_good(
 	if (request->magic != CL_STREAM_MAGIC)
 		return 0;
 
-	/* One OPEN with a path; READ only after it; CANCEL any time. */
+	/* One OPEN with a path; READ and LOOK only after it; CANCEL any time. */
 	switch (request->op) {
 	case CL_STREAM_OPEN:
 		if (peer->opened != 0 || request->length == 0U || request->length > CL_STREAM_PATH_MAX)
 			return 0;
 		return 1;
 	case CL_STREAM_READ:
+	case CL_STREAM_LOOK:
 		if (peer->opened == 0)
 			return 0;
 		return 1;
@@ -757,30 +874,34 @@ stream_path_good(
 
 /*
  * Gives a whole request to the connection's thread; 0 when there is no room
- * for it until the thread takes one.  A new READ or a CANCEL stops the reading
- * before it.
+ * for it until the thread takes one.  READ and LOOK are the readings here: a
+ * new one or a CANCEL stops the reading before it.
  */
 static int
 stream_hand(
 	struct stream_peer *peer,
 	const struct cl_stream_request *request)
 {
+	int waiting;
 	int taken;
 
 	(void)pthread_mutex_lock(&peer->lock);
 
 	taken = 1;
+	waiting = 0;
+	if (peer->next.op == CL_STREAM_READ || peer->next.op == CL_STREAM_LOOK)
+		waiting = 1;
 	if (request->op == CL_STREAM_OPEN) {
 		peer->opened = 1;
 		peer->next = *request;
-	} else if (request->op == CL_STREAM_READ) {
+	} else if (request->op == CL_STREAM_READ || request->op == CL_STREAM_LOOK) {
 		/* A reading still waiting is dropped, if there is room to answer it; the OPEN is never. */
 		if (peer->next.op == CL_STREAM_OPEN) {
 			taken = 0;
-		} else if (peer->next.op == CL_STREAM_READ && (peer->dropped != 0U || peer->next.serial == 0U)) {
+		} else if (waiting != 0 && (peer->dropped != 0U || peer->next.serial == 0U)) {
 			taken = 0;
 		} else {
-			if (peer->next.op == CL_STREAM_READ)
+			if (waiting != 0)
 				peer->dropped = peer->next.serial;
 			peer->next = *request;
 			if (peer->busy != 0 && peer->serial != 0U)
@@ -790,7 +911,7 @@ stream_hand(
 		/* CANCEL: of the reading under way, or of the one waiting. */
 		if (peer->busy != 0 && peer->serial == request->serial) {
 			stream_cancel_locked(peer);
-		} else if (peer->next.op == CL_STREAM_READ && peer->next.serial == request->serial) {
+		} else if (waiting != 0 && peer->next.serial == request->serial) {
 			if (peer->dropped != 0U) {
 				taken = 0;
 			} else {
@@ -804,6 +925,10 @@ stream_hand(
 
 	(void)pthread_mutex_unlock(&peer->lock);
 
+	/* A reading cancelled above may be waiting for its turn. */
+	if (taken != 0)
+		stream_turns_wake();
+
 	/* Reports whether the request was taken. */
 	return taken;
 }
@@ -815,4 +940,46 @@ stream_cancel_locked(
 {
 	peer->asked = 1;
 	ol_cancel_set(peer->cancel);
+}
+
+/* Gives up the request being done once its limit has passed; the connection's lock is held. */
+static void
+stream_limit_locked(
+	struct stream_peer *peer,
+	int64_t now)
+{
+	if (peer->due == 0 || now < peer->due)
+		return;
+
+	/* Cancelled by the limit, not by the program: it is answered ETIMEDOUT. */
+	peer->due = 0;
+	peer->late = 1;
+	ol_cancel_set(peer->cancel);
+}
+
+/* Reports whether no number smaller than this one waits; stream_turn_lock is held. */
+static int
+stream_first_locked(
+	uint64_t number)
+{
+	int at;
+
+	for (at = 0; at < STREAM_PEERS; at++) {
+		if (stream_waiting[at] != 0U && stream_waiting[at] < number)
+			return 0;
+	}
+
+	/* The earliest of those that wait. */
+	return 1;
+}
+
+/* Wakes the connections that wait for a turn, so that a cancelled one leaves; no connection's lock is held. */
+static void
+stream_turns_wake(void)
+{
+	(void)pthread_mutex_lock(&stream_turn_lock);
+
+	(void)pthread_cond_broadcast(&stream_turn);
+
+	(void)pthread_mutex_unlock(&stream_turn_lock);
 }

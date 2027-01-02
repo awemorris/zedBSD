@@ -77,6 +77,7 @@ int cl_run_stream_begin(struct cl_run_stream *use, const char *id);	/* ENETDOWN:
 void cl_run_stream_end(struct cl_run_stream *use);
 void cl_run_stream_close(struct cl_run_stream *use);			/* not between begin and end */
 void cl_run_stream_changed(struct cl_run_stream *use);			/* between begin and end: the service has another version than the tree, so a round is wanted */
+void cl_run_stream_again(struct cl_run_stream *use);			/* between begin and end: a wait for the network, not one the service asked for, is over */
 void cl_run_no_room(const struct cl_run_view *view, int no_room);	/* STATUS says a fetch stopped for want of room, or no more */
 
 /*

@@ -10,7 +10,8 @@
  * functions that go from one half to the other.  stream.c is the listener's
  * thread (the socket, the connections' lives and their requests);
  * stream-serve.c is the thread of one connection (what it asks of the account
- * and the service, and what it writes).
+ * and the service, and what it writes).  The turns at the service are the
+ * listener's half.
  */
 
 #ifndef CLOUDSYNC_STREAM_PEER_H
@@ -48,6 +49,8 @@ struct stream_peer {
 	uint32_t serial;		/* of the reading under way; 0: none */
 	int busy;			/* a request is being done or answered */
 	int asked;			/* the cancel was set by this peer's wish since the request was taken */
+	int64_t due;			/* when the request being done is given up; 0: no limit runs */
+	int late;			/* its limit passed since the request was taken */
 	int opened;			/* an OPEN came: another is refused */
 	int64_t since;			/* when the last bytes or answer were */
 	int closing;
@@ -68,10 +71,14 @@ struct stream_peer {
 	int have_item;
 	int64_t looked;
 	int stale;			/* ESTALE for every later reading */
+	int64_t again_at;		/* when a CL_STREAM_AGAIN last counted; 0: never */
+	int64_t busy_until;		/* the service asked to wait until then: EBUSY without asking it */
 };
 
 void *cl_stream_serve(void *argument);		/* stream-serve.c: a connection's thread; argument is its stream_peer */
 void cl_stream_wake_listener(void);		/* stream.c: wakes the listener from its poll */
 int cl_stream_home_path(char *path);		/* stream.c: a program's path as the mounts are named, in place */
+int cl_stream_enter(struct ol_cancel *cancel);	/* stream.c: waits for a turn at the service; ECANCELED, then none is held */
+void cl_stream_leave(void);			/* stream.c: gives the turn back */
 
 #endif
