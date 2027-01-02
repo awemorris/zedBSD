@@ -6,8 +6,8 @@
  */
 
 /*
- * The desktop's icons (files --desktop): the items of ~/Desktop drawn on
- * the compositor's desktop surface, over the wallpaper, in the cells
+ * The desktop's icons (files --desktop): the items of the user's desktop
+ * folder drawn on the compositor's desktop surface, over the wallpaper, in the cells
  * desktop-layout.c gives them, and what the pointer and the keys do to them.
  *
  * Each cell has the item's icon (a picture's thumbnail) and its name under
@@ -109,6 +109,7 @@ static void desktop_name(struct fm_app *app, struct kl_canvas *canvas, const cha
 static void desktop_name_line(struct fm_app *app, struct kl_canvas *canvas, const char *line, const struct kl_rect *cell, int baseline, int available, int selected);
 static void desktop_field(struct fm_app *app, struct kl_canvas *canvas, const struct kl_rect *cell);
 static void desktop_message(struct fm_app *app, struct kl_canvas *canvas);
+static void desktop_waiting(struct fm_app *app, struct kl_canvas *canvas);
 static int desktop_renaming(const struct fm_app *app, const struct fm_entry *entry);
 static uint32_t desktop_names_hash(const struct fm_tab *tab);
 static void desktop_context(struct fm_app *app, const struct fm_event *event);
@@ -144,10 +145,18 @@ fm_desktop_draw(
 	int cells;
 	int logging;
 	int partial;
+	int waited;
 
-	/* The places for this size and listing. */
+	/* A folder that cannot be shown yet: what stands for it, and nothing of the folder laid out. */
 	tab = fm_ui_tab(app);
 	desk = &app->desk;
+	waited = fm_desktop_folder_draw(app, canvas);
+	if (waited) {
+		desktop_waiting(app, canvas);
+		return;
+	}
+
+	/* The places for this size and listing. */
 	desktop_layout(app, canvas->width, canvas->height);
 
 	/* The frame's size, no clickable part yet (a question's card records its buttons), and libkeiland's widgets' frame (ui-widgets.c). */
@@ -155,6 +164,9 @@ fm_desktop_draw(
 	app->height = canvas->height;
 	app->hit_count = 0;
 	(void)fm_widgets_begin(app);
+
+	/* The parts asked for go with this frame; one left over would ask for frames without end. */
+	app->damage_pending = 0;
 
 	/* The layout is logged when the number of items changed (the tests read it). */
 	logging = 0;
@@ -264,6 +276,12 @@ fm_desktop_event(
 	struct fm_tab *tab;
 	int dragging;
 	int first;
+	int taken;
+
+	/* A folder that cannot be shown yet takes most input away (desktop-folder.c). */
+	taken = fm_desktop_folder_event(app, event);
+	if (taken)
+		return;
 
 	/* A drag and drop over the desktop, or the end of its own (ui-desktop-drag.c). */
 	desk = &app->desk;
@@ -863,7 +881,7 @@ desktop_layout(
 	tab = fm_ui_tab(app);
 	if (!desk->loaded) {
 		desk->loaded = 1;
-		error = fm_desktop_layout_path(path, sizeof(path));
+		error = fm_desktop_layout_path(desk, path, sizeof(path));
 		if (error == 0)
 			error = fm_desktop_layout_read(path, &desk->saved, &desk->saved_count);
 		fm_log("DESKTOP layout saved=%lu error=%d", (unsigned long)desk->saved_count, error);
@@ -1205,6 +1223,26 @@ desktop_message(
 	kl_chip(&style, canvas->width / 2, canvas->height - DESKTOP_PILL_BOTTOM + DESKTOP_PILL_HEIGHT, text);
 
 	/* Succeeded: the desktop message is visible. */
+	return;
+}
+
+/* Finishes a frame of a folder waited for: the message, if one speaks, and the question over it; no frame of cells is kept. */
+static void
+desktop_waiting(
+	struct fm_app *app,
+	struct kl_canvas *canvas)
+{
+	/* A message of now; an operation's progress is not drawn over the waiting. */
+	if (app->message[0] != '\0' && app->now < app->message_until)
+		desktop_message(app, canvas);
+
+	/* The question over everything, and the widgets' frame ends. */
+	fm_overlay_draw(app, canvas);
+	fm_widgets_end(app);
+	app->desk.painted = 0;
+	app->dirty = 0;
+
+	/* Succeeded: the canvas holds the waiting desktop. */
 	return;
 }
 

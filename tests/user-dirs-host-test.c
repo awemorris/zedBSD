@@ -207,6 +207,7 @@ test_slash_home(
 {
 	char folder[USER_DIRS_ROOM];
 	char none[USER_DIRS_ROOM / 2U];
+	char path[USER_DIRS_ROOM];
 	int error;
 	int differs;
 
@@ -223,6 +224,15 @@ test_slash_home(
 	snprintf(none, sizeof(none), "%s/none", work);
 	(void)setenv("XDG_CONFIG_HOME", none, 1);
 	check_for("/", 0, "/Desktop", "the desktop of the root");
+
+	/* The default line and no file give the same folder, also for the root or a home with a slash. */
+	(void)mkdir(none, 0700);
+	snprintf(path, sizeof(path), "%s/user-dirs.dirs", none);
+	write_file(path, "XDG_DESKTOP_DIR=\"$HOME/Desktop\"\n");
+	check_for("/", 0, "/Desktop", "the default line of the root");
+	check_for("/home/x/", 0, "/home/x/Desktop", "the default line of a home with a slash");
+	write_file(path, "XDG_DESKTOP_DIR=\"$HOME\"\n");
+	check_for("/", 0, "/Desktop", "the root itself counts for none");
 	(void)unsetenv("XDG_CONFIG_HOME");
 }
 

@@ -514,3 +514,13 @@ msg	File exists	El archivo ya existe
 msg	Is a directory	Es un directorio
 msg	Operation not permitted	Operación no permitida
 msg	Cannot allocate memory	No se puede reservar memoria
+# userland/desktop/files/desktop-folder.c:699
+msg	cloud storage	almacenamiento en la nube
+# userland/desktop/files/desktop-folder.c:757, userland/desktop/files/desktop-folder.c:901
+msg	Getting the {1} desktop ready...	Preparando el escritorio de {1}…
+# userland/desktop/files/desktop-folder.c:997
+msg	The {1} desktop cannot be shown	No se puede mostrar el escritorio de {1}
+# userland/desktop/files/desktop-folder.c:998
+msg	Your files are still in {1}. It comes back by itself when it can be shown.	Sus archivos siguen en {1}. Vuelve solo cuando se pueda mostrar.
+# userland/desktop/files/desktop-folder.c:1012
+msg	Use the Desktop on This Computer	Usar el escritorio de este equipo
