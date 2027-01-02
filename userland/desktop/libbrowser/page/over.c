@@ -113,7 +113,7 @@ page_over_absorb(
 		return;
 
 	/* A script changed the document since: the layout stands for both, and is looked at. */
-	if (page->document->generation != page->over.generation) {
+	if (page_generation(page) != page->over.generation) {
 		page->over.own = 0;
 		return;
 	}
@@ -136,5 +136,5 @@ page_over_told(
 	page->over.due = 0;
 	page->over.layout = page->layout_serial;
 	page->over.own = page_needs_layout(page);
-	page->over.generation = page->document->generation;
+	page->over.generation = page_generation(page);
 }
