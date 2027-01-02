@@ -1118,6 +1118,12 @@ test_drag(void)
 	long mark;
 	int taken;
 
+	/* A press at the popup's right edge, by the screen's, is the popup's. */
+	(void)reopen(KWL_STATUS_CONTROLS);
+	taken = button_at(kwl_status_panel_view.frame.box.x + kwl_status_panel_view.frame.box.width - 1, kwl_status_panel_view.frame.box.y + kwl_status_panel_view.frame.box.height / 2, KWL_BUTTON_LEFT, 1U);
+	check(taken == 1, "a press at the popup's edge is the popup's, not the screen edge's");
+	(void)button_at(server.pointer_x, server.pointer_y, KWL_BUTTON_LEFT, 0U);
+
 	/* Under 10 it is still a press. */
 	(void)reopen(KWL_STATUS_CONTROLS);
 	drag(1400, 150, 1409, 141);
