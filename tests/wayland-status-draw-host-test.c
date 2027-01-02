@@ -119,9 +119,12 @@ glass_glyph_advance(
 {
 	(void)server;
 	(void)size;
+
+	/* The parts ask for no other glyph. */
 	if (index != GLASS_CHECK_GLYPH)
 		return 0;
 
+	/* The stub font's check mark. */
 	return test_check_width;
 }
 
@@ -251,6 +254,8 @@ kwl_hover_probe(
 	int32_t height)
 {
 	(void)server;
+
+	/* No case makes this many. */
 	if (test_probe_count >= TEST_DRAWN)
 		return;
 
@@ -342,6 +347,7 @@ check(
 	int good,
 	const char *name)
 {
+	/* Counts the check, and says how it went. */
 	checks++;
 	if (good) {
 		printf("ok: %s\n", name);
@@ -361,11 +367,13 @@ test_record(
 	struct test_drawn *drawn;
 	unsigned index;
 
+	/* The call's place in the case's records; every call is counted. */
 	index = test_draws;
 	if (index >= TEST_DRAWN)
 		index = TEST_DRAWN - 1U;
 	test_draws++;
 
+	/* What every kind of call has. */
 	drawn = &test_drawn[index];
 	memset(drawn, 0, sizeof(*drawn));
 	drawn->kind = kind;
@@ -400,6 +408,7 @@ colour_is(
 	float difference;
 	unsigned index;
 
+	/* Compares the four channels, with room for the floats' rounding. */
 	want[0] = red;
 	want[1] = green;
 	want[2] = blue;
@@ -423,6 +432,7 @@ accent_is(
 	float green;
 	int same;
 
+	/* The stub's colour of the appearance shown. */
 	green = 0.8125f;
 	if (test_server.dark)
 		green = 0.9375f;
