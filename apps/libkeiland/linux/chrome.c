@@ -835,6 +835,9 @@ chrome_destroy(
 	if (chrome->own_subcompositor)
 		wl_subcompositor_destroy(chrome->subcompositor);
 
+	/* The field of the boxes edited. */
+	free(chrome->field);
+
 	/* The widgets' state and the fonts. */
 	kl_ui_destroy(chrome->ui);
 	kl_text_close(&chrome->text);
@@ -1027,7 +1030,6 @@ chrome_paint(
 	chrome->box_clicked = 0U;
 	chrome->edit_drawn = 0;
 	chrome->edit_changes = 0U;
-	chrome->edit_typed = 0;
 	kl_ui_begin(chrome->ui, kl_clock_us());
 
 	/* The program's controls, else the title. */

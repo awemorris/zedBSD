@@ -3,8 +3,8 @@
 # of the title bar of the layer for a plain Wayland compositor
 # (apps/libkeiland/linux/chrome-edit.c) with libkeiland's text input, under
 # ASan+UBSan, from the top of the tree.  Of ui.c and input.c only the field's
-# commands, the text's cut and the characters are taken; the rest is the
-# test's.  Last line: PASS or FAIL.
+# commands, the words, the text's cut and the characters are taken; the rest
+# is the test's.  Last line: PASS or FAIL.
 #
 #   sh tests/keiland-chrome-edit-host-test.sh [OUTDIR]
 #
@@ -18,12 +18,12 @@ flags="-std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror -fsanitize=address,
 
 build() {
 	for source in "tests/$name.c" apps/libkeiland/linux/chrome-edit.c userland/desktop/libkeiland/ui/text-input.c \
-		userland/desktop/libkeiland/ui/ui.c userland/desktop/libkeiland/ui/input.c; do
+		apps/libkeiland/linux/edit-text.c userland/desktop/libkeiland/ui/ui.c userland/desktop/libkeiland/ui/input.c; do
 		${CC:-cc} $flags -c "$source" -o "$out/$(basename "$source" .c).o" || return 1
 	done
-	objcopy --keep-global-symbol=keiui_edit_command --keep-global-symbol=keiui_text_cut "$out/ui.o" "$out/ui-part.o" || return 1
+	objcopy --keep-global-symbol=keiui_edit_command --keep-global-symbol=keiui_edit_word --keep-global-symbol=keiui_text_cut "$out/ui.o" "$out/ui-part.o" || return 1
 	objcopy --keep-global-symbol=kl_key_character "$out/input.o" "$out/input-part.o" || return 1
-	${CC:-cc} $flags -Wl,--gc-sections "$out/$name.o" "$out/chrome-edit.o" "$out/text-input.o" "$out/ui-part.o" \
+	${CC:-cc} $flags -Wl,--gc-sections "$out/$name.o" "$out/chrome-edit.o" "$out/edit-text.o" "$out/text-input.o" "$out/ui-part.o" \
 		"$out/input-part.o" -lm -o "$out/test"
 }
 

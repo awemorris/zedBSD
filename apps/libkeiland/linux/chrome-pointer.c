@@ -365,10 +365,14 @@ chrome_pointer_press(
 	/* The window's last input. */
 	chrome->window->serial = serial;
 
-	/* A press off the box being edited leaves it. */
+	/* A press off the box being edited leaves it; on it, its selection starts from where the button went down. */
 	on_field = keiui_chrome_edit_at(chrome, chrome->pointer_x, chrome->pointer_y);
-	if (!on_field)
+	if (!on_field) {
 		keiui_chrome_edit_end(chrome, KL_TEXT_LEFT);
+	} else if (button == KL_BUTTON_LEFT) {
+		chrome->field->press_x = chrome->pointer_x;
+		chrome->field->pressed = 1;
+	}
 
 	/* A press on the bare bar. */
 	on_widget = chrome_pointer_on_widget(chrome);

@@ -87,6 +87,8 @@ LIBKEILAND_LINUX_OWN_SOURCES := \
 	apps/libkeiland/linux/chrome.c \
 	apps/libkeiland/linux/chrome-pointer.c \
 	apps/libkeiland/linux/chrome-edit.c \
+	apps/libkeiland/linux/chrome-field.c \
+	apps/libkeiland/linux/edit-text.c \
 	apps/libkeiland/linux/titlebar.c \
 	apps/libkeiland/linux/titlebar-place.c \
 	apps/libkeiland/linux/audio-local.c \

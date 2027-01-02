@@ -12,9 +12,9 @@
  * queue and the compositor: which keys the field takes and which stay the
  * program's, that the program's requests of the text input are kept and
  * given back, that the keyboard moved to the bar and back does not end the
- * editing, the order of the end, a composed text in place of the selection,
- * where the caret is told, and a composed text given up with a done that
- * carries none.
+ * editing, the order of the end, where the caret is told, a composed text
+ * given up with a done that carries none, and a long text edited and told
+ * whole.  The field itself is tests/keiland-chrome-text-host-test.c's.
  */
 
 #include "apps/libkeiland/linux/chrome-private.h"
@@ -55,7 +55,6 @@ static void test_take(void);
 static void test_kept(void);
 static void test_focus(void);
 static void test_end(void);
-static void test_composing(void);
 static void test_done(void);
 static void test_long(void);
 static void test_keymap(void);
@@ -79,12 +78,9 @@ static const struct zwp_text_input_v3_listener *listener;
 
 /* The widget with the keyboard (0: none), and what the field stand-in saw and does at its next call. */
 static uint32_t ui_focus;
-static char field_seen[KL_FIELD_MAX];
+static char field_seen[KEIUI_CHROME_TEXT_SIZE];
 static unsigned field_result;
 static const char *field_typed;
-
-/* The composed text the widgets hold (NULL: none). */
-static const char *ui_preedit;
 
 /* The keys given to the widgets, and the composed texts given to them outside a frame. */
 static unsigned given_keys;
@@ -96,10 +92,10 @@ static char given_text[KL_WINDOW_TEXT_MAX];
 
 /* The title bar's listener: how often and what it heard, and the state at the end. */
 static unsigned changed_count;
-static char changed_text[KL_FIELD_MAX];
+static char changed_text[KEIUI_CHROME_TEXT_SIZE];
 static unsigned done_count;
 static unsigned done_how;
-static char done_text[KL_FIELD_MAX];
+static char done_text[KEIUI_CHROME_TEXT_SIZE];
 static int done_editing;
 static int done_wanted;
 
@@ -125,7 +121,6 @@ main(void)
 	test_kept();
 	test_focus();
 	test_end();
-	test_composing();
 	test_done();
 	test_long();
 	test_keymap();
@@ -295,32 +290,6 @@ test_end(void)
 	check("a dropped box tells nothing", !chrome.editing && done_count == 0U && window.text_wanted);
 }
 
-/* A composed text shows in place of the selection, which is kept until something is committed. */
-static void
-test_composing(void)
-{
-	/* Composed at the start: the field is drawn without the selection, its own text untouched. */
-	setup(TEST_URL);
-	keiui_chrome_edit_begin(&chrome, TEST_BOX);
-	frame();
-	ui_preedit = "ni";
-	frame();
-	check("composing replaces the selection", strcmp(field_seen, "") == 0);
-	check("the text is kept while composing", strcmp(chrome.field.text, TEST_URL) == 0 && chrome.field.anchor == 0U);
-
-	/* Given up: the text as it was, still all selected. */
-	ui_preedit = NULL;
-	frame();
-	check("a composing given up leaves the text", strcmp(field_seen, TEST_URL) == 0 && changed_count == 0U);
-	check("all is still selected", chrome.field.anchor == 0U && chrome.field.caret == strlen(TEST_URL));
-
-	/* Committed: only what was typed. */
-	ui_preedit = "ni";
-	field_typed = "z";
-	frame();
-	check("a commit replaces the text", strcmp(chrome.field.text, "z") == 0 && changed_count == 1U);
-}
-
 /* A done without a composed text ends one shown, once; with none shown it queues nothing. */
 static void
 test_done(void)
@@ -347,24 +316,37 @@ test_done(void)
 	check("and nothing more after it", queued_count == 0U);
 }
 
-/* A text longer than the field holds is not cut into it: the field starts empty. */
+/* A text longer than the library's fields hold is edited whole, and told whole. */
 static void
 test_long(void)
 {
 	static char url[601];
+	static char typed[8001];
 
 	/* 600 bytes. */
 	memset(url, 'a', sizeof(url) - 1U);
 	setup(url);
 	keiui_chrome_edit_begin(&chrome, TEST_BOX);
 	frame();
-	check("a long text starts empty", strcmp(field_seen, "") == 0 && changed_count == 0U);
+	check("a long text is edited whole", strcmp(field_seen, url) == 0 && changed_count == 0U);
 
-	/* Esc: the program's text is untouched and nothing cut was told. */
+	/* Esc: the text as it is, whole. */
 	(void)press(TEST_KEY_ESC, 0U);
 	field_result = KL_FIELD_CANCELLED;
 	frame();
-	check("Esc after a long text cancels", done_how == KL_TEXT_CANCELLED && done_text[0] == '\0');
+	check("Esc after a long text cancels", done_how == KL_TEXT_CANCELLED && strcmp(done_text, url) == 0);
+
+	/* 8000 bytes typed or pasted are told as they are, and submitted. */
+	memset(typed, 'b', sizeof(typed) - 1U);
+	setup(TEST_URL);
+	keiui_chrome_edit_begin(&chrome, TEST_BOX);
+	field_typed = typed;
+	frame();
+	check("a long change is told whole", changed_count == 1U && strcmp(changed_text, typed) == 0);
+	(void)press(TEST_KEY_ENTER, 0U);
+	field_result = KL_FIELD_SUBMITTED;
+	frame();
+	check("a long text is submitted whole", done_how == KL_TEXT_SUBMITTED && strcmp(done_text, typed) == 0);
 }
 
 /* With a keymap a key types the keymap's text, and a dead key nothing; the editing keys stay keys. */
@@ -411,8 +393,8 @@ test_again(void)
 	box->text = strdup("other");
 	keiui_chrome_edit_begin(&chrome, TEST_BOX);
 	check("the typed text is left", done_count == 1U && done_how == KL_TEXT_LEFT && strcmp(done_text, "typed") == 0);
-	check("the box is edited anew", chrome.editing && chrome.field.length == 5U && memcmp(chrome.field.text, "other", 5U) == 0);
-	check("all of it is selected", chrome.field.anchor == 0U && chrome.field.caret == 5U);
+	check("the box is edited anew", chrome.editing && chrome.field->text.length == 5U && memcmp(chrome.field->text.text, "other", 5U) == 0);
+	check("all of it is selected", chrome.field->text.anchor == 0U && chrome.field->text.caret == 5U);
 }
 
 /* Counts a failed check. */
@@ -437,10 +419,10 @@ setup(
 
 	/* Nothing from before. */
 	free(chrome.controls[0].text);
+	free(chrome.field);
 	memset(&window, 0, sizeof(window));
 	memset(&chrome, 0, sizeof(chrome));
 	ui_focus = 0U;
-	ui_preedit = NULL;
 	field_result = 0U;
 	field_typed = NULL;
 	given_keys = 0U;
@@ -489,7 +471,6 @@ frame(void)
 	/* As the bar's paint does before drawing. */
 	chrome.edit_drawn = 0;
 	chrome.edit_changes = 0U;
-	chrome.edit_typed = 0;
 
 	/* The box, then what the frame saw. */
 	if (chrome.editing)
@@ -595,19 +576,10 @@ kl_ui_has_focus(const struct kl_ui *ui, uint32_t id, uint32_t index)
 	return ui_focus == id;
 }
 
-void
-kl_field_set(struct kl_field *field, const char *text)
-{
-	/* The text, the caret at its end, nothing selected. */
-	snprintf(field->text, sizeof(field->text), "%s", text);
-	field->length = strlen(field->text);
-	field->caret = field->length;
-	field->anchor = field->length;
-}
-
+/* The field's stand-in (chrome-field.c): it notes the text given, and types what the test has it type. */
 unsigned
-kl_field(struct kl_ui *ui, const struct kl_style *field_style, uint32_t id, const struct kl_rect *bounds,
-    struct kl_field *field, const char *placeholder)
+keiui_chrome_field(struct kl_ui *ui, const struct kl_style *field_style, uint32_t id, const struct kl_rect *bounds,
+    struct chrome_field *field, const char *placeholder)
 {
 	unsigned result;
 
@@ -618,13 +590,13 @@ kl_field(struct kl_ui *ui, const struct kl_style *field_style, uint32_t id, cons
 	(void)placeholder;
 
 	/* What it was given. */
-	snprintf(field_seen, sizeof(field_seen), "%.*s", (int)field->length, field->text);
+	snprintf(field_seen, sizeof(field_seen), "%.*s", (int)field->text.length, field->text.text);
 
 	/* What the test has it type, once. */
 	result = field_result;
 	field_result = 0U;
 	if (field_typed != NULL) {
-		kl_field_set(field, field_typed);
+		keiui_chrome_text_set(&field->text, field_typed);
 		field_typed = NULL;
 		result |= KL_FIELD_CHANGED;
 	}
@@ -779,7 +751,7 @@ keiui_ui_preedit(struct kl_ui *ui, uint32_t id, uint32_t index, int focused, str
 	(void)index;
 	(void)focused;
 	(void)range;
-	return ui_preedit;
+	return NULL;
 }
 
 int
@@ -802,9 +774,11 @@ const char *
 keiui_ui_surrounding(const struct kl_ui *ui, size_t *cursor, size_t *anchor)
 {
 	(void)ui;
-	*cursor = chrome.field.caret;
-	*anchor = chrome.field.anchor;
-	return chrome.field.text;
+	if (chrome.field == NULL)
+		return NULL;
+	*cursor = chrome.field->text.caret;
+	*anchor = chrome.field->text.anchor;
+	return chrome.field->text.text;
 }
 
 unsigned
