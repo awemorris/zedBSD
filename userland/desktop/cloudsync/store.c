@@ -118,6 +118,17 @@ struct cl_store {
 	size_t strays_cap;
 };
 
+/*
+ * A copy no program holds and nothing waits to send, which room can be made of.
+ */
+struct store_room_candidate {
+	uint64_t file;
+	int64_t mtime_sec;		/* when it was last opened */
+	int64_t mtime_nsec;
+	uint64_t size;
+	uint64_t disk;			/* the bytes it takes on the disk */
+};
+
 static int store_sys_fsync(int fd);
 static int store_sys_link(const char *oldpath, const char *newpath);
 static int store_sys_rename(const char *oldpath, const char *newpath);
@@ -174,6 +185,8 @@ static int store_rescue_one_file(struct cl_store *store, uint64_t file, struct o
 static int store_rescue_name(const struct cl_store *store, const char *tmp_path, const char *name);
 static uint64_t store_statvfs_avail_bytes(const struct statvfs *sv);
 static uint64_t store_room_floor_bytes(const struct statvfs *sv);
+static int store_room_candidates_locked(const struct cl_store *store, struct store_room_candidate **candidates, size_t *count);
+static int store_room_compare(const void *left, const void *right);
 
 /*
  * Opens an account's durable backing store, allocates a strictly higher start
@@ -2759,81 +2772,93 @@ cl_store_rescue(
 }
 
 /*
- * Evicts oldest unheld, unshared cache/ files until free space meets the
- * dynamic floor plus bytes, never touching edit/ or payload/.
+ * The bytes a download may take: what is free now and what the unused copies
+ * would free, above what stays free.  0 when even that is short.
  */
 int
-cl_store_make_room(
+cl_store_room(
 	struct cl_store *store,
-	uint64_t bytes,
-	uint64_t *freed)
+	uint64_t *bytes)
 {
-	struct room_cand {
-		uint64_t file;
-		int64_t mtime_sec;
-		int64_t mtime_nsec;
-		uint64_t size;
-	};
 	struct statvfs sv;
-	uint64_t avail;
+	struct store_room_candidate *candidates;
+	size_t count;
+	size_t at;
+	uint64_t available;
 	uint64_t floor_bytes;
-	uint64_t need;
-	uint64_t shortfall;
-	uint64_t total_freed;
-	struct room_cand *cands;
+	int error;
+
+	/* Refuses missing arguments. */
+	if (store == NULL || bytes == NULL)
+		return EINVAL;
+	*bytes = 0ULL;
+	error = store_sys_statvfs(store->dir_cache, &sv);
+	if (error != 0)
+		return errno;
+	available = store_statvfs_avail_bytes(&sv);
+	floor_bytes = store_room_floor_bytes(&sv);
+
+	/* The unused copies count once the store knows which they are. */
+	(void)pthread_mutex_lock(&store->lock);
+
+	error = 0;
+	candidates = NULL;
+	count = 0U;
+	if (store->recovered != 0)
+		error = store_room_candidates_locked(store, &candidates, &count);
+
+	(void)pthread_mutex_unlock(&store->lock);
+
+	if (error != 0)
+		return error;
+	for (at = 0U; at < count; at++) {
+		if (candidates[at].disk > UINT64_MAX - available)
+			available = UINT64_MAX;
+		else
+			available += candidates[at].disk;
+	}
+	free(candidates);
+	if (available > floor_bytes)
+		*bytes = available - floor_bytes;
+
+	/* Succeeded: counted. */
+	return 0;
+}
+
+/*
+ * The copies room can be made of, sorted by when they were last opened and then
+ * by number, in one block the caller frees.  Called with store->lock held.
+ */
+static int
+store_room_candidates_locked(
+	const struct cl_store *store,
+	struct store_room_candidate **candidates,
+	size_t *count)
+{
+	struct store_room_candidate *cands;
+	struct store_room_candidate *grown;
+	struct store_file_entry *fent;
+	struct dirent *de;
+	struct stat st;
+	DIR *dp;
+	char cache_path[PATH_MAX];
 	size_t cand_count;
 	size_t cand_cap;
-	DIR *dp;
-	struct dirent *de;
-	size_t i;
-	size_t j;
-	uint64_t fnum;
-	struct store_file_entry *fent;
-	char cache_path[PATH_MAX];
-	struct stat st;
 	size_t ncap;
-	struct room_cand *grown;
-	struct room_cand key_item;
-	int greater;
-	char kc_key[OL_DB_KEY_MAX + 1U];
-	struct ol_batch *batch;
+	uint64_t fnum;
 	int error;
-	if (freed != NULL)
-		*freed = 0ULL;
-	if (store == NULL)
-		return EINVAL;
 
-	/* Checks whether available space already covers the floor plus bytes. */
-	if (store_sys_statvfs(store->dir_cache, &sv) != 0)
-		return errno;
-	avail = store_statvfs_avail_bytes(&sv);
-	floor_bytes = store_room_floor_bytes(&sv);
-	if (bytes > UINT64_MAX - floor_bytes)
-		need = UINT64_MAX;
-	else
-		need = floor_bytes + bytes;
-	if (avail >= need)
-		return 0;
-	shortfall = need - avail;
-
-	/* Never deletes cache/ files before cl_store_recover has completed. */
-	(void)pthread_mutex_lock(&store->lock);
-	if (store->recovered == 0) {
-		(void)pthread_mutex_unlock(&store->lock);
-		return ENOSPC;
-	}
-
-	/* Collects eligible unheld, unshared, non-writing files from cache/. */
+	*candidates = NULL;
+	*count = 0U;
 	cands = NULL;
 	cand_count = 0U;
 	cand_cap = 0U;
 	error = 0;
+
+	/* Every unheld, unshared, not written file of cache/. */
 	dp = opendir(store->dir_cache);
-	if (dp == NULL) {
-		error = errno;
-		(void)pthread_mutex_unlock(&store->lock);
-		return error;
-	}
+	if (dp == NULL)
+		return errno;
 	for (;;) {
 		errno = 0;
 		de = readdir(dp);
@@ -2865,36 +2890,100 @@ cl_store_make_room(
 		cands[cand_count].mtime_sec = (int64_t)st.st_mtim.tv_sec;
 		cands[cand_count].mtime_nsec = (int64_t)st.st_mtim.tv_nsec;
 		cands[cand_count].size = (uint64_t)st.st_size;
+		cands[cand_count].disk = (uint64_t)st.st_blocks * 512ULL;
 		cand_count++;
 	}
 	(void)closedir(dp);
 	if (error != 0) {
 		free(cands);
-		(void)pthread_mutex_unlock(&store->lock);
 		return error;
 	}
 
-	/* Sorts candidates oldest-opened first by mtime and file number. */
-	for (i = 1U; i < cand_count; i++) {
-		key_item = cands[i];
-		j = i;
-		while (j > 0U) {
-			greater = 0;
-			if (cands[j - 1U].mtime_sec > key_item.mtime_sec)
-				greater = 1;
-			else if (cands[j - 1U].mtime_sec == key_item.mtime_sec &&
-				 cands[j - 1U].mtime_nsec > key_item.mtime_nsec)
-				greater = 1;
-			else if (cands[j - 1U].mtime_sec == key_item.mtime_sec &&
-				 cands[j - 1U].mtime_nsec == key_item.mtime_nsec &&
-				 cands[j - 1U].file > key_item.file)
-				greater = 1;
-			if (greater == 0)
-				break;
-			cands[j] = cands[j - 1U];
-			j--;
-		}
-		cands[j] = key_item;
+	/* The oldest opened first. */
+	if (cand_count > 1U)
+		qsort(cands, cand_count, sizeof(*cands), store_room_compare);
+	*candidates = cands;
+	*count = cand_count;
+
+	/* Succeeded: listed. */
+	return 0;
+}
+
+/* The order copies go in: the oldest opened first, then the lower number. */
+static int
+store_room_compare(
+	const void *left,
+	const void *right)
+{
+	const struct store_room_candidate *one;
+	const struct store_room_candidate *two;
+
+	one = left;
+	two = right;
+	if (one->mtime_sec != two->mtime_sec)
+		return one->mtime_sec < two->mtime_sec ? -1 : 1;
+	if (one->mtime_nsec != two->mtime_nsec)
+		return one->mtime_nsec < two->mtime_nsec ? -1 : 1;
+	if (one->file != two->file)
+		return one->file < two->file ? -1 : 1;
+	return 0;
+}
+
+/*
+ * Evicts oldest unheld, unshared cache/ files until free space meets the
+ * dynamic floor plus bytes, never touching edit/ or payload/.
+ */
+int
+cl_store_make_room(
+	struct cl_store *store,
+	uint64_t bytes,
+	uint64_t *freed)
+{
+	struct statvfs sv;
+	uint64_t avail;
+	uint64_t floor_bytes;
+	uint64_t need;
+	uint64_t shortfall;
+	uint64_t total_freed;
+	struct store_room_candidate *cands;
+	size_t cand_count;
+	size_t i;
+	struct store_file_entry *fent;
+	char cache_path[PATH_MAX];
+	struct stat st;
+	char kc_key[OL_DB_KEY_MAX + 1U];
+	struct ol_batch *batch;
+	int error;
+	if (freed != NULL)
+		*freed = 0ULL;
+	if (store == NULL)
+		return EINVAL;
+
+	/* Checks whether available space already covers the floor plus bytes. */
+	if (store_sys_statvfs(store->dir_cache, &sv) != 0)
+		return errno;
+	avail = store_statvfs_avail_bytes(&sv);
+	floor_bytes = store_room_floor_bytes(&sv);
+	if (bytes > UINT64_MAX - floor_bytes)
+		need = UINT64_MAX;
+	else
+		need = floor_bytes + bytes;
+	if (avail >= need)
+		return 0;
+	shortfall = need - avail;
+
+	/* Never deletes cache/ files before cl_store_recover has completed. */
+	(void)pthread_mutex_lock(&store->lock);
+	if (store->recovered == 0) {
+		(void)pthread_mutex_unlock(&store->lock);
+		return ENOSPC;
+	}
+
+	/* The unused copies, the oldest opened first. */
+	error = store_room_candidates_locked(store, &cands, &cand_count);
+	if (error != 0) {
+		(void)pthread_mutex_unlock(&store->lock);
+		return error;
 	}
 
 	/* Evicts candidates in order: commit k/c/ deletion first, then unlink. */
