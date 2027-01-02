@@ -10,7 +10,9 @@
  * popup (userland/desktop/wayland/status-panel.c): the popups' mutual
  * exclusion, the pill's toggle, the bar presses, the retreat of an output and
  * Esc's release; the frame's places, presses, pages, bridge to the other
- * popups, Settings, head, recording band, damage and closing.
+ * popups, Settings, head, recording band, damage and closing; drags and
+ * swipes, scrolling by a finger, the wheel and the touch pad, the keys and
+ * the keyboard's focus with its ring.
  *
  * The rules, the drawn parts and the top pages are the compositor's own; the
  * widgets that own the states, the other popups and the glass are stubs that
@@ -81,6 +83,22 @@ static unsigned stub_dots;
 static unsigned stub_microphones;
 static VkRect2D stub_scissors[32];
 static unsigned stub_scissor_count;
+
+/* The output's size, the time, the last ring and scroll mark drawn, and what the page under the top ones holds. */
+static unsigned stub_output_width = 1920U;
+static unsigned stub_output_height = 1080U;
+static uint64_t stub_now = 1000U;
+static unsigned stub_rings;
+static float stub_ring[4];
+static float stub_ring_radius;
+static float stub_ring_soft;
+static unsigned stub_marks;
+static int32_t stub_mark[4];
+static float stub_mark_alpha;
+static unsigned stub_page_rows;
+static unsigned stub_page_danger;
+static uint32_t stub_page_takes;
+static unsigned stub_page_keys;
 
 /* The gpu's record the frame cuts in, and the log the frame writes. */
 static struct kwl_compose stub_compose;
@@ -180,7 +198,8 @@ size_t kwl_notify_log(const struct kwl_notify_model *model, const struct kwl_not
 void kwl_arrange_menu_dismiss(struct kwl_server *s, const char *via) { (void)s; (void)via; }
 unsigned kwl_arrange_menu_open_output(void) { return KWL_PLANE_SLOTS; }
 int kwl_input_alt_held(const struct kwl_server *s) { (void)s; return (int)stub_alt; }
-int kwl_output_rect(struct kwl_server *s, unsigned slot, struct kwl_plane_rect *rect) { (void)s; (void)slot; rect->x = 0; rect->y = 0; rect->width = 1920U; rect->height = 1080U; return 1; }
+int kwl_output_rect(struct kwl_server *s, unsigned slot, struct kwl_plane_rect *rect) { (void)s; (void)slot; rect->x = 0; rect->y = 0; rect->width = stub_output_width; rect->height = stub_output_height; return 1; }
+uint64_t kwl_milliseconds(void) { return stub_now; }
 int kwl_spawn(struct kwl_server *s, const char *command, kwl_spawn_fn *then, void *context) { (void)s; (void)then; (void)context; stub_spawns++; (void)snprintf(stub_spawned, sizeof(stub_spawned), "%s", command); return 0; }
 void kwl_glass_raise(struct kwl_server *s, struct kwl_object *surface) { (void)s; (void)surface; stub_raises++; }
 void kwl_damage_rect(struct kwl_server *s, int32_t left, int32_t top, int32_t right, int32_t bottom) { (void)s; stub_damages++; stub_damage[0] = left; stub_damage[1] = top; stub_damage[2] = right; stub_damage[3] = bottom; }
@@ -198,8 +217,34 @@ void kwl_accent_done(struct kwl_server *s, unsigned previous) { (void)s; (void)p
 unsigned kwl_shell_battery_plugged(const struct kwl_server *s) { (void)s; return 0U; }
 void kwl_hover_probe(struct kwl_server *s, int32_t x, int32_t y, int32_t w, int32_t h) { (void)s; (void)x; (void)y; (void)w; (void)h; }
 void glass_shape_init(struct glass_shape *shape, float x, float y, float width, float height) { memset(shape, 0, sizeof(*shape)); shape->quad[0] = x; shape->quad[1] = y; shape->quad[2] = width; shape->quad[3] = height; }
-void glass_shape_draw(struct kwl_server *s, struct kwl_list *c, const struct glass_shape *shape) { (void)s; (void)c; (void)shape; }
-void glass_draw_solid(struct kwl_server *s, struct kwl_list *c, float x, float y, float w, float h, float r, const float *color) { (void)s; (void)c; (void)x; (void)y; (void)w; (void)h; (void)r; (void)color; }
+void
+glass_shape_draw(struct kwl_server *s, struct kwl_list *c, const struct glass_shape *shape)
+{
+	(void)s;
+	(void)c;
+	if (shape->mode != MODE_RING)
+		return;
+	stub_rings++;
+	memcpy(stub_ring, shape->quad, sizeof(stub_ring));
+	stub_ring_radius = shape->radius;
+	stub_ring_soft = shape->soft;
+}
+void
+glass_draw_solid(struct kwl_server *s, struct kwl_list *c, float x, float y, float w, float h, float r, const float *color)
+{
+	(void)s;
+	(void)c;
+
+	/* The scroll mark is the only solid 4 wide with corners of 2. */
+	if (w != 4.0f || r != 2.0f)
+		return;
+	stub_marks++;
+	stub_mark[0] = (int32_t)x;
+	stub_mark[1] = (int32_t)y;
+	stub_mark[2] = (int32_t)w;
+	stub_mark[3] = (int32_t)h;
+	stub_mark_alpha = color[3];
+}
 int32_t glass_text_width(struct kwl_server *s, enum glass_size size, const char *text) { (void)s; (void)size; return 8 * (int32_t)strlen(text); }
 int32_t glass_glyph_advance(struct kwl_server *s, enum glass_size size, unsigned index) { (void)s; (void)size; (void)index; return 8; }
 void glass_draw_glyph(struct kwl_server *s, struct kwl_list *c, enum glass_size size, unsigned index, int32_t x, int32_t y, const float *color) { (void)s; (void)c; (void)size; (void)index; (void)x; (void)y; (void)color; }
@@ -234,11 +279,15 @@ test_page_layout(struct kwl_server *s, unsigned pane, int32_t width, struct kwl_
 {
 	int error;
 
+	unsigned row;
+
 	(void)s;
 
 	/* A row at the left, a slider at the right. */
 	if (pane == 0U) {
-		(void)kwl_status_list_add(list, 1U, 7U, "fake-row", 0, 0, width, 36);
+		error = kwl_status_list_add(list, 1U, 7U, "fake-row", 0, 0, width, 36);
+		if (error == 0 && stub_page_danger != 0U)
+			list->items[list->count - 1U].flags = KWL_STATUS_ITEM_DANGER;
 		list->height = 36;
 		return;
 	}
@@ -246,6 +295,12 @@ test_page_layout(struct kwl_server *s, unsigned pane, int32_t width, struct kwl_
 	if (error == 0)
 		list->items[list->count - 1U].flags = KWL_STATUS_ITEM_SLIDER;
 	list->height = 28;
+
+	/* Rows under the slider, for a pane taller than its card. */
+	for (row = 1U; row <= stub_page_rows; row++) {
+		(void)kwl_status_list_add(list, 3U, row, "fake-long", 0, (int32_t)row * 36, width, 36);
+		list->height = (int32_t)(row + 1U) * 36;
+	}
 }
 static void test_page_draw(struct kwl_server *s, struct kwl_list *c, unsigned pane, const struct kwl_status_area *area, const struct kwl_status_list *list) { (void)s; (void)c; (void)pane; (void)area; (void)list; }
 static void test_page_act(struct kwl_server *s, const struct kwl_status_item *item, int32_t x) { (void)s; (void)x; stub_acts++; stub_act_index = item->index; }
@@ -265,11 +320,21 @@ test_page_head(struct kwl_server *s, struct kwl_status_head *head)
 }
 static void test_page_head_act(struct kwl_server *s) { (void)s; stub_head_acts++; }
 static void test_page_head_slide(struct kwl_server *s, unsigned value, unsigned final) { (void)s; stub_head_slides++; stub_head_value = value; stub_head_final = final; }
+static int
+test_page_key(struct kwl_server *s, uint32_t key, uint32_t state)
+{
+	(void)s;
+	(void)state;
+	if (key != stub_page_takes)
+		return 0;
+	stub_page_keys++;
+	return 1;
+}
 
 static struct kwl_status_page_ops test_page = {
 	"wifi", "wifi", KWL_STATUS_SIDE, 1U,
 	test_page_title, test_page_layout, test_page_draw, test_page_act,
-	test_page_slide, NULL, NULL, test_page_opened, test_page_closed,
+	test_page_slide, NULL, test_page_key, test_page_opened, test_page_closed,
 	test_page_head, test_page_head_act, test_page_head_slide
 };
 
@@ -646,9 +711,9 @@ test_pages(void)
 
 	/* A tab moves to its page; released elsewhere it does not. */
 	mark = reopen(KWL_STATUS_CONTROLS);
-	(void)button_at(1750, 300, KWL_BUTTON_LEFT, 1U);
-	(void)button_at(1600, 300, KWL_BUTTON_LEFT, 0U);
-	check(kwl_status_panel_showing(KWL_STATUS_CONTROLS), "a tab let go elsewhere does nothing");
+	(void)button_at(1718, 300, KWL_BUTTON_LEFT, 1U);
+	(void)button_at(1724, 300, KWL_BUTTON_LEFT, 0U);
+	check(kwl_status_panel_showing(KWL_STATUS_CONTROLS), "a tab let go on the next one does nothing");
 	mark = log_mark();
 	click(1750, 300);
 	check(kwl_status_panel_showing(KWL_STATUS_MORE), "the third tab opens More");
@@ -960,6 +1025,604 @@ test_draw(void)
 	kwl_status_panel_dismiss(&server, "test");
 }
 
+/* A left press, a move to each point in turn, and the release at the last. */
+static void
+drag(int32_t x, int32_t y, int32_t to_x, int32_t to_y)
+{
+	(void)button_at(x, y, KWL_BUTTON_LEFT, 1U);
+	server.pointer_x = to_x;
+	server.pointer_y = to_y;
+	(void)kwl_status_panel_motion(&server);
+	(void)button_at(to_x, to_y, KWL_BUTTON_LEFT, 0U);
+}
+
+/* A key pressed and let go; returns what the press returned. */
+static int
+key(uint32_t code)
+{
+	int taken;
+
+	taken = kwl_status_panel_key(&server, code, 1U);
+	(void)kwl_status_panel_key(&server, code, 0U);
+	return taken;
+}
+
+/* A wheel's notches, or a touch pad's fingers, at a point of the anchor. */
+static int
+axis_at(int32_t x, int32_t y, int32_t vertical, int32_t horizontal, int32_t vertical_fixed, int32_t horizontal_fixed, uint32_t source)
+{
+	server.pointer_x = x;
+	server.pointer_y = y;
+	return kwl_status_panel_axis(&server, vertical, horizontal, vertical_fixed, horizontal_fixed, source);
+}
+
+/* A wheel's notches down (positive) or up at a point. */
+static int
+wheel_at(int32_t x, int32_t y, int32_t notches)
+{
+	return axis_at(x, y, notches, 0, notches * 15 * 256, 0, 0U);
+}
+
+/* A touch pad's move in whole units at a point and a time. */
+static void
+pad_at(uint64_t now, int32_t across, int32_t down)
+{
+	stub_now = now;
+	(void)axis_at(1600, 150, 0, 0, down * 256, across * 256, 1U);
+}
+
+/* Draws and tells whether the ring is around a rectangle with an item's corners. */
+static int
+ring_at(int32_t x, int32_t y, int32_t width, int32_t height, int32_t radius)
+{
+	stub_rings = 0U;
+	draw();
+	if (stub_rings != 1U)
+		return 0;
+	if (stub_ring[0] != (float)(x - 2) || stub_ring[1] != (float)(y - 2) ||
+	    stub_ring[2] != (float)(width + 4) || stub_ring[3] != (float)(height + 4)) {
+		(void)dprintf(test_output, "ring at %g,%g %gx%g\n", stub_ring[0], stub_ring[1], stub_ring[2], stub_ring[3]);
+		return 0;
+	}
+	return stub_ring_radius == (float)(radius + 2) && stub_ring_soft == 2.0f;
+}
+
+/* Tells whether no ring is drawn. */
+static int
+no_ring(void)
+{
+	stub_rings = 0U;
+	draw();
+	return stub_rings == 0U;
+}
+
+/* Draws and tells whether the scroll mark is where it should be. */
+static int
+mark_at(int32_t x, int32_t y, int32_t height)
+{
+	stub_marks = 0U;
+	draw();
+	if (stub_marks != 1U)
+		return 0;
+	if (stub_mark[0] != x || stub_mark[1] != y || stub_mark[3] != height) {
+		(void)dprintf(test_output, "mark at %d,%d height %d\n", stub_mark[0], stub_mark[1], stub_mark[3]);
+		return 0;
+	}
+	return stub_mark_alpha == 0.5f;
+}
+
+/* A press that moves: a press no more, a swipe to another page, or a slider's drag. */
+static void
+test_drag(void)
+{
+	long mark;
+	int taken;
+
+	/* Under 10 it is still a press. */
+	(void)reopen(KWL_STATUS_CONTROLS);
+	drag(1400, 150, 1409, 141);
+	check(stub_wifi_switches == 1U, "a move of 9 still presses");
+
+	/* From 10 it presses nothing, even let go back where it began. */
+	(void)reopen(KWL_STATUS_CONTROLS);
+	(void)button_at(1400, 150, KWL_BUTTON_LEFT, 1U);
+	server.pointer_y = 160;
+	(void)kwl_status_panel_motion(&server);
+	(void)button_at(1400, 150, KWL_BUTTON_LEFT, 0U);
+	check(stub_wifi_switches == 0U && kwl_status_panel_showing(KWL_STATUS_CONTROLS), "a move of 10 presses nothing");
+
+	/* A swipe of 60 to the left is the next page, one of 59 nothing. */
+	(void)reopen(KWL_STATUS_CONTROLS);
+	drag(1600, 150, 1541, 150);
+	check(kwl_status_panel_showing(KWL_STATUS_CONTROLS) && stub_bluetooth_switches == 0U, "a swipe of 59 turns no page and presses nothing");
+	mark = log_mark();
+	drag(1600, 150, 1540, 150);
+	check(kwl_status_panel_showing(KWL_STATUS_NEWS) && logged(mark, "KWL STATUS page name=news via=swipe\n"), "a swipe to the left is the next page");
+	drag(1500, 150, 1600, 150);
+	check(kwl_status_panel_showing(KWL_STATUS_CONTROLS), "one to the right the one before");
+	drag(1500, 150, 1600, 150);
+	check(kwl_status_panel_showing(KWL_STATUS_CONTROLS), "nothing before the first");
+	(void)reopen(KWL_STATUS_MORE);
+	drag(1600, 150, 1500, 150);
+	check(kwl_status_panel_showing(KWL_STATUS_MORE), "nothing after the last");
+
+	/* From a blank part between the tiles and the sound's box. */
+	(void)reopen(KWL_STATUS_CONTROLS);
+	drag(1600, 177, 1500, 177);
+	check(kwl_status_panel_showing(KWL_STATUS_NEWS), "a swipe from a blank part");
+
+	/* A slider is never a swipe. */
+	(void)reopen(KWL_STATUS_CONTROLS);
+	drag(1600, 250, 1400, 250);
+	check(kwl_status_panel_showing(KWL_STATUS_CONTROLS) && stub_slides == 3U, "a slider's drag stays its own");
+
+	/* A press at the popup's edge is the popup's, before any gesture of the screen's edge. */
+	(void)reopen(KWL_STATUS_CONTROLS);
+	taken = button_at(1301, 150, KWL_BUTTON_LEFT, 1U);
+	check(taken == 1 && kwl_status_panel_is_open(), "a press at the edge is the popup's");
+	(void)button_at(1301, 150, KWL_BUTTON_LEFT, 0U);
+
+	/* A lower page: rightwards is back, only to where it came from. */
+	status_pages[KWL_STATUS_WIFI] = &test_page;
+	stub_head_kind = KWL_STATUS_HEAD_SWITCH;
+	(void)reopen(KWL_STATUS_MORE);
+	kwl_status_panel_go(&server, KWL_STATUS_WIFI);
+	drag(1600, 200, 1500, 200);
+	check(kwl_status_panel_showing(KWL_STATUS_WIFI), "leftwards on a lower page does nothing");
+	drag(1500, 200, 1600, 200);
+	check(kwl_status_panel_showing(KWL_STATUS_MORE), "rightwards goes back");
+	(void)reopen(KWL_STATUS_WIFI);
+	drag(1500, 200, 1600, 200);
+	check(kwl_status_panel_showing(KWL_STATUS_WIFI), "a page opened directly has nowhere to go back to");
+	kwl_status_panel_dismiss(&server, "test");
+	status_pages[KWL_STATUS_WIFI] = NULL;
+}
+
+/* A finger's drag, the wheel and the touch pad on a low screen. */
+static void
+test_scroll(void)
+{
+	long mark;
+	struct kwl_status_rect rect;
+	int taken;
+
+	/* 300 high leaves a view of 160 for the controls' 210. */
+	stub_output_height = 300U;
+	mark = reopen(KWL_STATUS_CONTROLS);
+	(void)kwl_status_panel_box(&server, &(struct kwl_overlay_box){ 0, 0, 0U, 0U });
+	check(stub_box[3] == 242, "the popup of a low screen");
+	check(!item_at(mark, "volume", &rect), "the track is below the view");
+	/* The mark: 160 * 160 / 210 = 121, 3 in from the right of the view (1884). */
+	check(mark_at(1877, 66, 121), "the scroll mark at the top");
+
+	/* A drag up scrolls by what it moved and presses nothing. */
+	mark = log_mark();
+	drag(1600, 100, 1600, 70);
+	draw();
+	check_item(mark, "wifi", 1316, 36, 182, 106);
+	check(stub_bluetooth_switches == 0U, "and presses nothing");
+
+	/* It stops at the end: 50. */
+	mark = log_mark();
+	drag(1600, 190, 1600, 70);
+	draw();
+	check_item(mark, "volume", 1330, 186, 540, 28);
+	check(mark_at(1877, 105, 121), "the scroll mark at the end");
+	mark = log_mark();
+	drag(1600, 70, 1600, 220);
+	draw();
+	check_item(mark, "wifi", 1316, 66, 182, 106);
+
+	/* What a move became stays: sideways first, then up, is still a swipe, here too short to turn. */
+	(void)reopen(KWL_STATUS_CONTROLS);
+	(void)button_at(1600, 100, KWL_BUTTON_LEFT, 1U);
+	server.pointer_x = 1570;
+	(void)kwl_status_panel_motion(&server);
+	mark = log_mark();
+	server.pointer_y = 40;
+	(void)kwl_status_panel_motion(&server);
+	(void)button_at(1590, 40, KWL_BUTTON_LEFT, 0U);
+	draw();
+	check(!logged(mark, "KWL STATUS item") && kwl_status_panel_showing(KWL_STATUS_CONTROLS), "a swipe does not scroll");
+
+	/* The wheel: 72 a notch, kept within the end. */
+	(void)reopen(KWL_STATUS_CONTROLS);
+	mark = log_mark();
+	taken = wheel_at(1400, 100, 1);
+	draw();
+	check(taken == 1 && stub_slides == 0U, "the wheel over a tile is the popup's");
+	check_item(mark, "volume", 1330, 186, 540, 28);
+	mark = log_mark();
+	(void)wheel_at(1400, 100, -1);
+	draw();
+	check_item(mark, "wifi", 1316, 66, 182, 106);
+
+	/* Over the sound's box it turns the volume (50) and scrolls nothing. */
+	mark = log_mark();
+	(void)wheel_at(1338, 204, -1);
+	check(stub_slides == 1U && stub_slide_values[0] == 55U && stub_slide_finals[0] == 1U, "the wheel up over the sound's box is louder");
+	(void)wheel_at(1600, 204, 1);
+	check(stub_slides == 2U && stub_slide_values[1] == 45U, "down quieter");
+	draw();
+	check(!logged(mark, "KWL STATUS item"), "and scrolls nothing");
+
+	/* The touch pad scrolls over the sound's box too, by the distance. */
+	mark = log_mark();
+	(void)axis_at(1338, 204, 0, 0, 20 * 256, 0, 1U);
+	draw();
+	check(stub_slides == 2U, "a touch pad turns no volume");
+	check_item(mark, "wifi", 1316, 46, 182, 106);
+
+	/* Parts of a unit gather: 100/256 three times is one unit. */
+	(void)reopen(KWL_STATUS_CONTROLS);
+	mark = log_mark();
+	(void)axis_at(1400, 100, 0, 0, 100, 0, 1U);
+	(void)axis_at(1400, 100, 0, 0, 100, 0, 1U);
+	draw();
+	check(!logged(mark, "KWL STATUS item"), "two parts of a unit move nothing");
+	(void)axis_at(1400, 100, 0, 0, 100, 0, 1U);
+	draw();
+	check_item(mark, "wifi", 1316, 65, 182, 106);
+
+	/* Nothing to scroll: the wheel does nothing and goes no further, outside the popup too. */
+	stub_output_height = 1080U;
+	(void)reopen(KWL_STATUS_CONTROLS);
+	mark = log_mark();
+	taken = wheel_at(1400, 100, 1);
+	check(taken == 1 && kwl_status_panel_showing(KWL_STATUS_CONTROLS), "a wheel with nothing to scroll");
+	taken = wheel_at(100, 900, 1);
+	check(taken == 1 && kwl_status_panel_is_open(), "outside the popup too");
+	draw();
+	check(!logged(mark, "KWL STATUS item"), "nothing moved");
+	stub_marks = 0U;
+	draw();
+	check(stub_marks == 0U, "no scroll mark");
+	server.pointer_output = 1U;
+	taken = wheel_at(100, 100, 1);
+	check(taken == 0, "the wheel on another output goes on");
+	server.pointer_output = KWL_PLANE_ANCHOR;
+	kwl_status_panel_dismiss(&server, "test");
+	taken = wheel_at(1400, 100, 1);
+	check(taken == 0, "and with the popup closed");
+
+	/*
+	 * Stacked, 400 wide: the popup 384 at 8, the news' cards 98 each and 12
+	 * apart in a view of 160 scroll as one by 48.
+	 */
+	stub_output_width = 400U;
+	stub_output_height = 300U;
+	mark = reopen(KWL_STATUS_NEWS);
+	check_item(mark, "notifications", 30, 182, 340, 38);
+	mark = log_mark();
+	(void)wheel_at(100, 100, 1);
+	draw();
+	check_item(mark, "notifications", 30, 134, 340, 38);
+	check(mark_at(369, 66 + (160 - 123) * 48 / 48, 123), "one mark for the stack");
+	mark = log_mark();
+	drag(100, 140, 100, 200);
+	draw();
+	check_item(mark, "notifications", 30, 182, 340, 38);
+	stub_output_width = 1920U;
+	stub_output_height = 1080U;
+
+	/* A lower page's panes scroll each by itself, the one under the pointer. */
+	status_pages[KWL_STATUS_WIFI] = &test_page;
+	stub_head_kind = KWL_STATUS_HEAD_SLIDER;
+	stub_page_rows = 9U;
+	(void)reopen(KWL_STATUS_WIFI);
+	/* 9 rows under the slider: 360 in a pane of 202 scroll by 158; the mark 202 * 202 / 360 = 113. */
+	check(mark_at(1877, 118, 113), "the right pane's mark");
+	mark = log_mark();
+	(void)wheel_at(1400, 200, 1);
+	draw();
+	check(!logged(mark, "KWL STATUS item"), "the left pane has nothing to scroll");
+	(void)wheel_at(1700, 200, 1);
+	draw();
+	/* The seventh row is the last one seen. */
+	check_item(mark, "fake-long", 1570, 118 + 7 * 36 - 72, 308, 36);
+	check_item(mark, "fake-row", 1322, 118, 224, 36);
+
+	/* The head's slider (40) turns by 5; one that cannot be used does nothing. */
+	stub_head_slides = 0U;
+	(void)wheel_at(1600, 85, -1);
+	check(stub_head_slides == 1U && stub_head_value == 45U && stub_head_final == 1U, "the wheel over the head's slider");
+	stub_head_usable = 0U;
+	(void)wheel_at(1600, 85, -1);
+	check(stub_head_slides == 1U, "nothing on one that cannot be used");
+	stub_head_usable = 1U;
+
+	/* At least 24 long. */
+	stub_page_rows = 100U;
+	(void)reopen(KWL_STATUS_WIFI);
+	check(mark_at(1877, 118, 24), "a mark at least 24 long");
+	stub_page_rows = 0U;
+	kwl_status_panel_dismiss(&server, "test");
+	status_pages[KWL_STATUS_WIFI] = NULL;
+}
+
+/* The touch pad's sideways way: one page a gesture. */
+static void
+test_pad(void)
+{
+	long mark;
+
+	(void)reopen(KWL_STATUS_CONTROLS);
+	pad_at(5000U, 40, 0);
+	check(kwl_status_panel_showing(KWL_STATUS_CONTROLS), "40 is not far enough");
+	mark = log_mark();
+	pad_at(5050U, 30, 0);
+	check(kwl_status_panel_showing(KWL_STATUS_NEWS) && logged(mark, "KWL STATUS page name=news via=pad\n"), "70 to one side is the next page");
+	pad_at(5100U, 100, 0);
+	pad_at(5250U, 100, 0);
+	check(kwl_status_panel_showing(KWL_STATUS_NEWS), "the same gesture turns no more");
+	pad_at(5500U, 61, 0);
+	check(kwl_status_panel_showing(KWL_STATUS_MORE), "after a rest the next one does");
+	pad_at(5800U, -61, 0);
+	check(kwl_status_panel_showing(KWL_STATUS_NEWS), "the other way goes back");
+	pad_at(6100U, 100, 200);
+	check(kwl_status_panel_showing(KWL_STATUS_NEWS), "a way mostly down turns no page");
+
+	/* A lower page: the way back only. */
+	status_pages[KWL_STATUS_WIFI] = &test_page;
+	(void)reopen(KWL_STATUS_MORE);
+	kwl_status_panel_go(&server, KWL_STATUS_WIFI);
+	pad_at(7000U, 61, 0);
+	check(kwl_status_panel_showing(KWL_STATUS_WIFI), "onwards from a lower page is nothing");
+	pad_at(7300U, -61, 0);
+	check(kwl_status_panel_showing(KWL_STATUS_MORE), "back is where it came from");
+	kwl_status_panel_dismiss(&server, "test");
+	status_pages[KWL_STATUS_WIFI] = NULL;
+	stub_now = 1000U;
+}
+
+/* The popup's keys. */
+static void
+test_keys(void)
+{
+	long mark;
+	int taken;
+
+	/* Left, Right, PageUp and PageDown move along the top pages. */
+	(void)reopen(KWL_STATUS_CONTROLS);
+	stub_damages = 0U;
+	server.dirty = 0;
+	mark = log_mark();
+	(void)key(106U);
+	check(kwl_status_panel_showing(KWL_STATUS_NEWS) && logged(mark, "KWL STATUS page name=news via=key\n"), "Right is the next page");
+	check(stub_damages >= 1U && server.dirty == 0, "a page of the same size damages the popup alone");
+	(void)key(106U);
+	(void)key(106U);
+	check(kwl_status_panel_showing(KWL_STATUS_MORE), "nothing after the last");
+	(void)key(105U);
+	check(kwl_status_panel_showing(KWL_STATUS_NEWS), "Left the one before");
+	(void)key(109U);
+	check(kwl_status_panel_showing(KWL_STATUS_MORE), "PageDown the next");
+	(void)key(104U);
+	(void)key(104U);
+	(void)key(104U);
+	check(kwl_status_panel_showing(KWL_STATUS_CONTROLS), "PageUp the one before, none before the first");
+
+	/* A key of no use is the popup's all the same. */
+	taken = kwl_status_panel_key(&server, 30U, 1U);
+	check(taken == 1, "another key is the popup's");
+	taken = kwl_status_panel_key(&server, 30U, 0U);
+	check(taken == 1 && kwl_status_panel_is_open(), "and its release");
+
+	/* A page's key comes first. */
+	status_pages[KWL_STATUS_WIFI] = &test_page;
+	stub_page_takes = 1U;
+	stub_page_keys = 0U;
+	(void)reopen(KWL_STATUS_WIFI);
+	(void)key(1U);
+	check(stub_page_keys == 2U && kwl_status_panel_showing(KWL_STATUS_WIFI), "a page's key, press and release");
+	stub_page_takes = 0U;
+
+	/* Esc: back to where it came from, then closed; a page opened directly closes at once. */
+	(void)reopen(KWL_STATUS_MORE);
+	kwl_status_panel_go(&server, KWL_STATUS_WIFI);
+	taken = kwl_status_panel_key(&server, 1U, 1U);
+	check(taken == 1 && kwl_status_panel_showing(KWL_STATUS_MORE), "Esc goes back");
+	check(kwl_bar_popups_take_esc_release(1U, 0U) == 1, "and its release is the popup's");
+	(void)kwl_status_panel_key(&server, 1U, 1U);
+	(void)kwl_bar_popups_take_esc_release(1U, 0U);
+	check(!kwl_status_panel_is_open(), "Esc on a top page closes");
+	(void)reopen(KWL_STATUS_WIFI);
+	(void)kwl_status_panel_key(&server, 1U, 1U);
+	check(!kwl_status_panel_is_open() && kwl_bar_popups_take_esc_release(1U, 0U) == 1, "a page opened directly closes at once");
+	kwl_status_panel_dismiss(&server, "test");
+	status_pages[KWL_STATUS_WIFI] = NULL;
+
+	/* Super+N, while there is no page of notifications, closes the popup and goes on. */
+	(void)reopen(KWL_STATUS_CONTROLS);
+	server.modifiers = 0x40U;
+	taken = kwl_status_panel_key(&server, 49U, 1U);
+	check(taken == 0 && !kwl_status_panel_is_open(), "Super+N closes the popup and goes on");
+	server.modifiers = 0U;
+
+	/* A page of another height draws the screen again. */
+	stub_output_width = 400U;
+	(void)reopen(KWL_STATUS_CONTROLS);
+	server.dirty = 0;
+	(void)key(109U);
+	(void)key(109U);
+	check(kwl_status_panel_showing(KWL_STATUS_MORE) && server.dirty != 0, "a page of another size draws again");
+	stub_output_width = 1920U;
+	kwl_status_panel_dismiss(&server, "test");
+}
+
+/* The keyboard's focus: its order, its ring, what Enter and Space press. */
+static void
+test_focus(void)
+{
+	static const int32_t order[14][5] = {
+		{ 1316, 66, 182, 106, 14 }, { 1454, 66, 44, 44, 9 }, { 1508, 66, 182, 106, 14 }, { 1646, 66, 44, 44, 9 },
+		{ 1700, 66, 184, 106, 14 }, { 1840, 66, 44, 44, 9 }, { 1316, 182, 44, 44, 9 }, { 1360, 182, 524, 44, 9 },
+		{ 1330, 236, 540, 28, 9 }, { 1316, 292, 104, 34, 9 }, { 1421, 292, 90, 34, 9 }, { 1511, 292, 210, 34, 9 },
+		{ 1721, 292, 58, 34, 9 }, { 1780, 292, 104, 34, 11 }
+	};
+	char what[64];
+	long mark;
+	unsigned index;
+
+	/* No ring until a key. */
+	(void)reopen(KWL_STATUS_CONTROLS);
+	check(no_ring(), "no ring on opening");
+	for (index = 0U; index < 14U; index++) {
+		(void)key(15U);
+		(void)snprintf(what, sizeof(what), "Tab's place %u", index + 1U);
+		check(ring_at(order[index][0], order[index][1], order[index][2], order[index][3], order[index][4]), what);
+	}
+	(void)key(15U);
+	check(ring_at(1316, 66, 182, 106, 14), "Tab goes round");
+	(void)key(103U);
+	check(ring_at(1780, 292, 104, 34, 11), "Up goes back");
+	(void)key(108U);
+	check(ring_at(1316, 66, 182, 106, 14), "Down goes on");
+	server.modifiers = 0x01U;
+	(void)key(15U);
+	server.modifiers = 0U;
+	check(ring_at(1780, 292, 104, 34, 11), "Shift+Tab goes back");
+
+	/* A pointer's press takes the ring away. */
+	(void)button_at(1600, 177, KWL_BUTTON_LEFT, 1U);
+	(void)button_at(1600, 177, KWL_BUTTON_LEFT, 0U);
+	check(no_ring(), "a press takes the ring away");
+
+	/* Enter, Space and the keypad's Enter press the place in focus. */
+	(void)reopen(KWL_STATUS_CONTROLS);
+	(void)key(15U);
+	mark = log_mark();
+	(void)key(28U);
+	check(stub_wifi_switches == 1U && logged(mark, "KWL STATUS act name=wifi\n"), "Enter presses");
+	(void)key(57U);
+	check(stub_wifi_switches == 2U, "Space too");
+	(void)key(96U);
+	check(stub_wifi_switches == 3U, "and the keypad's Enter");
+	(void)key(106U);
+	check(ring_at(1454, 66, 44, 44, 9) && kwl_status_panel_showing(KWL_STATUS_CONTROLS), "Right moves the focus on");
+	(void)key(105U);
+	check(ring_at(1316, 66, 182, 106, 14), "Left back");
+
+	/* The focus follows its place, not its number: Bluetooth goes, mute stays. */
+	(void)reopen(KWL_STATUS_CONTROLS);
+	for (index = 0U; index < 7U; index++)
+		(void)key(15U);
+	stub_bluetooth_width = 0;
+	draw();
+	(void)key(28U);
+	check(stub_mutes == 1U, "the focus stays on mute");
+
+	/* A place that goes takes the focus with it. */
+	stub_bluetooth_width = 20;
+	(void)reopen(KWL_STATUS_CONTROLS);
+	for (index = 0U; index < 5U; index++)
+		(void)key(15U);
+	stub_cloud_width = 0;
+	check(no_ring(), "a place gone takes the focus with it");
+	(void)key(28U);
+	check(stub_cloud_switches == 0U, "Enter presses nothing then");
+	(void)key(15U);
+	check(ring_at(1316, 66, 279, 106, 14), "and Tab starts over");
+	stub_cloud_width = 20;
+
+	/* A slider in focus: Left and Right turn it (50) by 5; Enter does nothing. */
+	(void)reopen(KWL_STATUS_CONTROLS);
+	for (index = 0U; index < 9U; index++)
+		(void)key(15U);
+	(void)key(106U);
+	check(stub_slides == 1U && stub_slide_values[0] == 55U && stub_slide_finals[0] == 1U, "Right is louder");
+	(void)key(105U);
+	check(stub_slides == 2U && stub_slide_values[1] == 45U && kwl_status_panel_showing(KWL_STATUS_CONTROLS), "Left quieter, on the same page");
+	(void)key(28U);
+	check(stub_slides == 2U && stub_mutes == 0U, "Enter leaves the slider");
+
+	/* A title in focus takes its page, and the focus goes. */
+	(void)reopen(KWL_STATUS_CONTROLS);
+	for (index = 0U; index < 12U; index++)
+		(void)key(15U);
+	(void)key(28U);
+	check(kwl_status_panel_showing(KWL_STATUS_NEWS) && no_ring(), "Enter on a title");
+
+	/* On a low screen the focus scrolls its place into view: 170 + 28 - 160 = 38. */
+	stub_output_height = 300U;
+	(void)reopen(KWL_STATUS_CONTROLS);
+	for (index = 0U; index < 8U; index++)
+		(void)key(15U);
+	mark = log_mark();
+	(void)key(15U);
+	draw();
+	check_item(mark, "volume", 1330, 198, 540, 28);
+	check(ring_at(1330, 198, 540, 28, 9), "the ring follows the scroll");
+	stub_output_height = 1080U;
+
+	/* A lower page: the panes, the head's control, Settings, back. */
+	status_pages[KWL_STATUS_WIFI] = &test_page;
+	stub_head_kind = KWL_STATUS_HEAD_SWITCH;
+	(void)reopen(KWL_STATUS_WIFI);
+	(void)key(15U);
+	check(ring_at(1322, 118, 224, 36, 9), "the left pane's row");
+	(void)key(15U);
+	check(ring_at(1570, 118, 308, 28, 9), "the right pane's slider");
+	(void)key(15U);
+	check(ring_at(1728, 69, 52, 32, 16), "the head's switch");
+	(void)key(28U);
+	check(stub_head_acts == 1U, "Enter on the switch");
+	stub_head_usable = 0U;
+	(void)key(28U);
+	check(stub_head_acts == 1U, "nothing on one that cannot be used");
+	stub_head_usable = 1U;
+	(void)key(15U);
+	check(ring_at(1792, 68, 92, 34, 11), "Settings");
+	(void)key(15U);
+	check(ring_at(1316, 66, 38, 38, 12), "back");
+	(void)key(28U);
+	check(kwl_status_panel_showing(KWL_STATUS_CONTROLS), "Enter on back");
+
+	/* With no focus, Left and Right move the focus on a lower page. */
+	(void)reopen(KWL_STATUS_WIFI);
+	(void)key(106U);
+	check(ring_at(1322, 118, 224, 36, 9) && kwl_status_panel_showing(KWL_STATUS_WIFI), "Right focuses on a lower page");
+
+	/* A danger row: Space presses it, Enter does not. */
+	stub_page_danger = 1U;
+	(void)reopen(KWL_STATUS_WIFI);
+	(void)key(15U);
+	(void)key(28U);
+	check(stub_acts == 0U, "Enter leaves what cannot be undone");
+	(void)key(57U);
+	check(stub_acts == 1U, "Space presses it");
+	stub_page_danger = 0U;
+
+	/* The head's slider (40): its mute button is pressed, Right turns the track. */
+	stub_head_kind = KWL_STATUS_HEAD_SLIDER;
+	(void)reopen(KWL_STATUS_WIFI);
+	(void)key(15U);
+	(void)key(15U);
+	(void)key(15U);
+	(void)key(28U);
+	check(stub_head_acts == 1U, "Enter on the head's mute");
+	(void)key(15U);
+	(void)key(106U);
+	check(stub_head_slides == 1U && stub_head_value == 45U && stub_head_final == 1U, "Right on the head's slider");
+
+	/* PageDown scrolls a lower page's pane that can by what is seen, to its end (158). */
+	stub_page_rows = 9U;
+	(void)reopen(KWL_STATUS_WIFI);
+	mark = log_mark();
+	(void)key(109U);
+	draw();
+	check_item(mark, "fake-long", 1570, 118 + 9 * 36 - 158, 308, 36);
+	check(mark_at(1877, 207, 113), "the mark at the end");
+	mark = log_mark();
+	(void)key(104U);
+	draw();
+	check_item(mark, "fake-slider", 1570, 118, 308, 28);
+	stub_page_rows = 0U;
+	kwl_status_panel_dismiss(&server, "test");
+	status_pages[KWL_STATUS_WIFI] = NULL;
+	kwl_status_panel_dismiss(&server, "test");
+}
+
 int
 main(int argc, char **argv)
 {
@@ -990,6 +1653,11 @@ main(int argc, char **argv)
 	test_lower();
 	test_calls();
 	test_draw();
+	test_drag();
+	test_scroll();
+	test_pad();
+	test_keys();
+	test_focus();
 
 	if (test_failures != 0U) {
 		(void)dprintf(test_output, "bar-popups-host-test: %u FAIL\n", test_failures);

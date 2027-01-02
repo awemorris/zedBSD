@@ -25,7 +25,14 @@
  * further) or Esc closes it.  The mouse and a finger reach it the same way:
  * a finger on the bar is followed as the pointer (touch.c, ROUTE_SHELL).
  * What a place does happens when the press is let go on it; a slider follows
- * from the press on.
+ * from the press on.  Any other press that moves far enough is a press no
+ * more: up or down it scrolls its pane, sideways it turns the page once let
+ * go.  The wheel and a touch pad scroll the pane under the pointer, and the
+ * pad's sideways way turns one page a gesture.  While it is open the popup
+ * has every key: Esc leaves what the page has open, then a page under a top
+ * one, then the popup; the arrows, Tab and PageUp and PageDown move the
+ * pages and the keyboard's focus, whose ring shows only once a key is used,
+ * and Enter and Space press what it is on.
  *
  * The frame also holds the bar's popups' rule that only one is open at a
  * time (kwl_bar_popups_*).
@@ -42,8 +49,31 @@
 #include <stdio.h>
 #include <string.h>
 
-/* The evdev code of Esc. */
+/* Marks an argument that the popup has no use for. */
+#define UNUSED_PARAMETER(name)		((void)(name))
+
+/* The evdev codes of the keys the popup takes a meaning from. */
 #define STATUS_KEY_ESC			1U
+#define STATUS_KEY_TAB			15U
+#define STATUS_KEY_ENTER		28U
+#define STATUS_KEY_N			49U
+#define STATUS_KEY_SPACE		57U
+#define STATUS_KEY_KP_ENTER		96U
+#define STATUS_KEY_UP			103U
+#define STATUS_KEY_PAGE_UP		104U
+#define STATUS_KEY_LEFT			105U
+#define STATUS_KEY_RIGHT		106U
+#define STATUS_KEY_DOWN			108U
+#define STATUS_KEY_PAGE_DOWN		109U
+
+/* The modifier bits of Shift and Super, and the axis source of a touch pad's fingers. */
+#define STATUS_MODIFIER_SHIFT		0x01U
+#define STATUS_MODIFIER_SUPER		0x40U
+#define STATUS_AXIS_FINGER		1U
+
+/* How far a notch of the wheel scrolls (two rows), and how far a key or a notch turns a slider. */
+#define STATUS_WHEEL_SCROLL		72
+#define STATUS_SLIDER_STEP		5
 
 /* How far the damage reaches beyond the popup for its shadow. */
 #define STATUS_DAMAGE_SIDE		40
@@ -120,9 +150,23 @@ static int status_place_at(int32_t x, int32_t y, struct kwl_status_place *place,
 static int status_same_place(const struct kwl_status_place *first, const struct kwl_status_place *second);
 static void status_press(struct kwl_server *server);
 static void status_release(struct kwl_server *server);
+static void status_drag(struct kwl_server *server);
 static void status_slide(struct kwl_server *server, unsigned final);
 static void status_end_slide(struct kwl_server *server);
-static void status_act(struct kwl_server *server, const struct kwl_status_place *place, const struct kwl_status_item *item);
+static void status_act(struct kwl_server *server, const struct kwl_status_place *place, const struct kwl_status_item *item, int32_t x);
+static void status_fill_place(struct kwl_status_place *place, unsigned pane, const struct kwl_status_item *listed, const struct kwl_status_rect *rect);
+static int status_place_usable(struct kwl_server *server, const struct kwl_status_place *place);
+static int status_pane_on(int32_t x, int32_t y, unsigned *pane);
+static void status_scroll_to(struct kwl_server *server, unsigned pane, int32_t value);
+static void status_go_step(struct kwl_server *server, int step, const char *via);
+static void status_turn(struct kwl_server *server, const struct kwl_status_place *place, const struct kwl_status_item *item, int32_t steps);
+static int status_focus_at(unsigned number, struct kwl_status_place *place, struct kwl_status_item *item);
+static unsigned status_focus_number(void);
+static void status_focus_move(struct kwl_server *server, unsigned back);
+static void status_key(struct kwl_server *server, uint32_t key);
+static void status_key_sideways(struct kwl_server *server, unsigned back);
+static void status_key_page(struct kwl_server *server, unsigned back);
+static void status_key_press(struct kwl_server *server, uint32_t key);
 
 /*
  * Records where a bar's status pill is, as the bar draws it: its left, its
@@ -262,7 +306,8 @@ kwl_status_panel_button(
 
 /*
  * Follows the pointer while the popup is open: a dragged slider sets its
- * value.  Returns 1 when the motion was the popup's.
+ * value, and any other held press may scroll.  Returns 1 when the motion was
+ * the popup's.
  */
 int
 kwl_status_panel_motion(
@@ -278,13 +323,17 @@ kwl_status_panel_motion(
 		kwl_status_panel_damage(server);
 	}
 
+	/* Any other press may have become a scroll or a swipe. */
+	status_drag(server);
+
 	/* Succeeded: the motion was the popup's. */
 	return 1;
 }
 
 /*
- * Handles a key while the popup is open: Esc closes it, and the others are
- * the popup's too.  Returns 1 when the key was the popup's.
+ * Handles a key while the popup is open: the page's own keys first, then the
+ * popup's; every other key is the popup's too, so that none reaches a
+ * program.  Returns 1 when the key was the popup's.
  */
 int
 kwl_status_panel_key(
@@ -292,17 +341,121 @@ kwl_status_panel_key(
 	uint32_t key,
 	uint32_t state)
 {
+	const struct kwl_status_page_ops *ops;
+	int taken;
+	int has;
+
 	/* A closed popup takes no key. */
 	if (!status_view.open)
 		return 0;
 
-	/* Esc, pressed, closes it and suppresses its matching release. */
-	if (key == STATUS_KEY_ESC && state != 0U) {
-		status_close(server, "key");
-		kwl_bar_popups_esc_suppress();
+	/* The page's own keys come first, their presses and releases. */
+	ops = kwl_status_panel_page_ops(server, status_view.page);
+	if (ops->key != NULL) {
+		taken = ops->key(server, key, state);
+		if (taken)
+			return 1;
 	}
 
+	/* Super+N, while the popup has no page of notifications, closes it and goes on to the log's. */
+	if (key == STATUS_KEY_N && (server->modifiers & STATUS_MODIFIER_SUPER) != 0U) {
+		has = kwl_status_panel_has(KWL_STATUS_NOTIFICATIONS);
+		if (!has) {
+			if (state != 0U)
+				status_close(server, "key");
+			return 0;
+		}
+	}
+
+	/* A press (a repeat too) does the key's work. */
+	if (state != 0U)
+		status_key(server, key);
+
 	/* Succeeded: the key was the popup's. */
+	return 1;
+}
+
+/*
+ * Takes the wheel or a touch pad's fingers while the popup is open and the
+ * pointer is on its output, whether over it or not: fingers mostly sideways
+ * turn a page, a wheel over a place that takes it or over the head's slider
+ * turns it, and otherwise the pane under the pointer scrolls.  Returns 1 when
+ * the popup took it.
+ */
+int
+kwl_status_panel_axis(
+	struct kwl_server *server,
+	int32_t vertical,
+	int32_t horizontal,
+	int32_t vertical_fixed,
+	int32_t horizontal_fixed,
+	uint32_t source)
+{
+	struct kwl_status_place place;
+	struct kwl_status_item item;
+	uint64_t now;
+	int32_t across;
+	int32_t down;
+	int32_t units;
+	unsigned pane;
+	int found;
+	int step;
+
+	UNUSED_PARAMETER(horizontal);
+
+	/* Only an open popup, with the pointer on its output. */
+	if (!status_view.open)
+		return 0;
+	if (server->pointer_output != status_view.output)
+		return 0;
+
+	/* The places as they are now, but not under a held press. */
+	if (!status_view.press.active)
+		status_layout(server);
+
+	/* The pane under the pointer, else the first. */
+	status_pane_on(server->pointer_x, server->pointer_y, &pane);
+
+	/* A wheel: a notch turns what takes it, else scrolls. */
+	if (source != STATUS_AXIS_FINGER) {
+		if (vertical == 0)
+			return 1;
+		found = status_place_at(server->pointer_x, server->pointer_y, &place, &item);
+		if (found && (place.kind == KWL_STATUS_PLACE_HEAD_SLIDER || (item.flags & KWL_STATUS_ITEM_WHEEL) != 0U)) {
+			status_turn(server, &place, &item, -vertical);
+			return 1;
+		}
+		status_scroll_to(server, pane, status_view.scroll[pane] + vertical * STATUS_WHEEL_SCROLL);
+		return 1;
+	}
+
+	/* Fingers: the way that moved more counts. */
+	across = horizontal_fixed;
+	if (across < 0)
+		across = -across;
+	down = vertical_fixed;
+	if (down < 0)
+		down = -down;
+	if (across > down) {
+		now = kwl_milliseconds();
+		step = kwl_status_pad_step(&status_view.pad, horizontal_fixed, now);
+		if (step == 0)
+			return 1;
+		status_go_step(server, step, "pad");
+
+		/* The gesture that turned a page turns no other, on the new page too. */
+		status_view.pad.spent = 1U;
+		status_view.pad.last_ms = now;
+		return 1;
+	}
+
+	/* Down or up by the distance, the parts of a unit kept for the next move. */
+	status_view.rest[pane] += vertical_fixed;
+	units = status_view.rest[pane] / 256;
+	status_view.rest[pane] -= units * 256;
+	status_scroll_to(server, pane, status_view.scroll[pane] + units);
+
+	/* Succeeded: the move was the popup's. */
 	return 1;
 }
 
@@ -550,8 +703,8 @@ kwl_status_panel_damage_page(
 }
 
 /*
- * Scrolls a pane so that a part of its contents is seen.  The popup does not
- * scroll yet, so this does nothing.
+ * Scrolls a pane so that the part of its contents from y, height long, is
+ * seen.
  */
 void
 kwl_status_panel_reveal(
@@ -560,10 +713,29 @@ kwl_status_panel_reveal(
 	int32_t y,
 	int32_t height)
 {
-	(void)server;
-	(void)pane;
-	(void)y;
-	(void)height;
+	struct kwl_status_area area;
+	int32_t seen;
+	int32_t value;
+
+	/* Only a pane the open popup has. */
+	if (!status_view.open)
+		return;
+	if (pane >= status_view.frame.pane_count)
+		return;
+	kwl_status_area_of(&status_view.frame, status_view.scroll, pane, &area);
+	seen = area.height;
+
+	/* Stacked panes scroll as one, by the first's scroll, in the view's height. */
+	if (status_view.frame.stacked) {
+		y += status_view.frame.panes[pane].y - status_view.frame.view.y;
+		height += 2 * (int32_t)status_view.frame.inset;
+		seen = status_view.frame.view.height;
+		pane = 0U;
+	}
+
+	/* The nearest scroll that shows it. */
+	value = kwl_status_scroll_reveal(status_view.scroll[pane], status_view.frame.limits[pane], seen, y, height);
+	status_scroll_to(server, pane, value);
 }
 
 /*
@@ -874,7 +1046,9 @@ status_move(
 	const char *via)
 {
 	const struct kwl_status_page_ops *ops;
+	struct kwl_status_rect previous;
 	unsigned slot;
+	int differs;
 
 	/* Only an open popup moves, to a page there is a name for, other than its own. */
 	if (!status_view.open)
@@ -906,15 +1080,24 @@ status_move(
 	}
 
 	/* The new page comes. */
+	previous = status_view.frame.box;
 	status_view.page = page;
 	status_start_page(server);
-	server->dirty = 1;
+
+	/* The popup alone is drawn again, unless its place or size changed. */
+	differs = memcmp(&previous, &status_view.frame.box, sizeof(previous));
+	if (differs != 0) {
+		server->dirty = 1;
+	} else {
+		kwl_status_panel_damage(server);
+	}
+
 	ops = kwl_status_panel_page_ops(server, status_view.page);
 	printf("KWL STATUS page name=%s via=%s\n", ops->word, via);
 	status_log_places();
 }
 
-/* Starts the page shown: nothing scrolled or held, the page told, and its places laid out (the caller logs them). */
+/* Starts the page shown: nothing scrolled, held or in focus, the page told, and its places laid out (the caller logs them). */
 static void
 status_start_page(
 	struct kwl_server *server)
@@ -924,6 +1107,10 @@ status_start_page(
 	/* From its start. */
 	status_view.scroll[0] = 0;
 	status_view.scroll[1] = 0;
+	status_view.rest[0] = 0;
+	status_view.rest[1] = 0;
+	status_view.focused = 0U;
+	memset(&status_view.pad, 0, sizeof(status_view.pad));
 	memset(&status_view.press, 0, sizeof(status_view.press));
 	status_view.layout_key = 0U;
 
@@ -983,6 +1170,7 @@ status_layout(
 	unsigned pane;
 	unsigned panes;
 	unsigned key;
+	unsigned number;
 	int32_t island_x;
 	int32_t top;
 	int32_t width;
@@ -1037,6 +1225,13 @@ status_layout(
 	status_view.place_count = 0U;
 	status_layout_head(server, ops);
 	status_layout_foot(server);
+
+	/* The focus goes with a place that went. */
+	if (status_view.focused) {
+		number = status_focus_number();
+		if (number == 0U)
+			status_view.focused = 0U;
+	}
 
 	/* Places that moved are logged again (the opening logs them itself). */
 	key = status_places_key();
@@ -1453,13 +1648,7 @@ status_place_at(
 			inside = status_in_rect(&rect, x, y);
 			if (!inside)
 				continue;
-			memset(place, 0, sizeof(*place));
-			place->kind = KWL_STATUS_PLACE_ITEM;
-			place->pane = pane;
-			place->action = listed->action;
-			place->index = listed->index;
-			place->name = listed->name;
-			place->rect = rect;
+			status_fill_place(place, pane, listed, &rect);
 			*item = *listed;
 			return 1;
 		}
@@ -1491,18 +1680,18 @@ status_same_place(
 }
 
 /*
- * Takes a left press on a place of the popup: it is held until let go, and a
- * slider (a pane's, or the head's) follows from now on.  A head's control
- * that cannot be used takes no press.
+ * Takes a left press on the popup: it is held until let go.  A place is
+ * pressed, and a slider (a pane's, or the head's) follows from now on; a
+ * head's control that cannot be used takes no press, but the press may still
+ * scroll or swipe, as one on no place may.  The keyboard's ring goes.
  */
 static void
 status_press(
 	struct kwl_server *server)
 {
-	const struct kwl_status_page_ops *ops;
 	struct kwl_status_place place;
 	struct kwl_status_item item;
-	struct kwl_status_head head;
+	int usable;
 	int found;
 
 	/* A press whose release never came ends first. */
@@ -1510,24 +1699,29 @@ status_press(
 	status_view.press.active = 0U;
 	status_layout(server);
 
-	/* Only on a place. */
+	/* The pointer is used: the keyboard's focus goes. */
+	if (status_view.focused) {
+		status_view.focused = 0U;
+		kwl_status_panel_damage(server);
+	}
+
+	/* Held, where it began, with the pane a drag would scroll. */
+	memset(&status_view.press, 0, sizeof(status_view.press));
+	status_view.press.active = 1U;
+	status_view.press.x = server->pointer_x;
+	status_view.press.y = server->pointer_y;
+	status_view.press.drag = KWL_STATUS_DRAG_PRESS;
+	status_view.press.scrolls = (unsigned)status_pane_on(server->pointer_x, server->pointer_y, &status_view.press.pane);
+	status_view.press.scroll = status_view.scroll[status_view.press.pane];
+
+	/* Only a place that can be used is pressed. */
 	found = status_place_at(server->pointer_x, server->pointer_y, &place, &item);
 	if (!found)
 		return;
-
-	/* The head's control only while it can be used. */
-	if (place.kind == KWL_STATUS_PLACE_HEAD || place.kind == KWL_STATUS_PLACE_HEAD_SLIDER) {
-		memset(&head, 0, sizeof(head));
-		ops = kwl_status_panel_page_ops(server, status_view.page);
-		if (ops->head != NULL)
-			ops->head(server, &head);
-		if (!head.usable)
-			return;
-	}
-
-	/* Held. */
-	status_view.press.active = 1U;
-	status_view.press.sliding = 0U;
+	usable = status_place_usable(server, &place);
+	if (!usable)
+		return;
+	status_view.press.on_place = 1U;
 	status_view.press.place = place;
 	status_view.press.item = item;
 
@@ -1540,7 +1734,10 @@ status_press(
 	}
 }
 
-/* Ends a held press: a slider with its value, a place let go on itself with what it does. */
+/*
+ * Ends a held press: a slider with its value, a swipe with its page, and a
+ * press that did not move with what its place does when let go on it.
+ */
 static void
 status_release(
 	struct kwl_server *server)
@@ -1549,6 +1746,7 @@ status_release(
 	struct kwl_status_item item;
 	int found;
 	int same;
+	int step;
 
 	/* Nothing held. */
 	if (!status_view.press.active)
@@ -1562,14 +1760,55 @@ status_release(
 		return;
 	}
 
+	/* The way to the release counts too. */
+	status_drag(server);
+	status_view.press.active = 0U;
+
+	/* A swipe turns the page; a scroll is done already. */
+	if (status_view.press.drag == KWL_STATUS_DRAG_SWIPE) {
+		step = kwl_status_swipe_step(server->pointer_x - status_view.press.x);
+		if (step != 0)
+			status_go_step(server, step, "swipe");
+		return;
+	}
+	if (status_view.press.drag != KWL_STATUS_DRAG_PRESS || !status_view.press.on_place)
+		return;
+
 	/* Only let go on the same place does it act. */
 	found = status_place_at(server->pointer_x, server->pointer_y, &place, &item);
-	status_view.press.active = 0U;
 	if (!found)
 		return;
 	same = status_same_place(&status_view.press.place, &place);
 	if (same)
-		status_act(server, &place, &item);
+		status_act(server, &place, &item, server->pointer_x - place.rect.x);
+}
+
+/*
+ * Follows a held press that is not a slider's: once it moved far enough it is
+ * a scroll or a swipe, and stays that; a scroll moves its pane by the way
+ * from where it began.
+ */
+static void
+status_drag(
+	struct kwl_server *server)
+{
+	int32_t dx;
+	int32_t dy;
+
+	/* Only a held press that is not a slider's. */
+	if (!status_view.press.active || status_view.press.sliding)
+		return;
+
+	/* What it is now, decided once. */
+	dx = server->pointer_x - status_view.press.x;
+	dy = server->pointer_y - status_view.press.y;
+	if (status_view.press.drag == KWL_STATUS_DRAG_PRESS)
+		status_view.press.drag = kwl_status_drag_kind(dx, dy);
+
+	/* A scroll follows the finger: the contents go where it goes. */
+	if (status_view.press.drag != KWL_STATUS_DRAG_SCROLL || !status_view.press.scrolls)
+		return;
+	status_scroll_to(server, status_view.press.pane, status_view.press.scroll - dy);
 }
 
 /* Moves the held slider to the pointer: the head's sets its value, a pane's tells its page. */
@@ -1613,12 +1852,13 @@ status_end_slide(
 	status_view.press.sliding = 0U;
 }
 
-/* Does what a place let go on does: a page's item its page's work, a title or back or the battery their page, Settings, or the head's control. */
+/* Does what a place let go on (x from its left) does: a page's item its page's work, a title or back or the battery their page, Settings, or the head's control. */
 static void
 status_act(
 	struct kwl_server *server,
 	const struct kwl_status_place *place,
-	const struct kwl_status_item *item)
+	const struct kwl_status_item *item,
+	int32_t x)
 {
 	const struct kwl_status_page_ops *ops;
 	enum kwl_status_page back;
@@ -1631,7 +1871,7 @@ status_act(
 	switch (place->kind) {
 	case KWL_STATUS_PLACE_ITEM:
 		if (ops->act != NULL)
-			ops->act(server, item, server->pointer_x - place->rect.x);
+			ops->act(server, item, x);
 		break;
 	case KWL_STATUS_PLACE_TAB:
 		status_move(server, (enum kwl_status_page)place->index, "tab");
@@ -1656,4 +1896,449 @@ status_act(
 	default:
 		break;
 	}
+}
+
+/* Makes a pane's item's place of the popup, as it is on the plane. */
+static void
+status_fill_place(
+	struct kwl_status_place *place,
+	unsigned pane,
+	const struct kwl_status_item *listed,
+	const struct kwl_status_rect *rect)
+{
+	/* The item's own, where it is drawn. */
+	memset(place, 0, sizeof(*place));
+	place->kind = KWL_STATUS_PLACE_ITEM;
+	place->pane = pane;
+	place->action = listed->action;
+	place->index = listed->index;
+	place->name = listed->name;
+	place->rect = *rect;
+}
+
+/* Tells whether a place can be used: a head's control only while its page says so. */
+static int
+status_place_usable(
+	struct kwl_server *server,
+	const struct kwl_status_place *place)
+{
+	const struct kwl_status_page_ops *ops;
+	struct kwl_status_head head;
+
+	/* Only the head's control can be out of use. */
+	if (place->kind != KWL_STATUS_PLACE_HEAD && place->kind != KWL_STATUS_PLACE_HEAD_SLIDER)
+		return 1;
+
+	/* As the page says now. */
+	memset(&head, 0, sizeof(head));
+	ops = kwl_status_panel_page_ops(server, status_view.page);
+	if (ops->head != NULL)
+		ops->head(server, &head);
+
+	/* Succeeded: whether it can. */
+	return (int)head.usable;
+}
+
+/* Gives the pane under a point (a stacked page's view is its first); returns 1 when there is one, else the first is given. */
+static int
+status_pane_on(
+	int32_t x,
+	int32_t y,
+	unsigned *pane)
+{
+	unsigned index;
+	int inside;
+
+	/* Stacked panes scroll as one. */
+	*pane = 0U;
+	if (status_view.frame.stacked) {
+		inside = status_in_rect(&status_view.frame.view, x, y);
+		return inside;
+	}
+
+	/* Each pane's card. */
+	for (index = 0U; index < status_view.frame.pane_count; index++) {
+		inside = status_in_rect(&status_view.frame.panes[index], x, y);
+		if (inside) {
+			*pane = index;
+			return 1;
+		}
+	}
+
+	/* On none. */
+	return 0;
+}
+
+/* Scrolls a pane to a value kept within it, drawing the popup again when it moved. */
+static void
+status_scroll_to(
+	struct kwl_server *server,
+	unsigned pane,
+	int32_t value)
+{
+	/* Within what there is. */
+	value = kwl_status_scroll_clamp(value, status_view.frame.limits[pane]);
+	if (value == status_view.scroll[pane])
+		return;
+
+	/* Moved. */
+	status_view.scroll[pane] = value;
+	kwl_status_panel_damage(server);
+}
+
+/*
+ * Turns the page by a step: a top page to the one beside it, none past the
+ * ends; a page under them only back, to where it came from.
+ */
+static void
+status_go_step(
+	struct kwl_server *server,
+	int step,
+	const char *via)
+{
+	int target;
+
+	/* A lower page goes back, when it was reached from a top one. */
+	if (status_view.page >= KWL_STATUS_TOP_PAGES) {
+		if (step < 0 && status_view.from < KWL_STATUS_TOP_PAGES)
+			status_move(server, status_view.from, via);
+		return;
+	}
+
+	/* The top page beside, if there is one. */
+	target = (int)status_view.page + step;
+	if (target < 0 || target >= (int)KWL_STATUS_TOP_PAGES)
+		return;
+	status_move(server, (enum kwl_status_page)target, via);
+}
+
+/*
+ * Turns a slider or what takes the wheel by steps (up above 0): the head's
+ * slider by 5 a step, a pane's place as its page does.
+ */
+static void
+status_turn(
+	struct kwl_server *server,
+	const struct kwl_status_place *place,
+	const struct kwl_status_item *item,
+	int32_t steps)
+{
+	const struct kwl_status_page_ops *ops;
+	struct kwl_status_head head;
+	int32_t value;
+	int usable;
+
+	/* The page shown. */
+	ops = kwl_status_panel_page_ops(server, status_view.page);
+
+	/* A pane's place is the page's. */
+	if (place->kind != KWL_STATUS_PLACE_HEAD_SLIDER) {
+		if (ops->wheel != NULL)
+			ops->wheel(server, item, steps);
+		kwl_status_panel_damage(server);
+		return;
+	}
+
+	/* The head's slider from where it is now, only while it can be used. */
+	usable = status_place_usable(server, place);
+	if (!usable || ops->head == NULL || ops->head_slide == NULL)
+		return;
+	memset(&head, 0, sizeof(head));
+	ops->head(server, &head);
+	value = (int32_t)head.value + steps * STATUS_SLIDER_STEP;
+	if (value < 0)
+		value = 0;
+	else if (value > 100)
+		value = 100;
+	ops->head_slide(server, (unsigned)value, 1U);
+	kwl_status_panel_damage(server);
+}
+
+/*
+ * Gives the place of the keyboard's order with a number (from 1): the panes'
+ * places first, then the battery and the titles of a top page or the head's
+ * control of a lower one, then Settings and back.  Returns 0 past the last.
+ */
+static int
+status_focus_at(
+	unsigned number,
+	struct kwl_status_place *place,
+	struct kwl_status_item *item)
+{
+	static const enum kwl_status_place_kind kinds[] = {
+		KWL_STATUS_PLACE_BATTERY,
+		KWL_STATUS_PLACE_TAB,
+		KWL_STATUS_PLACE_HEAD,
+		KWL_STATUS_PLACE_HEAD_SLIDER,
+		KWL_STATUS_PLACE_SETTINGS,
+		KWL_STATUS_PLACE_BACK
+	};
+	const struct kwl_status_list *list;
+	struct kwl_status_area area;
+	struct kwl_status_rect rect;
+	unsigned index;
+	unsigned kind;
+	unsigned pane;
+
+	/* A head's or a foot's place has no item. */
+	memset(item, 0, sizeof(*item));
+
+	/* The panes' places, in their lists' order. */
+	for (pane = 0U; pane < status_view.frame.pane_count; pane++) {
+		list = &status_view.lists[pane];
+		if (number > list->count) {
+			number -= list->count;
+			continue;
+		}
+		*item = list->items[number - 1U];
+		kwl_status_area_of(&status_view.frame, status_view.scroll, pane, &area);
+		status_item_place(&area, item, &rect);
+		status_fill_place(place, pane, item, &rect);
+		return 1;
+	}
+
+	/* The head's or the foot's, kind by kind. */
+	for (kind = 0U; kind < sizeof(kinds) / sizeof(kinds[0]); kind++) {
+		for (index = 0U; index < status_view.place_count; index++) {
+			if (status_view.places[index].kind != kinds[kind])
+				continue;
+			number--;
+			if (number == 0U) {
+				*place = status_view.places[index];
+				return 1;
+			}
+		}
+	}
+
+	/* Past the last. */
+	return 0;
+}
+
+/* Gives the number of the place in focus in the keyboard's order, or 0 without one. */
+static unsigned
+status_focus_number(
+	void)
+{
+	struct kwl_status_place place;
+	struct kwl_status_item item;
+	unsigned number;
+	int found;
+	int same;
+
+	/* Without a focus there is no number. */
+	if (!status_view.focused)
+		return 0U;
+
+	/* The place that is the same one, wherever it is now. */
+	for (number = 1U; ; number++) {
+		found = status_focus_at(number, &place, &item);
+		if (!found)
+			return 0U;
+		same = status_same_place(&status_view.focus, &place);
+		if (same)
+			return number;
+	}
+}
+
+/* Moves the keyboard's focus a place on or back, round at the ends, scrolling a pane's place into view. */
+static void
+status_focus_move(
+	struct kwl_server *server,
+	unsigned back)
+{
+	struct kwl_status_place place;
+	struct kwl_status_item item;
+	unsigned count;
+	unsigned current;
+	unsigned next;
+	unsigned pane;
+
+	/* How many places there are, and the one next to the focus. */
+	count = status_view.place_count;
+	for (pane = 0U; pane < status_view.frame.pane_count; pane++)
+		count += status_view.lists[pane].count;
+	current = status_focus_number();
+	next = kwl_status_focus_step(count, current, back);
+	kwl_status_panel_damage(server);
+	if (next == 0U) {
+		status_view.focused = 0U;
+		return;
+	}
+
+	/* There. */
+	status_focus_at(next, &place, &item);
+	status_view.focus = place;
+	status_view.focused = 1U;
+	if (place.kind == KWL_STATUS_PLACE_ITEM)
+		kwl_status_panel_reveal(server, place.pane, item.rect.y, item.rect.height);
+}
+
+/* Does the work of a key pressed while the popup is open (the page's own keys are taken already). */
+static void
+status_key(
+	struct kwl_server *server,
+	uint32_t key)
+{
+	/* The places as they are now, but not under a held press. */
+	if (!status_view.press.active)
+		status_layout(server);
+
+	/* Each key the popup knows; the others do nothing. */
+	switch (key) {
+	case STATUS_KEY_ESC:
+		/* A page under a top one goes back, any other closes; the release is taken either way. */
+		if (status_view.page >= KWL_STATUS_TOP_PAGES && status_view.from < KWL_STATUS_TOP_PAGES) {
+			status_move(server, status_view.from, "key");
+		} else {
+			status_close(server, "key");
+		}
+		kwl_bar_popups_esc_suppress();
+		break;
+	case STATUS_KEY_TAB:
+		status_focus_move(server, server->modifiers & STATUS_MODIFIER_SHIFT);
+		break;
+	case STATUS_KEY_UP:
+		status_focus_move(server, 1U);
+		break;
+	case STATUS_KEY_DOWN:
+		status_focus_move(server, 0U);
+		break;
+	case STATUS_KEY_LEFT:
+		status_key_sideways(server, 1U);
+		break;
+	case STATUS_KEY_RIGHT:
+		status_key_sideways(server, 0U);
+		break;
+	case STATUS_KEY_PAGE_UP:
+		status_key_page(server, 1U);
+		break;
+	case STATUS_KEY_PAGE_DOWN:
+		status_key_page(server, 0U);
+		break;
+	case STATUS_KEY_ENTER:
+	case STATUS_KEY_KP_ENTER:
+	case STATUS_KEY_SPACE:
+		status_key_press(server, key);
+		break;
+	default:
+		break;
+	}
+}
+
+/*
+ * Left or Right: a slider in focus turns; without a focus a top page turns to
+ * the one beside it; else the focus moves.
+ */
+static void
+status_key_sideways(
+	struct kwl_server *server,
+	unsigned back)
+{
+	struct kwl_status_place place;
+	struct kwl_status_item item;
+	unsigned current;
+	int step;
+
+	/* Left is back. */
+	step = 1;
+	if (back != 0U)
+		step = -1;
+
+	/* A slider in focus. */
+	current = status_focus_number();
+	if (current != 0U) {
+		status_focus_at(current, &place, &item);
+		if (place.kind == KWL_STATUS_PLACE_HEAD_SLIDER || (item.flags & KWL_STATUS_ITEM_SLIDER) != 0U) {
+			status_turn(server, &place, &item, step);
+			return;
+		}
+	} else if (status_view.page < KWL_STATUS_TOP_PAGES) {
+		status_go_step(server, step, "key");
+		return;
+	}
+
+	/* The focus a place on or back. */
+	status_focus_move(server, back);
+}
+
+/*
+ * PageUp or PageDown: a top page turns to the one beside it; a lower page
+ * scrolls by what is seen the pane in focus, else the first that can.
+ */
+static void
+status_key_page(
+	struct kwl_server *server,
+	unsigned back)
+{
+	struct kwl_status_place place;
+	struct kwl_status_item item;
+	struct kwl_status_area area;
+	unsigned current;
+	unsigned pane;
+	int32_t seen;
+	int step;
+
+	/* Up is back. */
+	step = 1;
+	if (back != 0U)
+		step = -1;
+	if (status_view.page < KWL_STATUS_TOP_PAGES) {
+		status_go_step(server, step, "key");
+		return;
+	}
+
+	/* The first pane that can scroll. */
+	for (pane = 0U; pane + 1U < status_view.frame.pane_count; pane++) {
+		if (status_view.frame.limits[pane] > 0)
+			break;
+	}
+
+	/* The focus's pane instead, when it is in one. */
+	current = status_focus_number();
+	if (current != 0U) {
+		status_focus_at(current, &place, &item);
+		if (place.kind == KWL_STATUS_PLACE_ITEM)
+			pane = place.pane;
+	}
+
+	/* By the height seen; stacked panes are one. */
+	kwl_status_area_of(&status_view.frame, status_view.scroll, pane, &area);
+	seen = area.height;
+	if (status_view.frame.stacked) {
+		pane = 0U;
+		seen = status_view.frame.view.height;
+	}
+	status_scroll_to(server, pane, status_view.scroll[pane] + step * seen);
+}
+
+/*
+ * Enter or Space: what is in focus is pressed in its middle, a danger only by
+ * Space; a slider has no press of its own.
+ */
+static void
+status_key_press(
+	struct kwl_server *server,
+	uint32_t key)
+{
+	struct kwl_status_place place;
+	struct kwl_status_item item;
+	unsigned current;
+	int usable;
+
+	/* Only with a focus. */
+	current = status_focus_number();
+	if (current == 0U)
+		return;
+	status_focus_at(current, &place, &item);
+
+	/* A slider turns with Left and Right alone, and what cannot be undone is Space's alone. */
+	if (place.kind == KWL_STATUS_PLACE_HEAD_SLIDER || (item.flags & KWL_STATUS_ITEM_SLIDER) != 0U)
+		return;
+	if ((item.flags & KWL_STATUS_ITEM_DANGER) != 0U && key != STATUS_KEY_SPACE)
+		return;
+
+	/* A control that cannot be used does nothing. */
+	usable = status_place_usable(server, &place);
+	if (usable)
+		status_act(server, &place, &item, place.rect.width / 2);
 }

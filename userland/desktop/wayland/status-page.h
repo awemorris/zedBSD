@@ -40,9 +40,14 @@ enum kwl_status_page {
 /* The most places of one pane that take a press. */
 #define KWL_STATUS_ITEMS	224U
 
-/* A place dragged from its press on (a slider), and one the Enter key does not press. */
+/*
+ * A place dragged from its press on (a slider), one the Enter key does not
+ * press, and one whose wheel goes to the page's wheel (over the other places
+ * the pane scrolls).
+ */
 #define KWL_STATUS_ITEM_SLIDER	0x1U
 #define KWL_STATUS_ITEM_DANGER	0x2U
+#define KWL_STATUS_ITEM_WHEEL	0x4U
 
 /*
  * One place of a pane that takes a press: what the page does (its own

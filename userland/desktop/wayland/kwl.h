@@ -3769,6 +3769,7 @@ int kwl_status_panel_box(struct kwl_server *server, struct kwl_overlay_box *box)
 void kwl_status_panel_dismiss(struct kwl_server *server, const char *via);
 unsigned kwl_status_panel_open_output(void);
 void kwl_status_panel_open(struct kwl_server *server, unsigned slot);
+int kwl_status_panel_axis(struct kwl_server *server, int32_t vertical, int32_t horizontal, int32_t vertical_fixed, int32_t horizontal_fixed, uint32_t source);	/* 1 when the popup took it */
 
 /* The marks of the running recordings (the bits of kwl_recording_bar_state). */
 #define KWL_RECORDING_MICROPHONE	1U

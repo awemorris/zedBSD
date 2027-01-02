@@ -8,8 +8,9 @@
 /*
  * The drawing of the system indicator's popup as its view lays it out
  * (status-frame.h): the shadow and the glass, the recording's band, a lower
- * page's head, each pane's card with its contents cut to their place, and a
- * top page's foot.  What the panes show is their page's (status-page.h).
+ * page's head, each pane's card with its contents cut to their place, the
+ * mark of a pane that scrolls, a top page's foot and the ring of the
+ * keyboard's focus.  What the panes show is their page's (status-page.h).
  * Nothing here keeps state; only the event loop's thread draws.
  */
 
@@ -53,12 +54,29 @@
 #define STATUS_MARK_WORDS		34
 #define STATUS_MARK_BASELINE		20
 
+/* The mark of a pane that scrolls: in from its right, its width, corners, least length and opacity. */
+#define STATUS_SCROLL_RIGHT		3
+#define STATUS_SCROLL_WIDTH		4
+#define STATUS_SCROLL_RADIUS		2.0f
+#define STATUS_SCROLL_LEAST		24
+#define STATUS_SCROLL_ALPHA		0.5f
+
+/* The focus's ring: how far outside its place, how thick, and the corners of a head's or foot's place without its own. */
+#define STATUS_RING_OUT			2
+#define STATUS_RING_THICKNESS		2.0f
+#define STATUS_RING_RADIUS		9.0f
+
 static void status_draw_ground(struct kwl_server *server, struct kwl_list *command, const struct kwl_status_view *view);
 static void status_draw_mark(struct kwl_server *server, struct kwl_list *command, const struct kwl_status_view *view);
 static void status_draw_head(struct kwl_server *server, struct kwl_list *command, const struct kwl_status_view *view);
 static void status_draw_head_control(struct kwl_server *server, struct kwl_list *command, const struct kwl_status_view *view, const struct kwl_status_page_ops *ops);
 static void status_draw_panes(struct kwl_server *server, struct kwl_list *command, const struct kwl_status_view *view);
 static void status_draw_foot(struct kwl_server *server, struct kwl_list *command, const struct kwl_status_view *view);
+static void status_draw_scrolls(struct kwl_server *server, struct kwl_list *command, const struct kwl_status_view *view);
+static void status_draw_scroll_mark(struct kwl_server *server, struct kwl_list *command, int32_t right, int32_t top, int32_t seen, int32_t limit, int32_t scroll);
+static void status_draw_focus(struct kwl_server *server, struct kwl_list *command, const struct kwl_status_view *view);
+static void status_draw_focus_item(struct kwl_server *server, struct kwl_list *command, const struct kwl_status_view *view);
+static void status_draw_ring(struct kwl_server *server, struct kwl_list *command, const struct kwl_status_rect *rect, float radius);
 static void status_draw_settings(struct kwl_server *server, struct kwl_list *command, const struct kwl_status_rect *rect);
 static void status_draw_card(struct kwl_server *server, struct kwl_list *command, const struct kwl_status_rect *rect, float radius);
 static const struct kwl_status_place *status_find_place(const struct kwl_status_view *view, enum kwl_status_place_kind kind, const char *name);
@@ -79,7 +97,9 @@ kwl_status_frame_draw(
 	status_draw_mark(server, command, view);
 	status_draw_head(server, command, view);
 	status_draw_panes(server, command, view);
+	status_draw_scrolls(server, command, view);
 	status_draw_foot(server, command, view);
+	status_draw_focus(server, command, view);
 }
 
 /* Draws the popup's shadow, as the bar's other popups cast it, and its glass, as white as theirs. */
@@ -379,6 +399,171 @@ status_draw_foot(
 	place = status_find_place(view, KWL_STATUS_PLACE_SETTINGS, "settings");
 	if (place != NULL)
 		status_draw_settings(server, command, &place->rect);
+}
+
+/* Draws the mark of each pane that scrolls; stacked panes scroll as one, by the view. */
+static void
+status_draw_scrolls(
+	struct kwl_server *server,
+	struct kwl_list *command,
+	const struct kwl_status_view *view)
+{
+	const struct kwl_status_rect *card;
+	struct kwl_status_area area;
+	unsigned pane;
+
+	/* One for the stack, at the view's right. */
+	if (view->frame.stacked) {
+		status_draw_scroll_mark(server, command, view->frame.view.x + view->frame.view.width, view->frame.view.y, view->frame.view.height, view->frame.limits[0], view->scroll[0]);
+		return;
+	}
+
+	/* Each pane's at its card's right, along what is seen of it. */
+	for (pane = 0U; pane < view->frame.pane_count; pane++) {
+		card = &view->frame.panes[pane];
+		kwl_status_area_of(&view->frame, view->scroll, pane, &area);
+		status_draw_scroll_mark(server, command, card->x + card->width, area.top, area.height, view->frame.limits[pane], view->scroll[pane]);
+	}
+}
+
+/*
+ * Draws the upright line that shows how far a pane is scrolled: as long as
+ * what is seen is of the whole, at least 24, moving down with the scroll.
+ * Nothing when the pane does not scroll.
+ */
+static void
+status_draw_scroll_mark(
+	struct kwl_server *server,
+	struct kwl_list *command,
+	int32_t right,
+	int32_t top,
+	int32_t seen,
+	int32_t limit,
+	int32_t scroll)
+{
+	float colour[4];
+	int32_t length;
+	int32_t y;
+
+	/* Only what scrolls and is seen. */
+	if (limit <= 0 || seen <= 0)
+		return;
+
+	/* The length for the share seen, within the pane. */
+	length = seen * seen / (seen + limit);
+	if (length < STATUS_SCROLL_LEAST)
+		length = STATUS_SCROLL_LEAST;
+	if (length > seen)
+		length = seen;
+
+	/* Down by the share scrolled, in the soft colour, half seen through. */
+	y = top + (seen - length) * scroll / limit;
+	memcpy(colour, kwl_status_soft, sizeof(colour));
+	colour[3] = STATUS_SCROLL_ALPHA;
+	glass_draw_solid(server, command, (float)(right - STATUS_SCROLL_RIGHT - STATUS_SCROLL_WIDTH), (float)y, (float)STATUS_SCROLL_WIDTH, (float)length, STATUS_SCROLL_RADIUS, colour);
+}
+
+/* Draws the ring around the place in focus: a pane's item, or the head's or the foot's place. */
+static void
+status_draw_focus(
+	struct kwl_server *server,
+	struct kwl_list *command,
+	const struct kwl_status_view *view)
+{
+	const struct kwl_status_place *place;
+	float radius;
+
+	/* Only once a key was used. */
+	if (!view->focused)
+		return;
+	if (view->focus.kind == KWL_STATUS_PLACE_ITEM) {
+		status_draw_focus_item(server, command, view);
+		return;
+	}
+
+	/* A head's or a foot's place, where it is now, with the corners it is drawn with. */
+	place = status_find_place(view, view->focus.kind, view->focus.name);
+	if (place == NULL)
+		return;
+	radius = STATUS_RING_RADIUS;
+	if (place->kind == KWL_STATUS_PLACE_BACK) {
+		radius = STATUS_BACK_RADIUS;
+	} else if (place->kind == KWL_STATUS_PLACE_SETTINGS) {
+		radius = STATUS_SETTINGS_RADIUS;
+	} else if (place->kind == KWL_STATUS_PLACE_HEAD && view->head.kind == KWL_STATUS_HEAD_SWITCH) {
+		radius = (float)place->rect.height / 2.0f;
+	}
+	status_draw_ring(server, command, &place->rect, radius);
+}
+
+/* Draws the ring around a pane's item in focus, cut to what is seen of the pane and the ring's width around. */
+static void
+status_draw_focus_item(
+	struct kwl_server *server,
+	struct kwl_list *command,
+	const struct kwl_status_view *view)
+{
+	const struct kwl_status_list *list;
+	const struct kwl_status_item *item;
+	struct kwl_status_area area;
+	struct kwl_status_rect rect;
+	struct kwl_status_rect cut;
+	VkRect2D saved;
+	unsigned index;
+	int differs;
+
+	/* Nothing of a pane out of sight. */
+	kwl_status_area_of(&view->frame, view->scroll, view->focus.pane, &area);
+	if (area.height <= 0)
+		return;
+
+	/* The item that is the place in focus. */
+	list = &view->lists[view->focus.pane];
+	for (index = 0U; index < list->count; index++) {
+		item = &list->items[index];
+		if (item->action != view->focus.action || item->index != view->focus.index)
+			continue;
+		differs = strcmp(item->name, view->focus.name);
+		if (differs != 0)
+			continue;
+
+		/* Where it is scrolled to, cut with the pane. */
+		rect.x = area.x + item->rect.x;
+		rect.y = area.y + item->rect.y;
+		rect.width = item->rect.width;
+		rect.height = item->rect.height;
+		cut.x = area.x - STATUS_RING_OUT;
+		cut.y = area.top - STATUS_RING_OUT;
+		cut.width = area.width + 2 * STATUS_RING_OUT;
+		cut.height = area.height + 2 * STATUS_RING_OUT;
+		status_cut(server, command, &cut, &saved);
+		status_draw_ring(server, command, &rect, (float)item->radius);
+		status_uncut(server, command, &saved);
+		return;
+	}
+}
+
+/* Draws the focus's ring outside a place, in the accent's fill, its corners around the place's. */
+static void
+status_draw_ring(
+	struct kwl_server *server,
+	struct kwl_list *command,
+	const struct kwl_status_rect *rect,
+	float radius)
+{
+	struct glass_shape shape;
+	unsigned kept;
+
+	/* The outline's shape, a little larger than the place. */
+	glass_shape_init(&shape, (float)(rect->x - STATUS_RING_OUT), (float)(rect->y - STATUS_RING_OUT), (float)(rect->width + 2 * STATUS_RING_OUT), (float)(rect->height + 2 * STATUS_RING_OUT));
+	shape.mode = MODE_RING;
+	shape.radius = radius + (float)STATUS_RING_OUT;
+	shape.soft = STATUS_RING_THICKNESS;
+
+	/* In the accent as it is. */
+	kept = status_accent(server, KWL_ACCENT_FILL, 1.0f, shape.color);
+	glass_shape_draw(server, command, &shape);
+	kwl_accent_done(server, kept);
 }
 
 /* Draws a Settings button: a card with the Settings picture and word in its middle. */

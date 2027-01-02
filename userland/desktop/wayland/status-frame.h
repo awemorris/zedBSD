@@ -51,15 +51,24 @@ struct kwl_status_place {
 };
 
 /*
- * A press held on a place: whether one is, whether it is a slider being
- * dragged, the place, and the pane's item as it was pressed (which the
- * slider's page follows).
+ * A press held on the popup: whether one is, whether it is a slider being
+ * dragged, whether it is on a place, that place and the pane's item as it was
+ * pressed (which the slider's page follows), where it began, what its moves
+ * made of it, and whether it is on a pane, which one (a stacked page's is the
+ * first) and that pane's scroll when it began.
  */
 struct kwl_status_press {
 	unsigned active;
 	unsigned sliding;
+	unsigned on_place;
 	struct kwl_status_place place;
 	struct kwl_status_item item;
+	int32_t x;
+	int32_t y;
+	enum kwl_status_drag drag;
+	unsigned scrolls;
+	unsigned pane;
+	int32_t scroll;
 };
 
 /*
@@ -67,13 +76,14 @@ struct kwl_status_press {
  * shown, the top page the back button leads to, how far the panes are
  * scrolled, where everything stands, the panes' places as their page listed
  * them, the head's and the foot's places, the head's control as it was laid
- * out, the foot's gap between its titles, the press held, a key of the
- * places last logged, and the pill's place on each output's bar (its left,
- * its bar's top, its width, and the right edge the popup lines up with, the
- * clock pill's), filled as the bars draw it.  The places are laid out before
- * each drawing and each press, never while a press is held, so that a
- * slider does not move under the pointer.  Only the event loop's thread
- * touches it.
+ * out, the foot's gap between its titles, the press held, the part of a unit
+ * a touch pad has still to scroll in each pane, its sideways way, the
+ * keyboard's focus (while focused, its ring is drawn), a key of the places
+ * last logged, and the pill's place on each output's bar (its left, its
+ * bar's top, its width, and the right edge the popup lines up with, the clock
+ * pill's), filled as the bars draw it.  The places are laid out before each
+ * drawing and each press, never while a press is held, so that a slider does
+ * not move under the pointer.  Only the event loop's thread touches it.
  */
 struct kwl_status_view {
 	unsigned open;
@@ -88,6 +98,10 @@ struct kwl_status_view {
 	struct kwl_status_head head;
 	int32_t tab_gap;
 	struct kwl_status_press press;
+	int32_t rest[2];
+	struct kwl_status_pad pad;
+	unsigned focused;
+	struct kwl_status_place focus;
 	unsigned layout_key;
 	struct kwl_plane_places islands;
 	int32_t island_width[KWL_PLANE_SLOTS];
