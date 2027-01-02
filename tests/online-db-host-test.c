@@ -89,7 +89,9 @@ struct churn_model {
 	size_t used;
 	size_t waste;
 	unsigned packs;
-	unsigned denied;
+	unsigned refusals;	/* packs refused so far */
+	unsigned first_round;	/* the round of the first pack */
+	int denied;		/* the next pack due is to be refused */
 };
 
 /*
@@ -2858,8 +2860,9 @@ churn_commit(
 
 	/* A pack that was refused leaves the dead bytes for a later commit. */
 	if (due != 0) {
-		if (model->denied != 0U) {
-			model->denied = 0U;
+		if (model->denied != 0) {
+			model->denied = 0;
+			model->refusals++;
 		} else {
 			model->used -= model->waste;
 			model->waste = 0U;
@@ -2992,6 +2995,7 @@ scenario_churn(
 	unsigned damaged;
 	unsigned round;
 	unsigned step;
+	unsigned packs;
 	unsigned i;
 	int failed;
 	int error;
@@ -3031,13 +3035,16 @@ scenario_churn(
 			}
 #ifdef OL_DB_TEST_PACK_HOOK
 			/* Refuses the memory of the first pack, so a later commit has to try again. */
-			if (error == 0 && step == 1U && model.packs == 0U && model.waste > model.used / 2U) {
+			if (error == 0 && model.refusals == 0U && model.waste > model.used / 2U && model.waste > CHURN_PACK_FLOOR) {
 				churn_pack_deny = 1;
-				model.denied = 1U;
+				model.denied = 1;
 			}
 #endif
+			packs = model.packs;
 			if (error == 0)
 				error = churn_commit(&model, writer, reader, batch);
+			if (model.packs != packs && packs == 0U)
+				model.first_round = round;
 			ol_batch_free(batch);
 			if (error != 0) {
 				fprintf(stderr, "churn: round %u step %u failed\n", round, step);
@@ -3081,12 +3088,13 @@ scenario_churn(
 	}
 
 #ifdef OL_DB_TEST_PACK_HOOK
-	/* The keys must have been packed at least once along the way. */
-	if (model.packs == 0U) {
-		fprintf(stderr, "churn: the keys were never packed\n");
+	/* One pack was refused, and the keys were packed at least once all the same. */
+	if (model.refusals != 1U || model.packs == 0U) {
+		fprintf(stderr, "churn: %u packs refused, %u made\n", model.refusals, model.packs);
 		goto done;
 	}
-	printf("churn: %u packs, %u keys given out\n", model.packs, model.next);
+	printf("churn: %u packs (the first in round %u, one refused before), %u keys given out\n",
+	       model.packs, model.first_round, model.next);
 #endif
 	failed = 0;
 
