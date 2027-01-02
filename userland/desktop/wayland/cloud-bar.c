@@ -7,7 +7,7 @@
 
 /*
  * The second level of Cloud Storage in the system bar: the popup under the
- * cloud icon (also opened from the status panel's row).  It shows the
+ * cloud icon, opened from the status panel's row.  It shows the
  * accounts, the files that could not be synced with their reason and what
  * can be done, the files being synced and the ones synced lately.  A press
  * on a file that could not be synced replaces the popup's contents with
@@ -310,8 +310,8 @@ static void cloud_draw_switch(struct kwl_server *server, struct kwl_list *comman
 static void cloud_colour(struct kwl_server *server, unsigned tone, float *colour);
 
 /*
- * Opens the popup on an output's bar, as a press on the cloud icon or on the
- * status panel's Cloud Storage row does.
+ * Opens the popup on an output's bar, as a press on the status panel's Cloud
+ * Storage row does.
  */
 void
 kwl_cloud_open(

@@ -52,7 +52,6 @@ static struct {
 	uint64_t busy_linger_until;
 	struct kwl_plane_places icons;
 	int32_t icon_width;
-	int32_t icon_height;
 	int last_shown;
 	struct kwl_timer wake_timer;
 	unsigned timer_armed;
@@ -62,7 +61,6 @@ static const char *online_bar_program(void);
 static int online_bar_has_program(void);
 static unsigned online_bar_actual_on(const struct kl_backend_online_status *status);
 static unsigned online_bar_switch_on(uint64_t now);
-static void online_bar_activate(struct kwl_server *server, unsigned slot);
 static void online_bar_step_busy(uint64_t now, int *dirty);
 static void online_bar_arm_timer(struct kwl_server *server);
 
@@ -193,7 +191,7 @@ kwl_online_bar_tick(
 
 /*
  * Draws the Cloud Storage icon in its 20-pixel square at x on the active
- * output's bar and records its hit box for pointer activation.
+ * output's bar and records its place, which the popup lines up under.
  */
 void
 kwl_online_bar_draw_icon(
@@ -216,12 +214,11 @@ kwl_online_bar_draw_icon(
 
 	kwl_plane_place(&online_bar_state.icons, server->view_output, x - 5, top);
 	online_bar_state.icon_width = 30;
-	online_bar_state.icon_height = KWL_GLASS_BAR - 6;
 
 	middle = top + KWL_GLASS_BAR_MIDDLE;
 	memcpy(colour, ink, sizeof(colour));
 
-	/* While the popup is open, a pale back of the accent behind the icon it opened from. */
+	/* While the popup is open, a pale back of the accent behind the icon it hangs from. */
 	if (kwl_cloud_open_output() == server->view_output) {
 		kwl_accent_colour(server, server->dark, KWL_ACCENT_FILL, 0.28f, accent);
 		glass_draw_solid(server, command, (float)(x - 5), (float)(middle - 14), (float)online_bar_state.icon_width, 28.0f, 7.0f, accent);
@@ -245,32 +242,6 @@ kwl_online_bar_draw_icon(
 	}
 
 	glass_draw_icon(server, command, icon, x, middle - 10, 20U, colour);
-}
-
-/*
- * Handles a left press directly on the Cloud Storage icon when no Alt
- * modifier is held.  Returns 1 if the press belonged to the cloud icon.
- */
-int
-kwl_online_bar_button(
-	struct kwl_server *server,
-	uint32_t button,
-	uint32_t state)
-{
-	int inside;
-
-	if (server == NULL || state == 0U || button != KWL_BUTTON_LEFT)
-		return 0;
-
-	inside = kwl_online_bar_in_icon(server, server->pointer_output, server->pointer_x, server->pointer_y);
-	if (inside == 0)
-		return 0;
-
-	if (kwl_input_alt_held(server) != 0)
-		return 0;
-
-	online_bar_activate(server, server->pointer_output);
-	return 1;
 }
 
 /*
@@ -453,35 +424,6 @@ kwl_online_bar_icon_place(
 	return 1;
 }
 
-/* Tests whether a pointer position hits the recorded cloud icon rectangle. */
-int
-kwl_online_bar_in_icon(
-	struct kwl_server *server,
-	unsigned slot,
-	int32_t x,
-	int32_t y)
-{
-	int32_t icon_x;
-	int32_t top;
-	int placed;
-	int shown;
-
-	shown = kwl_online_bar_width(server);
-	if (shown == 0)
-		return 0;
-
-	placed = kwl_plane_placed(&online_bar_state.icons, slot, &icon_x, &top);
-	if (placed == 0)
-		return 0;
-
-	if (x < icon_x || x >= icon_x + online_bar_state.icon_width)
-		return 0;
-	if (y < top + 3 || y >= top + 3 + online_bar_state.icon_height)
-		return 0;
-
-	return 1;
-}
-
 /* Returns the configured cloudsync executable path. */
 static const char *
 online_bar_program(
@@ -533,15 +475,6 @@ online_bar_switch_on(
 		return online_bar_state.switch_wanted;
 
 	return actual;
-}
-
-/* Single activation entry point for clicking the bar cloud icon. */
-static void
-online_bar_activate(
-	struct kwl_server *server,
-	unsigned slot)
-{
-	kwl_cloud_open(server, slot);
 }
 
 /* Applies 2-second start and 1-second linger hysteresis to the busy icon state. */
