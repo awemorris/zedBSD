@@ -851,7 +851,7 @@ msg	Full resolution ({1} × {2})	Volle Auflösung ({1} × {2})
 msg	Screen Recording	Bildschirmaufnahme
 # userland/desktop/wayland/record-panel.c:1277
 msg	System sound	Systemton
-# userland/desktop/wayland/record-panel.c:1279, userland/desktop/wayland/volume.c:1994
+# userland/desktop/wayland/record-panel.c:1279, userland/desktop/wayland/volume.c:1995, userland/desktop/wayland/volume.c:2230
 msg	Microphone	Mikrofon
 # userland/desktop/wayland/record-panel.c:1413
 ctx	record	Screen	Bildschirm
@@ -971,7 +971,7 @@ msg	Notifications	Benachrichtigungen
 msg	More	
 # userland/desktop/wayland/status-top.c:585, userland/desktop/wayland/status-top.c:1111
 msg	Cloud	
-# userland/desktop/wayland/status-top.c:621, userland/desktop/wayland/volume.c:1789
+# userland/desktop/wayland/status-top.c:621, userland/desktop/wayland/volume.c:1790
 msg	Input	Eingabe
 # userland/desktop/wayland/status-top.c:622
 msg	Press to change	
@@ -983,7 +983,7 @@ msg	Saving the recording…	Aufnahme wird gespeichert…
 msg	Press to stop	
 # userland/desktop/wayland/status-top.c:947
 msg	No sound	Kein Ton
-# userland/desktop/wayland/status-top.c:949, userland/desktop/wayland/volume.c:816
+# userland/desktop/wayland/status-top.c:949, userland/desktop/wayland/volume.c:817
 msg	Muted	Stumm
 # userland/desktop/wayland/status-top.c:968
 msg	Volume	
@@ -993,21 +993,23 @@ plural	{1} notification	{1} notifications	{1} Benachrichtigung	{1} Benachrichtig
 msg	The PIN was set	PIN wurde festgelegt
 # userland/desktop/wayland/system.c:1526
 msg	If this was not you, look at Sign-in in Settings.	Waren Sie das nicht, prüfen Sie „Anmeldemethoden“ in den Einstellungen.
-# userland/desktop/wayland/volume.c:811, userland/desktop/wayland/volume.c:1645, userland/desktop/wayland/volume.c:1909
+# userland/desktop/wayland/volume.c:812, userland/desktop/wayland/volume.c:1646, userland/desktop/wayland/volume.c:1910
 msg	Sound	Ton
-# userland/desktop/wayland/volume.c:838
+# userland/desktop/wayland/volume.c:839
 msg	Mute	Stummschalten
-# userland/desktop/wayland/volume.c:845, userland/desktop/wayland/volume.c:1644, userland/desktop/wayland/volume.c:2008
+# userland/desktop/wayland/volume.c:846, userland/desktop/wayland/volume.c:1645, userland/desktop/wayland/volume.c:2009
 msg	Sound service is not running	Audiodienst läuft nicht
-# userland/desktop/wayland/volume.c:847, userland/desktop/wayland/volume.c:1642, userland/desktop/wayland/volume.c:2010
+# userland/desktop/wayland/volume.c:848, userland/desktop/wayland/volume.c:1643, userland/desktop/wayland/volume.c:2011
 msg	No sound output	Keine Audioausgabe
-# userland/desktop/wayland/volume.c:887
+# userland/desktop/wayland/volume.c:888
 msg	Sound Settings...	Toneinstellungen...
-# userland/desktop/wayland/volume.c:1788
+# userland/desktop/wayland/volume.c:1789
 msg	Output	Ausgabe
-# userland/desktop/wayland/volume.c:1989
-msg	Output Device	
 # userland/desktop/wayland/volume.c:1990
+msg	Output Device	
+# userland/desktop/wayland/volume.c:1991
 msg	No output	
-# userland/desktop/wayland/volume.c:1995
+# userland/desktop/wayland/volume.c:1996
 msg	No microphone	
+# userland/desktop/wayland/volume.c:2227
+msg	Speaker	

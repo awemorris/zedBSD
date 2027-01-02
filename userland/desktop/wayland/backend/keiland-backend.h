@@ -526,6 +526,10 @@ struct kl_backend_audio;
 #define KL_BACKEND_AUDIO_KIND_OUTPUT	0U
 #define KL_BACKEND_AUDIO_KIND_INPUT	1U
 
+/* What an endpoint is, in its endpoint_class: the two a Bluetooth headset offers. */
+#define KL_BACKEND_AUDIO_CLASS_HEADSET_MEDIA	3U
+#define KL_BACKEND_AUDIO_CLASS_HEADSET_VOICE	4U
+
 /* One audio output or input endpoint offered by the sound service. */
 struct kl_backend_audio_endpoint {
 	uint32_t id;
