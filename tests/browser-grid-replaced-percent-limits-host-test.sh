@@ -89,7 +89,7 @@ port=$(cat "$work/port")
 
 timeout 60 "$browser" --run --settle-ms=300 --width=400 --height=600 "http://127.0.0.1:${port}/page.html" > "$work/out" 2>&1
 grep -o 'GRL .*' "$work/out" > "$work/actual"
-printf 'GRL i1=160x80 c1=160x80 s1=40x80 s2=200x100 i2=40x30 c2=40x30 is1=200x45 is2=200x45 cs1=200x45 ss1=200x30 f1=304x50 f2=50x50 f3=200x35 i3=160x80 i4=40x30 i5=160x80 c5=160x80\n' > "$work/expected"
+printf 'GRL i1=160x80 c1=160x80 s1=40x80 s2=200x100 i2=40x30 c2=40x30 is1=200x45 is2=200x45 cs1=200x45 ss1=200x30 f1=304x50 f2=64x64 f3=200x35 i3=160x80 i4=40x30 i5=160x80 c5=160x80\n' > "$work/expected"
 if diff -u "$work/expected" "$work/actual"; then
 	echo "browser-grid-replaced-percent-limits-host-test: PASS"
 	exit 0

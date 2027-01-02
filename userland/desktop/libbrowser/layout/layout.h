@@ -309,6 +309,15 @@ struct layout_margin_collapse {
  */
 #define LAYOUT_KEPT_NARROW	3
 
+/* The natural size of an <svg>, in the coordinates its box is laid out in: each side where there is one, and the width over the height (0 for no ratio). */
+struct layout_natural {
+	layout_unit width;
+	layout_unit height;
+	int has_width;
+	int has_height;
+	float ratio;
+};
+
 /*
  * A min-content width a box was measured to have, with what it was measured
  * under: the box's own sizes that the measurement keeps, its box-sizing and
@@ -2048,6 +2057,7 @@ int layout_replaced_compressed(const struct layout_box *box);
 /* Finds the width the percentages of a replaced box's widths are of: a control in the no room of a narrowest measurement has none. */
 layout_unit layout_replaced_basis(const struct layout_tree *tree, const struct layout_box *box, layout_unit containing_width);
 int layout_replaced_ratio(const struct layout_box *box, float *ratio);
+int layout_svg_natural(const struct layout_box *box, struct layout_natural *natural);
 int layout_replaced_sideways(const struct layout_box *box);
 int layout_replaced_fills(const struct layout_box *box);
 /* Builds the box of one element under a box, and of what is inside it (as the build of the children does): the boxes foreign.c makes of an svg's foreignObject elements. */
@@ -2741,6 +2751,7 @@ void layout_cuts_release(struct layout_tree *tree);
 int layout_max_content(struct layout_tree *tree, struct layout_box *box, layout_unit *width);
 int layout_content_widths(struct layout_tree *tree, struct layout_box *box, layout_unit *most, layout_unit *least);
 int layout_carried_width(const struct layout_tree *tree, const struct layout_box *box, layout_unit *width);
+layout_unit layout_carried_limits(const struct layout_box *box, layout_unit basis, layout_unit width);
 int layout_ratio_floors(const struct layout_box *box);
 int layout_ratio_floor(struct layout_tree *tree, struct layout_box *box, layout_unit *width);
 int layout_length_keyword(const struct css_length *length);

@@ -108,6 +108,42 @@ hundred; where they leave nothing to a column that has content, the table wants
 `TABLE_WIDEST`. When the cells are laid out, a percentage of their padding is of
 the width of the table.
 
+## The natural size and the ratio of a replaced box
+
+`layout_replaced_size()` sizes a picture, a canvas, a frame, a video and an
+`<svg>`: what the style gives, else the natural size, else the other side
+through the ratio, all within the limits.
+
+The natural size of an `<svg>` is what its width and height attributes say,
+whatever the style puts over them. The cascade keeps it apart from the style's
+sizes (`css_style.svg_natural`), so the layout reads no attribute:
+
+| Attribute | The side |
+| --- | --- |
+| A length in any unit, a calculation, a number, or a `var()` that gives one | that length, not below zero |
+| A percentage, or no attribute | none |
+| A `var()` that gives no length | zero |
+
+`layout_svg_natural()` turns it into the coordinates of the box and adds the
+ratio: that of two sides above zero, else the viewBox's
+(`img_bitmap.box_ratio`). Everything that asks for the size or the ratio of an
+`<svg>` asks this function.
+
+| Natural size | Both sides automatic |
+| --- | --- |
+| A width | the width, and the height through the ratio (the `aspect-ratio` of the style first) |
+| Only a height | the height, and the width through the ratio |
+| Only a ratio | fills the room, and measures as nothing (`layout_replaced_fills()`) |
+| Nothing | 300 by 150 |
+
+A frame and a video without a picture have a default size and no natural one:
+with an `aspect-ratio` they have only a ratio.
+
+The limits of an automatic height limit an automatic width through the ratio of
+the style (`layout_carried_limits()`): that of a block that fills its room, of an
+item in the width of a grid's column, and of what shrinks to its content. A
+limit that comes out below zero is zero, not "no limit".
+
 ## Checking a change
 
 Three settings of the environment compare the kept layouts with new ones, and
