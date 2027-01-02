@@ -1,0 +1,12 @@
+[Desktop Entry]
+Name=Mikuscape
+Comment=Mikuscape Web Browser
+Exec=mikuscape %f
+Icon=io.noctvm.mikuscape
+Terminal=false
+Type=Application
+Categories=Network;
+Keywords=web;browser;web browser;
+MimeType=text/html;
+StartupWMClass=io.noctvm.mikuscape
+StartupNotify=true

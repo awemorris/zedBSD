@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.noctvm.mikuscape</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>Zlib</project_license>
+
+  <name>Mikuscape</name>
+  <summary>An accelerated Web browser</summary>
+
+  <launchable type="desktop-id">io.noctvm.mikuscape.desktop</launchable>
+
+  <developer_name>Awe Morris</developer_name>
+
+  <description>
+    <p>
+      Mikuscape is an accelerated Web browser.
+    </p>
+    <ul>
+      <li>Target: SBCs, laptop PCs, and desktop PCs</li>
+      <li>High-Performance: Vulkan native, written in C</li>
+    </ul>
+  </description>
+
+  <screenshots>
+    <screenshot type="default">
+      <image>https://raw.githubusercontent.com/awemorris/mikuscape/main/docs/img/screenshot-001.webp</image>
+      <caption>The Mikuscape Web browser</caption>
+    </screenshot>
+  </screenshots>
+
+  <url type="homepage">https://github.com/awemorris/mikuscape</url>
+  <url type="bugtracker">https://github.com/awemorris/mikuscape/issues</url>
+  <url type="vcs-browser">https://github.com/awemorris/mikuscape</url>
+
+  <content_rating type="oars-1.1" />
+
+  <branding>
+    <color type="primary" scheme_preference="light">#e67575</color>
+    <color type="primary" scheme_preference="dark">#e67575</color>
+  </branding>
+
+  <releases>
+    <release version="0.9.0" date="2027-01-2">
+      <description>
+        <p>Initial release.</p>
+      </description>
+    </release>
+  </releases>
+
+</component>
