@@ -131,6 +131,21 @@ extern const struct kwl_status_page_ops kwl_status_wifi_page;		/* network.c */
 extern const struct kwl_status_page_ops kwl_status_bluetooth_page;	/* bluetooth-bar.c */
 extern const struct kwl_status_page_ops kwl_status_power_page;		/* power-menu.c */
 extern const struct kwl_status_page_ops kwl_status_sound_page;		/* volume.c */
+extern const struct kwl_status_page_ops kwl_status_display_page;	/* status-display.c */
+
+/*
+ * status-display.c: the display's parts of the first page, the name and
+ * words of its tile and the light's box beside the sound's.  The box's places take their
+ * own actions, past the pages' own numbers, and a page hands them on with
+ * the presses, drags and turns that are not its own.
+ */
+unsigned kwl_status_display_words(struct kwl_server *server, char *label, size_t label_size, char *words, size_t words_size);
+int32_t kwl_status_display_boxes(struct kwl_server *server, int32_t width, int32_t top, struct kwl_status_rect *light);
+void kwl_status_display_light_layout(struct kwl_status_list *list, const struct kwl_status_rect *light);
+void kwl_status_display_light_draw(struct kwl_server *server, struct kwl_list *command, const struct kwl_status_area *area, const struct kwl_status_rect *light);
+void kwl_status_display_light_act(struct kwl_server *server, const struct kwl_status_item *item);
+void kwl_status_display_light_slide(struct kwl_server *server, const struct kwl_status_item *item, int32_t x, unsigned final);
+void kwl_status_display_light_wheel(struct kwl_server *server, const struct kwl_status_item *item, int32_t steps);
 
 /* status-panel.c: the popup, and what the pages ask of it. */
 void kwl_status_panel_open_page(struct kwl_server *server, unsigned slot, enum kwl_status_page page, const char *via);

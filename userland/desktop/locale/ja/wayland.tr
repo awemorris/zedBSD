@@ -39,7 +39,7 @@ msg	PDF Viewer	PDF ビューア
 msg	Installer	インストーラ
 # userland/desktop/locale/wayland.keys:23
 msg	System Monitor	システムモニタ
-# userland/desktop/locale/wayland.keys:26, userland/desktop/wayland/network.c:3213, userland/desktop/wayland/status-top.c:551
+# userland/desktop/locale/wayland.keys:26, userland/desktop/wayland/network.c:3213, userland/desktop/wayland/status-top.c:562
 msg	Network	ネットワーク
 # userland/desktop/locale/wayland.keys:27, userland/desktop/wayland/network.c:1311, userland/desktop/wayland/network.c:3216
 msg	Wi-Fi	Wi-Fi
@@ -359,7 +359,7 @@ msg	Connected Devices	接続済みのデバイス
 msg	Nothing connected	何も接続していません
 # userland/desktop/wayland/bluetooth-bar.c:1252
 msg	No other devices	ほかのデバイスはありません
-# userland/desktop/wayland/bluetooth-bar.c:1341, userland/desktop/wayland/status-top.c:568
+# userland/desktop/wayland/bluetooth-bar.c:1341, userland/desktop/wayland/status-top.c:579
 msg	Bluetooth	Bluetooth
 # userland/desktop/wayland/cloud-bar.c:1014, userland/desktop/wayland/cloud-bar.c:2133, userland/desktop/wayland/online-bar.c:600
 msg	Sync is not running	同期が動いていません
@@ -487,6 +487,10 @@ msg	Listing {1} items	一覧を取得中 {1} 件
 msg	Listing items ({1}%)	一覧を取得中 {1}%
 # userland/desktop/wayland/cloud-words.c:175
 msg	Listing {1} of about {2} items ({3}%)	一覧を取得中 {1} / 約 {2} 件（{3}%）
+# userland/desktop/wayland/displays-shell.c:1100
+msg	Built-in display	内蔵の画面
+# userland/desktop/wayland/displays-shell.c:1124
+msg	Network Display	ネットワークディスプレイ
 # userland/desktop/wayland/greeter.c:913, userland/desktop/wayland/greeter.c:1835, userland/desktop/wayland/power-dialog.c:632
 msg	Restart	再起動
 # userland/desktop/wayland/greeter.c:914, userland/desktop/wayland/greeter.c:1838
@@ -775,7 +779,7 @@ msg	Other Networks	ほかのネットワーク
 msg	Networks	ネットワーク
 # userland/desktop/wayland/network.c:3456
 msg	Saved	保存済み
-# userland/desktop/wayland/notify-log.c:217, userland/desktop/wayland/status-top.c:1072
+# userland/desktop/wayland/notify-log.c:217, userland/desktop/wayland/status-top.c:1089
 msg	No notifications	通知はありません
 # userland/desktop/wayland/notify-log.c:234
 msg	Clear all notifications	通知をすべて消去
@@ -847,7 +851,7 @@ msg	This window is too large to record.	このウインドウは大きすぎて�
 ctx	record	Start	開始
 # userland/desktop/wayland/record-panel.c:1132
 msg	Full resolution ({1} × {2})	元の解像度（{1} × {2}）
-# userland/desktop/wayland/record-panel.c:1255, userland/desktop/wayland/status-top.c:628
+# userland/desktop/wayland/record-panel.c:1255, userland/desktop/wayland/status-top.c:644
 msg	Screen Recording	画面の録画
 # userland/desktop/wayland/record-panel.c:1277
 msg	System sound	システムの音
@@ -957,37 +961,57 @@ msg	Sleep was cancelled: a network change is waiting to be confirmed.	スリー�
 msg	Sleep was cancelled: Wi-Fi was busy.	スリープを中止しました: Wi-Fi が使用中でした。
 # userland/desktop/wayland/sleep.c:800
 msg	Sleep	スリープ
+# userland/desktop/wayland/status-display.c:189, userland/desktop/wayland/status-display.c:433, userland/desktop/wayland/status-display.c:528
+msg	Display	画面
+# userland/desktop/wayland/status-display.c:191
+msg	Scale {1}%	拡大率 {1}%
+# userland/desktop/wayland/status-display.c:316, userland/desktop/wayland/status-display.c:793
+msg	Brightness	明るさ
+# userland/desktop/wayland/status-display.c:556, userland/desktop/wayland/status-display.c:758
+msg	The brightness of this display cannot be changed here.	明るさはここでは変えられません。
+# userland/desktop/wayland/status-display.c:822
+msg	Scale	拡大率
+# userland/desktop/wayland/status-display.c:833
+msg	The scale could not be changed.	拡大率を変えられませんでした。
+# userland/desktop/wayland/status-display.c:967
+msg	This display only supports 100% scale.	このディスプレイは 100% の拡大率のみ対応しています。
+# userland/desktop/wayland/status-display.c:969
+msg	Scale is controlled by the primary display while mirroring.	ミラー表示中は主ディスプレイの拡大率に従います。
+# userland/desktop/wayland/status-display.c:971
+msg	The scale cannot be changed while a mode change or game is active.	解像度の変更中またはゲーム表示中は拡大率を変えられません。
+# userland/desktop/wayland/status-display.c:974
+msg	This display is not currently shown.	このディスプレイは現在表示されていません。
 # userland/desktop/wayland/status-frame.c:176
 msg	The microphone is in use	マイクを使用中です
 # userland/desktop/wayland/status-frame.c:177
 msg	The sound of this device is being recorded	この機器の音が録音されています
 # userland/desktop/wayland/status-top.c:182
 msg	Controls	操作
-# userland/desktop/wayland/status-top.c:351
+# userland/desktop/wayland/status-top.c:362
 msg	Cloud and Notifications	クラウドと通知
-# userland/desktop/wayland/status-top.c:422, userland/desktop/wayland/status-top.c:1060
+# userland/desktop/wayland/status-top.c:433, userland/desktop/wayland/status-top.c:1077
 msg	Notifications	通知
-# userland/desktop/wayland/status-top.c:462
+# userland/desktop/wayland/status-top.c:473
 msg	More	その他
-# userland/desktop/wayland/status-top.c:585, userland/desktop/wayland/status-top.c:1111
+# userland/desktop/wayland/status-top.c:596, userland/desktop/wayland/status-top.c:1128
 msg	Cloud	クラウド
-# userland/desktop/wayland/status-top.c:621, userland/desktop/wayland/volume.c:1790
+# userland/desktop/wayland/status-top.c:637, userland/desktop/wayland/volume.c:1790
 msg	Input	入力
-# userland/desktop/wayland/status-top.c:622
+# userland/desktop/wayland/status-top.c:638
 msg	Press to change	押すと切り替わります
-# userland/desktop/wayland/status-top.c:632
+# userland/desktop/wayland/status-top.c:648
 msg	Press to start	押すと始まります
-# userland/desktop/wayland/status-top.c:635
+# userland/desktop/wayland/status-top.c:651
 msg	Saving the recording…	録画を保存しています…
-# userland/desktop/wayland/status-top.c:639
+# userland/desktop/wayland/status-top.c:655
 msg	Press to stop	押すと終わります
-# userland/desktop/wayland/status-top.c:947
+# userland/desktop/wayland/status-top.c:964
 msg	No sound	サウンドなし
-# userland/desktop/wayland/status-top.c:949, userland/desktop/wayland/volume.c:817
+# userland/desktop/wayland/status-top.c:966, userland/desktop/wayland/volume.c:817
 msg	Muted	消音
-# userland/desktop/wayland/status-top.c:968
+# userland/desktop/wayland/status-top.c:985
 msg	Volume	音量
-# userland/desktop/wayland/status-top.c:1063
+# userland/desktop/wayland/status-top.c:1080
 plural	{1} notification	{1} notifications	通知 {1} 件
 # userland/desktop/wayland/system.c:1523
 msg	The PIN was set	PIN を設定しました

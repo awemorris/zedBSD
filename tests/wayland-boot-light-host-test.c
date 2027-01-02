@@ -19,7 +19,8 @@
  * without one set nothing more; and that one line says the result.
  *
  * cc -std=gnu11 -D_GNU_SOURCE -Wall -Wextra -Werror -I. \
- *    -Iuserland/desktop/wayland -no-pie -Wl,--unresolved-symbols=ignore-all \
+ *    -Iuserland/desktop/wayland -Iapps/keiland/include \
+ *    -no-pie -Wl,--unresolved-symbols=ignore-all \
  *    tests/wayland-boot-light-host-test.c -o <out> && <out>
  */
 

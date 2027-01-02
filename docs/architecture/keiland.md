@@ -2689,18 +2689,20 @@ tall:
 
 | Page | What it has |
 | --- | --- |
-| Controls | Tiles for the network, Bluetooth and Cloud Storage; the volume |
+| Controls | Tiles for the network, Bluetooth, Cloud Storage and the display; the volume and, beside it, a built-in panel's brightness |
 | Cloud and Notifications | How far the sync has come, the newest notifications (without cloud storage, the notifications alone) |
 | More | The input language, screen recording, the power mode on a machine with a battery |
 | Wi-Fi | The network in use with its addresses; the other networks and the field for a key |
 | Bluetooth | The devices connected, with a battery's charge where one tells it; the other devices; the switch |
 | Power Mode | The battery's charge and state; Power Saving, Balanced and Performance |
+| Display | The displays that show something; a built-in panel's brightness; the scale |
 | Sound | The output and the microphone to use; the volume and mute in the head |
 
 - A tile's "›" opens the Wi-Fi page for the network, the Bluetooth page for
-  Bluetooth and the Power Mode page for the power mode, and for the cloud the
-  popup it has of its own, and the rest of the tile acts. The "›" of the volume
-  opens the Sound page. The foot has a button that opens Settings.
+  Bluetooth, the Power Mode page for the power mode and the Display page for the
+  display, and for the cloud the popup it has of its own, and the rest of the
+  tile acts. The "›" of the volume opens the Sound page. The foot has a button
+  that opens Settings.
 - The line at the bottom names the three pages. A finger that draws the popup
   aside, or two fingers on a touch pad, go to the page beside. A page longer
   than the popup scrolls within it, by a finger, the wheel or a touch pad.
@@ -2744,6 +2746,16 @@ that one; the check moves only when the service reports the new route. The
 endpoints can be chosen without a sound device too, so that one given up can be
 taken back. The left pane says why there is no sound, and that a choice could
 not be asked for. No device's name goes into the log.
+
+The Display page is in `status-display.c`, with the display's tile and the
+brightness box of the first page; what it shows and changes of the displays it
+asks of `displays-shell.c`, the side of the `kl_system_manager_v1` displays. It
+lists the outputs that show something (a network display among them), and is
+about the display the popup is on until another is chosen. The brightness of
+the built-in panel is set as the slider is dragged and kept when it is let go;
+the wheel keeps it a moment after its last step. A scale is chosen among the
+steps the display offers, and where none can be, the page says why in the words
+of Settings.
 
 **Cloud Storage popup.** The "›" of the Cloud Storage tile, and the cloud pane
 of the second page, open the popup (`cloud-bar.c`), the second level of the
