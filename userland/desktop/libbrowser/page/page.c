@@ -296,6 +296,8 @@ static int page_reframe_regions(struct page *page, const struct paint_scene *old
 static int page_paint_marks_over(struct page *page, const struct layout_box *const *boxes, size_t count);
 static int page_paint_node_inside(const struct page *page, const struct dom_node *node, const struct layout_box *const *boxes, size_t count);
 static void page_paint_states(struct page *page);
+static void page_roll_choose(struct page *page);
+static unsigned page_roll_flags(struct page *page, const struct layout_box *box);
 /* Unbounded clip edges used when opening the first clip inside a transformed group. */
 #define PAGE_PAINT_CLIP_MIN	((int64_t)-1000000000000LL)
 #define PAGE_PAINT_CLIP_MAX	((int64_t)1000000000000LL)
@@ -927,6 +929,7 @@ page_trace(
 	for (index = 0; index < PAGE_SCROLL_MOTIONS; index++)
 		page_trace_slot(heap, (struct vm_cell **)&page->scroll_motions[index].scroller);
 	page_trace_slot(heap, (struct vm_cell **)&page->scroll_shown);
+	page_trace_slot(heap, (struct vm_cell **)&page->roll_node);
 	page_trace_slot(heap, (struct vm_cell **)&page->bubble.owner);
 	page_trace_slot(heap, (struct vm_cell **)&page->scroll_from);
 	page_trace_slot(heap, (struct vm_cell **)&page->list_pressed);
@@ -9722,6 +9725,7 @@ page_paint_list_scan(
 		return 0;
 
 	/* Prepares the renderer-matching scroll and root viewport clip rectangle. */
+	memset(&scroll, 0, sizeof(scroll));
 	scroll.scroll_y = scroll_y;
 	scroll.pin_scroll = scroll_y;
 	if (range->use_pins) {
@@ -11722,6 +11726,7 @@ page_paint_make(
 	page->images_variant_clock++;
 	page->images_svg_list = 1;
 	page_paint_states(page);
+	page_roll_choose(page);
 	error = paint_build(&page->paint, &page->layout);
 	page->images_svg_list = 0;
 	page_highlights_release(&page->layout);
@@ -11797,6 +11802,87 @@ page_paint_states(
 
 	/* The custom highlights over the texts, until the painting that asked releases them. */
 	page_highlights_make(page, page->css, &page->layout, page->window);
+}
+
+/*
+ * Makes the scroller of the page's document the person moved last the one
+ * whose content the drawing may move, with its pins (layout/roll.c), or none:
+ * a scroller that is gone is forgotten.  Without memory for the pins the page
+ * is painted with none.
+ */
+static void
+page_roll_choose(
+	struct page *page)
+{
+	const struct layout_box *box;
+	struct dom_node *node;
+	unsigned flags;
+	int connected;
+
+	/* A scroller no longer in the page's document is forgotten. */
+	node = page->roll_node;
+	if (node != NULL) {
+		connected = dom_is_connected(node);
+		if (!connected || node->document != page->document) {
+			page->roll_node = NULL;
+			node = NULL;
+		}
+	}
+
+	/* Without one with a box of its own, the drawing moves nothing. */
+	box = NULL;
+	if (node != NULL)
+		box = layout_box_of(&page->layout, node);
+	if (box == NULL || box->node != node) {
+		(void)layout_roll_apply(&page->layout, NULL, 0U);
+		return;
+	}
+
+	/* The scroller's pins, or the reason the page does not let the drawing move it. */
+	flags = page_roll_flags(page, box);
+	(void)layout_roll_apply(&page->layout, box, flags);
+}
+
+/*
+ * Tells why the drawing may not move the content of a scroller of the page's
+ * document by the person's distance (LAYOUT_ROLL_TRANSITION,
+ * LAYOUT_ROLL_PAGE), or 0.
+ */
+static unsigned
+page_roll_flags(
+	struct page *page,
+	const struct layout_box *box)
+{
+	const struct dom_element *element;
+	const struct page_scroll_motion *motion;
+	struct page_scroll_state state;
+	int scrolls;
+	int shown;
+
+	/* While a view transition is shown the page is drawn by its images. */
+	if (page->layout.transition != NULL && page->layout.transition->show)
+		return LAYOUT_ROLL_TRANSITION;
+
+	/* The person must be able to move it down or up, and not across. */
+	element = (const struct dom_element *)page->roll_node;
+	scrolls = page_user_scroll_range(&page->layout, element, &state);
+	if (scrolls == 0 || state.high_y <= state.low_y || state.high_x > state.low_x)
+		return LAYOUT_ROLL_PAGE;
+
+	/* A box whose content is not boxes of its own (a control, lines of text), or that snaps. */
+	if (box->kind != LAYOUT_BLOCK || box->control != DOM_CONTROL_NONE || box->children_inline)
+		return LAYOUT_ROLL_PAGE;
+	if (box->style->scroll_snap_type != CSS_SNAP_NONE)
+		return LAYOUT_ROLL_PAGE;
+
+	/* A scroll that moves by itself, and a picker or a bubble placed over the page. */
+	motion = page_scroll_motion_find(page, page->roll_node);
+	shown = page_picker_shown(page) || page_bubble_shown(page);
+	if (motion != NULL || shown)
+		return LAYOUT_ROLL_PAGE;
+
+	/* The drawing may move it. */
+	return 0U;
 }
 
 /*

@@ -91,6 +91,8 @@ struct paint_damage_state {
 	uint32_t canvas;
 	int64_t scroll_y;
 	int64_t pin_scroll;
+	int64_t roll_y;
+	int roll_set;
 	int video;
 	int split;
 	int dropped;

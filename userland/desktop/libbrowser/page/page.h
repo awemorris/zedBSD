@@ -1880,6 +1880,8 @@ struct page {
 	/* The scroller the person moved last (an element or a frame's document, a root of the heap; NULL: none), whose position the painting shows over it until scroll_shown_due (the page's time; 0: none). */
 	struct dom_node *scroll_shown;
 	double scroll_shown_due;
+	/* The scroller of the page's document the person moved down or up last (an element, a root of the heap; NULL: none), whose content the drawing may move (layout/roll.c). */
+	struct dom_node *roll_node;
 	/* Whether the time the page's own place is shown ended since the view looked last: the view, which draws that place over the page, draws again without it. */
 	int scroll_mark_ended;
 	/* The node the person pressed last (a root of the heap; NULL: none), which a key's scroll starts at while no element of its document has the focus. */

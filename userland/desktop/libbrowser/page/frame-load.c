@@ -9748,6 +9748,7 @@ frame_scroller_move(
 	int user;
 	int gesture;
 	int dropped;
+	int moved;
 
 	if (state == NULL)
 		state = &own;
@@ -9795,6 +9796,9 @@ frame_scroller_move(
 			if (page->snap.scroller == node)
 				user = 2;
 
+			/* Whether the person moves it down or up, which the drawing may follow. */
+			moved = next_y != state->y;
+
 			/* The state counts the layout's pixels; the element keeps CSS pixels of its document. */
 			element->scroll_x = next_x / state->zoom;
 			element->scroll_y = next_y / state->zoom;
@@ -9803,6 +9807,8 @@ frame_scroller_move(
 			dom_note_change(&element->node, DOM_CHANGE_SCROLL, NULL, NULL);
 			(void)bind_note_scroll(&element->node, user);
 			page_scroll_shown_note(page, &element->node);
+			if (moved && document == page->document)
+				page->roll_node = &element->node;
 		}
 		return 1;
 	}

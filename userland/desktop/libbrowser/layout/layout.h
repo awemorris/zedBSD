@@ -1081,6 +1081,8 @@ struct layout_box {
 	/* How far a sticky box is moved from where the flow put it (sticky.c). */
 	layout_unit sticky_dx;
 	layout_unit sticky_dy;
+	/* How far down the content of a scroller stood scrolled when it was moved last (scroll.c); only one layout_scroll_offset gives an offset for has it. */
+	layout_unit scrolled_y;
 	/*
 	 * What the box and all inside it cover, from its own corner, and the size of its border box then, while nothing in it
 	 * was laid out or moved since (cover_known; scroll.c).
@@ -1402,6 +1404,9 @@ struct layout_transition {
 #define LAYOUT_PIN_NONE		0
 #define LAYOUT_PIN_FIXED	1
 #define LAYOUT_PIN_STICKY	2
+/* The pins of the scroller the drawing may move the content of (roll.c): its content, and a box that sticks to it. */
+#define LAYOUT_PIN_ROLL		3
+#define LAYOUT_PIN_ROLL_STICKY	4
 
 /*
  * A pin: how far the page's sticky pass moves a box down at a scroll of
@@ -1413,6 +1418,11 @@ struct layout_transition {
  * height less its bottom offset less the bottom of that box (has_trail),
  * low and high the limits its containing block's content box less its
  * margins gives.
+ * The content of the rolled scroller (LAYOUT_PIN_ROLL) moves up as the
+ * scroller scrolls on from rolled.  A box that sticks to that scroller
+ * (LAYOUT_PIN_ROLL_STICKY) moves so too, less how far it sticks: lead and
+ * trail are as a sticky box's, against the scroller's scroll in place of
+ * the page's.
  */
 struct layout_pin {
 	int kind;
@@ -1423,6 +1433,11 @@ struct layout_pin {
 	layout_unit low;
 	layout_unit high;
 	layout_unit baked;
+	/* For the two kinds of a rolled scroller: the tree's pin that moves the scroller itself (0: none), and the place of its scroll its content was laid out at. */
+	uint32_t outer;
+	layout_unit rolled;
+	/* Set for a LAYOUT_PIN_ROLL_STICKY pin whose box is limited by the scroller itself: that content box does not move with the content, so low and high are the rooms at rolled before they are cut at 0, and are moved and cut as the scroller scrolls. */
+	int port_block;
 };
 
 /*
@@ -1449,6 +1464,15 @@ struct layout_sticky_limits {
 #define LAYOUT_PIN_NESTED	0x1U	/* a sticky box moved inside another moving box, or held by a scrollport another box moves the box against */
 #define LAYOUT_PIN_FOLLOW	0x2U	/* a box an anchor inside a sticky box places (it follows the sticky box from outside it) */
 #define LAYOUT_PIN_ODD		0x4U	/* a fixed or sticky box the painting does not paint as a layer of its own (not a block) inside a moving box */
+
+/* Why the drawing may not move the content of the rolled scroller (layout_tree.roll_flags, paint_list.roll_flags). */
+#define LAYOUT_ROLL_GROUP	0x1U	/* the scroller is painted scaled, or in a group that turns, filters or blends it */
+#define LAYOUT_ROLL_NESTED	0x2U	/* a box that sticks to the scroller is inside another or a scaled one, or a group of the content holds items of several pins */
+#define LAYOUT_ROLL_ANCHOR	0x4U	/* an anchor places a box that does not move as the anchor does */
+#define LAYOUT_ROLL_BACKGROUND	0x8U	/* a background of the scroller or its content is placed against another box */
+#define LAYOUT_ROLL_PAGE	0x10U	/* the page does not move the scroller by the person's distance alone (page.c) */
+#define LAYOUT_ROLL_TRANSITION	0x20U	/* a view transition is shown */
+#define LAYOUT_ROLL_PINS	0x40U	/* the list's own pins may not move its items (paint_list.pin_flags) */
 
 struct layout_tree;
 struct layout_ahead;
@@ -1784,6 +1808,20 @@ struct layout_tree {
 	uint32_t pin_count;
 	int32_t *pin_up;
 	unsigned pin_flags;
+	/*
+	 * The scroller the drawing may move the content of (roll.c; NULL: none) and its pins: roll_pins[0] its content, the
+	 * others the boxes that stick to it.  Their numbers follow those of pins (layout_roll_base).  roll_of gives, for the
+	 * pin of a box of sticky inside the scroller, the one that stands for it.  roll_flags tells why the drawing may not
+	 * move the content (LAYOUT_ROLL_*).
+	 */
+	const struct layout_box *roll_box;
+	struct layout_pin *roll_pins;
+	uint32_t roll_count;
+	uint32_t *roll_of;
+	unsigned roll_flags;
+	/* The box the anchors were last looked at for (NULL: none), and whether one ties a box it moves to one it does not. */
+	const struct layout_box *roll_anchor_box;
+	int roll_anchored;
 	/* The scroll of the viewport the tree is built for (fixed boxes are placed in the viewport at that scroll); sticky.c moves them from it. */
 	layout_unit scroll_x;
 	layout_unit scroll_y;
@@ -2591,6 +2629,7 @@ int layout_try_remembers(void);
 int layout_sticky_build(struct layout_tree *tree);
 int layout_sticky_apply(struct layout_tree *tree, layout_unit scroll_x, layout_unit scroll_y);
 int layout_sticky_limits(const struct layout_box *box, int horizontal, struct layout_sticky_limits *limits);
+int layout_sticky_port_rooms(const struct layout_box *box, const struct layout_sticky_limits *limits, layout_unit *back, layout_unit *on);
 layout_unit layout_pin_shift(const struct layout_pin *pin, layout_unit scroll_y);
 layout_unit layout_whole_scroll(layout_unit scroll_y);
 int layout_pins_follow(const struct layout_pin *painted, const struct layout_pin *now, uint32_t count, layout_unit scroll_y);
@@ -2598,6 +2637,15 @@ int layout_sticky_scaled(const struct layout_tree *tree);
 void layout_pin_sticky(struct layout_pin *pin, layout_unit start, layout_unit end, layout_unit viewport_height,
     int has_lead, layout_unit lead_inset, int has_trail, layout_unit trail_inset, layout_unit limit_start, layout_unit limit_end);
 uint32_t layout_pin_of(const struct layout_tree *tree, const struct layout_box *box);
+/* The number of the first pin of the rolled scroller in a tree's list: after the tree's own (pins[0], none, is always there). */
+uint32_t layout_roll_base(const struct layout_tree *tree);
+int layout_roll_apply(struct layout_tree *tree, const struct layout_box *box, unsigned flags);
+int layout_roll_holds(const struct layout_tree *tree, const struct layout_box *box);
+uint32_t layout_roll_pin(const struct layout_tree *tree, const struct layout_box *box, uint32_t pin);
+uint32_t layout_pin_outer(const struct layout_tree *tree, uint32_t pin);
+uint32_t layout_pin_tree_of(const struct layout_tree *tree, const struct layout_box *box);
+layout_unit layout_pin_moved(const struct layout_pin *pins, uint32_t count, uint32_t pin, layout_unit scroll_y);
+layout_unit layout_pin_rolled(const struct layout_pin *pin, layout_unit roll_y);
 
 /* Reports a block container's align-content (a cell's vertical-align too) as a vertical-align, or -1 for none (block.c). */
 int layout_content_valign(const struct layout_box *box);

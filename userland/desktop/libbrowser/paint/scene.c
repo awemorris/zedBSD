@@ -449,6 +449,8 @@ paint_scene_renew(
 	scene->list.pins_apart = old->list.pins_apart;
 	scene->list.pins = old->list.pins;
 	scene->list.pin_count = old->list.pin_count;
+	scene->list.roll = old->list.roll;
+	scene->list.roll_flags = old->list.roll_flags;
 	/* Where the frames are in the items, the same as old's (the scene shared holds the frames). */
 	for (index = 0; index < old->list.slots.count; index++) {
 		if (wb_vector_push(&scene->list.slots, wb_vector_at(&old->list.slots, index)) != 0) {
@@ -1000,6 +1002,8 @@ paint_scene_reframe(
 	scene->list.pins_apart = old->list.pins_apart;
 	scene->list.pins = old->list.pins;
 	scene->list.pin_count = old->list.pin_count;
+	scene->list.roll = old->list.roll;
+	scene->list.roll_flags = old->list.roll_flags;
 	for (face = 0; face < TEXT_FACES; face++) {
 		scene->faces[face] = text_face_bytes(text, face);
 		text_face_adjust(text, face, &scene->adjust[face]);
@@ -1390,7 +1394,6 @@ scene_item_placed(
 	struct paint_item *item,
 	layout_unit scroll_y)
 {
-	const struct layout_pin *pin;
 	layout_unit shift;
 
 	/* The end of a clip or a group has no place. */
@@ -1398,12 +1401,9 @@ scene_item_placed(
 		return;
 
 	/* An item no pin moves stands where it was painted. */
-	if (item->pin == 0 || item->pin >= list->pin_count)
+	shift = layout_pin_moved(list->pins, list->pin_count, item->pin, scroll_y);
+	if (shift == 0)
 		return;
-	pin = &list->pins[item->pin];
-	if (pin->kind == LAYOUT_PIN_NONE)
-		return;
-	shift = layout_pin_shift(pin, scroll_y) - pin->baked;
 	item->y += shift;
 	if (item->transformed)
 		item->map_y += shift;

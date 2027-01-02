@@ -658,6 +658,8 @@ struct browser_view {
 	struct paint_scene *cpu_kept_scene;
 	layout_unit cpu_kept_scroll_y;
 	layout_unit cpu_kept_pin_scroll;
+	layout_unit cpu_kept_roll_y;
+	int cpu_kept_roll_set;
 	/* The frame of another agent the mouse's press went into, which has the mouse while a button is held (0: the page has it). */
 	uint64_t press_frame;
 	/* When the program handed over the input that runs now, which waited for the view's own thread (0: it did not wait). */
@@ -7283,6 +7285,12 @@ browser_view_stats(
 	view_stats_put(stats, "scroll.async.refused.count", value);
 	value = portable_atomic_load(&view->stats.scroll_async_flags, PORTABLE_RELAXED);
 	view_stats_put(stats, "scroll.async.flags", value);
+	value = portable_atomic_load(&view->stats.scroll_inner_ready, PORTABLE_RELAXED);
+	view_stats_put(stats, "scroll.inner.ready.count", value);
+	value = portable_atomic_load(&view->stats.scroll_inner_refused, PORTABLE_RELAXED);
+	view_stats_put(stats, "scroll.inner.refused.count", value);
+	value = portable_atomic_load(&view->stats.scroll_inner_flags, PORTABLE_RELAXED);
+	view_stats_put(stats, "scroll.inner.flags", value);
 	samples = portable_atomic_load(&view->stats.place_present_count, PORTABLE_ACQUIRE);
 	if (samples > 0) {
 		view_stats_put(stats, "scroll.place.present.count", samples);
@@ -7476,6 +7484,17 @@ view_render_counted(
 	const struct view_commit *commit,
 	int placed)
 {
+	const struct paint_list *list;
+
+	/* Whether the drawing may move the content of the scroller the person moved last. */
+	list = &commit->scene->list;
+	if (list->roll_flags != 0U) {
+		portable_atomic_fetch_add(&view->stats.scroll_inner_refused, 1, PORTABLE_RELAXED);
+		portable_atomic_store(&view->stats.scroll_inner_flags, (int64_t)list->roll_flags, PORTABLE_RELAXED);
+	} else if (list->roll != 0U) {
+		portable_atomic_fetch_add(&view->stats.scroll_inner_ready, 1, PORTABLE_RELAXED);
+	}
+
 	/* A drawing at the frame's own scroll is not counted. */
 	if (placed > 0)
 		portable_atomic_fetch_add(&view->stats.scroll_async, 1, PORTABLE_RELAXED);
@@ -18856,6 +18875,7 @@ view_draw_kept(
 
 	/* Only the part that changed since the picture, or the whole. */
 	partial = view->cpu_kept_scene != NULL && view->cpu_kept_scroll_y == scroll->scroll_y && view->cpu_kept_pin_scroll == scroll->pin_scroll &&
+	    view->cpu_kept_roll_y == scroll->roll_y && view->cpu_kept_roll_set == scroll->roll_set &&
 	    paint_scene_damage(view->cpu_kept_scene, scene, scroll, width, height, &damage);
 	paint_scene_release(view->cpu_kept_scene);
 	view->cpu_kept_scene = NULL;
@@ -18877,6 +18897,8 @@ view_draw_kept(
 	view->cpu_kept_scene = scene;
 	view->cpu_kept_scroll_y = scroll->scroll_y;
 	view->cpu_kept_pin_scroll = scroll->pin_scroll;
+	view->cpu_kept_roll_y = scroll->roll_y;
+	view->cpu_kept_roll_set = scroll->roll_set;
 	return 0;
 }
 

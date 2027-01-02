@@ -1058,6 +1058,7 @@ static void list_pin_box(struct list_walk *walk, const struct layout_box *box);
 static void list_pin_finish(struct list_walk *walk, uint32_t before);
 static int list_pin_moving(const struct layout_tree *tree, uint32_t pin);
 static int list_pins_apart(const struct paint_list *list, const struct layout_tree *tree);
+static unsigned list_roll_apart(const struct paint_list *list, const struct layout_tree *tree);
 static int list_pin_moved(const struct paint_list *list, const struct layout_tree *tree, uint32_t pin, layout_unit *moved);
 static void list_color(struct wb_buffer *out, uint32_t color);
 
@@ -1112,6 +1113,9 @@ paint_build_items(
 {
 	struct list_walk walk;
 	struct layout_pin *pins;
+	uint32_t count;
+	uint32_t base;
+	int rolled;
 	const struct layout_stack_entry *order;
 	struct paint_cuts *cuts;
 	size_t order_count;
@@ -1141,17 +1145,35 @@ paint_build_items(
 	if (tree->transition != NULL && tree->transition->show)
 		list->pin_flags |= PAINT_PIN_TRANSITION;
 
-	/* The pins of the boxes that stay with the viewport, which the drawing reads. */
-	if (tree->pin_count != 0) {
-		pins = wb_arena_alloc(&list->arena, tree->pin_count * sizeof(struct layout_pin));
+	/* The rolled scroller's pins follow the tree's, unless a view transition is shown. */
+	count = tree->pin_count;
+	base = layout_roll_base(tree);
+	rolled = 0;
+	if (tree->roll_box != NULL && (list->pin_flags & PAINT_PIN_TRANSITION) == 0U)
+		rolled = 1;
+	if (rolled)
+		count = base + tree->roll_count;
+
+	/* The pins of the boxes that stay with the viewport, which the drawing reads (the pin 0 moves nothing). */
+	if (count != 0) {
+		pins = wb_arena_alloc(&list->arena, count * sizeof(struct layout_pin));
 		if (pins == NULL) {
 			paint_release(list);
 			return ENOMEM;
 		}
-		memcpy(pins, tree->pins, tree->pin_count * sizeof(struct layout_pin));
+		memset(pins, 0, count * sizeof(struct layout_pin));
+		if (tree->pin_count != 0)
+			memcpy(pins, tree->pins, tree->pin_count * sizeof(struct layout_pin));
+		if (rolled)
+			memcpy(pins + base, tree->roll_pins, tree->roll_count * sizeof(struct layout_pin));
 		list->pins = pins;
-		list->pin_count = tree->pin_count;
+		list->pin_count = count;
 	}
+	if (rolled)
+		list->roll = base;
+	list->roll_flags = tree->roll_flags;
+	if (tree->roll_box != NULL && tree->pin_flags != 0U)
+		list->roll_flags |= LAYOUT_ROLL_PINS;
 
 	/* The canvas takes the root's background, or the body's. */
 	memset(&walk, 0, sizeof(walk));
@@ -1319,6 +1341,9 @@ paint_build_items(
 	if (apart)
 		list->pins_apart = 1;
 
+	/* And whether moving the rolled scroller's content would. */
+	list->roll_flags |= list_roll_apart(list, tree);
+
 	/* Text larger than the rasterizer draws is drawn as smaller text in a group that enlarges it. */
 	error = list_large_text(&walk, &large);
 	if (error != 0) {
@@ -1469,7 +1494,17 @@ paint_regions_make(
 	int64_t started;
 	size_t index;
 	size_t items;
+	uint32_t roll;
 	int error;
+
+	/* A list whose rolled scroller is not the tree's is painted whole. */
+	roll = 0;
+	if (tree->roll_box != NULL)
+		roll = layout_roll_base(tree);
+	if (list->roll != roll)
+		return EAGAIN;
+	if (roll != 0U && list->pin_count != roll + tree->roll_count)
+		return EAGAIN;
 
 	/* The runs of turns around the boxes. */
 	started = wb_stats_now_us();
@@ -2267,18 +2302,27 @@ paint_item_scroll(
 	const struct paint_item *item)
 {
 	const struct layout_pin *pin;
-	layout_unit shift;
+	layout_unit moved;
+	layout_unit rolled;
+	layout_unit at;
 
 	/* An item no pin holds is at the drawing's scroll. */
 	if (scroll->pins == NULL || item->pin == 0 || item->pin >= scroll->pin_count)
 		return scroll->scroll_y;
-	pin = &scroll->pins[item->pin];
-	if (pin->kind == LAYOUT_PIN_NONE)
-		return scroll->scroll_y;
 
-	/* The box's move at this scroll less the move it was painted with. */
-	shift = layout_pin_shift(pin, scroll->pin_scroll);
-	return scroll->scroll_y - (shift - pin->baked);
+	/* The box's move down at this scroll beyond the move it was painted with. */
+	moved = layout_pin_moved(scroll->pins, scroll->pin_count, item->pin, scroll->pin_scroll);
+	at = scroll->scroll_y - moved;
+
+	/* An item of the rolled scroller moves up as that scroller scrolls on. */
+	if (scroll->roll_set) {
+		pin = &scroll->pins[item->pin];
+		rolled = layout_pin_rolled(pin, scroll->roll_y);
+		at += rolled;
+	}
+
+	/* Succeeded: the scroll the item is drawn at. */
+	return at;
 }
 
 /*
@@ -4688,6 +4732,9 @@ list_box_own(
 	int shown_set;
 	layout_unit shown[4];
 	size_t clip_at;
+	int rolled;
+	uint32_t pin_outside;
+	uint32_t pin_content;
 
 	/* A hidden box paints nothing of its own, but its children may be visible. */
 	visible = 1;
@@ -4836,6 +4883,15 @@ list_box_own(
 			list_shown_measure(box);
 	}
 
+	/* The content of the rolled scroller, inside its clip, has the roll's pin, which moves as the scroller scrolls. */
+	rolled = 0;
+	pin_outside = walk->pin_now;
+	if (walk->source != NULL && box == walk->source->roll_box) {
+		rolled = 1;
+		pin_content = layout_roll_base(walk->source);
+		list_pin_set(walk, pin_content);
+	}
+
 	/* Paints an outside marker carried by a block that has no lines of its own (such as a list item wrapping a nested list or replaced block). */
 	if (box->marker_length != 0 &&
 	    box->line_count == 0 &&
@@ -4861,6 +4917,10 @@ list_box_own(
 	/* Past the content, what shows the box itself counts again. */
 	walk->shown_set = shown_set;
 	memcpy(walk->shown, shown, sizeof(shown));
+
+	/* The content of the rolled scroller ends: its clip ends with the pin it began with. */
+	if (rolled)
+		list_pin_set(walk, pin_outside);
 
 	/* The clip ends with the content; a phase that painted nothing inside it drops it. */
 	if (clips && walk->error == 0 && walk->list->items.count == clip_at + 1U)
@@ -17056,12 +17116,20 @@ list_background_layer(
 		if (moving)
 			walk->list->pins_apart = 1;
 
+		/* Nor would it in the content of the rolled scroller. */
+		if (walk->source != NULL && walk->source->roll_box != NULL && walk->pin_now >= layout_roll_base(walk->source))
+			walk->list->roll_flags |= LAYOUT_ROLL_BACKGROUND;
+
 		fixed.x = 0;
 		fixed.y = 0;
 		fixed.width = walk->viewport_width;
 		fixed.height = walk->viewport_height;
 		positioning = &fixed;
 	} else if (local_scroll) {
+		/* The scroller the drawing may move paints its own local background, which is not in its content's pin. */
+		if (walk->source != NULL && box == walk->source->roll_box)
+			walk->list->roll_flags |= LAYOUT_ROLL_BACKGROUND;
+
 		/*
 		 * A local image moves with the box's scrolled contents and is positioned against its scrollable overflow area.
 		 * Reversed containers expand from the opposite edge, so the origin shifts by the overflow beyond the padding box.
@@ -21527,12 +21595,15 @@ list_pin_finish(
 	wb_vector_release(&walk->pin_runs);
 }
 
-/* Tells whether a pin of a laid out page moves its box (none, and one that holds nothing, do not). */
+/* Tells whether a pin of a laid out page moves its box (none, and one that holds nothing, do not); a roll's pin as what moves its scroller. */
 static int
 list_pin_moving(
 	const struct layout_tree *tree,
 	uint32_t pin)
 {
+	/* A pin of the rolled scroller moves with the page as the scroller does. */
+	pin = layout_pin_outer(tree, pin);
+
 	/* Only a pin of the tree's table. */
 	if (pin == 0 || pin >= tree->pin_count)
 		return 0;
@@ -21554,6 +21625,7 @@ list_pins_apart(
 	const struct paint_item *item;
 	uint32_t open[PAINT_REMAP_DEPTH];
 	uint32_t pin;
+	uint32_t held;
 	size_t depth;
 	size_t index;
 	int backdrop;
@@ -21583,11 +21655,12 @@ list_pins_apart(
 		if (item->kind == PAINT_BACKDROP)
 			backdrop = 1;
 
-		/* A pin that does not move its box is none. */
+		/* A pin that does not move its box is none; a roll's pin is its scroller's, for a scroll of the page. */
 		pin = 0;
-		moving = list_pin_moving(tree, item->pin);
+		held = layout_pin_outer(tree, item->pin);
+		moving = list_pin_moving(tree, held);
 		if (moving)
-			pin = item->pin;
+			pin = held;
 		if (depth != 0 && open[depth - 1U] != pin)
 			return 1;
 		if (item->kind != PAINT_GROUP)
@@ -21610,10 +21683,85 @@ list_pins_apart(
 }
 
 /*
+ * Tells why moving the content of the rolled scroller in a list would not
+ * draw what painting the page again draws: the scroller is held in a group
+ * that does not move with its content (LAYOUT_ROLL_GROUP), or a group of the
+ * content holds items of another pin, or a backdrop filter is over a layer
+ * (LAYOUT_ROLL_NESTED); 0 when it would, and without a rolled scroller.
+ */
+static unsigned
+list_roll_apart(
+	const struct paint_list *list,
+	const struct layout_tree *tree)
+{
+	const struct paint_item *item;
+	uint32_t open[PAINT_REMAP_DEPTH];
+	uint32_t base;
+	uint32_t pin;
+	uint32_t group;
+	size_t depth;
+	size_t index;
+	unsigned flags;
+	int backdrop;
+	int layers;
+	int rolled;
+	int held;
+
+	if (tree->roll_box == NULL)
+		return 0U;
+
+	/* Each item against the pin of the group it is in. */
+	base = layout_roll_base(tree);
+	flags = 0U;
+	depth = 0;
+	backdrop = 0;
+	for (index = 0; index < list->items.count; index++) {
+		item = wb_vector_at(&list->items, index);
+		if (item->kind == PAINT_GROUP_END) {
+			if (depth != 0)
+				depth--;
+			continue;
+		}
+		if (item->kind == PAINT_CLIP || item->kind == PAINT_UNCLIP)
+			continue;
+		if (item->kind == PAINT_BACKDROP)
+			backdrop = 1;
+
+		/* A group that stays holds content that moves, or one that moves holds items that move otherwise. */
+		pin = item->pin;
+		if (depth != 0) {
+			group = open[depth - 1U];
+			rolled = pin >= base && pin - base < tree->roll_count;
+			held = group >= base && group - base < tree->roll_count;
+			if (!held && rolled)
+				flags |= LAYOUT_ROLL_GROUP;
+			if (held && pin != group)
+				flags |= LAYOUT_ROLL_NESTED;
+		}
+		if (item->kind != PAINT_GROUP)
+			continue;
+		if (depth == PAINT_REMAP_DEPTH)
+			return flags | LAYOUT_ROLL_NESTED;
+		open[depth] = pin;
+		depth++;
+	}
+
+	/* A backdrop filter over a video's layer or a frame. */
+	if (backdrop) {
+		layers = list_holds_layers(list);
+		if (layers)
+			flags |= LAYOUT_ROLL_NESTED;
+	}
+
+	return flags;
+}
+
+/*
  * Gives what a pin moved its box down since the list was painted, to take an
  * item painted of the tree now back to where the list's items are: nothing for
  * a pin that does not move its box.  Reports 0, or EAGAIN when the list cannot
  * take it: its pins may not move it, or the move is a fraction of a pixel.
+ * A roll's pin is to be the list's, and is taken back as its scroller is.
  */
 static int
 list_pin_moved(
@@ -21622,10 +21770,29 @@ list_pin_moved(
 	uint32_t pin,
 	layout_unit *moved)
 {
+	const struct layout_pin *now;
+	const struct layout_pin *had;
+	uint32_t base;
 	int moving;
+	int differs;
 
 	/* A pin that does not move its box leaves its items where they are. */
 	*moved = 0;
+
+	/* A roll's pin is the list's in every field (both are copies of zeroed tables), or the drawing would move the items by stale numbers. */
+	base = layout_roll_base(tree);
+	if (tree->roll_box != NULL && pin >= base && pin - base < tree->roll_count) {
+		if (pin >= list->pin_count)
+			return EAGAIN;
+		now = &tree->roll_pins[pin - base];
+		had = &list->pins[pin];
+		differs = memcmp(had, now, sizeof(*now));
+		if (differs != 0)
+			return EAGAIN;
+		pin = now->outer;
+	}
+
+	/* A pin that does not move its box has nothing to take back. */
 	moving = list_pin_moving(tree, pin);
 	if (!moving)
 		return 0;
@@ -22909,6 +23076,7 @@ list_region_paint(
 	apart = list_pins_apart(&painted, tree);
 	if (apart)
 		painted.pins_apart = 1;
+	painted.roll_flags |= list_roll_apart(&painted, tree);
 	error = walk.error;
 
 	/* The boxes that stay with the viewport stand where the list has them, not where a scroll since moved them to. */
@@ -23009,6 +23177,8 @@ list_region_check(
 
 	/* Its pins may move it only as the list's may. */
 	if (painted->pins_apart && !list->pins_apart)
+		return EAGAIN;
+	if ((painted->roll_flags & ~list->roll_flags) != 0U)
 		return EAGAIN;
 	for (index = 0; index < painted->items.count; index++) {
 		item = wb_vector_at(&painted->items, index);

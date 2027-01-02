@@ -4013,6 +4013,8 @@ paint_scene_alike(
 		scrolls[side].pin_scroll = pin_scroll;
 		scrolls[side].pins = lists[side]->pins;
 		scrolls[side].pin_count = lists[side]->pin_count;
+		scrolls[side].roll_y = 0;
+		scrolls[side].roll_set = 0;
 		at[side] = gpu_stage_cover(lists[side], &scrolls[side], extent);
 		spans[side] = 0;
 	}
@@ -4460,6 +4462,8 @@ gpu_replay(
 		return 0;
 	if (scroll->scroll_y != gpu->replay_scroll.scroll_y || scroll->pin_scroll != gpu->replay_scroll.pin_scroll ||
 	    scroll->pins != gpu->replay_scroll.pins || scroll->pin_count != gpu->replay_scroll.pin_count)
+		return 0;
+	if (scroll->roll_y != gpu->replay_scroll.roll_y || scroll->roll_set != gpu->replay_scroll.roll_set)
 		return 0;
 	if (extent.width != gpu->replay_extent.width || extent.height != gpu->replay_extent.height)
 		return 0;

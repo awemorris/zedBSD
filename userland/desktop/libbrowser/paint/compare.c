@@ -194,6 +194,10 @@ paint_heads_differ(
 		return "pin_flags";
 	else if (first->pin_count != second->pin_count)
 		return "pin_count";
+	else if (first->roll != second->roll)
+		return "roll";
+	else if (first->roll_flags != second->roll_flags)
+		return "roll_flags";
 
 	/* Each pin. */
 	for (index = 0; index < first->pin_count; index++) {
@@ -503,6 +507,12 @@ compare_pin(
 		return "pin.low";
 	else if (first->high != second->high)
 		return "pin.high";
+	else if (first->outer != second->outer)
+		return "pin.outer";
+	else if (first->rolled != second->rolled)
+		return "pin.rolled";
+	else if (first->port_block != second->port_block)
+		return "pin.port_block";
 
 	/* Succeeded: the same pin. */
 	return NULL;
