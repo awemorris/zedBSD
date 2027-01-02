@@ -465,8 +465,42 @@ entry_of(
 	entry.pending = pending;
 	entry.blocked = blocked;
 	entry.total = -1;
+	ol_work_clear(&entry.work);
 	snprintf(entry.error, sizeof(entry.error), "%s", error);
 	return entry;
+}
+
+/* Puts a list of the service under way on a status: the items known and their whole (-1: unknown). */
+static void
+work_lists(
+	struct ol_status_account *entry,
+	int64_t done,
+	int64_t total)
+{
+	entry->work.listing = 1;
+	entry->work.list_done = done;
+	entry->work.list_total = total;
+}
+
+/* Puts files being sent and fetched on a status, with the percents of their bytes (-1: unknown). */
+static void
+work_moves(
+	struct ol_status_account *entry,
+	int64_t up_files,
+	int64_t up_all,
+	int up_percent,
+	int64_t down_files,
+	int64_t down_all,
+	int down_percent,
+	int percent)
+{
+	entry->work.up_files = up_files;
+	entry->work.up_all = up_all;
+	entry->work.up_percent = up_percent;
+	entry->work.down_files = down_files;
+	entry->work.down_all = down_all;
+	entry->work.down_percent = down_percent;
+	entry->work.percent = percent;
 }
 
 /* Says one state and compares the sentence and its kind. */
@@ -621,16 +655,84 @@ test_lines(void)
 	e.total = 0;
 	LINE(e, SE_CLOUD_LINE_PLAIN, "Syncing");
 
-	/* At rest: never, today, another day; an account not taken up yet. */
+	/* A list under way: the items alone, with the whole of the last one, and never past 99. */
+	e = entry_of("syncing", 0, 0U, 0U, "");
+	work_lists(&e, 120500, -1);
+	PART_LINE(e, 2U, SE_CLOUD_LINE_PLAIN, "Listing 120,500 items");
+	work_lists(&e, 120500, 249300);
+	PART_LINE(e, 2U, SE_CLOUD_LINE_PLAIN, "Listing 120,500 of about 249,300 items (48%)");
+	work_lists(&e, 249300, 249300);
+	PART_LINE(e, 2U, SE_CLOUD_LINE_PLAIN, "Listing 249,300 of about 249,300 items (99%)");
+	work_lists(&e, 999, 0);
+	PART_LINE(e, 2U, SE_CLOUD_LINE_PLAIN, "Listing 999 items");
+
+	/* A list that waits for the service, and one stopped by the network or the switch. */
+	e = entry_of("waiting", 0, 0U, 0U, "service");
+	work_lists(&e, 120500, 249300);
+	PART_LINE(e, 2U, SE_CLOUD_LINE_PLAIN, "Waiting for the service (120,500 items so far)");
+	e = entry_of("offline", 0, 0U, 0U, "offline");
+	work_lists(&e, 120500, 249300);
+	PART_LINE(e, 2U, SE_CLOUD_LINE_PLAIN, "Offline - the list is not complete (120,500 items)");
+	e = entry_of("idle", today, 0U, 0U, "offline");
+	work_lists(&e, 1000, -1);
+	PART_LINE(e, 2U, SE_CLOUD_LINE_PLAIN, "Offline - the list is not complete (1,000 items)");
+	e = entry_of("paused", today, 0U, 0U, "");
+	work_lists(&e, 120500, 249300);
+	PART_LINE(e, 2U, SE_CLOUD_LINE_PLAIN, "Off - the list is not complete (120,500 items)");
+	e = entry_of("paused", today, 2U, 0U, "");
+	work_lists(&e, 120500, -1);
+	PART_LINE(e, 2U, SE_CLOUD_LINE_PLAIN, "Off \xc2\xb7 2 changes kept");
+
+	/* Files sent, fetched and both, with and without a percent. */
+	e = entry_of("idle", today, 0U, 0U, "");
+	work_moves(&e, 3, 12, 45, 0, 0, -1, 45);
+	PART_LINE(e, 2U, SE_CLOUD_LINE_PLAIN, "Uploading 3 of 12 (45%)");
+	work_moves(&e, 3, 12, -1, 0, 0, -1, -1);
+	PART_LINE(e, 2U, SE_CLOUD_LINE_PLAIN, "Uploading 3 of 12");
+	work_moves(&e, 1200, 2500, 48, 0, 0, -1, 48);
+	PART_LINE(e, 2U, SE_CLOUD_LINE_PLAIN, "Uploading 1,200 of 2,500 (48%)");
+	work_moves(&e, 0, 0, -1, 3, 12, 45, 45);
+	PART_LINE(e, 2U, SE_CLOUD_LINE_PLAIN, "Downloading 3 of 12 (45%)");
+	work_moves(&e, 0, 0, -1, 3, 12, -1, -1);
+	PART_LINE(e, 2U, SE_CLOUD_LINE_PLAIN, "Downloading 3 of 12");
+	work_moves(&e, 3, 12, 45, 2, 8, 20, 38);
+	PART_LINE(e, 2U, SE_CLOUD_LINE_PLAIN, "Syncing 5 of 20 (38%)");
+	work_moves(&e, 3, 12, -1, 2, 8, -1, -1);
+	PART_LINE(e, 2U, SE_CLOUD_LINE_PLAIN, "Syncing 5 of 20");
+
+	/* A fault stays said over the files being sent. */
+	e = entry_of("syncing", today, 1U, 1U, "");
+	work_moves(&e, 3, 12, 45, 0, 0, -1, 45);
+	PART_LINE(e, 2U, SE_CLOUD_LINE_BAD, "1 change could not be saved. Open Files to check it.");
+	e = entry_of("full", today, 0U, 0U, "full");
+	work_moves(&e, 3, 12, 45, 0, 0, -1, 45);
+	PART_LINE(e, 2U, SE_CLOUD_LINE_BAD, "The service is out of storage.");
+
+	/* The storage's total is of bytes, so it is not said as items; the mail's is. */
+	e = entry_of("syncing", today, 0U, 0U, "");
+	e.total = 200;
+	e.done = 30;
+	PART_LINE(e, 2U, SE_CLOUD_LINE_PLAIN, "Syncing");
+	LINE(e, SE_CLOUD_LINE_PLAIN, "Syncing (30 of 200)");
+
+	/* Never through once: getting ready, or trying again after the service's failure. */
 	e = entry_of("idle", 0, 0U, 0U, "");
-	LINE(e, SE_CLOUD_LINE_PLAIN, "Not synced yet");
+	LINE(e, SE_CLOUD_LINE_PLAIN, "Getting ready");
+	e = entry_of("syncing", 0, 0U, 0U, "");
+	LINE(e, SE_CLOUD_LINE_PLAIN, "Getting ready");
+	e = entry_of("waiting", 0, 0U, 0U, "service");
+	LINE(e, SE_CLOUD_LINE_PLAIN, "Trying again");
+	e = entry_of("waiting", 0, 0U, 0U, "");
+	LINE(e, SE_CLOUD_LINE_PLAIN, "Getting ready");
+	line_is(NULL, 1, now, 0U, SE_CLOUD_LINE_PLAIN, "Getting ready", __LINE__);
+
+	/* At rest: today, another day, and waiting for the service after once. */
 	e = entry_of("idle", today, 0U, 0U, "");
 	LINE(e, SE_CLOUD_LINE_PLAIN, "Last synced 10:32");
 	e = entry_of("idle", yesterday, 0U, 0U, "");
 	LINE(e, SE_CLOUD_LINE_PLAIN, "Last synced 2026-03-14");
 	e = entry_of("waiting", today, 0U, 0U, "service");
 	LINE(e, SE_CLOUD_LINE_PLAIN, "Last synced 10:32");
-	line_is(NULL, 1, now, 0U, SE_CLOUD_LINE_PLAIN, "Not synced yet", __LINE__);
 }
 
 /* Sets the status of all three daemons for the first account. */

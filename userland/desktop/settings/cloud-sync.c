@@ -49,6 +49,8 @@ static void cloud_sync_send(struct se_app *app, unsigned index, unsigned op, int
 static const struct ol_status_account *cloud_sync_entry(const struct ol_status *status, const char *id);
 static void cloud_sync_time(int64_t when, int64_t now, char *words, size_t size);
 static void cloud_sync_count(const char *pattern, uint64_t count, const char *app_name, char *text, size_t size);
+static void cloud_sync_number(int64_t number, char *text, size_t size);
+static int cloud_sync_work(const struct ol_status_account *entry, char *text, size_t size);
 static void cloud_sync_word(const char *word, int with_next, char *text, size_t size);
 
 /*
@@ -213,6 +215,7 @@ se_cloud_sync_line(
 	char when[CLOUD_NUMBER];
 	char first[CLOUD_NUMBER];
 	char second[CLOUD_NUMBER];
+	char items[CLOUD_NUMBER];
 	const char *phase;
 	const char *word;
 	int held;
@@ -221,6 +224,7 @@ se_cloud_sync_line(
 	int differs;
 	int syncing;
 	int waiting;
+	int worked;
 
 	/* A sign-in is asked for on the card itself. */
 	text[0] = '\0';
@@ -248,18 +252,23 @@ se_cloud_sync_line(
 		return SE_CLOUD_LINE_PLAIN;
 	}
 
-	/* Stopped, with what waits for it. */
+	/* Stopped, with what waits for it, or a list left half way. */
 	paused = entry->paused;
 	differs = strcmp(phase, "paused");
 	if (differs == 0)
 		paused = 1;
-	if (paused != 0 && entry->pending == 0U) {
-		(void)snprintf(text, size, "%s", kl_tr("Off"));
+	if (paused != 0 && entry->pending > 0U) {
+		pattern = kl_trn("Off \xc2\xb7 {1} change kept", "Off \xc2\xb7 {1} changes kept", (unsigned long)entry->pending);
+		cloud_sync_count(pattern, entry->pending, NULL, text, size);
+		return SE_CLOUD_LINE_PLAIN;
+	}
+	if (paused != 0 && entry->work.listing != 0) {
+		cloud_sync_number(entry->work.list_done, items, sizeof(items));
+		(void)kl_tr_format(text, size, kl_tr("Off - the list is not complete ({1} items)"), items, (const char *)NULL);
 		return SE_CLOUD_LINE_PLAIN;
 	}
 	if (paused != 0) {
-		pattern = kl_trn("Off \xc2\xb7 {1} change kept", "Off \xc2\xb7 {1} changes kept", (unsigned long)entry->pending);
-		cloud_sync_count(pattern, entry->pending, NULL, text, size);
+		(void)snprintf(text, size, "%s", kl_tr("Off"));
 		return SE_CLOUD_LINE_PLAIN;
 	}
 
@@ -323,10 +332,15 @@ se_cloud_sync_line(
 		return SE_CLOUD_LINE_BAD;
 	}
 
-	/* No network: when it last worked, if it ever did. */
+	/* No network: a list left half way, else when it last worked, if it ever did. */
 	differs = strcmp(phase, "offline");
 	if (differs != 0)
 		differs = strcmp(word, "offline");
+	if (differs == 0 && entry->work.listing != 0) {
+		cloud_sync_number(entry->work.list_done, items, sizeof(items));
+		(void)kl_tr_format(text, size, kl_tr("Offline - the list is not complete ({1} items)"), items, (const char *)NULL);
+		return SE_CLOUD_LINE_PLAIN;
+	}
 	if (differs == 0 && entry->last == 0) {
 		(void)snprintf(text, size, "%s", kl_tr("Offline"));
 		return SE_CLOUD_LINE_PLAIN;
@@ -337,7 +351,12 @@ se_cloud_sync_line(
 		return SE_CLOUD_LINE_PLAIN;
 	}
 
-	/* What is under way. */
+	/* A list of the service, or files being sent and fetched. */
+	worked = cloud_sync_work(entry, text, size);
+	if (worked != 0)
+		return SE_CLOUD_LINE_PLAIN;
+
+	/* What else is under way. */
 	syncing = 0;
 	differs = strcmp(phase, "syncing");
 	if (differs == 0)
@@ -347,8 +366,8 @@ se_cloud_sync_line(
 	if (differs == 0)
 		waiting = 1;
 
-	/* How far a long synchronization is, what is being sent, or that one runs. */
-	if (syncing != 0 && entry->total > 0) {
+	/* How far a long synchronization is (the storage's total is of bytes, not of items), or what is being sent. */
+	if (syncing != 0 && part != 2U && entry->total > 0) {
 		(void)snprintf(first, sizeof(first), "%lld", (long long)entry->done);
 		(void)snprintf(second, sizeof(second), "%lld", (long long)entry->total);
 		(void)kl_tr_format(text, size, kl_tr("Syncing ({1} of {2})"), first, second, (const char *)NULL);
@@ -359,16 +378,25 @@ se_cloud_sync_line(
 		cloud_sync_count(pattern, entry->pending, NULL, text, size);
 		return SE_CLOUD_LINE_PLAIN;
 	}
+
+	/* Never through once: trying again after the service's failure, else getting ready. */
+	differs = strcmp(word, "service");
+	if (entry->last == 0 && waiting != 0 && differs == 0) {
+		(void)snprintf(text, size, "%s", kl_tr("Trying again"));
+		return SE_CLOUD_LINE_PLAIN;
+	}
+	if (entry->last == 0) {
+		(void)snprintf(text, size, "%s", kl_tr("Getting ready"));
+		return SE_CLOUD_LINE_PLAIN;
+	}
+
+	/* A short check of a use that has been through before. */
 	if (syncing != 0) {
 		(void)snprintf(text, size, "%s", kl_tr("Syncing"));
 		return SE_CLOUD_LINE_PLAIN;
 	}
 
 	/* At rest: when it last synced. */
-	if (entry->last == 0) {
-		(void)snprintf(text, size, "%s", kl_tr("Not synced yet"));
-		return SE_CLOUD_LINE_PLAIN;
-	}
 	cloud_sync_time(entry->last, now, when, sizeof(when));
 	(void)kl_tr_format(text, size, kl_tr("Last synced {1}"), when, (const char *)NULL);
 
@@ -687,6 +715,126 @@ cloud_sync_count(
 	/* The number, written into the form of the language. */
 	(void)snprintf(number, sizeof(number), "%llu", (unsigned long long)count);
 	(void)kl_tr_format(text, size, pattern, number, app_name, (const char *)NULL);
+}
+
+/* Writes a count with a comma between each three digits. */
+static void
+cloud_sync_number(
+	int64_t number,
+	char *text,
+	size_t size)
+{
+	char digits[CLOUD_NUMBER];
+	size_t length;
+	size_t used;
+	size_t at;
+
+	/* The digits by themselves; a count is never below zero. */
+	if (number < 0)
+		number = 0;
+	(void)snprintf(digits, sizeof(digits), "%lld", (long long)number);
+	length = strlen(digits);
+
+	/* Copies them, with a comma before each group of three from the end. */
+	used = 0U;
+	for (at = 0U; at < length && used + 2U < size; at++) {
+		if (at != 0U && (length - at) % 3U == 0U)
+			text[used++] = ',';
+		text[used++] = digits[at];
+	}
+
+	text[used] = '\0';
+}
+
+/*
+ * Says the work under way of an account: a list of the service (going, or
+ * waiting for the service), else the files being sent and fetched.  Returns
+ * 1 when text was written.
+ */
+static int
+cloud_sync_work(
+	const struct ol_status_account *entry,
+	char *text,
+	size_t size)
+{
+	const struct ol_work *work;
+	const char *measured;
+	const char *counted;
+	char done_words[CLOUD_NUMBER];
+	char all_words[CLOUD_NUMBER];
+	char percent_words[CLOUD_NUMBER];
+	int64_t done;
+	int64_t all;
+	int percent;
+	int waiting;
+	int failed;
+
+	/* A list under way goes before the files, which may be moving beside it. */
+	work = &entry->work;
+	if (work->listing != 0) {
+		cloud_sync_number(work->list_done, done_words, sizeof(done_words));
+
+		/* The service did not answer, and the list goes on when it does. */
+		waiting = strcmp(entry->phase, "waiting");
+		failed = strcmp(entry->error, "service");
+		if (waiting == 0 && failed == 0) {
+			(void)kl_tr_format(text, size, kl_tr("Waiting for the service ({1} items so far)"), done_words, (const char *)NULL);
+			return 1;
+		}
+
+		/* The whole of the last list, when there was one, says how far this is. */
+		percent = ol_work_list_percent(work);
+		if (percent >= 0) {
+			cloud_sync_number(work->list_total, all_words, sizeof(all_words));
+			(void)snprintf(percent_words, sizeof(percent_words), "%d", percent);
+			(void)kl_tr_format(text, size, kl_tr("Listing {1} of about {2} items ({3}%)"), done_words, all_words, percent_words, (const char *)NULL);
+			return 1;
+		}
+
+		/* Succeeded: only the items known so far. */
+		(void)kl_tr_format(text, size, kl_tr("Listing {1} items"), done_words, (const char *)NULL);
+		return 1;
+	}
+
+	/* Nothing being sent or fetched. */
+	if (work->up_all <= 0 && work->down_all <= 0)
+		return 0;
+
+	/* The words of the way, and its files and percent of bytes; both ways are counted together. */
+	if (work->down_all <= 0) {
+		done = work->up_files;
+		all = work->up_all;
+		percent = work->up_percent;
+		measured = kl_tr("Uploading {1} of {2} ({3}%)");
+		counted = kl_tr("Uploading {1} of {2}");
+	} else if (work->up_all <= 0) {
+		done = work->down_files;
+		all = work->down_all;
+		percent = work->down_percent;
+		measured = kl_tr("Downloading {1} of {2} ({3}%)");
+		counted = kl_tr("Downloading {1} of {2}");
+	} else {
+		done = work->up_files + work->down_files;
+		all = work->up_all + work->down_all;
+		percent = work->percent;
+		measured = kl_tr("Syncing {1} of {2} ({3}%)");
+		counted = kl_tr("Syncing {1} of {2}");
+	}
+
+	/* The files through of all of them. */
+	cloud_sync_number(done, done_words, sizeof(done_words));
+	cloud_sync_number(all, all_words, sizeof(all_words));
+
+	/* Without a percent of the bytes only the files are counted. */
+	if (percent < 0) {
+		(void)kl_tr_format(text, size, counted, done_words, all_words, (const char *)NULL);
+		return 1;
+	}
+	(void)snprintf(percent_words, sizeof(percent_words), "%d", percent);
+	(void)kl_tr_format(text, size, measured, done_words, all_words, percent_words, (const char *)NULL);
+
+	/* Succeeded: the files and the percent are said. */
+	return 1;
 }
 
 /* Writes the sentence of one of the system's fixed reason words, with what to do when asked. */
