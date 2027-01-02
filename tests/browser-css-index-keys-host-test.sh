@@ -5,7 +5,7 @@
 #   html, quirks, xhtml: random changes of the classes, attributes, places and
 #     sheets of elements of three namespaces, with the styles after each step
 #     compared with the answers of matches(), which looks nothing up;
-#   count: the rules tried for an element when thousands name attributes that it, or what is around it, has not.
+#   count: the rules tried for an element when thousands name attributes that it, or what is around it, has not, or has with another value.
 # Last line: browser-css-index-keys-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-css-index-keys-host-test.sh [WORK_DIR]
 # Copyright (C) 2027 Awe Morris; SPDX-License-Identifier: Zlib
@@ -48,7 +48,13 @@ const rules = [
 	['@layer l { [data-y] i {P} }', '[data-y] i'], ['@container (min-width: 0px) { [data-y] {P} }', null],
 	'i[data-y]:is(*, .a)', 'I[DATA-X]', 'p[data-x][type]', 'i[type]', 'i:is([data-x])', '[data-x] i', '[DATA-Y] i[data-x]', '[data-x][data-y] > p', '[data-x] .a ~ i',
 	'[data-x] + [data-y] i', ':is([data-x] > i) + *', ':is([data-x], [data-y]) i', 'i:not([data-x] i)', '[*|data-y] i', '[viewBox] g', '[viewbox] *', '[type] + * > *',
-	'[data-x="1"] i', '[data-y="0"] > [data-x] *', ':root[data-y] [data-x] .b', '[id] i', '[class] i', ':is([data-x]:not(.a)) :is([data-y] .b)'
+	'[data-x="1"] i', '[data-y="0"] > [data-x] *', ':root[data-y] [data-x] .b', '[id] i', '[class] i', ':is([data-x]:not(.a)) :is([data-y] .b)',
+	'[type="TEXT"] *', '[type="TEXT" s] *', '[type="text" i] > *', '[data-x="a" i] *', '[data-x="A"] *', '[data-y=""] *', '[DATA-X="1"] I', '[*|data-y="1"] *',
+	'[data-x="' + 'l'.repeat(70) + '"] *', '[data-x^="l"] *', '[id="one"] *', '[class="a"] *', '[data-x="1"][data-y="0"] .a + *', ':is([data-x="1"] > i) ~ *', 'i:not([data-x="0"] *)',
+	['@scope ([data-x="1"]) { .b {P} }', '[data-x="1"] .b'], ['@scope (i, .a[data-y]) { :scope {P} }', 'i, .a[data-y]'],
+	['@scope (.a) { @scope (.b) { i {P} } }', '.a .b i'], ['@scope ([data-x]) { @scope (:scope > .b) { i {P} } }', '[data-x] > .b i'],
+	['@scope (.a i, [data-y="0"]) { * {P} }', ':is(.a i, [data-y="0"]) *'], ['@scope (#one > [DATA-X]) { & {P} .c {P} }', '#one > [DATA-X], #one > [DATA-X] .c'],
+	['@scope (:nth-child(2)) { .b {P} }', ':nth-child(2) .b'], ['@scope (:is(.a, .b)) { i {P} }', ':is(.a, .b) i']
 ].map(rule => typeof rule === 'string' ? [rule + ' {P}', rule] : rule).filter(rule => rule[1] !== null);
 const style = (text, into) => {
 	const one = document.createElementNS(html, 'style');
@@ -97,7 +103,8 @@ function attribute(element) {
 	if (element.hasAttributeNS(space, local))
 		element.removeAttributeNS(space, local);
 	else
-		element.setAttributeNS(space, name, name === 'id' ? 'one' : name === 'type' ? ['text', 'TEXT'][random(2)] : String(random(2)));
+		element.setAttributeNS(space, name, name === 'id' ? 'one' : name === 'type' ? ['text', 'TEXT'][random(2)] :
+		    random(4) ? String(random(2)) : ['', 'a', 'A', 'l'.repeat(70)][random(4)]);
 }
 const changes = [
 	() => attribute(any()), () => attribute(any()), () => attribute(any()), () => attribute(any()),
@@ -176,12 +183,14 @@ let text = '';
 for (let i = 0; i < 500; i++)
 	text += '[data-n' + i + '] { top: 1px } :is(.n' + i + ') > i { top: 1px } :root { --n' + i + ': 1 } :where(.n' + i + ') { left: 1px } ' +
 	    '.n' + i + ' [data-n' + i + ']:is(*, .x) { left: 1px } :root[data-n' + i + '] .m' + i + ' { left: 1px } ' +
-	    'i[data-h' + i + '] { left: 1px } [data-g' + i + '] > i { left: 1px } [data-g' + i + '] .a ~ [data-h] { left: 1px }\n';
+	    'i[data-h' + i + '] { left: 1px } [data-g' + i + '] > i { left: 1px } [data-g' + i + '] .a ~ [data-h] { left: 1px } ' +
+	    '[data-v="w' + i + '"] i { left: 1px }\n';
 document.getElementById('sheet').textContent = text;
 for (let i = 0; i < 300; i++) {
 	const one = document.createElement('p');
 	one.id = 'e' + i;
 	one.dataset['n' + i] = 'x';
+	one.dataset.v = 'x' + i;
 	one.className = 'n' + i;
 	one.innerHTML = '<i data-h="x">x</i>';
 	document.body.append(one);

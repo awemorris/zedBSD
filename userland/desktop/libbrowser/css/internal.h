@@ -1402,12 +1402,15 @@ struct css_scope {
 /* How many names of a selector's ancestor compounds its index entry keeps for the cascade's ancestor filter. */
 #define CSS_INDEX_ANCESTORS 4
 
+/* The longest value of an attribute the ancestor filter tells from the others of its name. */
+#define CSS_INDEX_VALUE_MAX 64U
+
 /*
  * One selector of the rule index: the rule and which of its selectors, and
  * the hashes (css_index_name_hash) of up to CSS_INDEX_ANCESTORS ids,
- * classes, types and names of attributes its compounds ask of the element's
- * ancestors (0 ends them; none when the selector may reach anything but the
- * ancestors).
+ * classes, types and names of attributes (with the value, where a whole one is
+ * asked: css_index_value_hash) its compounds ask of the element's ancestors
+ * (0 ends them; none when the selector may reach anything but the ancestors).
  */
 struct css_index_entry {
 	uint32_t rule;
@@ -1916,6 +1919,7 @@ int css_units_equal_ascii(const uint16_t *units, size_t length, const char *asci
 int css_index_build(struct css_sheet *sheet);
 const struct css_index_bucket *css_index_find(const struct css_index_table *table, const struct vm_string *key);
 uint32_t css_index_name_hash(const struct vm_string *name);
+uint32_t css_index_value_hash(const struct vm_string *name, const struct vm_string *value);
 unsigned css_index_user_state(int pseudo);
 
 /* Writes a math function as style values are written (anchor.c); handled 0 when it is as it was. */

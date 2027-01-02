@@ -540,7 +540,7 @@ struct cascade_has_slot {
 #define CASCADE_MERGE_RUNS 16
 
 /* The counters of the ancestor filter: 2 to the CASCADE_FILTER_BITS, each found by CASCADE_FILTER_BITS bits of a name's hash. */
-#define CASCADE_FILTER_BITS 12
+#define CASCADE_FILTER_BITS 14
 #define CASCADE_FILTER_SIZE (1U << CASCADE_FILTER_BITS)
 
 /* An ancestor the filter holds: the element, and where the run of filter_hashes its names added starts (the run ends where the next ancestor's starts). */
@@ -1735,12 +1735,15 @@ static int cascade_hint_keywords(struct wb_units *units, const struct vm_string 
 static int cascade_hint_list_letter(struct wb_units *units, const struct vm_string *value, const struct cascade_hint_keyword *keywords);
 static int cascade_element_keys(struct css_engine *engine, struct dom_element *element, struct vm_string **id, struct vm_string **type);
 static int cascade_attribute_keys(struct css_engine *engine, const struct dom_element *element);
+static int cascade_attribute_key(struct css_engine *engine, struct vm_string **name);
 static int cascade_is_root(const struct dom_element *element);
 static int cascade_name_atoms(struct css_engine *engine, struct dom_element *element, struct vm_string **id, struct vm_string **type);
 static void cascade_filter_sync(struct css_engine *engine, struct dom_element *element);
 static struct dom_element *cascade_filter_parent(const struct dom_element *element);
 static int cascade_filter_push(struct css_engine *engine, struct dom_element *element);
 static int cascade_filter_add(struct css_engine *engine, const struct vm_string *name);
+static int cascade_filter_count(struct css_engine *engine, uint32_t hash);
+static int cascade_filter_has(const struct css_engine *engine, uint32_t hash);
 static void cascade_filter_pop(struct css_engine *engine, size_t count);
 static int cascade_filter_passes(const struct css_engine *engine, const struct css_index_entry *entry);
 static int cascade_merge_runs(struct css_engine *engine, const struct css_index_entry **list, size_t *count);
@@ -1750,6 +1753,7 @@ static int cascade_collect_sheet(struct css_engine *engine, struct dom_element *
 static int cascade_entry_compare(const void *left, const void *right);
 static int cascade_add_declarations(struct wb_vector *matches, const struct css_declaration *declarations, size_t count, int origin, uint32_t specificity, uint32_t proximity, int layer, uint64_t order, const struct dom_node *tree, uint32_t context);
 static struct dom_element *cascade_scope_parent(const struct css_engine *engine, struct dom_element *element);
+static int cascade_scope_above(const struct css_engine *engine, const struct css_scope *scope);
 static int cascade_scoped_matches(struct css_engine *engine, struct dom_element *element, const struct css_scope *scope, const struct css_selector *selector, uint32_t *proximity);
 static int cascade_scope_root(struct css_engine *engine, struct dom_element *root, const struct css_scope *scope);
 static int cascade_scope_root_compute(struct css_engine *engine, struct dom_element *root, const struct css_scope *scope);
@@ -15708,9 +15712,7 @@ cascade_attribute_keys(
 	struct vm_string *const *keys;
 	struct vm_string *name;
 	size_t index;
-	size_t position;
 	size_t at;
-	uint16_t unit;
 	int folds;
 	int error;
 
@@ -15724,16 +15726,9 @@ cascade_attribute_keys(
 
 		/* Elsewhere a name in another case may be meant: its lower case form, found without making one. */
 		if (folds) {
-			wb_units_clear(&engine->work.word);
-			for (position = 0; position < name->length; position++) {
-				unit = vm_string_at(name, position);
-				if (unit >= 'A' && unit <= 'Z')
-					unit = (uint16_t)(unit + 0x20U);
-				error = wb_units_append(&engine->work.word, &unit, 1);
-				if (error != 0)
-					return ENOMEM;
-			}
-			name = css_atom_find_units(engine->heap, engine->work.word.data, engine->work.word.length);
+			error = cascade_attribute_key(engine, &name);
+			if (error != 0)
+				return ENOMEM;
 			if (name == NULL)
 				continue;
 		}
@@ -15757,6 +15752,32 @@ cascade_attribute_keys(
 	}
 
 	/* Succeeded: the names are found. */
+	return 0;
+}
+
+/* Turns an attribute's name into its lower case form, found among the atoms without making one (NULL: no sheet names it). */
+static int
+cascade_attribute_key(
+	struct css_engine *engine,
+	struct vm_string **name)
+{
+	size_t position;
+	uint16_t unit;
+	int error;
+
+	/* The characters, folded. */
+	wb_units_clear(&engine->work.word);
+	for (position = 0; position < (*name)->length; position++) {
+		unit = vm_string_at(*name, position);
+		if (unit >= 'A' && unit <= 'Z')
+			unit = (uint16_t)(unit + 0x20U);
+		error = wb_units_append(&engine->work.word, &unit, 1);
+		if (error != 0)
+			return ENOMEM;
+	}
+
+	/* Succeeded: the atom, or NULL. */
+	*name = css_atom_find_units(engine->heap, engine->work.word.data, engine->work.word.length);
 	return 0;
 }
 
@@ -15929,8 +15950,10 @@ cascade_filter_push(
 	struct vm_string *value;
 	struct vm_string *id;
 	struct vm_string *type;
+	struct vm_string *name;
 	size_t count;
 	size_t position;
+	int folds;
 	int error;
 
 	/* The ancestor goes on top first: the names it adds are taken out with it, even after a failure. */
@@ -15956,33 +15979,48 @@ cascade_filter_push(
 			error = cascade_filter_add(engine, atoms[position]);
 	}
 
-	/* The names of its attributes, as the index files them. */
-	if (error == 0)
-		error = cascade_attribute_keys(engine, element);
-	atoms = engine->work.attribute_keys.items;
-	for (position = 0; error == 0 && position < engine->work.attribute_keys.count; position++)
-		error = cascade_filter_add(engine, atoms[position]);
+	/* The names of its attributes, as the index files them, each alone and with its value. */
+	folds = cascade_type_folds(element) || cascade_names_exact(element);
+	for (position = 0; error == 0 && position < element->attribute_count; position++) {
+		attribute = &element->attributes[position];
+		name = attribute->name;
+		if (folds && name != NULL)
+			error = cascade_attribute_key(engine, &name);
+		if (error != 0 || name == NULL)
+			continue;
+		error = cascade_filter_add(engine, name);
+		if (error == 0 && attribute->value != NULL)
+			error = cascade_filter_count(engine, css_index_value_hash(name, attribute->value));
+	}
 
 	/* Succeeded, or failed with the names added so far in the filter. */
 	return error;
 }
 
-/* Adds a name (NULL: none) to the filter's counters, which stop at their largest value. */
+/* Adds a name (NULL: none) to the filter. */
 static int
 cascade_filter_add(
 	struct css_engine *engine,
 	const struct vm_string *name)
 {
-	uint32_t hash;
-	uint8_t *low;
-	uint8_t *high;
-
 	/* No name, nothing to add. */
 	if (name == NULL)
 		return 0;
+	return cascade_filter_count(engine, css_index_name_hash(name));
+}
+
+/* Adds a hash (0: none) to the filter's counters, which stop at their largest value. */
+static int
+cascade_filter_count(
+	struct css_engine *engine,
+	uint32_t hash)
+{
+	uint8_t *low;
+	uint8_t *high;
 
 	/* The hash, kept to be taken out again. */
-	hash = css_index_name_hash(name);
+	if (hash == 0U)
+		return 0;
 	if (wb_vector_push(&engine->work.filter_hashes, &hash) != 0)
 		return ENOMEM;
 	low = &engine->work.filter[hash & (CASCADE_FILTER_SIZE - 1U)];
@@ -16039,12 +16077,22 @@ cascade_filter_passes(
 		hash = entry->ancestors[position];
 		if (hash == 0)
 			break;
-		if (engine->work.filter[hash & (CASCADE_FILTER_SIZE - 1U)] == 0 || engine->work.filter[(hash >> CASCADE_FILTER_BITS) & (CASCADE_FILTER_SIZE - 1U)] == 0)
+		if (!cascade_filter_has(engine, hash))
 			return 0;
 	}
 
 	/* Every name may be there. */
 	return 1;
+}
+
+/* Tells whether the filter may hold a hash: its two counters are taken. */
+static int
+cascade_filter_has(
+	const struct css_engine *engine,
+	uint32_t hash)
+{
+	return engine->work.filter[hash & (CASCADE_FILTER_SIZE - 1U)] != 0U &&
+	    engine->work.filter[(hash >> CASCADE_FILTER_BITS) & (CASCADE_FILTER_SIZE - 1U)] != 0U;
 }
 
 /* Appends the index entries of a bucket (NULL: none) to the engine's candidates. */
@@ -16315,10 +16363,55 @@ cascade_scoped_matches(
 				}
 			}
 		}
+
+		/* The elements above are looked through only when one of them may be a root. */
+		if (root == element && !cascade_scope_above(engine, scope))
+			return 0;
 		generations++;
 	}
 
 	/* No root of the scope gives a match. */
+	return 0;
+}
+
+/* Tells whether an ancestor of the element being styled may be a root of a scope, by the names the last compound of each root selector asks for. */
+static int
+cascade_scope_above(
+	const struct css_engine *engine,
+	const struct css_scope *scope)
+{
+	const struct css_compound *compound;
+	const struct css_simple *simple;
+	uint32_t hash;
+	size_t index;
+	size_t position;
+
+	/* Not known without the filter, nor for a scope whose root no selector tells. */
+	if (!engine->work.filter_on || scope->roots == NULL)
+		return 1;
+
+	/* A selector whose every name some ancestor may have. */
+	for (index = 0; index < scope->root_count; index++) {
+		if (scope->roots[index].count == 0)
+			continue;
+		compound = &scope->roots[index].compounds[scope->roots[index].count - 1U];
+		for (position = 0; position < compound->count; position++) {
+			simple = &compound->simples[position];
+			if (simple->kind != CSS_SIMPLE_ID && simple->kind != CSS_SIMPLE_CLASS && simple->kind != CSS_SIMPLE_TYPE && simple->kind != CSS_SIMPLE_ATTRIBUTE)
+				continue;
+			hash = 0U;
+			if (simple->kind == CSS_SIMPLE_ATTRIBUTE && simple->match == CSS_MATCH_EQUAL)
+				hash = css_index_value_hash(simple->name, simple->value);
+			if (hash == 0U)
+				hash = css_index_name_hash(simple->name);
+			if (!cascade_filter_has(engine, hash))
+				break;
+		}
+		if (position == compound->count)
+			return 1;
+	}
+
+	/* No ancestor has the names of any. */
 	return 0;
 }
 
