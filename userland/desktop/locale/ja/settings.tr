@@ -893,9 +893,9 @@ msg	Gmail, Google Calendar, Google Drive	Gmail、Google カレンダー、Google
 # userland/desktop/settings/page-cloud.c:1680
 msg	iCloud Calendar	iCloud カレンダー
 # userland/desktop/settings/page-cloud.c:1805
-msg	Microsoft 365 · Exchange Online	Microsoft 365・Exchange Online
+msg	Microsoft 365 · Exchange · OneDrive	Microsoft 365・Exchange・OneDrive
 # userland/desktop/settings/page-cloud.c:1807
-msg	Outlook.com · OneDrive	Outlook.com・OneDrive
+msg	Outlook.com · Personal OneDrive	Outlook.com・個人用 OneDrive
 # userland/desktop/settings/page-cloud.c:1809
 msg	Google	Google
 # userland/desktop/settings/page-cloud.c:1811
