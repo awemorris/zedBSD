@@ -129,10 +129,12 @@ kwl_plain_bar_hit(
 			return KWL_PLAIN_HIT_CLOCK;
 	}
 
-	/* The status pill. */
+	/* The status pill; with the clock shown it reaches the clock's pill, as the two are drawn as one. */
 	if (layout->status_shown != 0) {
 		from = layout->status_x;
 		to = from + layout->status_width;
+		if (layout->clock_shown != 0)
+			to = layout->clock_pill_x;
 		if (x >= from && x < to)
 			return KWL_PLAIN_HIT_STATUS;
 	}
@@ -170,9 +172,9 @@ kwl_plain_route(
 	unsigned home_held,
 	enum kwl_plain_hit hit)
 {
-	/* An open popup takes every button; a press on a bar part closes it first. */
+	/* An open popup takes every button; a press on a bar part closes it first.  The status pill and the clock are the popups' own. */
 	if (popup_open != 0U) {
-		if (press != 0U && (hit == KWL_PLAIN_HIT_LAUNCHER || hit == KWL_PLAIN_HIT_CLOCK || hit == KWL_PLAIN_HIT_APP || hit == KWL_PLAIN_HIT_MORE))
+		if (press != 0U && (hit == KWL_PLAIN_HIT_LAUNCHER || hit == KWL_PLAIN_HIT_APP || hit == KWL_PLAIN_HIT_MORE))
 			return KWL_PLAIN_ROUTE_DISMISS_BAR;
 		return KWL_PLAIN_ROUTE_POPUPS;
 	}
