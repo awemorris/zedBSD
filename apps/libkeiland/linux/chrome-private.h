@@ -23,6 +23,9 @@
 #define KEIUI_CHROME_BUFFERS	3
 #define KEIUI_CHROME_TITLE	256
 
+/* The most widgets of the bar a press is told apart from its bare ground by. */
+#define KEIUI_CHROME_PLACES	32
+
 /*
  * The title bar of one window, from keiui_chrome_open to keiui_chrome_close:
  * its surface above the window's, what is drawn on it, and what it was last
@@ -48,6 +51,31 @@ struct keiui_chrome {
 	int server;
 	int active;
 	int tiled;
+
+	/* The bar's own pointer and its cursor shape, the surface of the bar's the pointer is over (NULL: none), where on it, and the serial of that enter. */
+	struct wl_pointer *pointer;
+	struct wp_cursor_shape_device_v1 *cursor_device;
+	struct wl_surface *over;
+	double pointer_x;
+	double pointer_y;
+	uint32_t enter_serial;
+
+	/*
+	 * The left button, held on a widget or on the bare bar (a move begins
+	 * once the pointer has gone far enough), and the last press on the bare
+	 * bar (its serial, place and time, 0 for none), for a move and for a
+	 * second press that maximizes.
+	 */
+	int widget_held;
+	int bare_held;
+	uint32_t press_serial;
+	double press_x;
+	double press_y;
+	uint64_t press_us;
+
+	/* The widgets of the frame last drawn, on which a press is not the bare bar's. */
+	struct kl_rect places[KEIUI_CHROME_PLACES];
+	unsigned place_count;
 
 	/* Whether the bar is to be drawn again, and the frame callback a redraw of the same size waits for. */
 	int dirty;
@@ -79,5 +107,11 @@ uint32_t keiui_chrome_top(const struct kl_window *window);
 
 /* Draws the bar, or takes it down, when what it shows changed (chrome.c). */
 void keiui_chrome_draw(struct keiui_chrome *chrome);
+
+/* Listens to the bar's pointer, once it has one (chrome-pointer.c). */
+void keiui_chrome_pointer_listen(struct keiui_chrome *chrome);
+
+/* Gives the bar's pointer and its cursor shape back, and forgets what it held (chrome-pointer.c). */
+void keiui_chrome_pointer_drop(struct keiui_chrome *chrome);
 
 #endif
