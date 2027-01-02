@@ -191,7 +191,10 @@ cl_send`, `struct cl_line`).  `account.[ch]` serializes tree and order updates
 under a single `cl_account_lock` that drains `ol_db_watch_take` in strict
 `a/` -> `q/` -> touched object order (rebuilding from `a/`, `q/`, and `i/drive/`
 when `all` is set), renumbers open remotely modified files when no active `k/w`
-write exists, and forgets stale unheld `k/c` copies.  `engine.[ch]` drives
+write exists, and forgets stale unheld `k/c` copies.  The queue is read before
+the items, so a change is first indexed without a place at the service;
+`cl_order_look` indexes the waiting changes of an object again each time its
+item is put into the tree, at the start and when the service moves it.  `engine.[ch]` drives
 `ol_sync_run` with a single `engine_took` ingestion filter (preserving `ours`
 and dropping stale `k/c` copies when size or timestamp changes under an
 identical QuickXorHash) and a 500,000-item `crowded` limit, queues edits through

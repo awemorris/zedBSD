@@ -4857,6 +4857,114 @@ list_put_files(
 	}
 }
 
+/* How many keys of the service's items were walked in the database, and a commit to make at the first of them. */
+static unsigned g_walk_items;
+static struct test_env *g_walk_env;
+
+int __real_ol_db_next(struct ol_db *db, const char *prefix, const char *after, char *key, size_t room);
+int __wrap_ol_db_next(struct ol_db *db, const char *prefix, const char *after, char *key, size_t room);
+
+/* Counts the walk over the service's items, and commits a new name of the first one while they are walked. */
+int
+__wrap_ol_db_next(
+	struct ol_db *db,
+	const char *prefix,
+	const char *after,
+	char *key,
+	size_t room)
+{
+	struct test_env *env;
+	struct ol_batch *batch;
+	void *value;
+	char *name;
+	size_t length;
+	int error;
+
+	error = __real_ol_db_next(db, prefix, after, key, room);
+	if (error != 0 || prefix == NULL || strcmp(prefix, "i/drive/") != 0)
+		return error;
+	g_walk_items++;
+
+	/* The last item walked has been passed by the time its new name is committed. */
+	env = g_walk_env;
+	if (env == NULL || after == NULL)
+		return error;
+	g_walk_env = NULL;
+	value = NULL;
+	batch = NULL;
+	CHECK(ol_db_get(db, after, &value, &length) == 0);
+	name = strstr(value, ".txt");
+	CHECK(name != NULL);
+	memcpy(name, ".new", 4U);
+	CHECK(ol_batch_new(&batch) == 0);
+	CHECK(ol_batch_put(batch, after, value, length) == 0);
+	CHECK(ol_db_commit(db, batch) == 0);
+	ol_batch_free(batch);
+	free(value);
+	return error;
+}
+
+/* How many of the root's objects have a name with the given end. */
+static unsigned
+count_names(
+	struct test_env *env,
+	const char *end)
+{
+	const char *object;
+	const char *parent;
+	const char *name;
+	size_t at;
+	size_t length;
+	unsigned count;
+
+	count = 0U;
+	at = 0U;
+	while (cl_tree_service_inside(env->acct->tree, env->model->root_id, &at, &object) == 0) {
+		CHECK(cl_tree_service_at(env->acct->tree, object, &parent, &name) == 0);
+		length = strlen(name);
+		if (length > strlen(end) && strcmp(name + length - strlen(end), end) == 0)
+			count++;
+	}
+	return count;
+}
+
+/*
+ * Test 17: an account that opens walks its items once, and a commit made while
+ * it does is in the tree at the next lock.
+ */
+static void
+test_group17_one_walk_at_start(const char *base)
+{
+	struct cl_model model;
+	struct test_env env;
+	unsigned round;
+
+	/* An account with 60 files, closed again. */
+	cl_model_init(&model, 'w', 1, 0, CL_NAMES_ONEDRIVE);
+	model.now_wall = fake_wall_now;
+	list_put_files(&model, 0U, 60U);
+	env_open(&env, base, "g17", &model, 1, 0);
+	env_sync_round(&env);
+	env_close(&env);
+
+	/* Without and then with a commit in the middle of the walk. */
+	for (round = 0U; round < 2U; round++) {
+		g_walk_items = 0U;
+		g_walk_env = round != 0U ? &env : NULL;
+		env_open(&env, base, "g17", &model, 1, 0);
+		g_walk_env = NULL;
+		cl_account_lock(env.acct);
+		CHECK(count_names(&env, ".txt") == 60U - round);
+		CHECK(count_names(&env, ".new") == round);
+		cl_account_unlock(env.acct);
+		if (g_walk_items > 62U)
+			printf("the items were walked more than once: %u keys\n", g_walk_items);
+		CHECK(g_walk_items >= 60U && g_walk_items <= 62U);
+		env_close(&env);
+	}
+	cl_model_destroy(&model);
+}
+
 /*
  * Test 16: the counts of a whole list, page by page, kept over a stop and a
  * fetch of everything again; a check for changes does not count.
@@ -4964,7 +5072,9 @@ main(int argc, char **argv)
 	base = argv[2];
 	(void)mkdir(base, 0700);
 
-	if (strcmp(mode, "again") == 0) {
+	if (strcmp(mode, "walk") == 0) {
+		test_group17_one_walk_at_start(base);
+	} else if (strcmp(mode, "again") == 0) {
 		test_group14_replaced_again(base);
 	} else if (strcmp(mode, "binned") == 0) {
 		test_binned_target_stays_away(base);
@@ -4990,6 +5100,7 @@ main(int argc, char **argv)
 		test_group13_two_machines(base);
 		test_binned_target_stays_away(base);
 		test_group16_list_counts(base);
+		test_group17_one_walk_at_start(base);
 		printf("cloud-engine (all): PASS\n");
 	} else if (strcmp(mode, "tsan") == 0) {
 		test_tsan(base);
