@@ -300,6 +300,25 @@ chunk read ahead.  Chunks of a `source` content come from the payload, with no
 network.  Other chunks look the item up (at most once a minute) and fail when
 its version is no longer the one opened.
 
+**Files asked for.**  DOWNLOAD leaves out the files already here whole (same
+size and version).  A folder, a file asked while eight or more are being
+fetched, and a file of a paused account go into a queue in the fetcher
+(`cl_fetch_ask`); one file asked alone otherwise starts at once, so that an
+error to start it is answered.  A thread of the fetcher takes the next queued
+file while fewer than eight are jobs, so that only a few files are open however
+many were asked; a file already queued is not queued twice.  Nothing starts
+when their bytes are more than the free space and the unused copies give above
+what stays free (`cl_store_room`; `ENOSPC`).  A fetch that runs short on the
+way does not touch what stays free: it ends with `ENOSPC`, the rest of the
+queue is dropped, and each file that had begun (one to eight) is a failed row
+`disk`.  STATUS then says `"no_room":1` in the account's `work` until the next
+DOWNLOAD that fits, or a FREE that lets something go.  A paused account starts
+nothing from the queue (what is under way finishes) and goes on after RESUME.
+Without a network a file from the queue waits there and is tried again half a
+minute later, while one file asked alone gives up.  The queue is only in the
+daemon's memory: when the daemon restarts, the queued fetches are lost (the
+files stay absent; ask again).
+
 **Verification.**  The last chunk a file still lacks is not handed over until
 the whole file (the parts present and that chunk) has the version's hash
 (QuickXorHash or SHA-256); a version without a hash is looked up once more
@@ -605,8 +624,9 @@ network and no mount; while a program still uses its mount that answers
 The kind's operations of the control socket, from `256` (`control.c`).  They
 are answered on the daemon's main thread and never wait for the network: what
 takes long goes to one of the account's sending threads or to the transfers.
-Only MOVE_LOCAL, which copies files, is done by a thread the account has for its
-commands, one at a time.
+DOWNLOAD, which may look at many files, and MOVE_LOCAL, which copies them, are
+done by a thread an account has for its commands, one at a time; a request that
+names no account goes to any account that runs.
 
 | Op | Request | Answer |
 | --- | --- | --- |
@@ -616,7 +636,7 @@ commands, one at a time.
 | `259` TRASH | `{"paths":[…]}`, at most 64 | `{"done":[…],"refused":[{"path","error"}]}` |
 | `260` RENAME | `{"account","key","name"}` | `0`, `EEXIST` when the name is in use, or `EINVAL` with `{"word"}` for a name the service does not take |
 | `261` MOVE_LOCAL | `{"account","key"}` | `{"path","count"}`: the folder in the home and how many files went there |
-| `262` DOWNLOAD | `{"path"}` | `0` once the fetching has begun |
+| `262` DOWNLOAD | `{"path"}` | `0` once the fetching has begun or waits its turn; `ENOSPC` when the files cannot fit, `EBUSY` while the account is taken away |
 | `263` FREE | `{"path"}` | `{"count"}` of local copies let go |
 | `264` AGAIN | `{"account","key"}`, no key for every row that can | `0` |
 | `265` DROP | `{"account","key"}` | `0` |
@@ -633,7 +653,7 @@ the service's version, `0` for none), `dir`, `up`, `count`, `holding`,
 | `q:<seq>` | a blocked change, or one waiting for room at a full service | the change's (`full` when waiting for room) | `retry`; `rename` for `name`, `long` and `conflict`; `move` when it has bytes or makes a folder; `discard` unless it is being written |
 | `q:<seq>`, no object | bytes whose record was lost, or a record that cannot be read; `name` is empty | `damaged`, `unreadable` | `move` when it has bytes, `discard` |
 | `w:<file>` | a write that could not be finished, one open more than 10 minutes, or bytes left without a record | `disk`, `source`, `busy` | `retry`, `move` and `discard` when closed |
-| `f:<node>` | a download that failed three times in a row | why | `retry` |
+| `f:<node>` | a download that failed three times in a row, or one asked for that found no room | why | `retry` |
 
 Changes come first, newest first, then the writes, then the downloads; `after`
 is a place in that order, so a row gone meanwhile loses nothing.  What is

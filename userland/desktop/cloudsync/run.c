@@ -217,6 +217,7 @@ struct cl_run {
 	int leaving;				/* guarded by run_lock: the writing is stopped */
 	int unfetched;				/* guarded by run_lock: the fetches are closed */
 	unsigned moving;			/* guarded by run_lock: files being moved into the home */
+	int no_room;				/* guarded by run_lock: a fetch stopped for want of room */
 
 	/* The control's: calls of cl_run_each under way, and work for the sender. */
 	unsigned users;				/* guarded by run_lock */
@@ -515,6 +516,40 @@ cl_run_each(
 	}
 
 	return result;
+}
+
+/*
+ * Reports 1 once the account is being taken away or ends, so that a long look
+ * of the control's stops.
+ */
+int
+cl_run_leaving(
+	const struct cl_run_view *view)
+{
+	int leaving;
+	int stopping;
+
+	(void)pthread_mutex_lock(&run_lock);
+	leaving = view->run->leaving != 0 || view->run->unfetched != 0;
+	(void)pthread_mutex_unlock(&run_lock);
+	stopping = portable_atomic_load(&view->run->stopping, PORTABLE_ACQUIRE);
+
+	/* Either ends the look. */
+	return leaving != 0 || stopping != 0;
+}
+
+/*
+ * Notes that a fetch asked for stopped for want of room, or that the word is
+ * over; the keeper tells it.
+ */
+void
+cl_run_no_room(
+	const struct cl_run_view *view,
+	int no_room)
+{
+	(void)pthread_mutex_lock(&run_lock);
+	view->run->no_room = no_room;
+	(void)pthread_mutex_unlock(&run_lock);
 }
 
 /*
@@ -1552,6 +1587,7 @@ run_disassemble(
 	(void)pthread_mutex_lock(&run_lock);
 	run->leaving = 0;
 	run->unfetched = 0;
+	run->no_room = 0;
 	(void)pthread_mutex_unlock(&run_lock);
 	run->assembled = 0;
 }
@@ -2886,6 +2922,7 @@ run_keep(
 	int stopping;
 	int quiet;
 	int grown;
+	int paused;
 
 	run = argument;
 	memset(&batch, 0, sizeof(batch));
@@ -2911,6 +2948,13 @@ run_keep(
 		if (quiet != 0)
 			continue;
 		run_progress(run, &batch);
+
+		/* No file of the queue begins while the account is paused. */
+		paused = ol_worker_paused(run->worker);
+		(void)pthread_mutex_lock(&run_lock);
+		if (run->unfetched == 0)
+			cl_fetch_hold(run->fetch, paused);
+		(void)pthread_mutex_unlock(&run_lock);
 
 		/* Old copies no program uses, when the disk is short; written and waiting stay. */
 		now = ol_clock_ms();
@@ -3014,6 +3058,9 @@ run_progress(
 			work.first = 1;
 	}
 	work.percent = work.up_percent;
+	(void)pthread_mutex_lock(&run_lock);
+	work.no_room = run->no_room;
+	(void)pthread_mutex_unlock(&run_lock);
 
 	/* Nothing to tell while it all says what was told. */
 	same = ol_work_equal(&work, &batch->work);
@@ -3576,6 +3623,7 @@ run_view(
 	view->id = run->id;
 	view->path = run->mount_path;
 	view->run = run;
+	view->paused = ol_worker_paused(run->worker);
 }
 
 /* Does the jobs waiting, one after another, on a sending thread. */

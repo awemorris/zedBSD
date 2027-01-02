@@ -116,7 +116,7 @@ cloud_urgent(
 	return 0;
 }
 
-/* Answers what takes long, on the daemon's thread for commands, one at a time in the order they came: moving files into the home. */
+/* Answers what takes long, on the daemon's thread for commands, one at a time in the order they came: downloading, and moving files into the home. */
 static int
 cloud_command(
 	struct ol_worker *worker,

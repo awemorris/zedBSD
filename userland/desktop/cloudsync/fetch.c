@@ -119,15 +119,6 @@ struct fetch_worker {
 };
 
 /*
- * A node among the ones waiting and the ones asked now, to find those asked
- * twice.
- */
-struct fetch_asked {
-	uint64_t node;
-	size_t at;			/* its place: the waiting ones first */
-};
-
-/*
  * The threads of one account.
  */
 struct cl_fetch {
@@ -187,12 +178,8 @@ struct fetch_sink {
 static void *fetch_thread(void *argument);
 static void *fetch_watch(void *argument);
 static void *fetch_feed(void *argument);
-static int fetch_feed_one(struct cl_fetch *fetch, const struct cl_fetch_ask *ask, int (*begin)(void *context, struct cl_fetch *fetch, const char *object), const char *account);
 static void fetch_nap_locked(struct cl_fetch *fetch);
-static size_t fetch_jobs_locked(const struct cl_mount *mount);
 static int fetch_ask_append_locked(struct cl_fetch *fetch, const struct cl_fetch_ask *asks, size_t count);
-static void fetch_ask_return_locked(struct cl_fetch *fetch, const struct cl_fetch_ask *ask);
-static int fetch_ask_compare(const void *left, const void *right);
 static int fetch_node_compare(const void *left, const void *right);
 static struct cl_open *fetch_pick_locked(struct cl_fetch *fetch, int number);
 static int fetch_free_locked(const struct cl_open *open_content);
@@ -636,13 +623,11 @@ cl_fetch_unask(
 	for (at = 0U; at < fetch->asked_count && nodes != NULL; at++) {
 		item = &fetch->asked[fetch->asked_at + at];
 		found = NULL;
-		if (sorted != NULL) {
+		if (sorted != NULL)
 			found = bsearch(&item->node, sorted, count, sizeof(*sorted), fetch_node_compare);
-		} else {
-			for (each = 0U; each < count && found == NULL; each++) {
-				if (nodes[each] == item->node)
-					found = item;
-			}
+		for (each = 0U; sorted == NULL && each < count && found == NULL; each++) {
+			if (nodes[each] == item->node)
+				found = item;
 		}
 		if (found != NULL)
 			continue;
@@ -1010,8 +995,10 @@ fetch_feed(
 	struct cl_fetch *fetch;
 	struct cl_mount *mount;
 	struct cl_fetch_ask ask;
+	struct cl_seen seen;
 	int (*begin)(void *context, struct cl_fetch *fetch, const char *object);
 	char account[33];
+	char object[1025];
 	uint64_t taken_back;
 	int64_t now;
 	size_t jobs;
@@ -1030,7 +1017,7 @@ fetch_feed(
 
 		/* Not yet: resting, or enough files are being fetched. */
 		now = cl_account_mono_now(mount->account);
-		jobs = fetch_jobs_locked(mount);
+		jobs = cl_fetch_jobs_locked(mount);
 		if (now < fetch->rest_until || jobs >= CL_FETCH_ASKED_JOBS) {
 			fetch_nap_locked(fetch);
 			continue;
@@ -1045,54 +1032,36 @@ fetch_feed(
 		memcpy(account, fetch->account, sizeof(account));
 		(void)pthread_mutex_unlock(&mount->lock);
 
-		error = fetch_feed_one(fetch, &ask, begin, account);
+		/* What the file is now; one gone from the tree is dropped. */
+		cl_account_lock(mount->account);
+		error = cl_tree_node(mount->account->tree, ask.node, &seen);
+		if (error == 0)
+			(void)snprintf(object, sizeof(object), "%s", seen.object);
+		cl_account_unlock(mount->account);
+		if (error == 0)
+			error = begin(account, fetch, object);
+		else
+			error = 0;
 
 		(void)pthread_mutex_lock(&mount->lock);
 
 		/* No room for one more file now: this one waits first in line. */
-		if (error == ENOSPC || error == EMFILE || error == ENFILE) {
-			fetch->rest_until = cl_account_mono_now(mount->account) + FETCH_ASKED_REST_MS;
-			if (fetch->taken_back == taken_back)
-				fetch_ask_return_locked(fetch, &ask);
+		if (error != ENOSPC && error != EMFILE && error != ENFILE)
+			continue;
+		fetch->rest_until = cl_account_mono_now(mount->account) + FETCH_ASKED_REST_MS;
+		if (fetch->taken_back != taken_back)
+			continue;
+		if (fetch->asked_at != 0U) {
+			fetch->asked_at--;
+			fetch->asked[fetch->asked_at] = ask;
+			fetch->asked_count++;
+		} else {
+			(void)fetch_ask_append_locked(fetch, &ask, 1U);
 		}
 	}
 
 	(void)pthread_mutex_unlock(&mount->lock);
 	return NULL;
-}
-
-/* Begins one file asked for; one gone from the tree is dropped. */
-static int
-fetch_feed_one(
-	struct cl_fetch *fetch,
-	const struct cl_fetch_ask *ask,
-	int (*begin)(void *context, struct cl_fetch *fetch, const char *object),
-	const char *account)
-{
-	struct cl_mount *mount;
-	struct cl_seen seen;
-	char object[1025];
-	char context[33];
-	int error;
-
-	/* What the file is now. */
-	mount = fetch->mount;
-	cl_account_lock(mount->account);
-	error = cl_tree_node(mount->account->tree, ask->node, &seen);
-	if (error == 0)
-		(void)snprintf(object, sizeof(object), "%s", seen.object);
-	cl_account_unlock(mount->account);
-	if (error != 0)
-		return 0;
-
-	/* begin takes the account id, which is its own to change. */
-	(void)snprintf(context, sizeof(context), "%s", account);
-	error = begin(context, fetch, object);
-	if (error != 0)
-		return error;
-
-	/* Succeeded: it began. */
-	return 0;
 }
 
 /* Waits for a change, a tenth of a second at most, with mount->lock held. */
@@ -1112,8 +1081,8 @@ fetch_nap_locked(
 }
 
 /* How many files are fetched with no program holding them open, with mount->lock held. */
-static size_t
-fetch_jobs_locked(
+size_t
+cl_fetch_jobs_locked(
 	const struct cl_mount *mount)
 {
 	const struct cl_open *job;
@@ -1133,104 +1102,49 @@ fetch_ask_append_locked(
 	size_t count)
 {
 	struct cl_fetch_ask *grown;
-	struct fetch_asked *sorted;
-	unsigned char *twice;
-	size_t waiting;
-	size_t all;
+	uint64_t *waiting;
+	void *found;
+	size_t waiting_count;
 	size_t room;
 	size_t at;
 
-	/* Room first, so that nothing is added when memory is short. */
-	waiting = fetch->asked_count;
-	if (count > SIZE_MAX / 2U / sizeof(*sorted) - waiting)
+	/* The nodes that wait, in order, to be looked up. */
+	waiting_count = fetch->asked_count;
+	if (count > SIZE_MAX / 2U / sizeof(*fetch->asked) - waiting_count)
 		return ENOMEM;
-	all = waiting + count;
-	if (waiting != 0U && fetch->asked_at != 0U)
-		memmove(fetch->asked, fetch->asked + fetch->asked_at, waiting * sizeof(*fetch->asked));
+	waiting = malloc((waiting_count + 1U) * sizeof(*waiting));
+	if (waiting == NULL)
+		return ENOMEM;
+	for (at = 0U; at < waiting_count; at++)
+		waiting[at] = fetch->asked[fetch->asked_at + at].node;
+	qsort(waiting, waiting_count, sizeof(*waiting), fetch_node_compare);
+
+	/* The waiting ones at the front, and room for all, so that nothing is added when memory is short. */
+	if (waiting_count != 0U && fetch->asked_at != 0U)
+		memmove(fetch->asked, fetch->asked + fetch->asked_at, waiting_count * sizeof(*fetch->asked));
 	fetch->asked_at = 0U;
-	if (all > fetch->asked_room) {
+	if (waiting_count + count > fetch->asked_room) {
 		room = fetch->asked_room == 0U ? FETCH_ASKED_FIRST : fetch->asked_room;
-		while (room < all)
+		while (room < waiting_count + count)
 			room *= 2U;
 		grown = realloc(fetch->asked, room * sizeof(*grown));
-		if (grown == NULL)
+		if (grown == NULL) {
+			free(waiting);
 			return ENOMEM;
+		}
 		fetch->asked = grown;
 		fetch->asked_room = room;
 	}
-
-	/* The waiting ones and the new ones, sorted by node and then by place. */
-	sorted = malloc(all * sizeof(*sorted));
-	twice = calloc(all, 1U);
-	if (sorted == NULL || twice == NULL) {
-		free(sorted);
-		free(twice);
-		return ENOMEM;
-	}
-	for (at = 0U; at < all; at++) {
-		sorted[at].node = at < waiting ? fetch->asked[at].node : asks[at - waiting].node;
-		sorted[at].at = at;
-	}
-	qsort(sorted, all, sizeof(*sorted), fetch_ask_compare);
-
-	/* Every one after the first of its node is there twice. */
-	for (at = 1U; at < all; at++) {
-		if (sorted[at].node == sorted[at - 1U].node)
-			twice[sorted[at].at] = 1U;
-	}
 	for (at = 0U; at < count; at++) {
-		if (twice[waiting + at] != 0U)
+		found = bsearch(&asks[at].node, waiting, waiting_count, sizeof(*waiting), fetch_node_compare);
+		if (found != NULL)
 			continue;
 		fetch->asked[fetch->asked_count] = asks[at];
 		fetch->asked_count++;
 	}
-	free(sorted);
-	free(twice);
+	free(waiting);
 
 	/* Succeeded: they wait. */
-	return 0;
-}
-
-/* Puts one back first in line, with mount->lock held. */
-static void
-fetch_ask_return_locked(
-	struct cl_fetch *fetch,
-	const struct cl_fetch_ask *ask)
-{
-	struct cl_fetch_ask *grown;
-
-	/* Its place was left free unless more were asked meanwhile. */
-	if (fetch->asked_at == 0U) {
-		if (fetch->asked_count == fetch->asked_room) {
-			grown = realloc(fetch->asked, (fetch->asked_room + 1U) * sizeof(*grown));
-			if (grown == NULL)
-				return;
-			fetch->asked = grown;
-			fetch->asked_room++;
-		}
-		memmove(fetch->asked + 1, fetch->asked, fetch->asked_count * sizeof(*fetch->asked));
-		fetch->asked_at = 1U;
-	}
-	fetch->asked_at--;
-	fetch->asked[fetch->asked_at] = *ask;
-	fetch->asked_count++;
-}
-
-/* The order of two nodes asked: by node, then by place. */
-static int
-fetch_ask_compare(
-	const void *left,
-	const void *right)
-{
-	const struct fetch_asked *one;
-	const struct fetch_asked *two;
-
-	one = left;
-	two = right;
-	if (one->node != two->node)
-		return one->node < two->node ? -1 : 1;
-	if (one->at != two->at)
-		return one->at < two->at ? -1 : 1;
 	return 0;
 }
 

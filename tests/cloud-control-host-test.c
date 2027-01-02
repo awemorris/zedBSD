@@ -1318,7 +1318,7 @@ test_room(void)
 	for (i = 0; i < row_count(answer); i++)
 		CHECK(strcmp(text_of(row_at(answer, i), "word"), "disk") == 0);
 	mj_free(answer);
-	CHECK(wait_status(&stage, "\"no_room\":1", 1));
+	CHECK(wait_status(&stage, "\"no_room\": 1", 1));
 
 	/* Nothing was written into the space that stays free. */
 	CHECK(cache_blocks(&stage) == blocks);
@@ -1333,7 +1333,7 @@ test_room(void)
 	/* A freeing of one takes the word away. */
 	expect_cat(&stage.child, stage.place.mount, "zq-b.txt", "beta");
 	sleep_ms(1000);
-	CHECK(status_has(&stage, "\"no_room\":1"));
+	CHECK(status_has(&stage, "\"no_room\": 1"));
 	CHECK(path_op(&stage, OP_FREE, "zq-b.txt", &count) == 0);
 	CHECK(number_of(count, "count") == 1);
 	mj_free(count);
@@ -1348,7 +1348,7 @@ test_room(void)
 	CHECK(path_op(&stage, OP_DOWNLOAD, "zq-many", NULL) == 0);
 	CHECK(command(&stage.child, NULL, 0U, "low\t%s\t1", stage.place.mount) == 0);
 	CHECK(control(stage.watch, OL_OP_RESUME, "{}", NULL) == 0);
-	CHECK(wait_status(&stage, "\"no_room\":1", 1));
+	CHECK(wait_status(&stage, "\"no_room\": 1", 1));
 	CHECK(command(&stage.child, NULL, 0U, "low\t%s\t0", stage.place.mount) == 0);
 	CHECK(path_op(&stage, OP_DOWNLOAD, "zq-many", NULL) == 0);
 	CHECK(wait_status(&stage, "no_room", 0));

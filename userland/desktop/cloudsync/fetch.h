@@ -54,5 +54,6 @@ int cl_fetch_ask(struct cl_fetch *fetch, const struct cl_fetch_ask *asks, size_t
 void cl_fetch_unask(struct cl_fetch *fetch, const uint64_t *nodes, size_t count);	/* takes them off the queue; nodes NULL: every one */
 void cl_fetch_hold(struct cl_fetch *fetch, int held);		/* 1: no queued file begins (the account is paused) */
 void cl_fetch_rest(struct cl_fetch *fetch, int64_t milliseconds);	/* none begins for that long (no network) */
+size_t cl_fetch_jobs_locked(const struct cl_mount *mount);	/* files fetched that no program holds open; with mount->lock held */
 
 #endif

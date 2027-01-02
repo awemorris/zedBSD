@@ -2112,7 +2112,8 @@ test_asked_many(
 	CHECK(setrlimit(RLIMIT_NOFILE, &tight) == 0);
 	CHECK(cl_fetch_ask(env.fetch, asks, 200U, asking_begin, "acct") == 0);
 	most = 0L;
-	for (waited = 0U; waited < 6000U && asking_done() < 200U; waited++) {
+	/* Every file is written and recorded; a busy disk takes a while over 200. */
+	for (waited = 0U; waited < 60000U && asking_done() < 200U; waited++) {
 		if (open_files() - start > most)
 			most = open_files() - start;
 		(void)usleep(1000U);

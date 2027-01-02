@@ -41,6 +41,7 @@ struct cl_run_view {
 	const char *id;			/* the account's */
 	const char *path;		/* the mount's directory */
 	struct cl_run *run;		/* run.c's */
+	int paused;			/* the account was paused when the view was taken */
 };
 
 const struct ol_service *cl_services(size_t *count);	/* services.c: where each service is */
@@ -61,6 +62,8 @@ int cl_run_mounts(struct mj_value *answer);		/* {"mounts":[...]}: from any threa
  * answers other than 0 and returns that.
  */
 int cl_run_each(int (*each)(void *context, struct cl_run_view *view), void *context);
+int cl_run_leaving(const struct cl_run_view *view);	/* 1 once the account is being taken away or ends */
+void cl_run_no_room(const struct cl_run_view *view, int no_room);	/* STATUS says a fetch stopped for want of room, or no more */
 
 /*
  * Has job done on the account's sending thread, with its line.  A job that

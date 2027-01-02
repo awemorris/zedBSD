@@ -294,6 +294,7 @@ static int daemon_background_enabled(const struct ol_daemon *d);
 static int64_t daemon_worker_interval_ms(const struct ol_daemon *d, const struct ol_worker *w);
 static void daemon_spawn_program(const char *program);
 static struct ol_worker *daemon_find_worker(struct ol_daemon *d, const char *id);
+static struct ol_worker *daemon_first_running(struct ol_daemon *d);
 static struct ol_worker *daemon_find_adoptable(struct ol_daemon *d, const struct ol_account *acct, int is_extra);
 static int daemon_start_worker_thread(struct ol_worker *w);
 static void daemon_request_worker_stop(struct ol_worker *w);
@@ -1938,6 +1939,20 @@ daemon_find_worker(
 	return NULL;
 }
 
+/* The first worker whose thread runs and is not being started again, or NULL. */
+static struct ol_worker *
+daemon_first_running(
+	struct ol_daemon *d)
+{
+	size_t i;
+
+	for (i = 0U; i < d->worker_count; i++) {
+		if (d->workers[i]->restarting == 0 && d->workers[i]->thread_running != 0)
+			return d->workers[i];
+	}
+	return NULL;
+}
+
 /* Finds an inactive/missing worker directory matching id or (service, address) for adoption. */
 static struct ol_worker *
 daemon_find_adoptable(
@@ -3349,6 +3364,9 @@ daemon_handle_control_request(
 				}
 				mj_free(ans);
 			}
+			/* Naming no account, of several: any running one does it, and the kind looks at all. */
+			if (d->kind->command != NULL && target == NULL && (acct_id == NULL || acct_id[0] == '\0'))
+				target = daemon_first_running(d);
 			if (d->kind->command != NULL && target != NULL) {
 				struct daemon_worker_cmd *cmd;
 
