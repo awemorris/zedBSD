@@ -4,7 +4,8 @@
 package=intelbt-firmware
 package-version=23.50.26053.82122
 whence-block=BT_Solar_REL82122_23.50.26053.82122
-consumer=/usr/sbin/bluetoothd (Intel bootloader load, plan/ws143/design.md section 3)
+whence-block=BT_Magnetar_REL103882_23.50.25205.103882
+consumer=/usr/sbin/bluetoothd (Intel bootloader load)
 installed-directory=/lib/firmware/intel
 installed-file=ibt-0040-0041.sfi
 installed-file=ibt-0040-0041.ddc
@@ -12,6 +13,8 @@ installed-file=ibt-0041-0041.sfi
 installed-file=ibt-0041-0041.ddc
 installed-file=ibt-1040-0041.sfi
 installed-file=ibt-1040-0041.ddc
+installed-file=ibt-0180-0041.sfi
+installed-file=ibt-0180-0041.ddc
 installed-copy=ibt-0040-4150.sfi of ibt-0040-0041.sfi
 installed-copy=ibt-0040-4150.ddc of ibt-0040-0041.ddc
 installed-copy=ibt-1040-4150.sfi of ibt-1040-0041.sfi
@@ -20,7 +23,11 @@ installed-copy=ibt-0040-1050.sfi of ibt-0040-0041.sfi
 installed-copy=ibt-0040-1050.ddc of ibt-0040-0041.ddc
 installed-copy=ibt-1040-1050.sfi of ibt-1040-0041.sfi
 installed-copy=ibt-1040-1050.ddc of ibt-1040-0041.ddc
-installed-copy-reason=WHENCE links these names; the image builder installs files only, so each link is a copy of the same verified bytes
+installed-copy=ibt-0180-4150.sfi of ibt-0180-0041.sfi
+installed-copy=ibt-0180-4150.ddc of ibt-0180-0041.ddc
+installed-copy=ibt-0180-1050.sfi of ibt-0180-0041.sfi
+installed-copy=ibt-0180-1050.ddc of ibt-0180-0041.ddc
+installed-copy-reason=WHENCE links the Solar names and lists the Magnetar names as files of the same bytes; the image builder installs files only, so each is a copy of the same verified bytes
 installed-license=/usr/share/licenses/intelbt-firmware/LICENCE.ibt_firmware
 installed-whence=/usr/share/licenses/intelbt-firmware/WHENCE
 
@@ -36,6 +43,8 @@ acquisition-file=intel/ibt-0041-0041.sfi size=713448 sha256=2d891022ded1d2d8b208
 acquisition-file=intel/ibt-0041-0041.ddc size=9 sha256=fe272982577efdc289cfe3e8bedafca607c0b7d6c9df1aab1880e22ef930d077
 acquisition-file=intel/ibt-1040-0041.sfi size=720988 sha256=8dcfb3a7c1592c11c3e80505d21ee78dbde3de0c830d8e3e856371c37717b62c
 acquisition-file=intel/ibt-1040-0041.ddc size=9 sha256=fe272982577efdc289cfe3e8bedafca607c0b7d6c9df1aab1880e22ef930d077
+acquisition-file=intel/ibt-0180-0041.sfi size=826380 sha256=205f22d76408283bad6d26e1fe21cc30cdb0c331b41de1e6d093c9ea2401feaa
+acquisition-file=intel/ibt-0180-0041.ddc size=9 sha256=fe272982577efdc289cfe3e8bedafca607c0b7d6c9df1aab1880e22ef930d077
 acquisition-license-path=LICENCE.ibt_firmware
 acquisition-license-size=2040
 acquisition-license-sha256=5181b0b51efc79d5acb2c9bb92042878fdbad97a92114d4ab5e32e2b5b52fce4
