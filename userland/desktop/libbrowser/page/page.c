@@ -6205,6 +6205,7 @@ page_layout_verify(
 	struct css_engine *fresh;
 	struct wb_buffer our_dump;
 	struct wb_buffer their_dump;
+	layout_unit room[2];
 	int differs;
 	int error;
 
@@ -6236,9 +6237,17 @@ page_layout_verify(
 		memset(&their_list, 0, sizeof(their_list));
 		wb_buffer_init(&our_dump);
 		wb_buffer_init(&their_dump);
+
+		/* The extra room of the rolled scroller is the last paint's, which the whole tree never had: both are painted without it. */
+		room[0] = ours->roll_room[0];
+		room[1] = ours->roll_room[1];
+		ours->roll_room[0] = 0;
+		ours->roll_room[1] = 0;
 		error = paint_build(&our_list, ours);
 		if (error == 0)
 			error = paint_build(&their_list, &whole);
+		ours->roll_room[0] = room[0];
+		ours->roll_room[1] = room[1];
 		if (error == 0)
 			error = paint_dump(&our_list, &our_dump);
 		if (error == 0)
