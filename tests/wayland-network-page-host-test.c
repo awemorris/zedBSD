@@ -688,23 +688,24 @@ test_left(void)
 	layout(0U, &list);
 	/* Icon 30, name 26, state 22, gap 8: the button at 86, 30 high, its word's width plus 28 = 108. */
 	check(list.count == 1U, "left: only the disconnect button takes a press");
-	check(item_is(item_of(&list, "disconnect", 0U), 0, 86, 108, 30), "left: disconnect at 0,86 108x30");
-	/* The button ends at 116, gap 8: two details of 24 and the wired line of 24 end at 196. */
-	check(list.height == 196, "left: the pane is 196 high");
+	check(item_is(item_of(&list, "disconnect", 0U), 10, 86, 108, 30), "left: disconnect at 10,86 108x30");
+	/* The button ends at 116, gap 8: one detail of 24 (the name and the status stand above) and the wired line of 24 end at 172. */
+	check(list.height == 172, "left: the pane is 172 high");
 
 	draw(0U);
 	/* The fan is lit four parts for -50 dBm, 5 below the top of its 30. */
-	check(icon_at(GLASS_ICON_WIFI_4, 1322, 123) != NULL && icon_at(GLASS_ICON_WIFI_4, 1322, 123)->colour[0] == (float)KWL_ACCENT_TEXT, "left: the fan in the accent");
+	check(icon_at(GLASS_ICON_WIFI_4, 1332, 123) != NULL && icon_at(GLASS_ICON_WIFI_4, 1332, 123)->colour[0] == (float)KWL_ACCENT_TEXT, "left: the fan in the accent");
 	drawn = text_of("home-5g");
-	check(drawn != NULL && drawn->size == (unsigned)SIZE_TITLE && drawn->x == 1322 && memcmp(drawn->colour, kwl_status_ink, sizeof(kwl_status_ink)) == 0, "left: the name as a title");
-	check(text_at("Connected", 1322, 118 + 56 + 16, kwl_status_soft), "left: Connected under it");
-	check(text_at("Disconnect", 1322 + 54, 118 + 86 + 20, accent_strong), "left: the button's word");
-	check(text_at("Status", 1322, 118 + 124 + 17, kwl_status_soft), "left: a detail's label");
-	/* "192.168.1.23" is 96 wide: its value ends at 1546. */
-	check(text_at("192.168.1.23", 1546 - 96, 118 + 148 + 17, kwl_status_ink), "left: a detail's value at the right");
+	check(drawn != NULL && drawn->size == (unsigned)SIZE_TITLE && drawn->x == 1332 && memcmp(drawn->colour, kwl_status_ink, sizeof(kwl_status_ink)) == 0, "left: the name as a title");
+	check(text_at("Connected", 1332, 118 + 56 + 16, kwl_status_soft), "left: Connected under it");
+	check(text_at("Disconnect", 1332 + 54, 118 + 86 + 20, accent_strong), "left: the button's word");
+	check(text_at("IPv4 address", 1332, 118 + 124 + 17, kwl_status_soft), "left: a detail's label");
+	/* "192.168.1.23" is 96 wide: its value ends at 1536. */
+	check(text_at("192.168.1.23", 1536 - 96, 118 + 124 + 17, kwl_status_ink), "left: a detail's value at the right");
 	check(text_of("home-5g") != NULL && text_of("Network") == NULL, "left: the network's name is not a detail");
-	check(text_at("Wired (ue0): connected", 1322, 118 + 172 + 17, kwl_status_soft), "left: the wired line");
-	check(text_of("Connected")->limit == 224, "left: cut at the pane");
+	check(text_of("Status") == NULL, "left: nor is the status");
+	check(text_at("Wired (ue0): connected", 1332, 118 + 148 + 17, kwl_status_soft), "left: the wired line");
+	check(text_of("Connected")->limit == 204, "left: cut at the pane");
 
 	/* Not joined: the state on up to two lines, no button. */
 	set_connected();
@@ -717,7 +718,7 @@ test_left(void)
 	/* Icon 30, one state line of 22, gap 8, the wired line 24 = 84. */
 	check(list.height == 84, "left: not joined, 84 high");
 	draw(0U);
-	check(text_at("Not connected", 1322, 118 + 30 + 16, kwl_status_soft), "left: the state");
+	check(text_at("Not connected", 1332, 118 + 30 + 16, kwl_status_soft), "left: the state");
 
 	/* Being joined: the name waited for. */
 	set_connected();
@@ -727,12 +728,12 @@ test_left(void)
 	draw(0U);
 	check(text_of("Connecting to office...") != NULL && text_of("home-5g") == NULL, "left: the network waited for");
 
-	/* A long name wraps the state: "Connecting to office network" is 224 wide, the pane's whole width. */
+	/* A long name wraps the state: "Connecting to office hall" is 200 wide, and more would pass the pane's 204. */
 	set_connected();
-	(void)snprintf(network_view.connecting, sizeof(network_view.connecting), "office network of the third");
+	(void)snprintf(network_view.connecting, sizeof(network_view.connecting), "office hall of the third");
 	draw(0U);
-	check(text_at("Connecting to office network", 1322, 118 + 30 + 16, kwl_status_soft), "left: a long state's first line");
-	check(text_at("of the third...", 1322, 118 + 52 + 16, kwl_status_soft), "left: and its second");
+	check(text_at("Connecting to office hall", 1332, 118 + 30 + 16, kwl_status_soft), "left: a long state's first line");
+	check(text_at("of the third...", 1332, 118 + 52 + 16, kwl_status_soft), "left: and its second");
 
 	/* A cable alone. */
 	set_connected();
@@ -741,21 +742,21 @@ test_left(void)
 	network_view.state.ssid[0] = '\0';
 	network_view.info_count = 0U;
 	draw(0U);
-	check(icon_at(GLASS_ICON_WIRED, 1322, 123) != NULL, "left: the cable's icon");
+	check(icon_at(GLASS_ICON_WIRED, 1332, 123) != NULL, "left: the cable's icon");
 	check(text_of("No Wi-Fi hardware") != NULL, "left: no radio says so");
 
 	/* A failure, in the warning's colour, while the field is shut. */
 	set_connected();
-	(void)snprintf(network_view.failure, sizeof(network_view.failure), "Could not join home-2g: no saved key");
+	(void)snprintf(network_view.failure, sizeof(network_view.failure), "Cannot join home-2g: no saved key");
 	draw(0U);
-	/* "Could not join home-2g: no" is 208 wide; " saved" would take it past the pane's 224. */
-	drawn = text_of("Could not join home-2g: no");
+	/* "Cannot join home-2g: no" is 184 wide; " saved" would take it past the pane's 204. */
+	drawn = text_of("Cannot join home-2g: no");
 	check(drawn != NULL && memcmp(drawn->colour, kwl_status_warning, sizeof(kwl_status_warning)) == 0, "left: the failure in the warning colour");
 	check(text_of("saved key") != NULL, "left: and its rest under it");
 	network_view.key_open = 1U;
 	(void)snprintf(network_view.key_ssid, sizeof(network_view.key_ssid), "office");
 	draw(0U);
-	drawn = text_of("Could not join home-2g: no");
+	drawn = text_of("Cannot join home-2g: no");
 	check(drawn == NULL, "left: the failure is by the field while it is open");
 	network_key_close();
 }
@@ -1043,10 +1044,27 @@ test_keys(void)
 	taken = kwl_network_key(&server, 28U, 1U);
 	check(taken == 1 && stub_saves == 1U && strcmp(stub_save_ssid, "office") == 0 && strcmp(stub_save_key, "secret12") == 0, "keys: Enter saves and joins");
 	check(key_gone() && kwl_status_panel_showing(KWL_STATUS_WIFI), "keys: and wipes the key");
+	taken = kwl_network_key(&server, 28U, 2U);
+	check(taken == 1 && stub_saves == 1U && !network_view.key_open, "keys: an Enter held on does nothing more");
 	taken = kwl_network_key(&server, 28U, 0U);
 	check(taken == 1, "keys: the release of Enter is taken");
 	taken = kwl_network_key(&server, 30U, 1U);
 	check(taken == 0, "keys: with the field shut a key goes on");
+
+	/* A repeat types again; that of a key pressed before the field opened does not. */
+	open_key();
+	(void)kwl_network_key(&server, 30U, 1U);
+	(void)kwl_network_key(&server, 30U, 2U);
+	check(network_view.key_length == 10U, "keys: a repeat types again");
+	taken = kwl_network_key(&server, 28U, 2U);
+	check(taken == 1 && network_view.key_open && stub_saves == 1U, "keys: the repeat of an earlier press does nothing");
+
+	/* A press with the field shut keeps its own release. */
+	network_key_close();
+	taken = kwl_network_key(&server, 30U, 1U);
+	check(taken == 0, "keys: pressed again with the field shut");
+	taken = kwl_network_key(&server, 30U, 0U);
+	check(taken == 0, "keys: its release follows it");
 
 	/* Esc shuts the field alone, its release taken; the next Esc closes the popup. */
 	open_key();

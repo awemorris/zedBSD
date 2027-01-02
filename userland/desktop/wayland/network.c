@@ -97,6 +97,9 @@
 #define NETWORK_KEY_KPENTER	96U
 #define NETWORK_KEY_N		49U
 
+/* The state of a key that repeats while it is held. */
+#define NETWORK_KEY_REPEATED	2U
+
 /* How many evdev codes the character tables cover (up to the space bar). */
 #define NETWORK_KEYS		58U
 
@@ -153,7 +156,7 @@
  * The Wi-Fi page's measures: the left's icon, name, text line, gap, button
  * and detail rows; the right's network, note and key field rows; how many
  * lines the left's state takes at most, where a detail's value starts at
- * the leftmost, and how far the right's words stand from its left.
+ * the leftmost, and how far the words stand from a pane's sides.
  */
 #define NETWORK_PAGE_ICON	30
 #define NETWORK_PAGE_NAME	26
@@ -3045,9 +3048,12 @@ network_page_left(
 	if (!network_view.key_open && network_view.failure[0] != '\0')
 		network_add_wrapped(server, network_view.failure, width, NETWORK_FAILURE_LINES, NETWORK_PAGE_LINE, NETWORK_ROW_ALERT);
 
-	/* The details read, but for the title and the network's name, which stand above. */
+	/* The details read, but for the title, the network's name and the status, which stand above. */
 	for (index = 1U; index < network_view.info_count; index++) {
 		differs = strcmp(network_view.info_rows[index].label, "Network");
+		if (differs == 0)
+			continue;
+		differs = strcmp(network_view.info_rows[index].label, "Status");
 		if (differs == 0)
 			continue;
 		network_add_row(NETWORK_ROW_DETAIL, "", NETWORK_PAGE_DETAIL, index);
@@ -3225,7 +3231,7 @@ network_page_layout(
 
 	/* The pane's rows. */
 	if (pane == 0U) {
-		list->height = network_page_left(server, width);
+		list->height = network_page_left(server, width - 2 * NETWORK_PAGE_INSET);
 	} else {
 		list->height = network_page_right(server, width);
 	}
@@ -3235,7 +3241,7 @@ network_page_layout(
 		row = &network_view.rows[index];
 		if (row->kind == NETWORK_ROW_BUTTON) {
 			wide = kwl_status_button_width(server, row->text);
-			(void)kwl_status_list_add(list, NETWORK_PAGE_DISCONNECT, 0U, "disconnect", 0, row->y, wide, row->height);
+			(void)kwl_status_list_add(list, NETWORK_PAGE_DISCONNECT, 0U, "disconnect", NETWORK_PAGE_INSET, row->y, wide, row->height);
 		} else if (row->kind == NETWORK_ROW_AP) {
 			number = network_hash(row->text);
 			(void)kwl_status_list_add(list, NETWORK_PAGE_JOIN, number, "network", 0, row->y, width, row->height);
@@ -3254,16 +3260,20 @@ network_page_draw(
 {
 	unsigned index;
 	int32_t top;
+	struct kwl_status_area inner;
 	int32_t inset;
 
 	UNUSED_PARAMETER(list);
 
-	/* The rows of the state last read; the right's words stand in from its left, as its heading does. */
+	/* The rows of the state last read.  All the left's stand in from its edge; on the right the words alone, as its heading does. */
+	inner = *area;
 	if (pane == 0U) {
-		(void)network_page_left(server, area->width);
+		inner.x += NETWORK_PAGE_INSET;
+		inner.width -= 2 * NETWORK_PAGE_INSET;
+		(void)network_page_left(server, inner.width);
 		inset = 0;
 	} else {
-		(void)network_page_right(server, area->width);
+		(void)network_page_right(server, inner.width);
 		inset = NETWORK_PAGE_INSET;
 	}
 
@@ -3274,7 +3284,7 @@ network_page_draw(
 			continue;
 		if (top >= area->top + area->height)
 			continue;
-		network_page_draw_row(server, command, area, &network_view.rows[index], inset);
+		network_page_draw_row(server, command, &inner, &network_view.rows[index], inset);
 	}
 
 	/* The field just opened or refused is scrolled to after this drawing (the popup's layout is then this one). */
@@ -3531,8 +3541,9 @@ network_page_act(
 /*
  * Takes a key for the Wi-Fi page: while its key field is open the keys type
  * into it, and Esc shuts it alone.  The release of a key it took is taken
- * too.  Super+N goes on to the popup, which closes.  Returns 1 when the
- * key was the page's.
+ * too, and so are its repeats, which type only while the field is still
+ * open: an Enter held down saves a key and does no more.  Super+N goes on
+ * to the popup, which closes.  Returns 1 when the key was the page's.
  */
 static int
 network_page_key(
@@ -3546,12 +3557,21 @@ network_page_key(
 		return 1;
 	}
 
-	/* With the field shut, every key goes on. */
-	if (!network_view.key_open)
-		return 0;
+	/* The repeats of a key whose press shut the field do nothing more. */
+	if (state == NETWORK_KEY_REPEATED && key == network_view.field_key_taken && !network_view.key_open)
+		return 1;
 
-	/* Releases of other keys are the field's too. */
+	/* With the field shut, every other key goes on. */
+	if (!network_view.key_open) {
+		if (state != 0U)
+			network_view.field_key_taken = 0U;
+		return 0;
+	}
+
+	/* Releases of other keys are the field's too, and the repeats of a press from before it opened. */
 	if (state == 0U)
+		return 1;
+	if (state == NETWORK_KEY_REPEATED && key != network_view.field_key_taken)
 		return 1;
 
 	/* Super+N goes on. */

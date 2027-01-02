@@ -78,7 +78,6 @@ static void status_draw_focus(struct kwl_server *server, struct kwl_list *comman
 static void status_draw_focus_item(struct kwl_server *server, struct kwl_list *command, const struct kwl_status_view *view);
 static void status_draw_ring(struct kwl_server *server, struct kwl_list *command, const struct kwl_status_rect *rect, float radius);
 static void status_draw_settings(struct kwl_server *server, struct kwl_list *command, const struct kwl_status_rect *rect);
-static void status_draw_card(struct kwl_server *server, struct kwl_list *command, const struct kwl_status_rect *rect, float radius);
 static const struct kwl_status_place *status_find_place(const struct kwl_status_view *view, enum kwl_status_place_kind kind, const char *name);
 static unsigned status_accent(struct kwl_server *server, unsigned part, float alpha, float *colour);
 static void status_cut(struct kwl_server *server, struct kwl_list *command, const struct kwl_status_rect *rect, VkRect2D *saved);
@@ -102,7 +101,7 @@ kwl_status_frame_draw(
 	status_draw_focus(server, command, view);
 }
 
-/* Draws the popup's shadow, as the bar's other popups cast it, and its glass, as white as theirs. */
+/* Draws the popup's shadow, as the bar's other popups cast it, and its glass, a little bluer than theirs so that the white cards stand out. */
 static void
 status_draw_ground(
 	struct kwl_server *server,
@@ -132,9 +131,9 @@ status_draw_ground(
 	glass_shape_init(&shape, (float)popup->x, (float)popup->y, (float)popup->width, (float)popup->height);
 	shape.mode = MODE_GLASS;
 	shape.radius = (float)KWL_STATUS_RADIUS;
-	shape.color[0] = 1.0f;
-	shape.color[1] = 1.0f;
-	shape.color[2] = 1.0f;
+	shape.color[0] = 0.90f;
+	shape.color[1] = 0.93f;
+	shape.color[2] = 0.98f;
 	shape.color[3] = 0.86f;
 	shape.edge = 0.85f;
 	glass_shape_draw(server, command, &shape);
@@ -162,7 +161,7 @@ status_draw_mark(
 	recording = kwl_recording_bar_state();
 
 	/* The band. */
-	status_draw_card(server, command, mark, (float)KWL_STATUS_CARD_RADIUS);
+	kwl_status_draw_plate(server, command, mark->x, mark->y, mark->width, mark->height, (float)KWL_STATUS_CARD_RADIUS);
 
 	/* The microphone's picture while it is used (whether or not the sound is recorded too), else the sound's. */
 	centre = (float)(mark->x + STATUS_MARK_CENTRE);
@@ -213,7 +212,7 @@ status_draw_head(
 	settings = status_find_place(view, KWL_STATUS_PLACE_SETTINGS, "settings");
 	if (back == NULL || settings == NULL)
 		return;
-	status_draw_card(server, command, &back->rect, STATUS_BACK_RADIUS);
+	kwl_status_draw_plate(server, command, back->rect.x, back->rect.y, back->rect.width, back->rect.height, STATUS_BACK_RADIUS);
 	kept = status_accent(server, KWL_ACCENT_TEXT, 1.0f, accent);
 	glass_draw_text_centred(server, command, SIZE_TITLE, back->rect.x + back->rect.width / 2, back->rect.y + STATUS_TITLE_BASELINE, "\xe2\x80\xb9", back->rect.width, accent);
 	kwl_accent_done(server, kept);
@@ -312,10 +311,10 @@ status_draw_panes(
 			if (view->frame.stacked) {
 				card.y -= view->scroll[0];
 				status_cut(server, command, &view->frame.view, &saved);
-				status_draw_card(server, command, &card, (float)KWL_STATUS_CARD_RADIUS);
+				kwl_status_draw_plate(server, command, card.x, card.y, card.width, card.height, (float)KWL_STATUS_CARD_RADIUS);
 				status_uncut(server, command, &saved);
 			} else {
-				status_draw_card(server, command, &card, (float)KWL_STATUS_CARD_RADIUS);
+				kwl_status_draw_plate(server, command, card.x, card.y, card.width, card.height, (float)KWL_STATUS_CARD_RADIUS);
 			}
 		}
 
@@ -580,7 +579,7 @@ status_draw_settings(
 	int32_t x;
 
 	/* The card. */
-	status_draw_card(server, command, rect, STATUS_SETTINGS_RADIUS);
+	kwl_status_draw_plate(server, command, rect->x, rect->y, rect->width, rect->height, STATUS_SETTINGS_RADIUS);
 
 	/* The picture and the word centred, kept a little inside. */
 	word = kl_tr("Settings");
@@ -593,20 +592,6 @@ status_draw_settings(
 	kwl_accent_done(server, kept);
 	x += STATUS_SETTINGS_ICON + STATUS_SETTINGS_GAP;
 	glass_draw_text(server, command, SIZE_BAR, x, rect->y + STATUS_FOOT_BASELINE, word, rect->x + rect->width - STATUS_SETTINGS_PADDING - x, kwl_status_ink);
-}
-
-/* Draws a white card in a rectangle, with its own corners. */
-static void
-status_draw_card(
-	struct kwl_server *server,
-	struct kwl_list *command,
-	const struct kwl_status_rect *rect,
-	float radius)
-{
-	static const float white[4] = { 1.0f, 1.0f, 1.0f, 0.92f };
-
-	/* The card as the pages' own. */
-	glass_draw_solid(server, command, (float)rect->x, (float)rect->y, (float)rect->width, (float)rect->height, radius, white);
 }
 
 /* Finds a place of the head or the foot by what it is and its name, or NULL. */
