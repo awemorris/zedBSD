@@ -243,8 +243,10 @@
  * words -- and the box's sizes in pixels (a line's height; the words' box at
  * least as wide, its height; the gap between an object and the box under it;
  * the least drag that sets the width new words wrap at).  A double click is
- * two presses within MAIN_DOUBLE_MS.  The text's size goes by MAIN_SIZE_STEP
- * points between MAIN_SIZE_MIN and MAIN_SIZE_MAX, from MAIN_SIZE_DEFAULT.
+ * two presses within MAIN_DOUBLE_MS, the second one let go within
+ * MAIN_DOUBLE_SLOP pixels of where it was pressed.  The text's size goes by
+ * MAIN_SIZE_STEP points between MAIN_SIZE_MIN and MAIN_SIZE_MAX, from
+ * MAIN_SIZE_DEFAULT.
  */
 #define MAIN_BOX_LINE		0U
 #define MAIN_BOX_INSERTED	1U
@@ -255,6 +257,7 @@
 #define MAIN_BOX_GAP		8
 #define MAIN_BOX_DRAG_MIN	8.0f
 #define MAIN_DOUBLE_MS		400U
+#define MAIN_DOUBLE_SLOP	6.0f
 #define MAIN_SIZE_STEP		0.5f
 #define MAIN_SIZE_MIN		6.0f
 #define MAIN_SIZE_MAX		144.0f
@@ -404,13 +407,16 @@ struct notes_app {
 	 * whether its words cannot be changed, its font (enum pdf_edit_font)
 	 * and its size in points; and the last press of the Select tool
 	 * (when, on which object), which a second one soon after on the same
-	 * line of text makes a double click.
+	 * line of text makes a double click; and the line of text under such
+	 * a second press, whose words its release opens (MAIN_NONE: none, or
+	 * the press became a drag).
 	 */
 	int selected_fixed;
 	unsigned selected_font;
 	float selected_size;
 	uint32_t select_press_ms;
 	size_t select_press_object;
+	size_t select_press_edit;
 
 	/*
 	 * The Text tool: the font and the size new words take (the colour is
@@ -769,6 +775,7 @@ main(
 	app.draw_tool = NOTES_ACTION_PEN;
 	app.selected = MAIN_NONE;
 	app.select_press_object = MAIN_NONE;
+	app.select_press_edit = MAIN_NONE;
 	app.width = 1U;
 	app.text_font = PDF_EDIT_FONT_SANS;
 	app.text_size = MAIN_SIZE_DEFAULT;
@@ -2293,6 +2300,10 @@ app_input(
 	if (app->tool == NOTES_ACTION_SELECT && input->source != NOTES_SOURCE_ERASER) {
 		app->contact = MAIN_CONTACT_SELECT;
 		app_select_press(app, input->x, input->y, input->time_ms);
+
+		/* A pen's second press opens the words at once: only the pointer's may be a touch pad's tap and drag. */
+		if (input->source != NOTES_SOURCE_POINTER && app->select_press_edit != MAIN_NONE)
+			app_select_release(app);
 		return;
 	}
 
@@ -2785,10 +2796,12 @@ app_end_contact(
 		}
 	}
 
-	/* A drag of the Select tool is one change. */
+	/* A drag of the Select tool is one change; a press whose release was lost opens no words. */
 	if (app->contact == MAIN_CONTACT_SELECT) {
 		if (input != NULL)
 			app_select_motion(app, input->x, input->y);
+		else
+			app->select_press_edit = MAIN_NONE;
 		app_select_release(app);
 	}
 
@@ -4628,7 +4641,8 @@ app_count_edits(
  * of the chosen object it sizes it, on an image, a graphic or a line of text
  * of the page it chooses it and moves it, elsewhere it lets the chosen one
  * go.  A second press on the chosen line of text within MAIN_DOUBLE_MS of the
- * first (at the compositor's time) opens its words in the text box.
+ * first (at the compositor's time) also moves it, or opens its words in the
+ * text box at its release when it did not move.
  */
 static void
 app_select_press(
@@ -4657,6 +4671,7 @@ app_select_press(
 	page_x = (x - app->view.x) / app->view.scale;
 	page_y = (y - app->view.y) / app->view.scale;
 	app->drag = MAIN_DRAG_NONE;
+	app->select_press_edit = MAIN_NONE;
 
 	/* The chosen strokes are dragged from inside their frame; Shift puts a stroke in or takes it out. */
 	shift = 0;
@@ -4745,17 +4760,20 @@ app_select_press(
 			return;
 		}
 
-		/* A double click on the chosen line of text: its words in the box. */
+		/*
+		 * A second press on the chosen line of text can still become a
+		 * drag (a touch pad's tap and drag is a click and then a held
+		 * press), so its words wait for the release; any other press is
+		 * remembered for a double click.
+		 */
 		if (object.kind == PDF_EDIT_TEXT && index == app->selected && index == app->select_press_object &&
 		    time_ms - app->select_press_ms < MAIN_DOUBLE_MS) {
 			app->select_press_object = MAIN_NONE;
-			app_box_edit(app, index);
-			return;
+			app->select_press_edit = index;
+		} else {
+			app->select_press_object = index;
+			app->select_press_ms = time_ms;
 		}
-
-		/* The press, for a double click. */
-		app->select_press_object = index;
-		app->select_press_ms = time_ms;
 
 		/* Chosen (logged when it is another), and moved by the drag. */
 		if (index != app->selected)
@@ -4808,12 +4826,23 @@ app_select_motion(
 	float box[4];
 	float offset_x;
 	float offset_y;
+	float distance;
 	unsigned opposite;
 	int inside;
 
 	/* A drag under way, at the point on the page. */
 	if (app->drag == MAIN_DRAG_NONE)
 		return;
+
+	/* The second press of a double click moves nothing until it leaves its place; then it is a drag, and opens no words. */
+	if (app->select_press_edit != MAIN_NONE) {
+		offset_x = app->view.x + app->drag_x * app->view.scale - x;
+		offset_y = app->view.y + app->drag_y * app->view.scale - y;
+		distance = hypotf(offset_x, offset_y);
+		if (distance <= MAIN_DOUBLE_SLOP)
+			return;
+		app->select_press_edit = MAIN_NONE;
+	}
 
 	/* An image moved out of the window goes on as a drag to other windows. */
 	if (app->drag == MAIN_DRAG_MOVE &&
@@ -4899,14 +4928,23 @@ app_select_motion(
 	app->redraw = 1;
 }
 
-/* Ends a drag of the Select tool: the map it made becomes one change (logged), or a press without a drag changes nothing. */
+/*
+ * Ends a drag of the Select tool: the map it made becomes one change
+ * (logged).  A press without a drag changes nothing; the second one of a
+ * double click opens the words of the line of text under it.
+ */
 static void
 app_select_release(
 	struct notes_app *app)
 {
 	double map[6];
+	size_t edit;
 	unsigned drag;
 	int moved;
+
+	/* The press is over, and so is what its release was to open. */
+	edit = app->select_press_edit;
+	app->select_press_edit = MAIN_NONE;
 
 	/* A drag under way. */
 	drag = app->drag;
@@ -4936,6 +4974,10 @@ app_select_release(
 			notes_page_close_editor(app->document.pages[app->page]);
 			app->drag_previews++;
 		}
+
+		/* A double click on the line of text still chosen: its words in the box, unless it opened meanwhile. */
+		if (edit != MAIN_NONE && edit == app->selected && !app->box.open)
+			app_box_edit(app, edit);
 
 		/* Nothing changed. */
 		app->redraw = 1;
