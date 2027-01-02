@@ -111,6 +111,7 @@ static void ref_compute_overlay_one(const struct ref_world *w, struct ref_obj *o
 static void ref_solve_world(struct ref_world *w);
 static void test_tree_rules(void);
 static void test_tree_texts(void);
+static void test_tree_given_back(void);
 static void expect_named(struct cl_tree *tree, const char *object, const char *name, const char *section);
 #ifdef CL_ARENA_TEST_HOOKS
 static void refuse_name(char *name, unsigned number);
@@ -150,6 +151,7 @@ main(
 	test_failures = 0;
 	test_tree_rules();
 	test_tree_texts();
+	test_tree_given_back();
 #ifdef CL_ARENA_TEST_HOOKS
 	test_tree_refusal();
 	test_tree_reuse();
@@ -931,6 +933,52 @@ expect_named(
 	differs = strcmp(seen.object, object);
 	if (differs != 0)
 		fail_msg(section, "the name leads to another object");
+}
+
+/* Checks that the texts of an object merged into another are given back once each. */
+static void
+test_tree_given_back(void)
+{
+	static char gone[] = "the-name-of-the-one-that-goes-away-a.txt";
+	static char third[] = "the-name-of-the-one-that-comes-later.txt";
+	static char fourth[] = "the-name-of-the-one-that-comes-after.txt";
+	struct cl_tree *tree;
+	struct cl_item item;
+	int error;
+
+	error = cl_tree_new("root", 1ULL, &tree);
+	if (error != 0) {
+		fail_msg("given back", "tree_new failed");
+		return;
+	}
+
+	/* The object that will go has one text for its stored and shown name. */
+	memset(&item, 0, sizeof(item));
+	item.parent = "root";
+	item.name = gone;
+	item.kind = CL_FILE;
+	item.version = "v1";
+	(void)cl_tree_put(tree, "new-one", &item, NULL, 0U, NULL);
+	item.name = "other.txt";
+	(void)cl_tree_put(tree, "two", &item, NULL, 0U, NULL);
+
+	/* Shown names are made when asked for, so ask before the merge. */
+	expect_named(tree, "new-one", gone, "given back");
+	error = cl_tree_became(tree, "new-one", "two");
+	if (error != 0)
+		fail_msg("given back", "the merge failed");
+
+	/*
+	 * Two names of the same length come next.  A place given back twice would
+	 * be handed to both, and the later would write over the earlier.
+	 */
+	item.name = third;
+	(void)cl_tree_put(tree, "three", &item, NULL, 0U, NULL);
+	item.name = fourth;
+	(void)cl_tree_put(tree, "four", &item, NULL, 0U, NULL);
+	expect_named(tree, "three", third, "given back");
+	expect_named(tree, "four", fourth, "given back");
+	cl_tree_free(tree);
 }
 
 /* Tests the texts a tree keeps: names shared with the shown ones, versions and URLs. */
