@@ -863,7 +863,7 @@ desktop_layout(
 	tab = fm_ui_tab(app);
 	if (!desk->loaded) {
 		desk->loaded = 1;
-		error = fm_desktop_layout_path(path, sizeof(path));
+		error = fm_desktop_layout_path(desk, path, sizeof(path));
 		if (error == 0)
 			error = fm_desktop_layout_read(path, &desk->saved, &desk->saved_count);
 		fm_log("DESKTOP layout saved=%lu error=%d", (unsigned long)desk->saved_count, error);

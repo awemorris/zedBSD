@@ -454,6 +454,21 @@ struct fm_desktop {
 	time_t painted_modified;
 	uint32_t painted_names;
 	struct fm_desktop_painted *painted_cells;
+
+	/*
+	 * The folder shown, followed from the user's directories' file
+	 * (desktop-folder.c): the online account it belongs to (empty for a
+	 * folder of this computer); while that account's folder cannot be shown
+	 * yet, since when and what is drawn for it (0 nothing, 1 the words, 2
+	 * the card), the service's name for the words, and where the card's
+	 * button was drawn.
+	 */
+	char account[64];
+	int waiting;
+	uint64_t waiting_since;
+	int waiting_stage;
+	char service[FM_NAME_MAX];
+	struct kl_rect local_button;
 };
 
 /*
@@ -1875,7 +1890,7 @@ void fm_desktop_arrange(const char *const *names, size_t count, const struct fm_
 /* An item's name as the desktop shows it under its icon: one or two lines, the middle left out of a longer one (desktop-layout.c). */
 #define FM_DESKTOP_LABEL_MAX	256U
 void fm_desktop_label(struct kl_text *text, const char *name, int width, unsigned pixels, char *first, char *second);
-int fm_desktop_layout_path(char *path, size_t size);
+int fm_desktop_layout_path(const struct fm_desktop *desk, char *path, size_t size);
 int fm_desktop_layout_read(const char *path, struct fm_desktop_saved **saved, size_t *count);
 int fm_desktop_layout_write(const char *path, const struct fm_desktop_saved *saved, size_t count);
 int fm_desktop_layout_set(struct fm_desktop *desk, const char *name, int column, int row);
