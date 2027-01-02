@@ -314,7 +314,8 @@ input_hover(
 /*
  * Chooses the row of an item: a submenu opens; another item closes the menu,
  * tells its action and then that the menu closed, after which nothing here is
- * touched.
+ * touched.  A program that destroys the context menu while it hears the action
+ * hears no end of it.
  */
 static void
 input_choose(
@@ -329,6 +330,7 @@ input_choose(
 	uint32_t action;
 	uint32_t serial;
 	int selectable;
+	int destroyed;
 
 	/* Only an item that can be chosen. */
 	item = keiui_menu_find(menus->menu, id);
@@ -351,9 +353,16 @@ input_choose(
 	listener = context->listener;
 	data = context->data;
 
-	/* The choice, then the end. */
+	/* The choice, watched for a program that destroys the menu as it hears it. */
+	destroyed = 0;
+	context->destroyed = &destroyed;
 	if (listener->activated != NULL)
 		listener->activated(data, context, id, action, serial);
+	if (destroyed)
+		return;
+	context->destroyed = NULL;
+
+	/* The end. */
 	if (listener->done != NULL)
 		listener->done(data, context);
 }

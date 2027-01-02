@@ -83,6 +83,7 @@ struct kl_context_menu {
 	const struct kl_context_menu_listener *listener;
 	void *data;
 	struct keiui_menus *menus;	/* Where it is open; NULL once closed. */
+	int *destroyed;			/* Set to 1 when the program destroys it while a choice is told; NULL otherwise. */
 };
 
 /*

@@ -209,6 +209,10 @@ kl_context_menu_destroy(
 	if (context_menu->menus != NULL)
 		(void)keiui_menus_detach(context_menu->menus);
 
+	/* A choice being told hears no end of a menu destroyed meanwhile. */
+	if (context_menu->destroyed != NULL)
+		*context_menu->destroyed = 1;
+
 	free(context_menu);
 }
 
