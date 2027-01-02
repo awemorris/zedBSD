@@ -1058,6 +1058,7 @@ static void list_pin_box(struct list_walk *walk, const struct layout_box *box);
 static void list_pin_finish(struct list_walk *walk, uint32_t before);
 static int list_pin_moving(const struct layout_tree *tree, uint32_t pin);
 static int list_pins_apart(const struct paint_list *list, const struct layout_tree *tree);
+static unsigned list_roll_apart(const struct paint_list *list, const struct layout_tree *tree);
 static int list_pin_moved(const struct paint_list *list, const struct layout_tree *tree, uint32_t pin, layout_unit *moved);
 static void list_color(struct wb_buffer *out, uint32_t color);
 
@@ -1171,6 +1172,8 @@ paint_build_items(
 	if (rolled)
 		list->roll = base;
 	list->roll_flags = tree->roll_flags;
+	if (tree->roll_box != NULL && tree->pin_flags != 0U)
+		list->roll_flags |= LAYOUT_ROLL_PINS;
 
 	/* The canvas takes the root's background, or the body's. */
 	memset(&walk, 0, sizeof(walk));
@@ -1337,6 +1340,9 @@ paint_build_items(
 	apart = list_pins_apart(list, tree);
 	if (apart)
 		list->pins_apart = 1;
+
+	/* And whether moving the rolled scroller's content would. */
+	list->roll_flags |= list_roll_apart(list, tree);
 
 	/* Text larger than the rasterizer draws is drawn as smaller text in a group that enlarges it. */
 	error = list_large_text(&walk, &large);
@@ -17110,12 +17116,20 @@ list_background_layer(
 		if (moving)
 			walk->list->pins_apart = 1;
 
+		/* Nor would it in the content of the rolled scroller. */
+		if (walk->source != NULL && walk->source->roll_box != NULL && walk->pin_now >= layout_roll_base(walk->source))
+			walk->list->roll_flags |= LAYOUT_ROLL_BACKGROUND;
+
 		fixed.x = 0;
 		fixed.y = 0;
 		fixed.width = walk->viewport_width;
 		fixed.height = walk->viewport_height;
 		positioning = &fixed;
 	} else if (local_scroll) {
+		/* The scroller the drawing may move paints its own local background, which is not in its content's pin. */
+		if (walk->source != NULL && box == walk->source->roll_box)
+			walk->list->roll_flags |= LAYOUT_ROLL_BACKGROUND;
+
 		/*
 		 * A local image moves with the box's scrolled contents and is positioned against its scrollable overflow area.
 		 * Reversed containers expand from the opposite edge, so the origin shifts by the overflow beyond the padding box.
@@ -21669,6 +21683,80 @@ list_pins_apart(
 }
 
 /*
+ * Tells why moving the content of the rolled scroller in a list would not
+ * draw what painting the page again draws: the scroller is held in a group
+ * that does not move with its content (LAYOUT_ROLL_GROUP), or a group of the
+ * content holds items of another pin, or a backdrop filter is over a layer
+ * (LAYOUT_ROLL_NESTED); 0 when it would, and without a rolled scroller.
+ */
+static unsigned
+list_roll_apart(
+	const struct paint_list *list,
+	const struct layout_tree *tree)
+{
+	const struct paint_item *item;
+	uint32_t open[PAINT_REMAP_DEPTH];
+	uint32_t base;
+	uint32_t pin;
+	uint32_t group;
+	size_t depth;
+	size_t index;
+	unsigned flags;
+	int backdrop;
+	int layers;
+	int rolled;
+	int held;
+
+	if (tree->roll_box == NULL)
+		return 0U;
+
+	/* Each item against the pin of the group it is in. */
+	base = layout_roll_base(tree);
+	flags = 0U;
+	depth = 0;
+	backdrop = 0;
+	for (index = 0; index < list->items.count; index++) {
+		item = wb_vector_at(&list->items, index);
+		if (item->kind == PAINT_GROUP_END) {
+			if (depth != 0)
+				depth--;
+			continue;
+		}
+		if (item->kind == PAINT_CLIP || item->kind == PAINT_UNCLIP)
+			continue;
+		if (item->kind == PAINT_BACKDROP)
+			backdrop = 1;
+
+		/* A group that stays holds content that moves, or one that moves holds items that move otherwise. */
+		pin = item->pin;
+		if (depth != 0) {
+			group = open[depth - 1U];
+			rolled = pin >= base && pin - base < tree->roll_count;
+			held = group >= base && group - base < tree->roll_count;
+			if (!held && rolled)
+				flags |= LAYOUT_ROLL_GROUP;
+			if (held && pin != group)
+				flags |= LAYOUT_ROLL_NESTED;
+		}
+		if (item->kind != PAINT_GROUP)
+			continue;
+		if (depth == PAINT_REMAP_DEPTH)
+			return flags | LAYOUT_ROLL_NESTED;
+		open[depth] = pin;
+		depth++;
+	}
+
+	/* A backdrop filter over a video's layer or a frame. */
+	if (backdrop) {
+		layers = list_holds_layers(list);
+		if (layers)
+			flags |= LAYOUT_ROLL_NESTED;
+	}
+
+	return flags;
+}
+
+/*
  * Gives what a pin moved its box down since the list was painted, to take an
  * item painted of the tree now back to where the list's items are: nothing for
  * a pin that does not move its box.  Reports 0, or EAGAIN when the list cannot
@@ -22988,6 +23076,7 @@ list_region_paint(
 	apart = list_pins_apart(&painted, tree);
 	if (apart)
 		painted.pins_apart = 1;
+	painted.roll_flags |= list_roll_apart(&painted, tree);
 	error = walk.error;
 
 	/* The boxes that stay with the viewport stand where the list has them, not where a scroll since moved them to. */
@@ -23088,6 +23177,8 @@ list_region_check(
 
 	/* Its pins may move it only as the list's may. */
 	if (painted->pins_apart && !list->pins_apart)
+		return EAGAIN;
+	if ((painted->roll_flags & ~list->roll_flags) != 0U)
 		return EAGAIN;
 	for (index = 0; index < painted->items.count; index++) {
 		item = wb_vector_at(&painted->items, index);

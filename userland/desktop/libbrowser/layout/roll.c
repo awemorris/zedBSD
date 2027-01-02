@@ -20,6 +20,8 @@
 #include <string.h>
 
 static void roll_sticky(struct layout_tree *tree, const struct layout_box *box, size_t index);
+static int roll_scaled(const struct layout_box *box, const struct layout_box *top);
+static int roll_ties(const struct layout_tree *tree, const struct layout_box *box, int depth);
 
 /*
  * Gives the number of the first pin of the rolled scroller in a tree's list:
@@ -56,6 +58,7 @@ layout_roll_apply(
 	double y;
 	size_t index;
 	int scrolled;
+	int scaled;
 
 	/* The scroller of an earlier call is forgotten. */
 	tree->roll_box = NULL;
@@ -101,6 +104,19 @@ layout_roll_apply(
 	/* The sticky and fixed boxes inside the scroller, in tree order, so that the one above a box has its pin before it. */
 	for (index = 0; index < tree->sticky_count; index++)
 		roll_sticky(tree, box, index);
+
+	/* A scroller painted scaled moves its content by other than the person's distance. */
+	scaled = roll_scaled(box, NULL);
+	if (scaled)
+		tree->roll_flags |= LAYOUT_ROLL_GROUP;
+
+	/* The anchors are looked at once for a scroller (the tree holds as many boxes as the page). */
+	if (tree->roll_anchor_box != box) {
+		tree->roll_anchored = roll_ties(tree, tree->root, 0);
+		tree->roll_anchor_box = box;
+	}
+	if (tree->roll_anchored)
+		tree->roll_flags |= LAYOUT_ROLL_ANCHOR;
 
 	/* Succeeded: the content may be moved. */
 	return 0;
@@ -216,6 +232,7 @@ roll_sticky(
 	int held;
 	int limited;
 	int own;
+	int scaled;
 
 	/* Only a box the scroller's content holds. */
 	sticky = tree->sticky[index];
@@ -269,7 +286,92 @@ roll_sticky(
 	tree->roll_of[index + 1U] = base + tree->roll_count;
 	tree->roll_count++;
 
-	/* A box that sticks inside another that does: one pin cannot say how it moves. */
-	if (tree->roll_pins[upper - base].kind == LAYOUT_PIN_ROLL_STICKY)
+	/* A box that sticks inside another that does, or inside a scaled one: one pin cannot say how it moves. */
+	scaled = roll_scaled(sticky->out_of_flow ? layout_containing_box(sticky) : layout_above(sticky), box);
+	if (scaled || tree->roll_pins[upper - base].kind == LAYOUT_PIN_ROLL_STICKY)
 		tree->roll_flags |= LAYOUT_ROLL_NESTED;
+}
+
+/*
+ * Tells whether a box or one above it, up to the box top (not looked at;
+ * NULL: the root), is painted scaled.  A walk cut off by its depth answers
+ * that one is.
+ */
+static int
+roll_scaled(
+	const struct layout_box *box,
+	const struct layout_box *top)
+{
+	const struct layout_box *up;
+	layout_unit origin_x;
+	layout_unit origin_y;
+	float scale_x;
+	float scale_y;
+	int depth;
+	int scaled;
+	int fixed;
+
+	/* Up by what holds each box as the scale is painted around it. */
+	depth = 0;
+	for (up = box; up != NULL && up != top; ) {
+		if (depth > LAYOUT_DEPTH_MAX)
+			return 1;
+		depth++;
+		scaled = layout_paint_scale(up, &scale_x, &scale_y, &origin_x, &origin_y);
+		if (scaled)
+			return 1;
+
+		/* A box fixed in the viewport is painted in no box above it. */
+		fixed = layout_fixed_to_viewport(up);
+		if (fixed)
+			break;
+		up = up->out_of_flow && up->style->position == CSS_POSITION_FIXED ? layout_containing_box(up) : layout_above(up);
+	}
+
+	/* None of them is scaled. */
+	return 0;
+}
+
+/*
+ * Tells whether an anchor places a box of a subtree where one of the two is
+ * moved by the rolled scroller and the other is not, or moved by another
+ * pin.  A walk cut off by its depth answers that one does.
+ */
+static int
+roll_ties(
+	const struct layout_tree *tree,
+	const struct layout_box *box,
+	int depth)
+{
+	const struct layout_box *child;
+	uint32_t placed;
+	uint32_t anchor;
+	int held;
+	int ties;
+
+	if (box == NULL)
+		return 0;
+	if (depth > LAYOUT_DEPTH_MAX)
+		return 1;
+
+	/* This box against its anchor, when the scroller holds one of them. */
+	if (box->anchored && box->anchor_box != NULL) {
+		held = layout_roll_holds(tree, box) || layout_roll_holds(tree, box->anchor_box);
+		if (held) {
+			placed = layout_pin_of(tree, box);
+			anchor = layout_pin_of(tree, box->anchor_box);
+			if (placed != anchor)
+				return 1;
+		}
+	}
+
+	/* The boxes inside it. */
+	for (child = box->first_child; child != NULL; child = child->next) {
+		ties = roll_ties(tree, child, depth + 1);
+		if (ties)
+			return 1;
+	}
+
+	/* None inside it does. */
+	return 0;
 }

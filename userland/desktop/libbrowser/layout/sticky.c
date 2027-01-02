@@ -81,6 +81,8 @@ layout_sticky_build(
 	tree->roll_count = 0;
 	tree->roll_of = NULL;
 	tree->roll_flags = 0;
+	tree->roll_anchor_box = NULL;
+	tree->roll_anchored = 0;
 	tree->scroll_apart = 0;
 	error = layout_snap_collect(tree);
 	if (error != 0)
