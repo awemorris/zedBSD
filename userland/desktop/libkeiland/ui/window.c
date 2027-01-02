@@ -2472,6 +2472,8 @@ window_setup_shared(
 	if (parent != NULL)
 		xdg_toplevel_set_parent(window->toplevel, parent);
 	xdg_toplevel_set_min_size(window->toplevel, (int32_t)min_width, (int32_t)min_height);
+	window->min_width = min_width;
+	window->min_height = min_height;
 	window_decoration_attach(window);
 
 	/* On a plain compositor the library draws the window's title bar. */

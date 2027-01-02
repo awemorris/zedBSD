@@ -541,6 +541,10 @@ struct kl_window {
 	uint32_t preferred_width;
 	uint32_t preferred_height;
 
+	/* The smallest size a library window asked of the compositor for what it shows (0: none asked). */
+	uint32_t min_width;
+	uint32_t min_height;
+
 	/* Whether the first configure arrived, and whether the last one made the window fullscreen (libkeiui's version 10) or maximized (KL_VERSION 45). */
 	int configured;
 	int fullscreen;
