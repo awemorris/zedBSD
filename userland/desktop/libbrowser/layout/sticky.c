@@ -678,11 +678,14 @@ layout_pin_of(
 	const struct layout_box *box)
 {
 	uint32_t pin;
-	uint32_t rolled;
+	uint32_t shown;
 
+	/* The tree's pin of the box that moves it, and what stands for it in the rolled scroller's content. */
 	pin = layout_pin_tree_of(tree, box);
-	rolled = layout_roll_pin(tree, box, pin);
-	return rolled;
+	shown = layout_roll_pin(tree, box, pin);
+
+	/* Succeeded: the pin of the box's items. */
+	return shown;
 }
 
 /*
