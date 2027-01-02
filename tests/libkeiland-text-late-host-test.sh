@@ -17,7 +17,7 @@ mkdir -p "$work"
 ${CC:-cc} -std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror \
 	-fsanitize=address,undefined -fno-sanitize-recover=all \
 	-I. -Iuserland/desktop/libkeiland/ui -Iapps/keiland/include -no-pie -Wl,--unresolved-symbols=ignore-all \
-	"tests/$name.c" userland/desktop/libkeiland/ui/text-input.c -lm -o "$work/test" ||
+	"tests/$name.c" userland/desktop/libkeiland/ui/text-input.c userland/desktop/libkeiland/ui/chrome-none.c -lm -o "$work/test" ||
 	{ echo "$name: FAIL (build)"; exit 1; }
 ASAN_OPTIONS=detect_leaks=0 timeout 60 "$work/test" || { echo "$name: FAIL"; exit 1; }
 echo "$name: PASS"

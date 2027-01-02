@@ -19,5 +19,6 @@ $CC -std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror \
     -no-pie -Wl,--unresolved-symbols=ignore-all \
     tests/libkeiland-app-locale-host-test.c \
     userland/desktop/libkeiland/translate.c \
+    userland/desktop/libkeiland/ui/chrome-none.c \
     -o "$WORK/app-locale"
 timeout 60 "$WORK/app-locale"

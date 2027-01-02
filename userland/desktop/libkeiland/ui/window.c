@@ -456,6 +456,9 @@ kl_window_close(
 		keiui_app_forget(window->app, window);
 	keiui_declare_window_close(window);
 
+	/* The library's own title bar, on a plain compositor, before the surface it is over. */
+	keiui_chrome_close(window);
+
 	/* The keyboard's inset and the editing operations before the toplevel they name. */
 	kl_keyboard_inset_destroy(window->inset);
 	keiui_edit_close(window);
@@ -617,6 +620,9 @@ kl_window_dispatch_fds(
 	/* The editing state as it is now goes out with what is flushed (edit.c). */
 	keiui_edit_update(window);
 
+	/* On a plain compositor the library draws the window's title bar, when what it shows changed. */
+	keiui_chrome_update(window);
+
 	/* Runs what is queued until a read of new events can be reserved. */
 	for (;;) {
 		status = wl_display_dispatch_pending(window->display);
@@ -706,14 +712,23 @@ kl_window_take(
 	struct kl_window *window,
 	struct kl_window_event *event)
 {
-	/* An empty queue. */
-	if (window->event_count == 0U)
-		return 0;
+	int framed;
 
-	/* The oldest input, and the queue moves on. */
-	*event = window->events[window->event_first];
-	window->event_first = (window->event_first + 1U) % KEIUI_WINDOW_EVENTS;
-	window->event_count--;
+	/* The oldest input, and the queue moves on; one that is the title bar's is taken there. */
+	for (;;) {
+		/* An empty queue. */
+		if (window->event_count == 0U)
+			return 0;
+
+		*event = window->events[window->event_first];
+		window->event_first = (window->event_first + 1U) % KEIUI_WINDOW_EVENTS;
+		window->event_count--;
+
+		/* On a plain compositor the library draws the window's title bar, which takes its own input. */
+		framed = keiui_chrome_take(window, event);
+		if (!framed)
+			break;
+	}
 
 	/* Succeeded: one input taken. */
 	return 1;
@@ -905,6 +920,9 @@ kl_window_set_title(
 	/* The request, sent with the next flush (a desktop surface has no title). */
 	if (window->toplevel != NULL)
 		xdg_toplevel_set_title(window->toplevel, title);
+
+	/* On a plain compositor the library draws the window's title bar with it. */
+	keiui_chrome_title(window, title);
 }
 
 /*
@@ -2448,6 +2466,9 @@ window_setup_shared(
 	xdg_toplevel_set_min_size(window->toplevel, (int32_t)min_width, (int32_t)min_height);
 	window_decoration_attach(window);
 
+	/* On a plain compositor the library draws the window's title bar. */
+	keiui_chrome_open(window, options->title);
+
 	/*
 	 * The library's own windows (a file chooser's, a media picker's) follow
 	 * the compositor's scale whatever their parent does, from before their
@@ -2604,6 +2625,9 @@ window_surface(
 	/* Server-side window decorations when the compositor supports them. */
 	window_decoration_attach(window);
 
+	/* On a plain compositor without them the library draws the window's title bar. */
+	keiui_chrome_open(window, options->title);
+
 	/* The scale the compositor prefers for the surface, heard from the start (the window follows it later, or never). */
 	window_fractional_make(window);
 
@@ -2732,6 +2756,27 @@ keiui_window_push(
 }
 
 /*
+ * Gives the window a content size the library's title bar chose without a
+ * configure; the application hears of it as of a resize.
+ */
+void
+keiui_window_content(
+	struct kl_window *window,
+	uint32_t width,
+	uint32_t height)
+{
+	/* The same size changes nothing. */
+	if (width == window->width && height == window->height)
+		return;
+
+	/* The new size and its pixels, and the application's redraw. */
+	window->width = width;
+	window->height = height;
+	(void)window_scale_resize(window);
+	(void)window_push(window, KL_WINDOW_RESIZE);
+}
+
+/*
  * Finds the newest input queued for the window when it is a motion of the
  * window with nothing queued after it (keiui_motion_merges); NULL
  * otherwise, or while the window's input is kept from the queue.
@@ -2838,8 +2883,15 @@ window_global(
 	struct kl_window *window;
 	int match;
 
-	/* The compositor makes surfaces; version 4 is enough. */
+	/* Keiland's compositor draws the title bar itself: noted for chrome.h, not bound. */
 	window = data;
+	match = strcmp(interface, "kl_titlebar_manager_v1");
+	if (match == 0) {
+		window->keiland = 1;
+		return;
+	}
+
+	/* The compositor makes surfaces; version 4 is enough. */
 	match = strcmp(interface, "wl_compositor");
 	if (match == 0 && window->compositor == NULL) {
 		if (version > 4U)
@@ -3077,6 +3129,9 @@ window_toplevel_configure(
 			window->maximized = 1;
 	}
 
+	/* On a plain compositor the library's title bar takes its height out of the size given. */
+	keiui_chrome_content(window, &width, &height);
+
 	/* A width left to the window is the one it would like, within the compositor's bounds. */
 	if (width <= 0) {
 		width = (int32_t)window->preferred_width;
@@ -3106,6 +3161,9 @@ window_toplevel_configure(
 
 	/* The size in pixels follows. */
 	(void)window_scale_resize(window);
+
+	/* The library's title bar is drawn for these states and this width. */
+	keiui_chrome_configure(window, states);
 
 	/* The application hears of a new size, and of a window fullscreened, maximized or no longer (it may lay out otherwise). */
 	if (was_fullscreen != window->fullscreen)
@@ -3166,8 +3224,11 @@ window_seat_capabilities(
 	struct kl_window *window;
 	uint32_t pointer_version;
 
-	/* A pointer, created when offered and released with its cursor shape device when gone. */
+	/* The library's title bar has input devices of its own (chrome.h). */
 	window = data;
+	keiui_chrome_seat(window, seat, capabilities);
+
+	/* A pointer, created when offered and released with its cursor shape device when gone. */
 	if ((capabilities & WL_SEAT_CAPABILITY_POINTER) != 0U) {
 		/* Creates the pointer once when the seat begins offering one. */
 		if (window->pointer == NULL) {
@@ -3570,6 +3631,7 @@ window_keyboard_enter(
 {
 	struct kl_window *window;
 	struct kl_window_event *event;
+	int framed;
 
 	/* Keys already held when focus came are not pressed again. */
 	(void)keyboard;
@@ -3577,9 +3639,10 @@ window_keyboard_enter(
 	window = data;
 	window->repeat_key = 0U;
 
-	/* Another surface of the program (the file chooser's) has the keys, not the window. */
+	/* Another surface of the program (the file chooser's) has the keys, not the window; the library's title bar is the window's. */
 	window->keyboard_ours = 0;
-	if (surface == NULL || surface != window->surface)
+	framed = keiui_chrome_owns(window, surface);
+	if (surface == NULL || (surface != window->surface && !framed))
 		return;
 	window->keyboard_ours = 1;
 	window->serial = serial;
@@ -3599,12 +3662,14 @@ window_keyboard_leave(
 	struct wl_surface *surface)
 {
 	struct kl_window *window;
+	int framed;
 
-	/* Only leaving the window's own surface matters. */
+	/* Only leaving the window's own surface or its title bar matters. */
 	(void)keyboard;
 	(void)serial;
 	window = data;
-	if (surface == NULL || surface != window->surface)
+	framed = keiui_chrome_owns(window, surface);
+	if (surface == NULL || (surface != window->surface && !framed))
 		return;
 	window->keyboard_ours = 0;
 
@@ -4746,6 +4811,9 @@ static void
 window_viewport_send(
 	struct kl_window *window)
 {
+	/* On a plain compositor the geometry with the library's title bar goes with the same commit. */
+	keiui_chrome_geometry(window);
+
 	/* Only a window that follows the scale, with a size. */
 	if (!window->scale_follow || window->viewport == NULL)
 		return;
@@ -4865,9 +4933,9 @@ window_decoration_configure(
 	struct zxdg_toplevel_decoration_v1 *decoration,
 	uint32_t mode)
 {
-	(void)data;
+	/* Whether the compositor frames the window, or the library draws the title bar. */
 	(void)decoration;
-	(void)mode;
+	keiui_chrome_decoration(data, mode);
 }
 
 /* Requests server-side window decorations if the compositor offers the protocol. */

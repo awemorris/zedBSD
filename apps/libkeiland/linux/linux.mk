@@ -84,6 +84,7 @@ LIBKEILAND_LINUX_WAYLAND_SOURCES := \
 # This layer's own files.
 LIBKEILAND_LINUX_OWN_SOURCES := \
 	apps/libkeiland/linux/theme.c \
+	apps/libkeiland/linux/chrome.c \
 	apps/libkeiland/linux/audio-local.c \
 	apps/libkeiland/linux/audio-sink.c \
 	apps/libkeiland/linux/audio-clock.c

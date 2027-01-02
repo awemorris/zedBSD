@@ -54,7 +54,7 @@ wayland_sources="
 common_flags="-std=c11 -D_DEFAULT_SOURCE -O1 -g -Wall -Wextra -Werror -pthread -I. -I$out/inc -Iuserland/desktop/libkeiland/ui"
 
 ${CC:-cc} $common_flags -fsanitize=address,undefined -fno-sanitize-recover=all \
-	"tests/$name.c" userland/desktop/libkeiland/ui/window.c $wayland_sources \
+	"tests/$name.c" userland/desktop/libkeiland/ui/window.c userland/desktop/libkeiland/ui/chrome-none.c $wayland_sources \
 	-lm -ldl -o "$out/test-asan" > "$out/build-asan.log" 2>&1 || {
 	cat "$out/build-asan.log"
 	echo "$name: FAIL (asan build)"
@@ -68,7 +68,7 @@ timeout 60 "$out/test-asan" > "$out/run-asan.log" 2>&1 || {
 }
 
 ${CC:-cc} $common_flags -fsanitize=thread -fno-sanitize-recover=all \
-	"tests/$name.c" userland/desktop/libkeiland/ui/window.c $wayland_sources \
+	"tests/$name.c" userland/desktop/libkeiland/ui/window.c userland/desktop/libkeiland/ui/chrome-none.c $wayland_sources \
 	-lm -ldl -o "$out/test-tsan" > "$out/build-tsan.log" 2>&1 || {
 	cat "$out/build-tsan.log"
 	echo "$name: FAIL (tsan build)"

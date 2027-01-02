@@ -22,7 +22,7 @@ ${CC:-cc} -std=gnu17 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror -Wno-unused-para
 	-fsanitize=address,undefined -fno-sanitize-recover=all \
 	-I"$inc" -I"$inc/wayland" -I$L/ui -I. -I$U/libtruetype \
 	tests/ui-bidi-field-host-test.c \
-	$L/ui/ui.c $L/ui/field.c $L/ui/text-area.c $L/ui/text-input.c $L/input-mode.c $L/ui/edit.c $L/ui/canvas.c $L/ui/text.c \
+	$L/ui/ui.c $L/ui/field.c $L/ui/text-area.c $L/ui/text-input.c $L/ui/chrome-none.c $L/input-mode.c $L/ui/edit.c $L/ui/canvas.c $L/ui/text.c \
 	$L/ui/theme.c $L/ui/input.c $L/ui/scroll.c $L/ui/scroll-bar.c $L/ui/text-touch.c $L/ui/text-bar.c $L/ui/text-select.c \
 	$L/gesture.c $L/motion.c $L/scroll.c $L/scroll-pad.c $L/translate.c \
 	$U/libtruetype/*.c $U/picture/color-glyph.c userland/base/libz/inflate.c userland/base/libz/inflate-huffman.c \

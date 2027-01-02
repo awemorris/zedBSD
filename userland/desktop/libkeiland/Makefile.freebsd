@@ -55,6 +55,7 @@ KEILAND_FREEBSD_KEILAND_SOURCES := \
 	userland/desktop/libkeiland/ui/text-select.c \
 	userland/desktop/libkeiland/ui/ui.c \
 	userland/desktop/libkeiland/ui/window.c \
+	userland/desktop/libkeiland/ui/chrome-none.c \
 	userland/desktop/libkeiland/ui/app.c \
 	userland/desktop/libkeiland/ui/declare.c \
 	userland/desktop/libkeiland/ui/globals.c \
