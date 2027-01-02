@@ -5,7 +5,7 @@
 #   html, quirks, xhtml: random changes of the classes, attributes, places and
 #     sheets of elements of three namespaces, with the styles after each step
 #     compared with the answers of matches(), which looks nothing up;
-#   count: the rules tried for an element when thousands name attributes it has not.
+#   count: the rules tried for an element when thousands name attributes that it, or what is around it, has not.
 # Last line: browser-css-index-keys-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-css-index-keys-host-test.sh [WORK_DIR]
 # Copyright (C) 2027 Awe Morris; SPDX-License-Identifier: Zlib
@@ -45,7 +45,10 @@ const rules = [
 	[':root { &[data-x] .a, & {P} }', ':root[data-x] .a, :root'], ['.a { :is(&) > i {P} }', '.a > i'],
 	['@scope (.a) { [data-x] {P} }', '.a [data-x]'], ['@scope (.a) { :scope > [data-y] {P} }', '.a > [data-y]'],
 	['@scope ([data-x]) { & {P} }', '[data-x]'], ['@media all { [data-x] .b {P} }', '[data-x] .b'],
-	['@layer l { [data-y] i {P} }', '[data-y] i'], ['@container (min-width: 0px) { [data-y] {P} }', null]
+	['@layer l { [data-y] i {P} }', '[data-y] i'], ['@container (min-width: 0px) { [data-y] {P} }', null],
+	'i[data-y]:is(*, .a)', 'I[DATA-X]', 'p[data-x][type]', 'i[type]', 'i:is([data-x])', '[data-x] i', '[DATA-Y] i[data-x]', '[data-x][data-y] > p', '[data-x] .a ~ i',
+	'[data-x] + [data-y] i', ':is([data-x] > i) + *', ':is([data-x], [data-y]) i', 'i:not([data-x] i)', '[*|data-y] i', '[viewBox] g', '[viewbox] *', '[type] + * > *',
+	'[data-x="1"] i', '[data-y="0"] > [data-x] *', ':root[data-y] [data-x] .b', '[id] i', '[class] i', ':is([data-x]:not(.a)) :is([data-y] .b)'
 ].map(rule => typeof rule === 'string' ? [rule + ' {P}', rule] : rule).filter(rule => rule[1] !== null);
 const style = (text, into) => {
 	const one = document.createElementNS(html, 'style');
@@ -163,7 +166,7 @@ JS
 { echo '<html><head></head><body><script>'; script; echo '</script></body></html>'; } >"$work/quirks.html"
 { echo '<html xmlns="http://www.w3.org/1999/xhtml"><head></head><body><script><![CDATA['; script; echo ']]></script></body></html>'; } >"$work/xhtml.xhtml"
 
-# An app's sheet: thousands of rules that name an attribute, the root or a class in an :is().
+# An app's sheet: thousands of rules that name an attribute (of the element, whatever its type, or of one around it), the root or a class in an :is().
 cat >"$work/count.html" <<'HTML'
 <!DOCTYPE html>
 <style id="sheet"></style>
@@ -172,14 +175,15 @@ cat >"$work/count.html" <<'HTML'
 let text = '';
 for (let i = 0; i < 500; i++)
 	text += '[data-n' + i + '] { top: 1px } :is(.n' + i + ') > i { top: 1px } :root { --n' + i + ': 1 } :where(.n' + i + ') { left: 1px } ' +
-	    '.n' + i + ' [data-n' + i + ']:is(*, .x) { left: 1px } :root[data-n' + i + '] .m' + i + ' { left: 1px }\n';
+	    '.n' + i + ' [data-n' + i + ']:is(*, .x) { left: 1px } :root[data-n' + i + '] .m' + i + ' { left: 1px } ' +
+	    'i[data-h' + i + '] { left: 1px } [data-g' + i + '] > i { left: 1px } [data-g' + i + '] .a ~ [data-h] { left: 1px }\n';
 document.getElementById('sheet').textContent = text;
 for (let i = 0; i < 300; i++) {
 	const one = document.createElement('p');
 	one.id = 'e' + i;
 	one.dataset['n' + i] = 'x';
 	one.className = 'n' + i;
-	one.innerHTML = '<i>x</i>';
+	one.innerHTML = '<i data-h="x">x</i>';
 	document.body.append(one);
 }
 document.body.getBoundingClientRect();

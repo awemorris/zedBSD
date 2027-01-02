@@ -49,6 +49,7 @@ struct index_item {
 
 static const struct css_selector *index_only_argument(const struct css_simple *simple);
 static int index_kind_of(const struct css_selector *selector, struct vm_string **key);
+static struct vm_string *index_own_attribute(const struct css_selector *selector);
 static void index_ancestors_add(const struct css_selector *selector, int above, uint32_t *hashes, size_t *found);
 static void index_ancestors(const struct css_selector *selector, uint32_t *hashes);
 static int index_item_compare(const void *left, const void *right);
@@ -83,6 +84,7 @@ css_index_build(
 	struct css_rule_index *index;
 	struct index_item *items;
 	struct index_item item;
+	struct vm_string *own;
 	struct wb_vector list;
 	const struct css_rule *rule;
 	size_t rule_number;
@@ -119,6 +121,15 @@ css_index_build(
 			item.kind = index_kind_of(&rule->selectors[selector_number], &item.key);
 			item.rule = (uint32_t)rule_number;
 			item.selector = (uint32_t)selector_number;
+
+			/* An attribute of the page's own tells more than a type: few of the elements of a type have it. */
+			if (item.kind == INDEX_KIND_TAG) {
+				own = index_own_attribute(&rule->selectors[selector_number]);
+				if (own != NULL) {
+					item.kind = INDEX_KIND_ATTRIBUTE;
+					item.key = own;
+				}
+			}
 
 			/* A selector that can never match is left out. */
 			if (item.kind == INDEX_KIND_NONE)
@@ -320,7 +331,7 @@ css_query_user_states(
 }
 
 /*
- * Finds the ids, classes and types a selector asks of the element's
+ * Finds the ids, classes, types and attributes a selector asks of the element's
  * ancestors (index_ancestors_add), nearest first, up to
  * CSS_INDEX_ANCESTORS.  A selector that can reach other elements
  * (::part(), ::slotted(), :host, a view transition pseudo-element) gets
@@ -387,7 +398,8 @@ index_ancestors_add(
 
 			/* A name asked of an ancestor. */
 			kind = simple->kind;
-			if (above && (kind == CSS_SIMPLE_ID || kind == CSS_SIMPLE_CLASS || kind == CSS_SIMPLE_TYPE) && simple->name != NULL) {
+			if (above && (kind == CSS_SIMPLE_ID || kind == CSS_SIMPLE_CLASS || kind == CSS_SIMPLE_TYPE || kind == CSS_SIMPLE_ATTRIBUTE) &&
+			    simple->name != NULL) {
 				hashes[*found] = css_index_name_hash(simple->name);
 				(*found)++;
 			}
@@ -401,6 +413,48 @@ index_ancestors_add(
 		/* The compound to the left of a descendant or child combinator is about an ancestor, and the one to the left of a + or ~ about a sibling of this one's element. */
 		above = compound->combinator == CSS_COMBINATOR_DESCENDANT || compound->combinator == CSS_COMBINATOR_CHILD;
 	}
+}
+
+/*
+ * Finds the name of the first attribute a selector's rightmost compound
+ * asks for itself that a page made up (data-*) or that tells a part of a
+ * control (aria-*).
+ *
+ * Returns NULL when it asks for none.
+ */
+static struct vm_string *
+index_own_attribute(
+	const struct css_selector *selector)
+{
+	static const char *const prefixes[] = { "data-", "aria-" };
+	const struct css_compound *compound;
+	const struct css_simple *simple;
+	size_t position;
+	size_t length;
+	size_t which;
+	size_t index;
+
+	/* Each attribute of the last compound, by how its name begins. */
+	compound = &selector->compounds[selector->count - 1U];
+	for (position = 0; position < compound->count; position++) {
+		simple = &compound->simples[position];
+		if (simple->kind != CSS_SIMPLE_ATTRIBUTE || simple->name == NULL)
+			continue;
+		for (which = 0; which < sizeof(prefixes) / sizeof(prefixes[0]); which++) {
+			length = strlen(prefixes[which]);
+			if (simple->name->length <= length)
+				continue;
+			for (index = 0; index < length; index++) {
+				if (vm_string_at(simple->name, index) != (uint16_t)prefixes[which][index])
+					break;
+			}
+			if (index == length)
+				return simple->name;
+		}
+	}
+
+	/* None. */
+	return NULL;
 }
 
 /*

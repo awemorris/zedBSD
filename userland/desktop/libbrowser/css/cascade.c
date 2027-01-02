@@ -15791,7 +15791,7 @@ cascade_name_atoms(
 }
 
 /*
- * Makes the ancestor filter hold the ids, classes and types of the
+ * Makes the ancestor filter hold the ids, classes, types and names of attributes of the
  * ancestors of an element about to be styled (cascade_filter_parent's, a
  * superset of those the selectors walk through), so that a selector whose
  * ancestor compounds ask for a name none of them has is not matched: it
@@ -15884,7 +15884,7 @@ cascade_filter_parent(
 	return dom_shadow_host(parent);
 }
 
-/* Adds an ancestor's id, type and classes to the filter, on top of the ones it holds. */
+/* Adds an ancestor's id, type, classes and names of attributes to the filter, on top of the ones it holds. */
 static int
 cascade_filter_push(
 	struct css_engine *engine,
@@ -15922,6 +15922,13 @@ cascade_filter_push(
 		for (position = 0; error == 0 && position < count; position++)
 			error = cascade_filter_add(engine, atoms[position]);
 	}
+
+	/* The names of its attributes, as the index files them. */
+	if (error == 0)
+		error = cascade_attribute_keys(engine, element);
+	atoms = engine->work.attribute_keys.items;
+	for (position = 0; error == 0 && position < engine->work.attribute_keys.count; position++)
+		error = cascade_filter_add(engine, atoms[position]);
 
 	/* Succeeded, or failed with the names added so far in the filter. */
 	return error;
