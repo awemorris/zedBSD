@@ -423,31 +423,31 @@ msg	Sign in again	Vuelve a iniciar sesión
 msg	Sign in	Iniciar sesión
 # userland/desktop/wayland/cloud-bar.c:2247, userland/desktop/wayland/status-panel.c:1232
 msg	Settings	Ajustes
-# userland/desktop/wayland/cloud-bar.c:2314, userland/desktop/wayland/cloud-bar.c:2324, userland/desktop/wayland/online-bar.c:574
+# userland/desktop/wayland/cloud-bar.c:2316, userland/desktop/wayland/cloud-bar.c:2345, userland/desktop/wayland/online-bar.c:574
 msg	Getting ready	Preparando
-# userland/desktop/wayland/cloud-bar.c:2337
+# userland/desktop/wayland/cloud-bar.c:2358
 msg	Getting ready to remove	Preparando la eliminación
-# userland/desktop/wayland/cloud-bar.c:2352, userland/desktop/wayland/online-bar.c:608
+# userland/desktop/wayland/cloud-bar.c:2373, userland/desktop/wayland/online-bar.c:608
 msg	Off - {1} changes waiting	Desactivado - {1} cambios pendientes
-# userland/desktop/wayland/cloud-bar.c:2354
+# userland/desktop/wayland/cloud-bar.c:2375
 msg	Off - the list is not complete ({1} items)	Desactivado - lista incompleta ({1} elementos)
-# userland/desktop/wayland/cloud-bar.c:2356, userland/desktop/wayland/online-bar.c:610
+# userland/desktop/wayland/cloud-bar.c:2377, userland/desktop/wayland/online-bar.c:610
 msg	Off	Desactivado
-# userland/desktop/wayland/cloud-bar.c:2366
+# userland/desktop/wayland/cloud-bar.c:2387
 msg	Offline - the list is not complete ({1} items)	Sin conexión - lista incompleta ({1} elementos)
-# userland/desktop/wayland/cloud-bar.c:2368, userland/desktop/wayland/online-bar.c:642
+# userland/desktop/wayland/cloud-bar.c:2389, userland/desktop/wayland/online-bar.c:642
 msg	Offline	Sin conexión
-# userland/desktop/wayland/cloud-bar.c:2377
+# userland/desktop/wayland/cloud-bar.c:2398
 msg	Waiting for the service ({1} items so far)	Esperando al servicio ({1} elementos hasta ahora)
-# userland/desktop/wayland/cloud-bar.c:2381, userland/desktop/wayland/online-bar.c:568
+# userland/desktop/wayland/cloud-bar.c:2402, userland/desktop/wayland/online-bar.c:568
 msg	Trying again	Intentándolo de nuevo
-# userland/desktop/wayland/cloud-bar.c:2404, userland/desktop/wayland/cloud-words.c:111, userland/desktop/wayland/online-bar.c:677
+# userland/desktop/wayland/cloud-bar.c:2423, userland/desktop/wayland/cloud-words.c:111, userland/desktop/wayland/online-bar.c:677
 msg	Syncing...	Sincronizando...
-# userland/desktop/wayland/cloud-bar.c:2428, userland/desktop/wayland/online-bar.c:621
+# userland/desktop/wayland/cloud-bar.c:2447, userland/desktop/wayland/online-bar.c:621
 msg	{1} items could not be synced	No se pudieron sincronizar {1} elementos
-# userland/desktop/wayland/cloud-bar.c:2433, userland/desktop/wayland/online-bar.c:578
+# userland/desktop/wayland/cloud-bar.c:2452, userland/desktop/wayland/online-bar.c:578
 msg	Up to date	Al día
-# userland/desktop/wayland/cloud-bar.c:2441
+# userland/desktop/wayland/cloud-bar.c:2460
 msg	Up to date · Last synced {1}	Al día · Última sincronización: {1}
 # userland/desktop/wayland/cloud-words.c:90
 msg	Uploading {1} of {2} ({3}%)	Subiendo {1} de {2} ({3} %)
@@ -559,8 +559,6 @@ msg	This security key cannot be used.	No se puede usar esta llave de seguridad.
 msg	Enter your security key's PIN.	Introduzca el PIN de su llave de seguridad.
 # userland/desktop/wayland/greeter.c:3813
 msg	This security key is not registered here.	Esta llave de seguridad no está registrada aquí.
-# userland/desktop/wayland/home.c:3037
-msg	This app is not installed.	Esta aplicación no está instalada.
 # userland/desktop/wayland/key-ask-draw.c:351
 msg	Sign in with a security key	Iniciar sesión con una llave de seguridad
 # userland/desktop/wayland/key-ask-draw.c:353
@@ -897,9 +895,9 @@ msg	The screen could not be read.	No se pudo leer la pantalla.
 msg	Administrator: {1}	Administrador: {1}
 # userland/desktop/wayland/shell.c:5112
 msg	{1} (not responding)	{1} (no responde)
-# userland/desktop/wayland/shell.c:10008
+# userland/desktop/wayland/shell.c:9981
 msg	No other windows	No hay otras ventanas
-# userland/desktop/wayland/shell.c:10015
+# userland/desktop/wayland/shell.c:9988
 msg	Swipe left or right to choose · Swipe down to open	Deslice a izquierda o derecha para elegir · Deslice hacia abajo para abrir
 # userland/desktop/wayland/sleep.c:738
 msg	This computer cannot sleep.	Este equipo no puede suspenderse.
@@ -975,5 +973,4 @@ msg	Sound Settings...	Ajustes de sonido...
 msg	Output	Salida
 
 # Not asked for by the source any more (kept for a text that comes back):
-# msg	Syncing: {1}	Sincronizando: {1}
-# msg	Syncing {1} items	Sincronizando {1} elementos
+# msg	This app is not installed.	Esta aplicación no está instalada.

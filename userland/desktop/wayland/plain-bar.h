@@ -101,11 +101,11 @@ enum kwl_plain_hit kwl_plain_bar_hit_now(struct kwl_server *server, int *slot);
 /*
  * Acts on a press that fell on the bar (hit and slot are what
  * kwl_plain_bar_hit_now gave): it notes the press for its release, then the
- * launcher opens App Home or closes it, the clock opens the calendar, an
- * application's icon brings one of its windows to the front, the "+N" slot
- * the one of the first application without room, and the status pill opens
- * the status panel.  The clock, an icon and the "+N" slot close App Home
- * first.  Buttons other than the left do nothing, and are the bar's too.
+ * launcher opens App Home or closes it, an application's icon brings one of
+ * its windows to the front, the "+N" slot the one of the first application
+ * without room, and the status pill, the clock included, opens the status
+ * panel.  An icon and the "+N" slot close App Home first.  Buttons other
+ * than the left do nothing, and are the bar's too.
  */
 void kwl_plain_bar_press(struct kwl_server *server, uint32_t button, enum kwl_plain_hit hit, int slot);
 
@@ -113,7 +113,7 @@ void kwl_plain_bar_press(struct kwl_server *server, uint32_t button, enum kwl_pl
  * Keeps the bar's clock and its band current from the scheduler's tick: the
  * minute's change damages the band only (and App Home's clock while it
  * shows).  It also runs App Home's tick: the applications' list is read
- * ahead (for the clock's press and for Home) and Home's pages are kept.
+ * ahead for Home and Home's pages are kept.
  */
 void kwl_plain_bar_tick(struct kwl_server *server);
 

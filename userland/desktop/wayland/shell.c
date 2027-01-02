@@ -1247,9 +1247,9 @@ kwl_glass_button(
 		(void)kwl_bar_popups_bar_press(server, button, state);
 
 	/*
-	 * The status pill takes a press anywhere on it, on any output's bar: the
-	 * control panel opens (status-panel.c, WS192, the 2026-10-09 user
-	 * decision); the open panel takes every button.
+	 * The status pill takes a press anywhere on it, the clock included, on
+	 * any output's bar: the control panel opens (status-panel.c); the open
+	 * panel takes every button.
 	 */
 	open = kwl_status_panel_is_open();
 	if (cover == NULL || remote || open) {
@@ -5218,7 +5218,7 @@ draw_sign(
  * glass along the top in both appearances, a little lighter in its middle;
  * the launcher and a line; the applications' pill, or the docked window's
  * title and its buttons' pill; the desktops' pill in the middle; the status
- * pill and the clock's pill at the right.  Its ink is light; the glass's
+ * and the clock in one pill at the right.  Its ink is light; the glass's
  * colours are kept from the dark appearance's mapping while it is drawn.
  * Over App Home only the status and the clock are drawn, in white (the
  * 2026-10-07 UAT); while Home opens or closes the bar fades into them as
@@ -5327,10 +5327,9 @@ draw_system_bar(
 	if (docked == NULL && progress <= 0.0f)
 		(void)kwl_apps_bar_draw(server, command, KWL_PLANE_ANCHOR);
 
-	/* The desktops, then the status in its pills. */
+	/* The desktops, then the status and the clock in their one pill. */
 	draw_desktops(server, command, bar, &colours);
-	draw_bar_group(server, command, bar->status_x, bar->status_width, BAR_GROUP_HEIGHT);
-	draw_bar_group(server, command, bar->clock_pill_x, bar->clock_pill_width, BAR_GROUP_HEIGHT);
+	draw_bar_group(server, command, bar->status_x, bar->clock_pill_x + bar->clock_pill_width - bar->status_x, BAR_GROUP_HEIGHT);
 	draw_status(server, command, bar, colours.ink);
 
 	/* The rest of the frame is drawn in the appearance's colours again, and with the layer it had. */
@@ -5348,7 +5347,7 @@ draw_system_bar(
  * docked window in front on the head its mark and title in a pill, its
  * menu or controls after it and its buttons at the right end, otherwise
  * the icons of the applications whose windows are on the head; the
- * desktops' pill, the status pill and the clock's pill at the right.
+ * desktops' pill, then the status and the clock in one pill at the right.
  */
 static void
 draw_head_bar(
@@ -5432,10 +5431,9 @@ draw_head_bar(
 	if (docked == NULL)
 		(void)kwl_apps_bar_draw(server, command, slot);
 
-	/* The desktops, then the status and the clock in their pills. */
+	/* The desktops, then the status and the clock in their one pill. */
 	draw_desktops(server, command, &bar, &colours);
-	draw_bar_group_at(server, command, bar.status_x, output.y, bar.status_width, BAR_GROUP_HEIGHT, 1.0f);
-	draw_bar_group_at(server, command, bar.clock_pill_x, output.y, bar.clock_pill_width, BAR_GROUP_HEIGHT, 1.0f);
+	draw_bar_group_at(server, command, bar.status_x, output.y, bar.clock_pill_x + bar.clock_pill_width - bar.status_x, BAR_GROUP_HEIGHT, 1.0f);
 	draw_status(server, command, &bar, colours.ink);
 
 	/* The rest is drawn in the appearance's colours again. */
@@ -5444,7 +5442,7 @@ draw_head_bar(
 
 /*
  * Handles a press on a head's bar (ws113-p015): the launcher opens App
- * Home (on the anchor), the clock Calendar, as on the system bar; a docked
+ * Home (on the anchor), as on the system bar; a docked
  * window's buttons (close, restore, minimize), and on its title a double
  * click restores it and a single press may become a pull out of the bar.
  * The desktops' pill, the status and the applications' icons have taken
@@ -5461,22 +5459,12 @@ head_bar_press(
 	struct shell_bar bar;
 	unsigned second;
 	int pressed;
-	int running;
-	int error;
 
 	/* The launcher, as wide as the system bar's: App Home opens on the anchor, or closes. */
 	(void)kwl_output_rect(server, slot, &output);
 	bar_layout_on(server, slot, &bar);
 	if (server->pointer_x < output.x + KWL_EDGE_LAUNCHER_WIDTH) {
 		kwl_home_toggle(server, "head-launcher");
-		return 1;
-	}
-
-	/* The clock opens Calendar (ws155-p004), joining the anchor's arrangement as from the system bar's clock. */
-	if (server->pointer_x >= bar.clock_pill_x && server->pointer_x < bar.clock_pill_x + bar.clock_pill_width) {
-		kwl_arrange_join_prepare(server);
-		error = kwl_home_open_app(server, "Calendar", "clock", &running);
-		kwl_arrange_join_opened(server, error, running);
 		return 1;
 	}
 
@@ -5793,7 +5781,7 @@ draw_desktops(
 /*
  * Draws a bar's status at the right in an ink: the input method's
  * language, the removable media, the network, the volume and the battery
- * when the machine has one, and the clock (their pills are the caller's).
+ * when the machine has one, and the clock (their one pill is the caller's).
  */
 static void
 draw_status(
@@ -5813,8 +5801,8 @@ draw_status(
 		printf("KWL GLASS status left=%d width=%d clock=%d\n", bar->status_x, bar->status_width, bar->clock_pill_x);
 	}
 
-	/* Where the status pill is on this bar, which a press opens the control panel from (status-panel.c, WS192). */
-	kwl_status_panel_place(server, bar->output, bar->status_x, bar->top, bar->status_width, bar->clock_pill_x + bar->clock_pill_width);
+	/* Where the status and the clock's pill is on this bar; a press anywhere on it opens the control panel (status-panel.c). */
+	kwl_status_panel_place(server, bar->output, bar->status_x, bar->top, bar->clock_pill_x + bar->clock_pill_width - bar->status_x, bar->clock_pill_x + bar->clock_pill_width);
 
 	/* The date and time. */
 	glass_draw_text(server, command, SIZE_BAR, bar->clock_x, bar->top + BAR_BASELINE, bar->clock, 400, ink);
@@ -8679,8 +8667,8 @@ window_lower(
 /*
  * Handles a press in the system bar: on the docked window's buttons their
  * action, on its title a double click (back) or the start of a pull.  The
- * clock opens Calendar (ws155-p004), not over App Home (ws181-p009).  The
- * launcher and the status do nothing yet.  The press is always the compositor's.
+ * launcher and the status do nothing here (they took their presses before).
+ * The press is always the compositor's.
  */
 static int
 bar_press(
@@ -8691,8 +8679,6 @@ bar_press(
 	struct shell_bar bar;
 	unsigned second;
 	int pressed;
-	int running;
-	int error;
 	float home;
 
 	/* The desktops' pill is the arrangement menu's (arrange-shell.c, WS181: its pictures switch desktops there). */
@@ -8700,26 +8686,13 @@ bar_press(
 
 	/*
 	 * Over App Home the bar has only the status and the clock, and nothing
-	 * acts, the clock neither (the 2026-10-07 UATs, ws181-p009): a press
-	 * the status's icons did not take (between them, on the clock) is
-	 * Home's, as a press beside them is (ws177-p038).
+	 * acts here: a press the status's pill did not take is Home's, as a
+	 * press beside it is.
 	 */
 	home = kwl_home_progress(server);
 	if (home > 0.0f || server->home_to > 0.0f) {
 		printf("KWL HOME bar gap x=%d\n", server->pointer_x);
 		(void)kwl_home_button(server, button, 1U);
-		return 1;
-	}
-
-	/*
-	 * The clock opens Calendar (ws155-p004, the 2026-10-04 user request);
-	 * on a desktop in the arrangement mode its window joins the
-	 * arrangement (ws181-p009, the 2026-10-07 UAT).
-	 */
-	if (server->pointer_x >= bar.clock_pill_x && server->pointer_x < bar.clock_pill_x + bar.clock_pill_width) {
-		kwl_arrange_join_prepare(server);
-		error = kwl_home_open_app(server, "Calendar", "clock", &running);
-		kwl_arrange_join_opened(server, error, running);
 		return 1;
 	}
 

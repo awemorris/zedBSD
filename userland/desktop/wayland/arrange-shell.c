@@ -61,13 +61,6 @@
 #define ARRANGE_MOVING_GRACE_MS	100U
 
 /*
- * How long a window asked for into an arrangement (the clock's Calendar,
- * ws181-p009) may take to map and still join it (ms): a program's start,
- * with room for a slow machine.
- */
-#define ARRANGE_JOIN_MS		10000U
-
-/*
  * The menu's cells (one a layout) in two columns and four rows, the gap
  * between them, its padding, its corner, and its gap under the bar: twice
  * as wide and five times as tall as the row of ws181-p005.
@@ -203,21 +196,6 @@ struct arrange_swap {
 };
 
 /*
- * A window asked for into the arrangement of the desktop shown (the
- * system bar's clock opening Calendar there, ws181-p009, the 2026-10-07
- * UAT): the desktop, its layout, and when it was asked.  The first window
- * mapped on that desktop within ARRANGE_JOIN_MS joins the arrangement
- * instead of ending it.
- */
-struct arrange_join {
-	unsigned on;
-	unsigned desktop;
-	unsigned output;
-	unsigned layout;
-	uint64_t asked_ms;
-};
-
-/*
  * What a desktop's arrangement was when its mode ended (ws177-p037, the
  * 2026-10-08 user decision (b)): whether there is one, its layout, how
  * many slots, and the window that was in each.
@@ -255,13 +233,6 @@ static struct arrange_memory arrange_memories[KWL_APPS_DESKTOPS][KWL_PLANE_SLOTS
  * is taken too; 0 when none was.
  */
 static uint32_t arrange_key_eaten;
-
-/*
- * The window asked for into an arrangement; on is 0 when none is waited
- * for (set by kwl_arrange_join_prepare, used once by kwl_arrange_join_opened
- * or kwl_arrange_mapped).
- */
-static struct arrange_join arrange_join;
 
 static void arrange_menu_open(struct kwl_server *server, unsigned slot);
 static void arrange_menu_close(struct kwl_server *server, const char *via);
@@ -806,7 +777,6 @@ kwl_arrange_mapped(
 {
 	struct arrange_desktop *arranged;
 	unsigned output;
-	uint64_t waited;
 
 	/* Only a window without a parent on an arranged desktop of its output, newer than its arrangement. */
 	if (surface->parent_window != NULL || surface->desktop >= KWL_APPS_DESKTOPS)
@@ -816,87 +786,8 @@ kwl_arrange_mapped(
 	if (!arranged->on || surface->map_order <= arranged->map_order)
 		return;
 
-	/*
-	 * The window asked for into this arrangement, on the desktop shown,
-	 * in time: the layout arranges it with the others (ws181-p009).
-	 */
-	waited = kwl_milliseconds() - arrange_join.asked_ms;
-	if (arrange_join.on &&
-	    arrange_join.desktop == surface->desktop &&
-	    arrange_join.output == output &&
-	    surface->desktop == server->desktop &&
-	    waited < ARRANGE_JOIN_MS) {
-		arrange_join.on = 0U;
-		printf("KWL ARRANGE join surface=%u via=mapped\n", surface->id);
-		arrange_apply(server, output, arranged->layout);
-		return;
-	}
-
 	/* The mode ends; the new window is placed as a new window is. */
 	arrange_end(server, surface->desktop, output, "new");
-}
-
-/*
- * Notes that a window is about to be asked for into the arrangement of the
- * desktop shown (the system bar's clock opening Calendar, ws181-p009): its
- * window joins the arrangement when it maps, or when it runs already, at
- * kwl_arrange_join_opened.  A desktop out of the arrangement mode waits
- * for nothing.
- */
-void
-kwl_arrange_join_prepare(
-	struct kwl_server *server)
-{
-	struct arrange_desktop *arranged;
-
-	/* Nothing is waited for unless the desktop shown is arranged on the anchor (where new windows open). */
-	arrange_join.on = 0U;
-	if (server->desktop >= KWL_APPS_DESKTOPS)
-		return;
-	arranged = &arrange_desktops[server->desktop][KWL_PLANE_ANCHOR];
-	if (!arranged->on)
-		return;
-
-	/* The desktop, its layout, and now. */
-	arrange_join.on = 1U;
-	arrange_join.desktop = server->desktop;
-	arrange_join.output = KWL_PLANE_ANCHOR;
-	arrange_join.layout = arranged->layout;
-	arrange_join.asked_ms = kwl_milliseconds();
-}
-
-/*
- * Follows the request kwl_arrange_join_prepare noted, once it was made: a
- * failed one waits for nothing; a window that ran already (brought to the
- * front on the desktop shown, which may have ended the arrangement) joins
- * the layout now; a program started is waited for (kwl_arrange_mapped).
- */
-void
-kwl_arrange_join_opened(
-	struct kwl_server *server,
-	int error,
-	int running)
-{
-	/* Nothing waited for. */
-	if (!arrange_join.on)
-		return;
-
-	/* The request failed: nothing comes. */
-	if (error != 0) {
-		arrange_join.on = 0U;
-		return;
-	}
-
-	/* A program started: its window is waited for. */
-	if (!running)
-		return;
-
-	/* The window that ran already, on the desktop shown: the layout arranges it with the others. */
-	arrange_join.on = 0U;
-	if (server->desktop != arrange_join.desktop)
-		return;
-	printf("KWL ARRANGE join via=running\n");
-	arrange_apply(server, arrange_join.output, arrange_join.layout);
 }
 
 /*
