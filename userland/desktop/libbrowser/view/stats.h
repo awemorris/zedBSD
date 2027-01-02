@@ -81,6 +81,9 @@ struct view_stats {
 	int64_t scroll_inner_ready;
 	int64_t scroll_inner_refused;
 	int64_t scroll_inner_flags;
+	/* The drawings that moved the rolled scroller ahead of the page, and the ones at a place its list does not hold the content for. */
+	int64_t scroll_inner;
+	int64_t scroll_inner_edge;
 	/* When the gauges of the process (the style cache, the boxes, the list) were last set, and the page they were set for. */
 	int64_t gauge_us;
 	/* The scripts (url, time), under the script lock of view.c (written on the script thread, copied by browser_view_stats). */

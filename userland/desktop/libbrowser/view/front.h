@@ -68,6 +68,25 @@ struct net_loader;
 struct script_left;
 
 /*
+ * The scroller of the page a committed frame lets the drawing move ahead of the page (paint_list.roll): its number (id;
+ * 0: the drawing may not), where its scroll is (y), how far the person may move it (low to high), the places the list
+ * holds its content for (shown_low to shown_high), and the program's gesture that moves it (gesture; 0: none).  number
+ * is the scroller's number also when the drawing may not move it, and told how far of the distances queued under it the
+ * page had run by then, which y has in it.  All in the layout's units.
+ */
+struct view_roll {
+	uint64_t id;
+	uint64_t number;
+	int64_t told;
+	layout_unit y;
+	layout_unit low;
+	layout_unit high;
+	layout_unit shown_low;
+	layout_unit shown_high;
+	uint32_t gesture;
+};
+
+/*
  * A committed frame of the page: the scene of its display list (shared by
  * the frames of the same list), the scroll it is drawn at (scroll_y: the
  * view's scroll, layout_scroll, less the shift past an end, overscroll,
@@ -102,6 +121,7 @@ struct view_commit {
 	uint32_t page_serial;
 	int user_fixed;			/* 1 when the page's overflow keeps the person from scrolling it (a placed scroll is not drawn) */
 	int scroll_mark;		/* whether the page's place is drawn over it (PAGE_SCROLL_MARK_*; hidden: only at a scroll the program placed since) */
+	struct view_roll roll;
 };
 
 /*
@@ -111,6 +131,9 @@ struct view_commit {
  * pixels) and its number (over_place, 0 for none); y_place_us is when the scroll was placed (microseconds of
  * wb_stats_now_us).  A placement whose number
  * is above a committed frame's place_done is one the frame does not show yet.
+ * roll_id is the number of the scroller the program moved last, roll_sum the
+ * distances queued for it since it has that number, and roll_place_us when the
+ * last was queued.
  */
 struct view_draw {
 	uint64_t y_place;
@@ -120,6 +143,9 @@ struct view_draw {
 	double y_held;
 	uint64_t over_place;
 	double over;
+	uint64_t roll_id;
+	int64_t roll_sum;
+	int64_t roll_place_us;
 };
 
 /*
@@ -136,6 +162,15 @@ struct view_place {
 	uint32_t page_serial;
 	int user_fixed;			/* 1 when the page's overflow keeps the person from scrolling it */
 	int scroll_mark;		/* whether the page's place is drawn over it (PAGE_SCROLL_MARK_*) */
+	struct view_roll roll;		/* the page's scroller the drawing may move (its number and what was told are the front's) */
+	int roll_moves;			/* 1 when the drawing may move it in this scene */
+};
+
+/* What names a scroller the drawing may move: the page, its scroller's turn (page_roll_state; 0: none) and the scale. */
+struct view_roll_key {
+	uint32_t page_serial;
+	uint32_t turn;
+	double scale;
 };
 
 /*
@@ -302,11 +337,20 @@ struct view_commit *view_front_commit_draw(struct browser_view *view, struct vie
 void view_commit_release(struct view_commit *commit);
 void view_front_presented(struct browser_view *view, uint64_t serial);
 
+/* Where a committed frame's scroller is drawn with what the program placed (front.c). */
+layout_unit view_roll_place(const struct view_roll *roll, const struct view_draw *draw);
+
+/* The number of the page's scroller the drawing may move, on the view's script thread (front.c; 0: none). */
+uint64_t view_front_roll_number(struct browser_view *view);
+
+/* What names the page's scroller the drawing may move now, and the program's gesture that moves it (view.c). */
+void view_roll_now(const struct browser_view *view, struct view_roll_key *key, uint32_t *gesture);
+
 /* The drawing thread's note that it drew a committed frame at a scroll (view.c, once the frame is drawn): a present of it is the one its input waits for. */
 void view_front_drawn(struct browser_view *view, const struct view_commit *commit, layout_unit drawn_scroll, int64_t place_us);
 
-/* The drawing thread's note of the picture it starts to draw, a committed frame at a scroll (view.c; NULL when the drawing failed or is drawn again at each drawing). */
-void view_front_drawing(struct browser_view *view, const struct view_commit *commit, layout_unit scroll, layout_unit pin, int marked);
+/* The drawing thread's note of the picture it starts to draw, a committed frame at a scroll and its scroller scrolled to roll (view.c; NULL when the drawing failed or is drawn again at each drawing). */
+void view_front_drawing(struct browser_view *view, const struct view_commit *commit, layout_unit scroll, layout_unit pin, int marked, layout_unit roll);
 
 /* The scroll the drawing thread drew last (front.c), from any thread. */
 layout_unit view_front_drawn_scroll(const struct browser_view *view);

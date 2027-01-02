@@ -510,6 +510,9 @@ struct paint_list {
 	/* The pin of the content of the scroller the drawing may move (a LAYOUT_PIN_ROLL of pins; 0: none), and why it may not (LAYOUT_ROLL_*; 0: it may). */
 	uint32_t roll;
 	unsigned roll_flags;
+	/* The places of the rolled scroller's scroll its content is in the list for. */
+	layout_unit roll_low;
+	layout_unit roll_high;
 	/* The runs its items fall in, in order (in the arena, made with its scene or, for a drawing's resolved list, with the drawing; NULL: none, every item is walked). */
 	const struct paint_span *spans;
 	size_t span_count;
@@ -1063,7 +1066,9 @@ const char *paint_heads_differ(const struct paint_list *first, const struct pain
 /* Whether an item draws nothing and opens nothing (a rectangle or a picture of no size): a region is filled up with them. */
 int paint_item_empty(const struct paint_item *item);
 int paint_scene_damage(const struct paint_scene *drawn, const struct paint_scene *scene, const struct paint_scroll *scroll, int width, int height, struct paint_clip *damage);
-int paint_scene_alike(const struct paint_scene *left, const struct paint_scene *right, layout_unit scroll_y, layout_unit pin_scroll, unsigned width, unsigned height);
+/* left_roll, right_roll: where each list's rolled scroller is drawn scrolled to. */
+int paint_scene_alike(const struct paint_scene *left, const struct paint_scene *right, layout_unit scroll_y, layout_unit pin_scroll,
+    layout_unit left_roll, layout_unit right_roll, unsigned width, unsigned height);
 void paint_scene_retain(struct paint_scene *scene);
 void paint_scene_release(struct paint_scene *scene);
 void paint_drawing_init(struct paint_drawing *drawing);

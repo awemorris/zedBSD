@@ -451,6 +451,8 @@ paint_scene_renew(
 	scene->list.pin_count = old->list.pin_count;
 	scene->list.roll = old->list.roll;
 	scene->list.roll_flags = old->list.roll_flags;
+	scene->list.roll_low = old->list.roll_low;
+	scene->list.roll_high = old->list.roll_high;
 	/* Where the frames are in the items, the same as old's (the scene shared holds the frames). */
 	for (index = 0; index < old->list.slots.count; index++) {
 		if (wb_vector_push(&scene->list.slots, wb_vector_at(&old->list.slots, index)) != 0) {
@@ -1004,6 +1006,8 @@ paint_scene_reframe(
 	scene->list.pin_count = old->list.pin_count;
 	scene->list.roll = old->list.roll;
 	scene->list.roll_flags = old->list.roll_flags;
+	scene->list.roll_low = old->list.roll_low;
+	scene->list.roll_high = old->list.roll_high;
 	for (face = 0; face < TEXT_FACES; face++) {
 		scene->faces[face] = text_face_bytes(text, face);
 		text_face_adjust(text, face, &scene->adjust[face]);

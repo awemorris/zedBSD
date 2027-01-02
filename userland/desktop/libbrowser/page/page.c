@@ -74,6 +74,11 @@
 /* The deepest element nesting the style dump descends (the parser caps nesting too). */
 #define PAGE_DUMP_DEPTH		512
 
+/* The content of a scroller the person moved is painted further the way it goes for this long after the last move, by what it shows, within these bounds (pixels). */
+#define PAGE_ROLL_ROOM_NS	1000000000ULL
+#define PAGE_ROLL_ROOM_LEAST	512.0
+#define PAGE_ROLL_ROOM_MOST	2048.0
+
 /* The longest the animations' clock stays at a frame's time (milliseconds, two frames): past it, the frames stopped. */
 #define PAGE_ANIMATION_FRAME	32.0
 
@@ -297,6 +302,7 @@ static int page_paint_marks_over(struct page *page, const struct layout_box *con
 static int page_paint_node_inside(const struct page *page, const struct dom_node *node, const struct layout_box *const *boxes, size_t count);
 static void page_paint_states(struct page *page);
 static void page_roll_choose(struct page *page);
+static void page_roll_room(struct page *page);
 static unsigned page_roll_flags(struct page *page, const struct layout_box *box);
 /* Unbounded clip edges used when opening the first clip inside a transformed group. */
 #define PAGE_PAINT_CLIP_MIN	((int64_t)-1000000000000LL)
@@ -6199,6 +6205,7 @@ page_layout_verify(
 	struct css_engine *fresh;
 	struct wb_buffer our_dump;
 	struct wb_buffer their_dump;
+	layout_unit room[2];
 	int differs;
 	int error;
 
@@ -6230,9 +6237,17 @@ page_layout_verify(
 		memset(&their_list, 0, sizeof(their_list));
 		wb_buffer_init(&our_dump);
 		wb_buffer_init(&their_dump);
+
+		/* The extra room of the rolled scroller is the last paint's, which the whole tree never had: both are painted without it. */
+		room[0] = ours->roll_room[0];
+		room[1] = ours->roll_room[1];
+		ours->roll_room[0] = 0;
+		ours->roll_room[1] = 0;
 		error = paint_build(&our_list, ours);
 		if (error == 0)
 			error = paint_build(&their_list, &whole);
+		ours->roll_room[0] = room[0];
+		ours->roll_room[1] = room[1];
 		if (error == 0)
 			error = paint_dump(&our_list, &our_dump);
 		if (error == 0)
@@ -11830,6 +11845,8 @@ page_roll_choose(
 	}
 
 	/* Without one with a box of its own, the drawing moves nothing. */
+	page->layout.roll_room[0] = 0;
+	page->layout.roll_room[1] = 0;
 	box = NULL;
 	if (node != NULL)
 		box = layout_box_of(&page->layout, node);
@@ -11841,6 +11858,75 @@ page_roll_choose(
 	/* The scroller's pins, or the reason the page does not let the drawing move it. */
 	flags = page_roll_flags(page, box);
 	(void)layout_roll_apply(&page->layout, box, flags);
+	page_roll_room(page);
+}
+
+/*
+ * Gives the rolled scroller more room to be painted the way the person moves
+ * it, for a while after the last move, so that the drawing has content to show
+ * there.
+ */
+static void
+page_roll_room(
+	struct page *page)
+{
+	const struct dom_element *element;
+	struct page_scroll_state state;
+	uint64_t now;
+	double room;
+	int scrolls;
+
+	/* Only just after a move. */
+	now = wb_os_monotonic_ns();
+	if (now - page->roll_moved_ns >= PAGE_ROLL_ROOM_NS)
+		return;
+
+	/* As much again as it shows, within bounds. */
+	element = (const struct dom_element *)page->roll_node;
+	scrolls = page_user_scroll_range(&page->layout, element, &state);
+	if (scrolls == 0)
+		return;
+	room = state.height;
+	if (room < PAGE_ROLL_ROOM_LEAST)
+		room = PAGE_ROLL_ROOM_LEAST;
+	if (room > PAGE_ROLL_ROOM_MOST)
+		room = PAGE_ROLL_ROOM_MOST;
+
+	/* The side it moves toward. */
+	page->layout.roll_room[page->roll_way] = layout_place_from_px((float)room);
+}
+
+/*
+ * Reports the scroller of the page's document the drawing may move, as it is
+ * now.
+ */
+void
+page_roll_state(
+	const struct page *page,
+	struct page_roll *roll)
+{
+	const struct dom_element *element;
+	struct page_scroll_state state;
+	int scrolls;
+
+	/* Nothing to say without a scroller the person moved. */
+	memset(roll, 0, sizeof(*roll));
+	if (page->roll_node == NULL)
+		return;
+	roll->turn = page->roll_turn;
+
+	/* The program's gesture moves it ahead unless a picker has it or a listener may cancel its wheel. */
+	if (page->scroll_latch == page->roll_node && page->picker_gesture == 0U && !page->roll_waits)
+		roll->gesture = page->scroll_gesture;
+
+	/* Where it is and how far the person may move it. */
+	element = (const struct dom_element *)page->roll_node;
+	scrolls = page_user_scroll_range(&page->layout, element, &state);
+	if (scrolls == 0)
+		return;
+	roll->y = layout_place_from_px((float)state.y);
+	roll->low = layout_place_from_px((float)state.low_y);
+	roll->high = layout_place_from_px((float)state.high_y);
 }
 
 /*

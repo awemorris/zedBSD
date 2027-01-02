@@ -2063,6 +2063,1127 @@ test_inner(const struct browser_fonts *fonts, const char *directory)
 	free(b);
 }
 
+/*
+ * The scroller drawn moving ahead of the page: while a key's handler holds the
+ * view's thread up, a gesture's moves of a scroller the person moved are drawn
+ * at once, and the picture once the thread has caught up is the same one.
+ */
+
+/* The rows of the scroller, whose colors say which row and how far it is scrolled, and its size. */
+#define ROLL_ROWS	200
+#define ROLL_ROW	40
+#define ROLL_BOX	"position:absolute;left:0;top:0;width:500px;height:300px;overflow:auto"
+
+/* The distance of the gesture's first move, which makes the scroller the one the drawing may move. */
+#define ROLL_FIRST	100.0f
+
+/* Where the scroller's thumb is drawn over its right side, which the pictures compared leave out. */
+#define ROLL_THUMB_LEFT	480U
+#define ROLL_THUMB_RIGHT	500U
+
+/* The keys of the pages of these cases (the a and b of every page hold the view's thread up). */
+#define ROLL_SCRIPT \
+	"var s=document.getElementById('s');" \
+	"var spin=function(m){var t=Date.now();while(Date.now()-t<m);};" \
+	"if(e.key=='q'){spin(800);s.scrollTop=2000;return;}" \
+	"if(e.key=='p'){spin(800);for(var i=0;i<5;i++){var d=document.createElement('div');d.style.cssText='height:40px;background:#00ff00';s.insertBefore(d,s.firstChild);}s.scrollTop+=200;return;}" \
+	"if(e.key=='k'){spin(800);s.style.overflow='hidden';return;}" \
+	"if(e.key=='g'){spin(800);s.parentNode.removeChild(s);return;}" \
+	"if(e.key=='x'){spin(800);while(s.children.length>12)s.removeChild(s.lastChild);return;}" \
+	"if(e.key=='y'){spin(800);for(var i=200;i<250;i++){var d=document.createElement('div');d.style.cssText='height:40px;background:#'+(0x400000|(i<<8)|(255-i)).toString(16);s.appendChild(d);}return;}" \
+	"if(e.key=='i'){window.timer=setInterval(function(){spin(80);},100);return;}" \
+	"if(e.key=='t'){window.timer=setInterval(function(){spin(Math.random()*12);},7);return;}" \
+	"if(e.key=='o'){clearInterval(window.timer);return;}" \
+	"if(e.key=='1'){s.scrollTop=124;return;}" \
+	"if(e.key=='2'){s.scrollTop=976;return;}" \
+	"if(e.key=='r'){document.title=String(s.scrollTop);return;}" \
+	"if(e.key=='c'){document.getElementById('o').style.background='#ff0000';return;}"
+
+/* Writes one row, numbered. */
+static void
+roll_row(FILE *file, int index)
+{
+	unsigned color;
+
+	color = 0x400000U | ((unsigned)index << 8) | (255U - (unsigned)index);
+	fprintf(file, "<div data-i=\"%d\" style=\"height:%dpx;background:#%06x\"></div>", index, ROLL_ROW, color);
+}
+
+static void
+roll_rows(FILE *file, int from, int to)
+{
+	int index;
+
+	for (index = from; index < to; index++)
+		roll_row(file, index);
+}
+
+/* The scroller of the style given with its rows, and a box beside it. */
+static void
+roll_box(FILE *file, const char *style, const char *first, const char *last)
+{
+	fprintf(file, "<div id=\"s\" style=\"%s\">%s", style, first);
+	roll_rows(file, 0, ROLL_ROWS);
+	fprintf(file, "%s</div>", last);
+	fputs("<div id=\"o\" style=\"position:absolute;left:520px;top:0;width:50px;height:50px;background:#000000\"></div>", file);
+}
+
+static void
+roll_plain(FILE *file)
+{
+	roll_box(file, ROLL_BOX, "", "");
+}
+
+/* Sections of ten rows, each with a heading that sticks. */
+static void
+roll_sticky(FILE *file)
+{
+	int section;
+
+	fputs("<div id=\"s\" style=\"" ROLL_BOX "\">", file);
+	for (section = 0; section < ROLL_ROWS / 10; section++) {
+		fputs("<section><div style=\"position:sticky;top:0;height:30px;background:#ff8800\"></div>", file);
+		roll_rows(file, section * 10, section * 10 + 10);
+		fputs("</section>", file);
+	}
+	fputs("</div>", file);
+}
+
+static void
+roll_sticky_own(FILE *file)
+{
+	roll_box(file, ROLL_BOX, "<div style=\"position:sticky;top:0;height:30px;background:#ff8800\"></div>",
+	    "<div style=\"position:sticky;bottom:0;height:30px;background:#8800ff\"></div>");
+}
+
+static void
+roll_round(FILE *file)
+{
+	roll_box(file, ROLL_BOX ";border-radius:20px;box-shadow:0 0 12px #000", "", "");
+}
+
+/* A scroller inside the scroller, with a sticky box of its own. */
+static void
+roll_inner(FILE *file)
+{
+	int index;
+
+	fputs("<div id=\"s\" style=\"" ROLL_BOX "\">", file);
+	roll_rows(file, 0, 6);
+	fputs("<div id=\"n\" style=\"height:150px;overflow:auto\"><div style=\"position:sticky;top:0;height:20px;background:#ff8800\"></div>", file);
+	for (index = 0; index < 20; index++)
+		roll_row(file, index);
+	fputs("</div>", file);
+	roll_rows(file, 6, ROLL_ROWS);
+	fputs("</div><script>document.getElementById('n').scrollTop=60;</script>", file);
+}
+
+static void
+roll_reverse(FILE *file)
+{
+	int index;
+
+	fputs("<div id=\"s\" style=\"" ROLL_BOX ";display:flex;flex-direction:column-reverse\">", file);
+	for (index = 0; index < ROLL_ROWS; index++)
+		fprintf(file, "<div style=\"flex:none;height:%dpx;background:#%06x\"></div>", ROLL_ROW, (unsigned)band_color(index));
+	fputs("</div>", file);
+}
+
+static void
+roll_frame_fixed(FILE *file)
+{
+	fputs("<div style=\"position:fixed;left:0;top:20px;width:500px;height:400px\">", file);
+	roll_box(file, ROLL_BOX, "", "");
+	fputs("</div><div style=\"height:3000px\"></div>", file);
+}
+
+static void
+roll_frame_sticky(FILE *file)
+{
+	fputs("<div style=\"height:100px\"></div><div style=\"position:sticky;top:10px;width:500px;height:320px\">", file);
+	roll_box(file, "width:500px;height:300px;overflow:auto", "", "");
+	fputs("</div><div style=\"height:3000px\"></div>", file);
+}
+
+/* Rows painted as layers, and rows in a translucent box. */
+static void
+roll_layers(FILE *file)
+{
+	int index;
+
+	fputs("<div id=\"s\" style=\"" ROLL_BOX "\">", file);
+	roll_rows(file, 0, 4);
+	for (index = 4; index < 9; index++)
+		fprintf(file, "<div style=\"position:relative;z-index:1;height:%dpx;background:#%06x\"></div>", ROLL_ROW, (unsigned)band_color(index));
+	fputs("<div style=\"opacity:.5\">", file);
+	roll_rows(file, 9, 13);
+	fputs("</div>", file);
+	roll_rows(file, 13, ROLL_ROWS);
+	fputs("</div>", file);
+}
+
+static void
+roll_filtered(FILE *file)
+{
+	roll_box(file, ROLL_BOX ";filter:grayscale(1)", "", "");
+}
+
+static void
+roll_listener(FILE *file)
+{
+	roll_box(file, ROLL_BOX, "", "");
+	fputs("<script>document.getElementById('s').addEventListener('wheel',function(){},{passive:false});</script>", file);
+}
+
+static void
+roll_passive(FILE *file)
+{
+	roll_box(file, ROLL_BOX, "", "");
+	fputs("<script>document.getElementById('s').addEventListener('wheel',function(){},{passive:true});</script>", file);
+}
+
+static void
+roll_unanchored(FILE *file)
+{
+	roll_box(file, ROLL_BOX ";overflow-anchor:none", "", "");
+}
+
+static void
+roll_clicked(FILE *file)
+{
+	roll_box(file, ROLL_BOX, "", "");
+	fputs("<script>document.getElementById('s').addEventListener('click',function(e){document.title='row '+e.target.dataset.i;});</script>", file);
+}
+
+static void
+roll_two(FILE *file)
+{
+	fputs("<div id=\"s\" style=\"position:absolute;left:0;top:0;width:240px;height:300px;overflow:auto\">", file);
+	roll_rows(file, 0, ROLL_ROWS);
+	fputs("</div><div style=\"position:absolute;left:250px;top:0;width:240px;height:300px;overflow:auto\">", file);
+	roll_rows(file, 0, ROLL_ROWS);
+	fputs("</div>", file);
+}
+
+static void
+roll_other(FILE *file)
+{
+	int next;
+
+	next = 0;
+	bands(file, &next, 20);
+}
+
+/* Reads from a picture how far the scroller of the plain rows is scrolled, or -1. */
+static int
+roll_at(const uint32_t *picture)
+{
+	uint32_t color;
+	uint32_t other;
+	unsigned y;
+	unsigned row;
+
+	color = picture[10] & 0xFFFFFFU;
+	row = (color >> 8) & 255U;
+	if ((color >> 16) != 0x40U || (color & 255U) != 255U - row)
+		return -1;
+	for (y = 1; y < 300U; y++) {
+		other = picture[y * WIDTH + 10U] & 0xFFFFFFU;
+		if (other == color)
+			continue;
+		if (other != (0x400000U | ((row + 1U) << 8) | (255U - row - 1U)))
+			return -1;
+		return (int)((row + 1U) * ROLL_ROW) - (int)y;
+	}
+	return -1;
+}
+
+/* Paints over the columns of a picture where a thumb is drawn. */
+static void
+roll_hide(uint32_t *picture, unsigned left, unsigned right)
+{
+	unsigned x;
+	unsigned y;
+
+	for (y = 0; y < HEIGHT; y++)
+		for (x = left; x < right; x++)
+			picture[y * WIDTH + x] = 0xFF00FF00U;
+}
+
+/* Two pictures the same but for the thumb's columns. */
+static void
+roll_same(uint32_t *left, uint32_t *right, const char *name, const char *what)
+{
+	char text[512];
+
+	roll_hide(left, ROLL_THUMB_LEFT, ROLL_THUMB_RIGHT);
+	roll_hide(right, ROLL_THUMB_LEFT, ROLL_THUMB_RIGHT);
+	snprintf(text, sizeof(text), "roll %s: %s", name, what);
+	check_same(left, right, text);
+}
+
+static void
+roll_check(const char *name, int condition, const char *what)
+{
+	char text[512];
+
+	snprintf(text, sizeof(text), "roll %s: %s", name, what);
+	check(condition, text);
+}
+
+/* The scroller's place read from a picture is the one expected. */
+static void
+roll_expect(const char *name, const uint32_t *picture, int expected, const char *what)
+{
+	int at;
+
+	at = roll_at(picture);
+	if (at != expected)
+		printf("  roll %s: %s: at %d, expected %d\n", name, what, at, expected);
+	roll_check(name, at == expected, what);
+}
+
+/* Writes a page of these cases into the directory and shows it in a new view at a scale.  Returns NULL when it could not. */
+static struct browser_view *
+roll_view(const struct browser_fonts *fonts, const char *directory, const char *name, page_writer write, double scale)
+{
+	struct browser_view *view;
+	char path[1100];
+	FILE *file;
+	int error;
+
+	snprintf(path, sizeof(path), "%s/roll-%s.html", directory, name);
+	file = fopen(path, "w");
+	check(file != NULL, "roll: the page is written");
+	if (file == NULL)
+		return NULL;
+	page_head(file, ROLL_SCRIPT, "");
+	write(file);
+	page_tail(file);
+	check(fclose(file) == 0, "roll: the page is closed");
+	error = make_view(&view, fonts);
+	check(error == 0, "roll: view made");
+	if (error != 0)
+		return NULL;
+	if (scale != 1.0)
+		check(browser_view_resize_scaled(view, WIDTH, HEIGHT, scale) == 0, "roll: view scaled");
+	error = browser_view_load(view, path);
+	check(error == 0, "roll: view loads");
+	check(wait_for(view, page_shown, SHOWN_LIMIT_MS), "roll: the page is shown");
+	quiesce(view);
+	return view;
+}
+
+/* Moves the gesture's scroller by a distance, the view's thread left to itself. */
+static void
+roll_by(struct browser_view *view, uint32_t gesture, float dy)
+{
+	check(browser_view_scroll_by(view, gesture, 0.0f, dy) == 0, "roll: the move is queued");
+}
+
+/* Moves and waits until the frame of the move is committed. */
+static void
+roll_by_settled(struct browser_view *view, uint32_t gesture, float dy)
+{
+	roll_by(view, gesture, dy);
+	usleep(50000);
+	quiesce(view);
+}
+
+/* Begins a gesture at a place of the view (a touch pad's with pad), waits for its answer, and moves once when a first distance is given. */
+static void
+roll_begin(struct browser_view *view, uint32_t gesture, int pad, float x, float y, float first)
+{
+	struct browser_scroll_target target;
+	double end;
+	float toward;
+	int answered;
+
+	/* The distance it begins toward only chooses the scroller. */
+	toward = first != 0.0f ? first : 24.0f;
+	if (pad)
+		check(browser_view_scroll_begin_pad(view, gesture, x, y, 0.0f, toward) == 0, "roll: a pad's gesture begins");
+	else
+		check(browser_view_scroll_begin(view, gesture, x, y, 0.0f, toward) == 0, "roll: a gesture begins");
+	end = now_ms() + DONE_LIMIT_MS;
+	answered = 0;
+	while (!answered && now_ms() < end) {
+		browser_view_process(view);
+		answered = browser_view_scroll_target(view, gesture, &target) == 1;
+		usleep(2000);
+	}
+	check(answered, "roll: the gesture is answered");
+	quiesce(view);
+	if (first != 0.0f)
+		roll_by_settled(view, gesture, first);
+}
+
+/* Lets the view's thread finish what holds it up, with no input more, and waits for its frames. */
+static void
+roll_quiet(struct browser_view *view)
+{
+	(void)wait_for(view, script_idle, DONE_LIMIT_MS);
+	usleep(50000);
+	quiesce(view);
+}
+
+/* Waits until the view shows the page of a file, and then its frames. */
+static void
+roll_arrive(struct browser_view *view, const char *file)
+{
+	const char *url;
+	double end;
+
+	end = now_ms() + DONE_LIMIT_MS;
+	do {
+		browser_view_process(view);
+		url = browser_view_url(view);
+		usleep(2000);
+	} while ((url == NULL || strstr(url, file) == NULL) && now_ms() < end);
+	check(url != NULL && strstr(url, file) != NULL, "roll: the view arrives at the page");
+	roll_quiet(view);
+}
+
+/* Reads the scroller's place from the page (the r key writes it as the title). */
+static int
+roll_place_of(struct browser_view *view)
+{
+	const char *title;
+	double end;
+
+	inner_key(view, "r", "KeyR");
+	quiesce(view);
+	end = now_ms() + DONE_LIMIT_MS;
+	while (now_ms() < end) {
+		browser_view_process(view);
+		title = browser_view_title(view);
+		if (title != NULL && title[0] >= '0' && title[0] <= '9')
+			return atoi(title);
+		usleep(2000);
+	}
+	return -1;
+}
+
+/* While the thread is held up: moves of a distance, one drawing; then caught up: the two pictures are the same and the drawing moved the scroller. */
+static void
+roll_ahead_of(struct browser_view *view, const char *name, uint32_t gesture, int count, float dy, uint32_t *ahead, uint32_t *caught)
+{
+	long long before;
+	long long after;
+	int index;
+
+	roll_check(name, busy(view), "the view's thread is held up");
+	before = stat_of(view, "scroll.inner.count");
+	for (index = 0; index < count; index++)
+		roll_by(view, gesture, dy);
+	roll_check(name, render(view, ahead) == 0, "the frame is drawn");
+	roll_check(name, script_running(view), "the drawing went ahead of the view's thread");
+	after = stat_of(view, "scroll.inner.count");
+	roll_check(name, before >= 0 && after > before, "the drawing moved the scroller ahead of the page");
+	shot_caught(view, caught);
+	roll_same(ahead, caught, name, "the picture once the page caught up");
+}
+
+/* Ahead, ten moves drawn one by one; and the same of a finger's gesture. */
+static void
+test_roll_ahead(const struct browser_fonts *fonts, const char *directory, const char *name, int pad, uint32_t *a, uint32_t *b)
+{
+	struct browser_view *view;
+	unsigned woken;
+	int index;
+
+	view = roll_view(fonts, directory, name, roll_plain, 1.0);
+	if (view == NULL)
+		return;
+	roll_begin(view, 1, pad, 200.0f, 200.0f, ROLL_FIRST);
+	roll_check(name, busy(view), "the view's thread is held up");
+	woken = wakes();
+	for (index = 1; index <= 10; index++) {
+		roll_by(view, 1, 24.0f);
+		roll_check(name, render(view, a) == 0, "the frame is drawn");
+		roll_expect(name, a, 100 + 24 * index, "the drawing moves with each move");
+	}
+	roll_check(name, wakes() - woken >= 10U, "the drawing thread is woken for each move");
+	roll_check(name, script_running(view), "the drawing went ahead of the view's thread");
+	roll_check(name, stat_of(view, "scroll.inner.count") >= 10, "the drawings moved the scroller ahead");
+	shot_caught(view, b);
+	roll_expect(name, b, 340, "the page caught up");
+	roll_same(a, b, name, "the picture once the page caught up");
+	browser_view_destroy(view);
+}
+
+/* The first move of a scroller not moved yet waits for the page. */
+static void
+test_roll_first(const struct browser_fonts *fonts, const char *directory, uint32_t *a, uint32_t *b, uint32_t *c)
+{
+	struct browser_view *view;
+
+	view = roll_view(fonts, directory, "first", roll_plain, 1.0);
+	if (view == NULL)
+		return;
+	roll_begin(view, 1, 1, 200.0f, 200.0f, 0.0f);
+	check(render(view, c) == 0, "roll first: drawn");
+	roll_check("first", busy(view), "the view's thread is held up");
+	roll_by(view, 1, 24.0f);
+	check(render(view, a) == 0, "roll first: drawn while held up");
+	roll_same(a, c, "first", "the drawing waits for the page");
+	shot_caught(view, b);
+	roll_expect("first", b, 24, "the page moved");
+	browser_view_destroy(view);
+}
+
+/* A second gesture on the same scroller moves it ahead from its first move. */
+static void
+test_roll_again(const struct browser_fonts *fonts, const char *directory, uint32_t *a, uint32_t *b)
+{
+	struct browser_view *view;
+
+	view = roll_view(fonts, directory, "again", roll_plain, 1.0);
+	if (view == NULL)
+		return;
+	roll_begin(view, 1, 1, 200.0f, 200.0f, ROLL_FIRST);
+	check(browser_view_scroll_end(view, 1) == 0, "roll again: ends");
+	roll_begin(view, 2, 1, 200.0f, 200.0f, 0.0f);
+	roll_ahead_of(view, "again", 2, 1, 24.0f, a, b);
+	roll_expect("again", a, 124, "the first move of the gesture is drawn");
+	browser_view_destroy(view);
+}
+
+/* A move past an end is dropped, and the way back moves at once. */
+static void
+test_roll_ends(const struct browser_fonts *fonts, const char *directory, uint32_t *a, uint32_t *b)
+{
+	struct browser_view *view;
+	int end;
+
+	view = roll_view(fonts, directory, "ends", roll_plain, 1.0);
+	if (view == NULL)
+		return;
+	roll_begin(view, 1, 1, 200.0f, 200.0f, ROLL_FIRST);
+	roll_by_settled(view, 1, -100.0f);
+	roll_check("ends", busy(view), "the view's thread is held up");
+	roll_by(view, 1, -50.0f);
+	roll_by(view, 1, 30.0f);
+	check(render(view, a) == 0, "roll ends: drawn");
+	roll_expect("ends", a, 30, "the top");
+	shot_caught(view, b);
+	roll_same(a, b, "ends", "the top, once the page caught up");
+	end = ROLL_ROWS * ROLL_ROW - 300;
+	roll_by_settled(view, 1, 10000.0f);
+	roll_check("ends", busy(view), "the view's thread is held up at the bottom");
+	roll_by(view, 1, 50.0f);
+	roll_by(view, 1, -30.0f);
+	check(render(view, a) == 0, "roll ends: drawn at the bottom");
+	roll_expect("ends", a, end - 30, "the bottom");
+	shot_caught(view, b);
+	roll_same(a, b, "ends", "the bottom, once the page caught up");
+	browser_view_destroy(view);
+}
+
+/* The shapes the scroller may have: the drawing ahead is the picture the page then makes. */
+static void
+test_roll_shape(const struct browser_fonts *fonts, const char *directory, const char *name, page_writer write, float y, float first, float dy, uint32_t *a, uint32_t *b)
+{
+	struct browser_view *view;
+
+	view = roll_view(fonts, directory, name, write, 1.0);
+	if (view == NULL)
+		return;
+	roll_begin(view, 1, 1, 200.0f, y, first);
+	roll_ahead_of(view, name, 1, 5, dy, a, b);
+	browser_view_destroy(view);
+}
+
+/* At a scale that gives fractions of pixels: the pictures may differ a little; the one once caught up stays. */
+static void
+test_roll_frac(const struct browser_fonts *fonts, const char *directory, uint32_t *a, uint32_t *b)
+{
+	struct browser_view *view;
+	unsigned first;
+	int index;
+
+	view = roll_view(fonts, directory, "frac", roll_plain, 1.5);
+	if (view == NULL)
+		return;
+	roll_begin(view, 1, 1, 200.0f, 200.0f, ROLL_FIRST);
+	roll_check("frac", busy(view), "the view's thread is held up");
+	for (index = 0; index < 7; index++)
+		roll_by(view, 1, 10.3f);
+	check(render(view, a) == 0, "roll frac: drawn");
+	shot_caught(view, b);
+	printf("  roll frac: %u pixels differ\n", differ(a, b, &first));
+	pass_time(view, 100.0);
+	check(render(view, a) == 0, "roll frac: drawn again");
+	roll_same(a, b, "frac", "nothing moves once caught up");
+	browser_view_destroy(view);
+}
+
+/* A scroller the drawing may not move, and a listener that may cancel the wheel of a pad: the drawing waits for the page. */
+static void
+test_roll_waits(const struct browser_fonts *fonts, const char *directory, const char *name, page_writer write, int pad, int waits, uint32_t *a, uint32_t *b, uint32_t *c)
+{
+	struct browser_view *view;
+	unsigned first;
+
+	view = roll_view(fonts, directory, name, write, 1.0);
+	if (view == NULL)
+		return;
+	roll_begin(view, 1, pad, 200.0f, 200.0f, ROLL_FIRST);
+	check(render(view, c) == 0, "roll waits: drawn");
+	roll_check(name, busy(view), "the view's thread is held up");
+	roll_by(view, 1, 24.0f);
+	check(render(view, a) == 0, "roll waits: drawn while held up");
+	shot_caught(view, b);
+	if (waits) {
+		roll_same(a, c, name, "the drawing waits for the page");
+		roll_hide(b, ROLL_THUMB_LEFT, ROLL_THUMB_RIGHT);
+		roll_check(name, differ(a, b, &first) != 0, "the page moved");
+	} else {
+		roll_expect(name, a, 124, "the drawing moves ahead");
+		roll_same(a, b, name, "the picture once the page caught up");
+	}
+	browser_view_destroy(view);
+}
+
+/* The script's scroll wins, and only the moves not run yet are added to it. */
+static void
+test_roll_script(const struct browser_fonts *fonts, const char *directory, uint32_t *a, uint32_t *b)
+{
+	struct browser_view *view;
+	int index;
+
+	view = roll_view(fonts, directory, "script-set", roll_plain, 1.0);
+	if (view != NULL) {
+		roll_begin(view, 1, 1, 200.0f, 200.0f, ROLL_FIRST);
+		roll_check("script-set", busy_key(view, "q", "KeyQ"), "the view's thread is held up");
+		for (index = 0; index < 5; index++)
+			roll_by(view, 1, 24.0f);
+		check(render(view, a) == 0, "roll script-set: drawn");
+		shot_caught(view, b);
+		roll_expect("script-set", b, 2120, "the script's place and the moves");
+		browser_view_destroy(view);
+	}
+	view = roll_view(fonts, directory, "prepend", roll_unanchored, 1.0);
+	if (view == NULL)
+		return;
+	roll_begin(view, 1, 1, 200.0f, 200.0f, ROLL_FIRST);
+	roll_check("prepend", busy_key(view, "p", "KeyP"), "the view's thread is held up");
+	for (index = 0; index < 5; index++)
+		roll_by(view, 1, 24.0f);
+	check(render(view, a) == 0, "roll prepend: drawn");
+	shot_caught(view, b);
+	roll_same(a, b, "prepend", "the picture once the page caught up");
+	browser_view_destroy(view);
+}
+
+/* What the moves went to is gone or does not take them: the picture comes to the page's, with no input more. */
+static void
+test_roll_left(const struct browser_fonts *fonts, const char *directory, const char *name, const char *key, const char *code, uint32_t *a, uint32_t *b)
+{
+	struct browser_view *view;
+	char other[1100];
+	int index;
+
+	/* The view that was held up with moves queued. */
+	view = roll_view(fonts, directory, name, roll_plain, 1.0);
+	if (view == NULL)
+		return;
+	roll_begin(view, 1, 1, 200.0f, 200.0f, ROLL_FIRST);
+	snprintf(other, sizeof(other), "%s/roll-other.html", directory);
+	if (key != NULL)
+		roll_check(name, busy_key(view, key, code), "the view's thread is held up");
+	else
+		roll_check(name, busy(view), "the view's thread is held up");
+	for (index = 0; index < 5; index++)
+		roll_by(view, 1, 24.0f);
+	check(render(view, a) == 0, "roll: drawn ahead");
+	if (strcmp(name, "zoom") == 0)
+		check(browser_view_resize_scaled(view, WIDTH, HEIGHT, 1.5) == 0, "roll zoom: scaled");
+	if (strcmp(name, "navigate") == 0 || strcmp(name, "back") == 0)
+		check(browser_view_load(view, other) == 0, "roll navigate: loads");
+	roll_quiet(view);
+	if (strcmp(name, "navigate") == 0)
+		roll_arrive(view, "roll-other.html");
+	if (strcmp(name, "back") == 0) {
+		roll_arrive(view, "roll-other.html");
+		check(browser_view_go(view, -1) == 0, "roll back: goes back");
+		roll_arrive(view, "roll-back.html");
+	}
+	check(render(view, a) == 0, "roll: the quiet frame is drawn");
+	browser_view_destroy(view);
+
+	/* A view brought to the same state with no moves left behind. */
+	view = roll_view(fonts, directory, name, roll_plain, 1.0);
+	if (view == NULL)
+		return;
+	roll_begin(view, 1, 1, 200.0f, 200.0f, ROLL_FIRST);
+	if (key != NULL) {
+		inner_key(view, key, code);
+	} else {
+		roll_by_settled(view, 1, 120.0f);
+	}
+	roll_quiet(view);
+	if (strcmp(name, "zoom") == 0)
+		check(browser_view_resize_scaled(view, WIDTH, HEIGHT, 1.5) == 0, "roll zoom: scaled");
+	if (strcmp(name, "navigate") == 0 || strcmp(name, "back") == 0)
+		check(browser_view_load(view, other) == 0, "roll navigate: loads");
+	roll_quiet(view);
+	if (strcmp(name, "navigate") == 0)
+		roll_arrive(view, "roll-other.html");
+	if (strcmp(name, "back") == 0) {
+		roll_arrive(view, "roll-other.html");
+		check(browser_view_go(view, -1) == 0, "roll back: goes back");
+		roll_arrive(view, "roll-back.html");
+	}
+	check(render(view, b) == 0, "roll: the reference frame is drawn");
+	roll_same(a, b, name, "the picture comes to the page's");
+	browser_view_destroy(view);
+}
+
+/*
+ * The script that holds the thread up changes how far the scroller goes while
+ * moves wait: rows at the bottom removed (the moves pass the new end) or added
+ * (the moves pass the old end).  The picture goes to the page's place in one
+ * step, and nothing of the old moves is left.
+ */
+static void
+test_roll_resize(
+	const struct browser_fonts *fonts,
+	const char *directory,
+	int grows,
+	uint32_t *a,
+	uint32_t *b)
+{
+	struct browser_view *view;
+	const char *name;
+	const char *key;
+	const char *code;
+	float first;
+	double end;
+	int start;
+	int reached;
+	int expected;
+	int at;
+	int last;
+	int changes;
+	int back;
+	int index;
+
+	name = grows ? "grow" : "shrink";
+	key = grows ? "y" : "x";
+	code = grows ? "KeyY" : "KeyX";
+	first = grows ? 7600.0f : ROLL_FIRST;
+	start = (int)first;
+	view = roll_view(fonts, directory, name, roll_plain, 1.0);
+	if (view == NULL)
+		return;
+	roll_begin(view, 1, 1, 200.0f, 200.0f, first);
+
+	/* Held up: the drawing moves within what the scroller went to before. */
+	roll_check(name, busy_key(view, key, code), "the view's thread is held up");
+	last = start;
+	for (index = 1; index <= 5; index++) {
+		roll_by(view, 1, 24.0f);
+		check(render(view, a) == 0, "roll resize: drawn ahead");
+		last = start + 24 * index;
+		if (grows && last > ROLL_ROWS * ROLL_ROW - 300)
+			last = ROLL_ROWS * ROLL_ROW - 300;
+		roll_expect(name, a, last, "the drawing ahead of the held up page");
+	}
+	roll_check(name, script_running(view), "the drawing went ahead of the view's thread");
+
+	/* Let go: each picture until the page has run everything, which may move once, one way. */
+	reached = grows ? start + 120 : 12 * ROLL_ROW - 300;
+	changes = 0;
+	back = 0;
+	end = now_ms() + 2000.0;
+	while (now_ms() < end) {
+		browser_view_process(view);
+		check(render(view, a) == 0, "roll resize: drawn");
+		at = roll_at(a);
+		if (at != last) {
+			changes++;
+			if (grows ? at < last : at > last)
+				back++;
+			if (at != reached)
+				printf("  roll %s: drawn at %d on the way\n", name, at);
+			last = at;
+		}
+		usleep(3000);
+	}
+	printf("  roll %s: %d changes, the last at %d\n", name, changes, last);
+	roll_check(name, changes <= 1 && back == 0, "the picture goes to its place once, one way");
+	roll_quiet(view);
+	(void)browser_view_key(view, key, code, key, 0, 0, 0);
+	roll_quiet(view);
+	check(render(view, a) == 0, "roll resize: drawn once quiet");
+	roll_expect(name, a, reached, "the new place");
+	roll_check(name, roll_place_of(view) == reached, "the page is there too");
+
+	/* Held up again: at the new end the same way goes nowhere (a grown one goes on), and the way back moves at once. */
+	check(render(view, a) == 0, "roll resize: drawn before more moves");
+	roll_check(name, busy(view), "the view's thread is held up again");
+	expected = reached;
+	for (index = 0; index < 3; index++) {
+		roll_by(view, 1, 24.0f);
+		if (grows)
+			expected += 24;
+		check(render(view, a) == 0, "roll resize: drawn again ahead");
+		roll_expect(name, a, expected, "more moves the same way");
+	}
+	roll_by(view, 1, -24.0f);
+	expected -= 24;
+	check(render(view, a) == 0, "roll resize: drawn the way back");
+	roll_expect(name, a, expected, "the way back moves at once");
+	shot_caught(view, b);
+	roll_expect(name, b, expected, "the page caught up");
+	roll_same(a, b, name, "the picture once the page caught up");
+	browser_view_destroy(view);
+}
+
+/* Two scrollers: a gesture on one and then on the other, both queued while held up. */
+static void
+test_roll_two(const struct browser_fonts *fonts, const char *directory, uint32_t *a, uint32_t *b, uint32_t *c)
+{
+	struct browser_view *view;
+	int queued;
+
+	for (queued = 1; queued >= 0; queued--) {
+		view = roll_view(fonts, directory, "two", roll_two, 1.0);
+		if (view == NULL)
+			return;
+		roll_begin(view, 1, 1, 100.0f, 200.0f, ROLL_FIRST);
+		if (queued)
+			roll_check("two", busy(view), "the view's thread is held up");
+		roll_by(view, 1, 24.0f);
+		check(browser_view_scroll_end(view, 1) == 0, "roll two: ends");
+		check(browser_view_scroll_begin_pad(view, 2, 350.0f, 200.0f, 0.0f, 24.0f) == 0, "roll two: begins");
+		roll_by(view, 2, 24.0f);
+		check(render(view, c) == 0, "roll two: drawn");
+		if (queued) {
+			shot_caught(view, a);
+		} else {
+			roll_quiet(view);
+			check(render(view, b) == 0, "roll two: the reference is drawn");
+		}
+		browser_view_destroy(view);
+	}
+	roll_hide(a, 220U, 240U);
+	roll_hide(b, 220U, 240U);
+	roll_hide(a, 470U, 490U);
+	roll_hide(b, 470U, 490U);
+	check_same(a, b, "roll two: both scrollers are where the page has them");
+}
+
+/* Far past what is painted: the drawing goes on, and a press then lands on the row the picture shows. */
+static void
+test_roll_edge(const struct browser_fonts *fonts, const char *directory, uint32_t *a, uint32_t *b, uint32_t *c)
+{
+	struct browser_view *view;
+	const char *title;
+	long long edges;
+	double end;
+	int index;
+
+	view = roll_view(fonts, directory, "edge", roll_clicked, 1.0);
+	if (view == NULL)
+		return;
+	roll_begin(view, 1, 1, 200.0f, 200.0f, ROLL_FIRST);
+	edges = stat_of(view, "scroll.inner.edge.count");
+	roll_check("edge", busy(view), "the view's thread is held up");
+	for (index = 0; index < 10; index++)
+		roll_by(view, 1, 300.0f);
+	check(render(view, a) == 0, "roll edge: drawn");
+	roll_check("edge", stat_of(view, "scroll.inner.edge.count") > edges, "the drawing is counted past what is painted");
+	check(browser_view_pointer_button(view, 200.0f, 200.0f, BROWSER_BUTTON_PRIMARY, 1, 0) == 0, "roll edge: pressed");
+	check(browser_view_pointer_button(view, 200.0f, 200.0f, BROWSER_BUTTON_PRIMARY, 0, 0) == 0, "roll edge: released");
+	shot_caught(view, b);
+	end = now_ms() + DONE_LIMIT_MS;
+	do {
+		browser_view_process(view);
+		title = browser_view_title(view);
+		usleep(2000);
+	} while ((title == NULL || strncmp(title, "row ", 4) != 0) && now_ms() < end);
+	roll_check("edge", title != NULL && strcmp(title, "row 82") == 0, "the press lands on the row shown");
+	if (title != NULL && strcmp(title, "row 82") != 0)
+		printf("  roll edge: title %s\n", title);
+	roll_expect("edge", b, 3100, "the page went the whole way");
+	browser_view_destroy(view);
+	view = roll_view(fonts, directory, "edge", roll_clicked, 1.0);
+	if (view == NULL)
+		return;
+	roll_begin(view, 1, 1, 200.0f, 200.0f, ROLL_FIRST);
+	roll_by_settled(view, 1, 3000.0f);
+	check(render(view, c) == 0, "roll edge: the reference is drawn");
+	roll_same(b, c, "edge", "the picture once the page caught up");
+	browser_view_destroy(view);
+}
+
+/* The items of the latest frame's list. */
+static long long
+roll_items(struct browser_view *view, uint32_t *picture)
+{
+	check(render(view, picture) == 0, "roll room: drawn");
+	return stat_of(view, "list.items.count");
+}
+
+/* Just after a move, more is painted the way it goes; a second later, as much as for any scroller. */
+static void
+test_roll_room(const struct browser_fonts *fonts, const char *directory, float first, float dy, const char *key, const char *code, uint32_t *a)
+{
+	struct browser_view *view;
+	long long moved;
+	long long later;
+	long long still;
+
+	view = roll_view(fonts, directory, "room", roll_plain, 1.0);
+	if (view == NULL)
+		return;
+	roll_begin(view, 1, 1, 200.0f, 200.0f, first);
+	/* The list's count is set at most once a second. */
+	pass_time(view, 1500.0);
+	roll_by_settled(view, 1, dy);
+	moved = roll_items(view, a);
+	pass_time(view, 2000.0);
+	inner_key(view, "c", "KeyC");
+	roll_quiet(view);
+	later = roll_items(view, a);
+	browser_view_destroy(view);
+	view = roll_view(fonts, directory, "room", roll_plain, 1.0);
+	if (view == NULL)
+		return;
+	inner_key(view, key, code);
+	pass_time(view, 1500.0);
+	inner_key(view, "c", "KeyC");
+	roll_quiet(view);
+	still = roll_items(view, a);
+	browser_view_destroy(view);
+	printf("  roll room %.0f: %lld items just after the move, %lld later, %lld without a move\n", dy, moved, later, still);
+	/* Beyond the thumb's items, whole rows more are painted. */
+	roll_check("room", moved >= later + 4, "more is painted just after the move");
+	roll_check("room", later == still, "no more is painted later");
+}
+
+/* A random walk of moves while the page's script holds the thread up now and then: once quiet, the picture is where the page is. */
+static void
+test_roll_stress(const struct browser_fonts *fonts, const char *directory, uint32_t *a, uint32_t *b)
+{
+	struct browser_view *view;
+	unsigned seed;
+	long long moved;
+	double next_draw;
+	int index;
+	int at;
+	int place;
+
+	view = roll_view(fonts, directory, "stress", roll_plain, 1.0);
+	if (view == NULL)
+		return;
+	roll_begin(view, 1, 1, 200.0f, 200.0f, ROLL_FIRST);
+	inner_key(view, "t", "KeyT");
+	seed = 20260101U;
+	next_draw = now_ms();
+	for (index = 0; index < 2000; index++) {
+		roll_by(view, 1, (float)((int)(rand_r(&seed) % 81U) - 40));
+		usleep((rand_r(&seed) % 4U) * 1000U);
+		browser_view_process(view);
+		if (now_ms() >= next_draw) {
+			check(render(view, a) == 0, "roll stress: drawn");
+			next_draw += 16.0;
+		}
+	}
+	inner_key(view, "o", "KeyO");
+	usleep(200000);
+	roll_quiet(view);
+	check(render(view, a) == 0, "roll stress: drawn once quiet");
+	at = roll_at(a);
+	moved = stat_of(view, "scroll.inner.count");
+	place = roll_place_of(view);
+	check(render(view, a) == 0, "roll stress: drawn at the end");
+	printf("  roll stress: drawn at %d (first %d), the page at %d, %lld drawings ahead\n", roll_at(a), at, place, moved);
+	roll_check("stress", roll_at(a) == place, "the picture is where the page is");
+	roll_check("stress", at == place, "it was there once quiet");
+	memcpy(b, a, PIXELS * sizeof(uint32_t));
+	moved = stat_of(view, "scroll.inner.count");
+	pass_time_drawing(view, 1000.0, a);
+	check(render(view, a) == 0, "roll stress: drawn a second later");
+	roll_check("stress", stat_of(view, "scroll.inner.count") == moved, "no more drawings go ahead");
+	roll_same(a, b, "stress", "nothing moves any more");
+	browser_view_destroy(view);
+}
+
+/* A glide of a touch pad while the page's script holds the thread up most of the time: every drawing moves. */
+static void
+test_roll_glide(const struct browser_fonts *fonts, const char *directory, uint32_t *a, uint32_t *b)
+{
+	struct browser_view *view;
+	long long before;
+	long long after;
+	unsigned woken;
+	int sum;
+	int distance;
+	int index;
+	int at;
+	int last;
+	int moved;
+	int wrong;
+
+	view = roll_view(fonts, directory, "glide", roll_plain, 1.0);
+	if (view == NULL)
+		return;
+	roll_begin(view, 1, 1, 200.0f, 200.0f, ROLL_FIRST);
+	inner_key(view, "i", "KeyI");
+	usleep(30000);
+	before = stat_of(view, "scroll.inner.count");
+	woken = wakes();
+	sum = 100;
+	last = 100;
+	moved = 0;
+	wrong = 0;
+	for (index = 0; index < 150; index++) {
+		distance = 24 - index * 23 / 149;
+		sum += distance;
+		roll_by(view, 1, (float)distance);
+		check(render(view, a) == 0, "roll glide: drawn");
+		at = roll_at(a);
+		if (at != sum)
+			wrong++;
+		if (at != last)
+			moved++;
+		last = at;
+		usleep(16000);
+		browser_view_process(view);
+	}
+	woken = wakes() - woken;
+	after = stat_of(view, "scroll.inner.count");
+	printf("  roll glide: %d of 150 pictures moved, %d not where expected, %u wakes, %lld drawings ahead\n", moved, wrong, woken, after - before);
+	roll_check("glide", wrong == 0, "every picture is where the moves so far put it");
+	roll_check("glide", woken >= 150U, "the drawing thread is woken for each move");
+	roll_check("glide", after - before >= 75, "most drawings go ahead of the page");
+	inner_key(view, "o", "KeyO");
+	check(browser_view_scroll_end(view, 1) == 0, "roll glide: ends");
+	usleep(200000);
+	roll_quiet(view);
+	check(render(view, b) == 0, "roll glide: drawn once quiet");
+	roll_expect("glide", b, sum, "the picture stays");
+	roll_check("glide", roll_place_of(view) == sum, "the page is there too");
+	browser_view_destroy(view);
+}
+
+/* One page drawn on the GPU: ahead of the held up page and once it caught up, the same; and the CPU's agrees. */
+static void
+test_roll_gpu(const struct browser_fonts *fonts, const char *directory, const char *name, page_writer write)
+{
+	struct browser_offscreen *offscreen;
+	struct browser_gpu_failure failure;
+	struct browser_gpu gpu;
+	struct browser_target target;
+	struct browser_view *view;
+	char text[512];
+	uint32_t *a;
+	uint32_t *b;
+	uint32_t *cpu;
+	int index;
+
+	a = calloc(PIXELS, sizeof(uint32_t));
+	b = calloc(PIXELS, sizeof(uint32_t));
+	cpu = calloc(PIXELS, sizeof(uint32_t));
+	view = NULL;
+	if (a != NULL && b != NULL && cpu != NULL)
+		view = roll_view(fonts, directory, name, write, 1.0);
+	memset(&failure, 0, sizeof(failure));
+	if (view != NULL && browser_offscreen_create(WIDTH, HEIGHT, &offscreen, &failure) == 0) {
+		browser_offscreen_target(offscreen, &gpu, &target);
+		browser_view_set_gpu(view, &gpu);
+		roll_begin(view, 1, 1, 200.0f, 200.0f, ROLL_FIRST);
+		check(render_gpu(view, offscreen, &gpu, &target, a) == 0, "roll gpu: drawn");
+		roll_check(name, busy(view), "the view's thread is held up (gpu)");
+		for (index = 0; index < 5; index++)
+			roll_by(view, 1, 24.0f);
+		check(render_gpu(view, offscreen, &gpu, &target, a) == 0, "roll gpu: drawn ahead");
+		roll_check(name, script_running(view), "the drawing went ahead of the view's thread (gpu)");
+		shot_caught(view, cpu);
+		check(render_gpu(view, offscreen, &gpu, &target, b) == 0, "roll gpu: drawn caught up");
+		check(render(view, cpu) == 0, "roll gpu: drawn by the CPU");
+		roll_same(a, b, name, "the GPU's pictures");
+		roll_hide(cpu, ROLL_THUMB_LEFT, ROLL_THUMB_RIGHT);
+		snprintf(text, sizeof(text), "roll %s on the GPU", name);
+		check_close(b, cpu, text);
+		browser_view_set_gpu(view, NULL);
+		browser_offscreen_destroy(offscreen);
+	} else {
+		check(0, "roll gpu: the view and the offscreen image are made");
+	}
+	if (view != NULL)
+		browser_view_destroy(view);
+	free(a);
+	free(b);
+	free(cpu);
+}
+
+static void
+test_roll(const struct browser_fonts *fonts, const char *directory)
+{
+	char other[1100];
+	uint32_t *a;
+	uint32_t *b;
+	uint32_t *c;
+
+	a = calloc(PIXELS, sizeof(uint32_t));
+	b = calloc(PIXELS, sizeof(uint32_t));
+	c = calloc(PIXELS, sizeof(uint32_t));
+	if (a == NULL || b == NULL || c == NULL) {
+		check(0, "memory for the pictures");
+		free(a);
+		free(b);
+		free(c);
+		return;
+	}
+	snprintf(other, sizeof(other), "%s/roll-other.html", directory);
+	check(write_case(directory, "roll-other", roll_other) == 0, "roll: the other page is written");
+	test_roll_ahead(fonts, directory, "ahead", 1, a, b);
+	test_roll_ahead(fonts, directory, "finger", 0, a, b);
+	test_roll_first(fonts, directory, a, b, c);
+	test_roll_again(fonts, directory, a, b);
+	test_roll_ends(fonts, directory, a, b);
+	test_roll_shape(fonts, directory, "sticky", roll_sticky, 200.0f, ROLL_FIRST, 24.0f, a, b);
+	test_roll_shape(fonts, directory, "sticky-own", roll_sticky_own, 200.0f, ROLL_FIRST, 24.0f, a, b);
+	test_roll_shape(fonts, directory, "round", roll_round, 200.0f, ROLL_FIRST, 24.0f, a, b);
+	test_roll_shape(fonts, directory, "inner", roll_inner, 50.0f, ROLL_FIRST, 24.0f, a, b);
+	test_roll_shape(fonts, directory, "reverse", roll_reverse, 200.0f, -ROLL_FIRST, -24.0f, a, b);
+	test_roll_shape(fonts, directory, "frame-fixed", roll_frame_fixed, 200.0f, ROLL_FIRST, 24.0f, a, b);
+	test_roll_shape(fonts, directory, "frame-sticky", roll_frame_sticky, 200.0f, ROLL_FIRST, 24.0f, a, b);
+	test_roll_shape(fonts, directory, "layers", roll_layers, 200.0f, ROLL_FIRST, 24.0f, a, b);
+	test_roll_frac(fonts, directory, a, b);
+	test_roll_waits(fonts, directory, "refused", roll_filtered, 1, 1, a, b, c);
+	test_roll_waits(fonts, directory, "listener", roll_listener, 1, 1, a, b, c);
+	test_roll_waits(fonts, directory, "listener-finger", roll_listener, 0, 0, a, b, c);
+	test_roll_waits(fonts, directory, "passive", roll_passive, 1, 0, a, b, c);
+	test_roll_script(fonts, directory, a, b);
+	test_roll_left(fonts, directory, "stuck", "k", "KeyK", a, b);
+	test_roll_left(fonts, directory, "gone", "g", "KeyG", a, b);
+	test_roll_left(fonts, directory, "zoom", NULL, NULL, a, b);
+	test_roll_left(fonts, directory, "navigate", NULL, NULL, a, b);
+	test_roll_left(fonts, directory, "back", NULL, NULL, a, b);
+	test_roll_resize(fonts, directory, 0, a, b);
+	test_roll_resize(fonts, directory, 1, a, b);
+	test_roll_two(fonts, directory, a, b, c);
+	test_roll_edge(fonts, directory, a, b, c);
+	test_roll_room(fonts, directory, ROLL_FIRST, 24.0f, "1", "Digit1", a);
+	test_roll_room(fonts, directory, 1000.0f, -24.0f, "2", "Digit2", a);
+	test_roll_stress(fonts, directory, a, b);
+	test_roll_glide(fonts, directory, a, b);
+	if (getenv("ASYNC_SCROLL_NO_GPU") == NULL) {
+		test_roll_gpu(fonts, directory, "gpu-ahead", roll_plain);
+		test_roll_gpu(fonts, directory, "gpu-sticky", roll_sticky);
+		test_roll_gpu(fonts, directory, "gpu-round", roll_round);
+		test_roll_gpu(fonts, directory, "gpu-layers", roll_layers);
+	}
+	free(a);
+	free(b);
+	free(c);
+}
+
 /* No band has the color of a thing the pages move (a picture that shows nothing of it could not tell). */
 static void
 check_colors(void)
@@ -2129,6 +3250,7 @@ main(int argc, char **argv)
 		test_case(&fonts, argv[1], &cases[index]);
 	test_transition(&fonts, transition);
 	test_inner(&fonts, argv[1]);
+	test_roll(&fonts, argv[1]);
 	if (getenv("ASYNC_SCROLL_NO_GPU") == NULL)
 		test_gpu(&fonts, argv[1]);
 
