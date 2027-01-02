@@ -773,9 +773,10 @@ page_editing_end(
 
 /*
  * Finds where an editing host's caret is, for an input method's candidates:
- * the selection's focus when it is in the host, else the host's start, in
- * the page's layout units (an iframe's document placed on the page), as the
- * last layout made has it, kept within a host that scrolls or clips.
+ * the start of the part it converts, else the selection's focus when it is
+ * in the host, else the host's start, in the page's layout units (an iframe's
+ * document placed on the page), as the last layout made has it, kept within a
+ * host that scrolls or clips.
  * Returns 1 when an editing host takes text, with *placed when rect was
  * found, else 0.  Nothing is laid out.
  */
@@ -795,6 +796,7 @@ page_editing_caret(
 	uint32_t start_offset;
 	uint32_t end_offset;
 	uint32_t offset;
+	uint32_t chosen;
 	layout_unit left;
 	layout_unit top;
 	int backward;
@@ -826,6 +828,17 @@ page_editing_caret(
 			offset = backward ? start_offset : end_offset;
 		}
 	}
+
+	/* While a part is converted, its start, which stays as its end moves from candidate to candidate. */
+	if (page->editing.composing &&
+	    page->editing.host == host &&
+	    page->editing.cursor_begin < page->editing.cursor) {
+		chosen = (uint32_t)(page->editing.cursor - page->editing.cursor_begin);
+		if (node->type == DOM_TEXT && offset >= chosen)
+			offset -= chosen;
+	}
+
+	/* Its rectangle there, or the host's start. */
 	found = layout_caret_rect(tree, &find, node, offset, rect);
 	if (!found && node != &host->node)
 		found = layout_caret_rect(tree, &find, &host->node, 0, rect);

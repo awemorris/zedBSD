@@ -46,6 +46,7 @@
 #include "settings-page.h"
 
 #include "userland/desktop/typed-log.h"
+#include "../artwork/compose.h"
 
 #include <errno.h>
 #include <stdio.h>
@@ -470,6 +471,7 @@ static void run_scroll(void);
 static void run_view_log(const char *how);
 static void run_touch_round(void);
 static void run_text_cursor(void);
+static unsigned run_preedit_cells(void);
 static void run_secret_follow(struct terminal_connection *connection);
 static void run_target_display_apply(int active);
 static void run_text_apply(enum run_text_state state);
@@ -3721,8 +3723,54 @@ run_text_cursor(void)
 		y = (int)run_font.padding + (int)((run_screen->rows - 1U) * run_font.cell_height);
 	}
 
+	/* While a part of the composed text is converted: that part's first cell, kept on the grid. */
+	column = run_preedit_cells();
+	x += (int)(column * run_font.cell_width);
+	if (run_screen->columns != 0U && x > (int)run_font.padding + (int)((run_screen->columns - 1U) * run_font.cell_width))
+		x = (int)run_font.padding + (int)((run_screen->columns - 1U) * run_font.cell_width);
+
 	/* The cell's rectangle. */
 	kl_window_text_cursor(run_window.kui, x, y, (int)run_font.cell_width, (int)run_font.cell_height);
+}
+
+/* Counts the cells of the composed text before the part being converted (none while no part is). */
+static unsigned
+run_preedit_cells(void)
+{
+	struct ka_compose_range range;
+	uint32_t codepoint;
+	size_t count;
+	size_t next;
+	size_t at;
+	unsigned cells;
+	int wide;
+
+	/* The part being converted, if any. */
+	ka_compose_range_of(run_window.preedit, strlen(run_window.preedit), run_window.preedit_begin, run_window.preedit_end, &range);
+	if (!range.focused)
+		return 0U;
+
+	/* Each character before it, one at a time. */
+	cells = 0U;
+	for (at = 0U; at < range.begin; at = next) {
+		next = at + 1U;
+		while (next < range.begin && ((unsigned char)run_window.preedit[next] & 0xc0U) == 0x80U)
+			next++;
+
+		/* One that only combines with another takes no cell. */
+		count = terminal_search_decode(run_window.preedit + at, next - at, &codepoint, 1U);
+		if (count == 0U)
+			continue;
+
+		/* A wide one takes two. */
+		cells++;
+		wide = terminal_width_wide(codepoint, run_screen->ambiguous_wide);
+		if (wide)
+			cells++;
+	}
+
+	/* Reports the cells. */
+	return cells;
 }
 
 /*

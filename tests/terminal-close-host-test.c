@@ -11,7 +11,8 @@
  * window system and mock shells whose BUSY mode the scenarios set.  Each
  * scenario runs in a process of its own.  What it checks: how the run ends
  * (closed, or still open at the timeout), when the question's bar is shown,
- * and that no key or text reaches the shell while it is.
+ * and that no key or text reaches the shell while it is.  The same run tells
+ * an input method where its candidates open, which the last scenario checks.
  *
  * cc -std=gnu11 -Wall -Wextra -fsanitize=address,undefined -I. -Iapps/keiland/include -Iuserland/desktop/terminal tests/terminal-close-host-test.c userland/desktop/terminal/run.c userland/desktop/terminal/window.c userland/desktop/terminal/screen.c userland/desktop/terminal/search.c userland/desktop/terminal/tabs.c userland/desktop/terminal/clipboard.c userland/desktop/terminal/primary.c userland/desktop/terminal/menu.c userland/desktop/terminal/keys.c userland/desktop/terminal/width.c userland/desktop/terminal/marks.c userland/desktop/libkeiland/translate.c -o <out> && <out>
  */
@@ -80,6 +81,10 @@ static void scenario_drawn(const struct terminal_window *window);
 static unsigned script_count;
 static unsigned script_pos;
 static int dispatch_budget;
+
+/* Where the input method was told its candidates open, in cells, and the last place in pixels. */
+static char places[256];
+static int place_told = -1;
 
 /* ---- Mock libkeiland, display, font, page, touch ---- */
 
@@ -161,7 +166,22 @@ void kl_window_text_context(struct kl_window *w, const char *t, size_t c, size_t
 /* The composed texts here all fit their input. */
 const char *kl_window_preedit_text(const struct kl_window *w, const struct kl_window_event *e) { (void)w; return e->text; }
 
-void kl_window_text_cursor(struct kl_window *w, int x, int y, int width, int height) { (void)w; (void)x; (void)y; (void)width; (void)height; }
+
+/* Keeps the cells from the grid's left the input method was told, each change of them. */
+void
+kl_window_text_cursor(struct kl_window *w, int x, int y, int width, int height)
+{
+	size_t used = strlen(places);
+
+	(void)w;
+	(void)y;
+	(void)height;
+	if (x == place_told)
+		return;
+	place_told = x;
+	(void)snprintf(places + used, sizeof(places) - used, "%d ", x / width);
+}
+
 void kl_window_select(struct kl_window *w, const char *t, size_t l) { (void)w; (void)t; (void)l; }
 int kl_window_selecting(const struct kl_window *w) { (void)w; return 0; }
 size_t kl_window_paste_primary(struct kl_window *w, char *t, size_t s) { (void)w; (void)t; (void)s; return 0U; }
@@ -378,6 +398,19 @@ push_text(const char *text)
 }
 
 static void
+push_preedit(const char *text, int32_t begin, int32_t end)
+{
+	struct kl_window_event ev;
+
+	memset(&ev, 0, sizeof(ev));
+	ev.kind = KL_WINDOW_TEXT_PREEDIT;
+	(void)snprintf(ev.text, sizeof(ev.text), "%s", text);
+	ev.begin = begin;
+	ev.end = end;
+	push(&ev, -1);
+}
+
+static void
 push_action(uint32_t action)
 {
 	struct kl_window_event ev;
@@ -537,12 +570,26 @@ scenario(unsigned number)
 		CHECK(strcmp(reason, "timeout") == 0);
 		CHECK(strcmp(seen, "ask-tab-1 gone ask-tab-1 ") == 0);
 		break;
+	case 12:
+		/* A reading and its first part's candidates stay at the cursor (after the shell's one character); the second part's open at its start, past the wide character before it, and the next one's at its own. */
+		push_preedit("\xe3\x81\x82\xe3\x81\x84", 6, 6);
+		push_preedit("\xe4\xba\x9c" "b", 0, 3);
+		push_preedit("\xe4\xba\x9c\xe4\xba\x9c" "b", 0, 6);
+		push_preedit("\xe4\xba\x9c" "bcd", 4, 5);
+		push_preedit("\xe4\xba\x9c" "bcccd", 4, 7);
+		push_preedit("\xe4\xba\x9c" "bcccd", 7, 8);
+		push_preedit("", 0, 0);
+		run(reason, sizeof(reason));
+		CHECK(strcmp(places, "1 4 7 1 ") == 0);
+		if (failures != 0)
+			fprintf(stderr, "places: %s\n", places);
+		break;
 	default:
 		break;
 	}
 }
 
-#define SCENARIOS	12U
+#define SCENARIOS	13U
 
 int
 main(void)

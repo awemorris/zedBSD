@@ -90,6 +90,8 @@ static void test_keys(void);
 static void test_undo(void);
 static void test_input_method(void);
 static void test_painting(void);
+static void test_candidates(void);
+static float candidates_left(void);
 
 /*
  * The page every case loads, around the case's controls and script.  The
@@ -187,6 +189,7 @@ main(
 	test_undo();
 	test_input_method();
 	test_painting();
+	test_candidates();
 	browser_view_destroy(view);
 
 	/* Reports summary and exit status. */
@@ -1527,4 +1530,80 @@ test_painting(void)
 	count = paint_rects(rects);
 	found = count_rects(rects, count, "#ffb6d2f5", -1.0f, -1.0f);
 	truth("paint-password", found == 0);
+}
+
+/*
+ * Tests where an input method's candidates open: at the start of the part
+ * being converted, which stays while the candidates' lengths differ and moves
+ * with the part, in a field, a textarea and an editing host.
+ */
+static void
+test_candidates(void)
+{
+	static const char *const places[] = {
+		"<input class=h value=ab style='width:300px'>",
+		"<textarea class=h style='width:300px;height:100px'>ab</textarea>",
+		"<div class=h contenteditable style='width:300px;height:100px'>ab</div>",
+		"<input class=h value=ab style='width:80px'>"
+	};
+	char label[64];
+	float before;
+	float first;
+	float longer;
+	float second;
+	float reading;
+	size_t index;
+
+	/* Each kind of place, and a field narrower than what is converted in it. */
+	for (index = 0; index < sizeof(places) / sizeof(places[0]); index++) {
+		load(places[index], "if(h.setSelectionRange)h.setSelectionRange(2,2);else getSelection().collapse(h.firstChild,2);");
+		before = candidates_left();
+
+		/* The reading has the caret at its end. */
+		ime("xxxx");
+		reading = candidates_left();
+
+		/* Two candidates of one part, of other lengths. */
+		ime_at("yyyy", 0, 2);
+		first = candidates_left();
+		ime_at("yyyyyy", 0, 4);
+		longer = candidates_left();
+
+		/* The part after it. */
+		ime_at("yyyyyy", 4, 6);
+		second = candidates_left();
+		printf("  candidates %u: before %.1f reading %.1f first %.1f longer %.1f second %.1f\n",
+		       (unsigned)index, (double)before, (double)reading, (double)first, (double)longer, (double)second);
+
+		/* The start stays, and the next part is further on. */
+		snprintf(label, sizeof(label), "candidates-start-%u", (unsigned)index);
+		truth(label, first == before);
+		snprintf(label, sizeof(label), "candidates-stay-%u", (unsigned)index);
+		truth(label, longer == first);
+		snprintf(label, sizeof(label), "candidates-next-%u", (unsigned)index);
+		truth(label, second > first && reading > first);
+		ime("");
+	}
+
+	/* A part far wider than its field: its start shows, at the field's left. */
+	load("<input class=h style='border:0;padding:0;width:40px'>", "");
+	ime_at("yyyyyyyyyyyyyyyyyyyy", 2, 20);
+	first = candidates_left();
+	truth("candidates-wide", first >= 0.0f && first < 1.0f);
+}
+
+/* Gives the left of the caret the program is told, in the view's pixels (-1 for none). */
+static float
+candidates_left(void)
+{
+	float caret[4];
+	int target;
+
+	/* What the focus takes, and where. */
+	target = browser_view_text_target(view, caret);
+	if (target == 0)
+		return -1.0f;
+
+	/* Reports its left. */
+	return caret[0];
 }

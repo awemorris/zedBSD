@@ -993,6 +993,7 @@ static const struct layout_highlight_style *list_control_highlight(const struct 
 static void list_control_selected(const struct dom_control *control, size_t length, const struct layout_shown *shown, size_t *start, size_t *end);
 static void list_control_line(struct list_walk *walk, const struct layout_units_line *line, const struct layout_highlight_style *selection, size_t start, size_t end, layout_unit text_x, layout_unit baseline, layout_unit pitch, uint32_t color);
 static void list_compose_caret(struct dom_control *control, uint32_t color);
+static size_t list_compose_place(const struct dom_control *control, int composing);
 static int list_caret_blocks(const struct list_walk *walk, const struct layout_box *box, const struct dom_element *element);
 static void list_caret_cell(struct list_walk *walk, const struct layout_units_line *line, const struct text_font *font, size_t unit, layout_unit caret, layout_unit *left, layout_unit *right);
 static void list_caret_block(struct list_walk *walk, const struct layout_box *box, const struct layout_units_line *line, const struct text_font *font, layout_unit text_x, layout_unit baseline, layout_unit left, layout_unit right, const struct list_area *clip);
@@ -13239,6 +13240,7 @@ list_control_text(
 	layout_unit icon_x;
 	layout_unit icon_y;
 	layout_unit caret;
+	layout_unit chosen;
 	layout_unit indent;
 	layout_unit left;
 	layout_unit top;
@@ -13468,6 +13470,11 @@ list_control_text(
 
 	/* The caret's place on the line (at the start while the placeholder shows). */
 	error = list_caret_offset(&ordered, element, control, &shown, &caret);
+
+	/* While a part is converted the page is told its start, which stays as its end moves from candidate to candidate. */
+	chosen = caret;
+	if (error == 0 && composing)
+		error = layout_units_line_x(&ordered, layout_shown_unit(&shown, list_compose_place(control, composing)), &chosen);
 	if (error != 0) {
 		layout_units_line_end(&ordered);
 		layout_shown_release(&shown);
@@ -13526,6 +13533,12 @@ list_control_text(
 		control->scroll_x = caret_lead + caret - content.width + room;
 	if (caret_lead + caret < control->scroll_x)
 		control->scroll_x = caret_lead + caret;
+
+	/* A converted part wider than the box shows its start rather than its end. */
+	if (caret_lead + chosen < control->scroll_x)
+		control->scroll_x = caret_lead + chosen;
+
+	/* No further than the line reaches. */
 	least = 0;
 	if (rtl && bound < 0)
 		least = bound;
@@ -13564,7 +13577,7 @@ list_control_text(
 	layout_shown_release(&shown);
 
 	/* The caret is kept a pixel inside the box's right edge, so that it shows at the right. */
-	caret_x = content.x + caret_lead + caret - control->scroll_x;
+	caret_x = content.x + caret_lead + chosen - control->scroll_x;
 	if (caret_x > content.x + content.width - LAYOUT_UNIT)
 		caret_x = content.x + content.width - LAYOUT_UNIT;
 
@@ -14128,9 +14141,9 @@ list_textarea(
 	/* A caret past the value's end comes back to it. */
 	dom_control_clamp(control, value.length);
 
-	/* The value holds what an input method composes, and the caret stands at its cursor. */
-	caret = control->caret;
+	/* The value holds what an input method composes, and the caret stands at its cursor, or at the start of the part it converts. */
 	composing = list_composing(box, control, value.length);
+	caret = list_compose_place(control, composing);
 
 	/* An empty textarea shows its placeholder, the caret staying at the start. */
 	tree = walk->source != NULL ? walk->source : walk->tree;
@@ -15012,6 +15025,24 @@ list_control_line(
 		list_units_line(walk, line, color, text_x, baseline);
 		list_unclip(walk);
 	}
+}
+
+/*
+ * Gives the offset in a control's value its caret is placed at: the start of
+ * the part an input method converts, under which its candidates open, else
+ * the caret's own.
+ */
+static size_t
+list_compose_place(
+	const struct dom_control *control,
+	int composing)
+{
+	/* No part is converted. */
+	if (!composing || control->compose_begin >= control->compose_cursor)
+		return control->caret;
+
+	/* Reports the part's start. */
+	return control->compose_start + control->compose_begin;
 }
 
 /*
