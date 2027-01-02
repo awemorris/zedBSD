@@ -321,7 +321,7 @@ top_controls_wheel(
 	/* A turn past the whole range is the whole range. */
 	if (steps > TOP_WHEEL_MOST)
 		steps = TOP_WHEEL_MOST;
-	if (steps < -TOP_WHEEL_MOST)
+	else if (steps < -TOP_WHEEL_MOST)
 		steps = -TOP_WHEEL_MOST;
 
 	/* The volume a step of five further, kept within 0 and 100. */
@@ -329,7 +329,7 @@ top_controls_wheel(
 	wanted = (int32_t)value + steps * TOP_WHEEL_VOLUME;
 	if (wanted < 0)
 		wanted = 0;
-	if (wanted > 100)
+	else if (wanted > 100)
 		wanted = 100;
 
 	/* Sets it at once, as a drag's end does. */
@@ -538,6 +538,8 @@ top_controls_tiles(
 	tile->page = KWL_STATUS_WIFI;
 	tile->usable = usable;
 	(void)snprintf(tile->label, sizeof(tile->label), "%s", kl_tr("Wi-Fi"));
+
+	/* Without a radio the tile is the cable's; a radio that is on lights it. */
 	if (usable == 0U) {
 		tile->icon = GLASS_ICON_WIRED;
 		(void)snprintf(tile->label, sizeof(tile->label), "%s", kl_tr("Network"));
@@ -557,9 +559,11 @@ top_controls_tiles(
 		tile->more = "bluetooth-more";
 		tile->page = KWL_STATUS_BLUETOOTH;
 		tile->usable = usable;
+		(void)snprintf(tile->label, sizeof(tile->label), "%s", kl_tr("Bluetooth"));
+
+		/* A controller that is on lights its tile. */
 		if (usable != 0U && on != 0U)
 			tile->lit = 1U;
-		(void)snprintf(tile->label, sizeof(tile->label), "%s", kl_tr("Bluetooth"));
 	}
 
 	/* The cloud, while it is set up and the session is unlocked. */
@@ -572,11 +576,15 @@ top_controls_tiles(
 		tile->page = KWL_STATUS_CLOUD;
 		tile->usable = usable;
 		tile->alert = alert;
+		(void)snprintf(tile->label, sizeof(tile->label), "%s", kl_tr("Cloud"));
+
+		/* A cloud that needs attention shows it in its icon. */
 		if (alert != 0U)
 			tile->icon = GLASS_ICON_CLOUD_ALERT;
+
+		/* Syncing that is on lights the tile. */
 		if (usable != 0U && on != 0U)
 			tile->lit = 1U;
-		(void)snprintf(tile->label, sizeof(tile->label), "%s", kl_tr("Cloud"));
 	}
 
 	/* Succeeded: the tiles that show. */
@@ -675,6 +683,8 @@ top_list_tiles(
 		error = kwl_status_list_add(list, TOP_ACT_TILE, index, tiles[index].name, place.x, place.y, place.width, place.height);
 		if (error == 0)
 			list->items[list->count - 1U].radius = KWL_STATUS_CARD_RADIUS;
+
+		/* The corner that opens the tile's page. */
 		if (tiles[index].more != NULL)
 			(void)kwl_status_list_add(list, TOP_ACT_MORE, index, tiles[index].more, place.x + place.width - TOP_TILE_CORNER, place.y, TOP_TILE_CORNER, TOP_TILE_CORNER);
 	}
@@ -729,6 +739,8 @@ top_draw_tile(
 
 	/* What cannot be used has faint words on the same card. */
 	alpha = 1.0f;
+
+	/* Faint words say that a press cannot switch it. */
 	if (tile->usable == 0U || tile->faint != 0U)
 		alpha = 0.45f;
 
@@ -743,6 +755,8 @@ top_draw_tile(
 		top_colour(name_colour, kwl_status_ink, alpha);
 		top_colour(state_colour, kwl_status_soft, alpha);
 		top_colour(mark_colour, kwl_status_soft, alpha);
+
+		/* What needs attention says so in the warning's colour. */
 		if (tile->alert != 0U)
 			top_colour(state_colour, kwl_status_warning, alpha);
 	}
@@ -758,8 +772,10 @@ top_draw_tile(
 		kwl_accent_done(server, kept);
 	}
 
-	/* The cloud's words give way to their shorter form, when they have one. */
+	/* The words are cut at the tile's padding. */
 	limit = width - 2 * TOP_TILE_PADDING;
+
+	/* The cloud's words give way to their shorter form, when they have one. */
 	if (tile->page == KWL_STATUS_CLOUD) {
 		words = glass_text_width(server, SIZE_BAR, tile->words);
 		if (words > limit) {
@@ -778,6 +794,8 @@ top_draw_tile(
 	/* The name, what it says, and the mark of the page it opens. */
 	glass_draw_text(server, command, SIZE_TITLE, x + TOP_TILE_PADDING, y + TOP_TILE_NAME_BASELINE, tile->label, limit, name_colour);
 	glass_draw_text(server, command, SIZE_BAR, x + TOP_TILE_PADDING, y + TOP_TILE_STATE_BASELINE, tile->words, limit, state_colour);
+
+	/* Only a tile with a page has the mark. */
 	if (tile->page != KWL_STATUS_PAGES)
 		glass_draw_text_centred(server, command, SIZE_TITLE, x + width - TOP_TILE_CORNER / 2, y + TOP_TILE_CORNER / 2 + 6, "\xe2\x80\xba", TOP_TILE_CORNER, mark_colour);
 
@@ -811,8 +829,12 @@ top_act_tile(
 	name = tile->name;
 	if (item->action == TOP_ACT_MORE)
 		name = tile->more;
+
+	/* A corner the tile no longer has. */
 	if (name == NULL)
 		return;
+
+	/* Another tile has taken its place. */
 	differs = strcmp(name, item->name);
 	if (differs != 0)
 		return;
@@ -823,6 +845,8 @@ top_act_tile(
 			top_act_record(server);
 		else
 			kwl_ime_panel_next(server);
+
+		/* Neither has a page to go to. */
 		return;
 	}
 
@@ -901,13 +925,17 @@ top_draw_sound(
 	kwl_status_draw_card(server, command, x, y, width, KWL_STATUS_SLIDER_HEIGHT, 0U);
 	kwl_volume_panel_state(&value, &muted, &sound);
 
-	/* The speaker in the mute button, faint without sound. */
+	/* The speaker in the mute button, crossed out while muted. */
 	icon = GLASS_ICON_VOLUME_2;
 	if (muted != 0U)
 		icon = GLASS_ICON_VOLUME_MUTED;
+
+	/* The accent for it, faint without sound. */
 	kwl_accent_colour(server, server->dark, KWL_ACCENT_TEXT, 1.0f, speaker);
 	if (!sound)
 		speaker[3] = 0.45f;
+
+	/* Draws the speaker. */
 	top_draw_accent_icon(server, command, icon, x + TOP_SPEAKER_LEFT, y + TOP_SPEAKER_LEFT, TOP_TILE_ICON, speaker);
 
 	/* The word at the right: why nothing plays, or the output, or else the volume. */
@@ -927,6 +955,8 @@ top_draw_sound(
 	word_width = glass_text_width(server, SIZE_BAR, word);
 	if (word_width > width / 2)
 		word_width = width / 2;
+
+	/* The word ends before the mark. */
 	word_x = mark_x - TOP_BOX_GAP - word_width;
 
 	/* The box's name before the word, the word and the mark. */
@@ -986,6 +1016,8 @@ top_list_notices(
 	rows = (int32_t)shown;
 	if (rows == 0)
 		rows = 1;
+
+	/* The head and the rows. */
 	list->height = TOP_HEAD_HEIGHT + rows * TOP_NOTICE_HEIGHT;
 }
 
@@ -1079,6 +1111,8 @@ top_draw_cloud(
 	colour = kwl_status_soft;
 	if (alert != 0U)
 		colour = kwl_status_warning;
+
+	/* Draws the line under the head. */
 	glass_draw_text(server, command, SIZE_BAR, area->x + TOP_PANE_SIDE, area->y + TOP_STATE_BASELINE, state, area->width - 2 * TOP_PANE_SIDE, colour);
 }
 
