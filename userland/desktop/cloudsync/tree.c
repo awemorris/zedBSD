@@ -153,11 +153,12 @@ struct tree_obj {
 	uint32_t item_version;
 	uint32_t item_url;
 	uint32_t name_next;		/* the next in the chain of its folder and folded name; 0: the last */
+
+	/* The objects the service has in this one, and the place among its folder's. */
+	uint32_t svc_head;
+	uint32_t svc_prev;
+	uint32_t svc_next;
 	struct tree_obj *svc_parent_obj;
-	size_t svc_parent_idx;
-	struct tree_obj **svc_children;
-	size_t svc_children_count;
-	size_t svc_children_cap;
 
 	struct tree_edit *edits;
 	size_t edit_count;
@@ -289,8 +290,6 @@ static void tree_node_remove(struct cl_tree *tree, uint64_t node);
 static void tree_name_grow(struct cl_tree *tree);
 static void tree_svc_attach(struct cl_tree *tree, struct tree_obj *parent, struct tree_obj *child);
 static void tree_svc_detach(struct cl_tree *tree, struct tree_obj *child);
-static int tree_svc_child_add(struct tree_obj *parent, struct tree_obj *child);
-static void tree_svc_child_remove(struct tree_obj *parent, struct tree_obj *child);
 static int tree_obj_new(struct cl_tree *tree, const char *key, struct tree_obj **out);
 static int tree_obj_ensure(struct cl_tree *tree, const char *key, struct tree_obj **out);
 static void tree_free_stage(struct cl_tree *tree, struct tree_stage *stage);
@@ -495,10 +494,7 @@ cl_tree_put(
 	}
 
 	/* Takes the object out of the service's lists before its name or folder changes. */
-	if (obj->svc_parent_obj != NULL) {
-		tree_svc_child_remove(obj->svc_parent_obj, obj);
-		tree_svc_detach(tree, obj);
-	}
+	tree_svc_detach(tree, obj);
 
 	/* Updates service item counters and replaces stored item, edit, and write records. */
 	old_has_item = obj->has_item;
@@ -526,16 +522,8 @@ cl_tree_put(
 	obj->put_gen = tree->again_gen;
 
 	/* Puts the object in its folder's list and in the chain of its name. */
-	if (stage.svc_parent_obj != NULL) {
-		error = tree_svc_child_add(stage.svc_parent_obj, obj);
-		if (error != 0) {
-			free(old_eff_name);
-			free(old_eff_ver);
-			free(old_eff_url);
-			return error;
-		}
+	if (stage.svc_parent_obj != NULL)
 		tree_svc_attach(tree, stage.svc_parent_obj, obj);
-	}
 
 	/* Recomputes the object's overlay and resolves any cycles or placement changes. */
 	old_eff_parent = NULL;
@@ -853,7 +841,6 @@ cl_tree_became(
 	struct tree_obj *repl;
 	struct tree_obj *seeds[2];
 	uint32_t new_object;
-	size_t idx;
 	int error;
 
 	/* Validates arguments: from must start with "new-" and cannot loop. */
@@ -933,13 +920,9 @@ cl_tree_became(
 	}
 
 	/* Moves all service children, whose names are then chained under obj_to. */
-	for (idx = obj_from->svc_children_count; idx > 0U; idx--) {
-		child = obj_from->svc_children[idx - 1U];
-		tree_svc_child_remove(obj_from, child);
+	while (obj_from->svc_head != 0U) {
+		child = tree_at(tree, obj_from->svc_head);
 		tree_svc_detach(tree, child);
-		error = tree_svc_child_add(obj_to, child);
-		if (error != 0)
-			return error;
 		tree_svc_attach(tree, obj_to, child);
 	}
 
@@ -966,7 +949,6 @@ cl_tree_became(
 		tree->visible_count--;
 	}
 	if (obj_from->has_item != 0 && obj_from->svc_parent_obj != NULL) {
-		tree_svc_child_remove(obj_from->svc_parent_obj, obj_from);
 		tree_svc_detach(tree, obj_from);
 		tree->service_item_count--;
 	}
@@ -1351,13 +1333,9 @@ cl_tree_again_end(
 			tree_shown_detach(obj);
 			tree->visible_count--;
 		}
-		if (obj->has_item != 0) {
-			if (obj->svc_parent_obj != NULL) {
-				tree_svc_child_remove(obj->svc_parent_obj, obj);
-				tree_svc_detach(tree, obj);
-			}
+		tree_svc_detach(tree, obj);
+		if (obj->has_item != 0)
 			tree->service_item_count--;
-		}
 		tree_item_name_set(tree, obj, 0U);
 		tree_item_text_set(tree, &obj->item_version, 0U);
 		tree_item_text_set(tree, &obj->item_url, 0U);
@@ -1549,21 +1527,37 @@ cl_tree_service_inside(
 	struct cl_tree *tree;
 	const char *resolved;
 	struct tree_obj *folder_obj;
+	struct tree_obj *obj;
+	uint32_t number;
 
-	/* Validates arguments and locates the folder's service child array. */
+	/* Validates arguments and locates the folder. */
 	if (context == NULL || folder == NULL || at == NULL || object == NULL)
 		return EINVAL;
 	tree = (struct cl_tree *)context;
 	resolved = tree_resolve(tree, folder);
 	folder_obj = tree_obj_find(tree, resolved);
-	if (folder_obj == NULL || *at >= folder_obj->svc_children_count)
+	if (folder_obj == NULL)
 		return ENOENT;
 
-	/* Delivers the next direct child id in the service list. */
-	*object = tree_text(tree, folder_obj->svc_children[*at]->object);
-	(*at)++;
+	/*
+	 * Starts at the folder's first, or past the object given last, which must
+	 * still be there and in this folder.
+	 */
+	if (*at == 0U) {
+		number = folder_obj->svc_head;
+	} else {
+		obj = tree_at(tree, (uint32_t)*at);
+		if (obj == NULL || obj->number == 0U || obj->svc_parent_obj != folder_obj)
+			return ENOENT;
+		number = obj->svc_next;
+	}
+	if (number == 0U)
+		return ENOENT;
 
 	/* Succeeded: delivered one direct service child. */
+	obj = tree_at(tree, number);
+	*object = tree_text(tree, obj->object);
+	*at = number;
 	return 0;
 }
 
@@ -2214,8 +2208,8 @@ tree_name_grow(
 }
 
 /*
- * Makes parent the service folder of child and, when child has a stored name,
- * puts it in the chain of both.
+ * Makes parent the service folder of child, in its list, and, when child has a
+ * stored name, puts child in the chain of the folder and the name.
  */
 static void
 tree_svc_attach(
@@ -2223,12 +2217,22 @@ tree_svc_attach(
 	struct tree_obj *parent,
 	struct tree_obj *child)
 {
+	struct tree_obj *first;
 	const char *name;
 	uint64_t hash;
 	size_t pos;
 
 	/* Says where the service has it. */
 	child->svc_parent_obj = parent;
+
+	/* Puts the object at the head of the folder's list. */
+	child->svc_prev = 0U;
+	child->svc_next = parent->svc_head;
+	if (parent->svc_head != 0U) {
+		first = tree_at(tree, parent->svc_head);
+		first->svc_prev = child->number;
+	}
+	parent->svc_head = child->number;
 
 	/* An object without a name is in no chain. */
 	name = tree_text(tree, child->item_name);
@@ -2248,8 +2252,9 @@ tree_svc_attach(
 }
 
 /*
- * Takes child out of its service folder.  Its stored name and folder must still
- * be the ones it was attached with, or its chain would not be found.
+ * Takes child out of its service folder, if it is in one.  Its stored name and
+ * folder must still be the ones it was attached with, or its chain would not be
+ * found.
  */
 static void
 tree_svc_detach(
@@ -2258,6 +2263,7 @@ tree_svc_detach(
 {
 	struct tree_obj *parent;
 	struct tree_obj *obj;
+	struct tree_obj *other;
 	const char *name;
 	uint32_t *link;
 	uint64_t hash;
@@ -2284,50 +2290,22 @@ tree_svc_detach(
 		child->name_next = 0U;
 	}
 
+	/* Joins its neighbours in the folder's list. */
+	if (child->svc_prev != 0U) {
+		other = tree_at(tree, child->svc_prev);
+		other->svc_next = child->svc_next;
+	} else {
+		parent->svc_head = child->svc_next;
+	}
+	if (child->svc_next != 0U) {
+		other = tree_at(tree, child->svc_next);
+		other->svc_prev = child->svc_prev;
+	}
+	child->svc_prev = 0U;
+	child->svc_next = 0U;
+
 	/* The service's folder is left. */
 	child->svc_parent_obj = NULL;
-}
-
-/* Appends child to parent's direct service-children array. */
-static int
-tree_svc_child_add(
-	struct tree_obj *parent,
-	struct tree_obj *child)
-{
-	struct tree_obj **grown;
-	size_t new_cap;
-
-	if (parent->svc_children_count == parent->svc_children_cap) {
-		new_cap = parent->svc_children_cap == 0U ? 4U : parent->svc_children_cap * 2U;
-		grown = realloc(parent->svc_children, new_cap * sizeof(*grown));
-		if (grown == NULL)
-			return ENOMEM;
-		parent->svc_children = grown;
-		parent->svc_children_cap = new_cap;
-	}
-	child->svc_parent_idx = parent->svc_children_count;
-	parent->svc_children[parent->svc_children_count++] = child;
-	return 0;
-}
-
-/* Removes child from parent's direct service-children array in O(1). */
-static void
-tree_svc_child_remove(
-	struct tree_obj *parent,
-	struct tree_obj *child)
-{
-	size_t idx;
-	struct tree_obj *last;
-
-	if (parent == NULL || parent->svc_children_count == 0U)
-		return;
-	idx = child->svc_parent_idx;
-	if (idx >= parent->svc_children_count || parent->svc_children[idx] != child)
-		return;
-	last = parent->svc_children[parent->svc_children_count - 1U];
-	parent->svc_children[idx] = last;
-	last->svc_parent_idx = idx;
-	parent->svc_children_count--;
 }
 
 /* Takes a record of zeroes from the arena for the identifier. */
@@ -2446,7 +2424,6 @@ tree_free_obj(
 {
 	if (obj == NULL)
 		return;
-	free(obj->svc_children);
 	tree_free_edits(obj->edits, obj->edit_count);
 	tree_free_write(obj->write_rec);
 	free(obj->cache);
@@ -3705,7 +3682,7 @@ tree_try_gc_obj(
 		return;
 	if (obj->has_entry != 0 ||
 	    obj->eff_children_head != NULL ||
-	    obj->svc_children_count > 0U ||
+	    obj->svc_head != 0U ||
 	    obj->replaced_by_count > 0U ||
 	    obj->shown_children_head != NULL)
 		return;

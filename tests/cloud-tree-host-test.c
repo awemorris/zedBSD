@@ -1561,6 +1561,7 @@ gone_put(
 /*
  * A walk whose last object has gone or left the folder ends: with three of a
  * name, the first given is dropped, moved, or kept only as a folder of another.
+ * The walk is by name, then of all in the folder.
  */
 static void
 test_service_gone(void)
@@ -1569,12 +1570,16 @@ test_service_gone(void)
 	struct cl_tree *tree;
 	const char *object;
 	char first[32];
+	unsigned turn;
 	unsigned way;
+	unsigned whole;
 	unsigned number;
 	size_t at;
 	int error;
 
-	for (way = 0U; way < 3U; way++) {
+	for (turn = 0U; turn < 6U; turn++) {
+		way = turn % 3U;
+		whole = turn / 3U;
 		error = cl_tree_new("root", 1ULL, &tree);
 		if (error != 0) {
 			fail_msg("gone", "tree_new failed");
@@ -1583,7 +1588,9 @@ test_service_gone(void)
 		for (number = 0U; number < 3U; number++)
 			gone_put(tree, ids[number], "root", 1);
 		at = 0U;
-		error = cl_tree_service_holder(tree, "root", "TWIN", &at, &object);
+		error = whole != 0U ?
+		    cl_tree_service_inside(tree, "root", &at, &object) :
+		    cl_tree_service_holder(tree, "root", "TWIN", &at, &object);
 		if (error != 0) {
 			fail_msg("gone", "the walk did not begin");
 			cl_tree_free(tree);
@@ -1595,7 +1602,9 @@ test_service_gone(void)
 		if (way == 2U)
 			gone_put(tree, "inner", first, 1);
 		gone_put(tree, first, way == 1U ? "elsewhere" : "root", way == 1U);
-		error = cl_tree_service_holder(tree, "root", "TWIN", &at, &object);
+		error = whole != 0U ?
+		    cl_tree_service_inside(tree, "root", &at, &object) :
+		    cl_tree_service_holder(tree, "root", "TWIN", &at, &object);
 		if (error != ENOENT)
 			fail_msg("gone", "a walk went on from an object that left");
 		cl_tree_free(tree);

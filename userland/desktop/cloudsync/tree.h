@@ -70,7 +70,7 @@ int cl_tree_again_end(struct cl_tree *tree);	/* what was not put is gone; the nu
 void cl_tree_free(struct cl_tree *tree);
 
 int cl_tree_service_at(void *context, const char *object, const char **parent, const char **name);
-int cl_tree_service_holder(void *context, const char *parent, const char *name, size_t *at, const char **object);
-int cl_tree_service_inside(void *context, const char *folder, size_t *at, const char **object);
+int cl_tree_service_holder(void *context, const char *parent, const char *name, size_t *at, const char **object);	/* each that has the name there, in no order; *at: 0 first, then as it was left, while the tree does not change */
+int cl_tree_service_inside(void *context, const char *folder, size_t *at, const char **object);	/* the same for all in a folder */
 
 #endif
