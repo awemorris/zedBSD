@@ -7285,6 +7285,12 @@ browser_view_stats(
 	view_stats_put(stats, "scroll.async.refused.count", value);
 	value = portable_atomic_load(&view->stats.scroll_async_flags, PORTABLE_RELAXED);
 	view_stats_put(stats, "scroll.async.flags", value);
+	value = portable_atomic_load(&view->stats.scroll_inner_ready, PORTABLE_RELAXED);
+	view_stats_put(stats, "scroll.inner.ready.count", value);
+	value = portable_atomic_load(&view->stats.scroll_inner_refused, PORTABLE_RELAXED);
+	view_stats_put(stats, "scroll.inner.refused.count", value);
+	value = portable_atomic_load(&view->stats.scroll_inner_flags, PORTABLE_RELAXED);
+	view_stats_put(stats, "scroll.inner.flags", value);
 	samples = portable_atomic_load(&view->stats.place_present_count, PORTABLE_ACQUIRE);
 	if (samples > 0) {
 		view_stats_put(stats, "scroll.place.present.count", samples);
@@ -7478,6 +7484,17 @@ view_render_counted(
 	const struct view_commit *commit,
 	int placed)
 {
+	const struct paint_list *list;
+
+	/* Whether the drawing may move the content of the scroller the person moved last. */
+	list = &commit->scene->list;
+	if (list->roll_flags != 0U) {
+		portable_atomic_fetch_add(&view->stats.scroll_inner_refused, 1, PORTABLE_RELAXED);
+		portable_atomic_store(&view->stats.scroll_inner_flags, (int64_t)list->roll_flags, PORTABLE_RELAXED);
+	} else if (list->roll != 0U) {
+		portable_atomic_fetch_add(&view->stats.scroll_inner_ready, 1, PORTABLE_RELAXED);
+	}
+
 	/* A drawing at the frame's own scroll is not counted. */
 	if (placed > 0)
 		portable_atomic_fetch_add(&view->stats.scroll_async, 1, PORTABLE_RELAXED);

@@ -1970,6 +1970,7 @@ test_inner_follow(const struct browser_fonts *fonts, const char *directory, uint
 	long long refused;
 	long long still_followed;
 	long long still_refused;
+	long long ready;
 
 	view = inner_view(fonts, directory, "follow", inner_follow);
 	if (view == NULL)
@@ -1980,8 +1981,15 @@ test_inner_follow(const struct browser_fonts *fonts, const char *directory, uint
 	if (view == NULL)
 		return;
 	inner_wheel(view, 200.0f);
+
+	/* The end of the thumb's time paints the page once more, which is not what is counted here. */
+	pass_time(view, THUMB_MS);
+	quiesce(view);
+	ready = stat_of(view, "scroll.inner.ready.count");
 	check(render(view, picture) == 0, "inner follow: the frame is drawn");
 	inner_follow_run(view, picture, &followed, &refused);
+	ready = stat_of(view, "scroll.inner.ready.count") - ready;
+	check(ready >= 5, "inner follow: the drawing may move the scroller while the paint follows");
 	printf("  inner follow: followed %lld (%lld without), refused %lld (%lld without)\n", followed, still_followed, refused, still_refused);
 	check(refused == 0, "inner follow: no followed paint is refused");
 	check(followed == still_followed, "inner follow: as many paints follow as without the scroller moved");

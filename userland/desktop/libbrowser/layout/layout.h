@@ -1466,7 +1466,13 @@ struct layout_sticky_limits {
 #define LAYOUT_PIN_ODD		0x4U	/* a fixed or sticky box the painting does not paint as a layer of its own (not a block) inside a moving box */
 
 /* Why the drawing may not move the content of the rolled scroller (layout_tree.roll_flags, paint_list.roll_flags). */
-#define LAYOUT_ROLL_NESTED	0x2U	/* a box that sticks to the scroller is inside another that does */
+#define LAYOUT_ROLL_GROUP	0x1U	/* the scroller is painted scaled, or in a group that turns, filters or blends it */
+#define LAYOUT_ROLL_NESTED	0x2U	/* a box that sticks to the scroller is inside another or a scaled one, or a group of the content holds items of several pins */
+#define LAYOUT_ROLL_ANCHOR	0x4U	/* an anchor places a box that does not move as the anchor does */
+#define LAYOUT_ROLL_BACKGROUND	0x8U	/* a background of the scroller or its content is placed against another box */
+#define LAYOUT_ROLL_PAGE	0x10U	/* the page does not move the scroller by the person's distance alone (page.c) */
+#define LAYOUT_ROLL_TRANSITION	0x20U	/* a view transition is shown */
+#define LAYOUT_ROLL_PINS	0x40U	/* the list's own pins may not move its items (paint_list.pin_flags) */
 
 struct layout_tree;
 struct layout_ahead;
@@ -1813,6 +1819,9 @@ struct layout_tree {
 	uint32_t roll_count;
 	uint32_t *roll_of;
 	unsigned roll_flags;
+	/* The box the anchors were last looked at for (NULL: none), and whether one ties a box it moves to one it does not. */
+	const struct layout_box *roll_anchor_box;
+	int roll_anchored;
 	/* The scroll of the viewport the tree is built for (fixed boxes are placed in the viewport at that scroll); sticky.c moves them from it. */
 	layout_unit scroll_x;
 	layout_unit scroll_y;
