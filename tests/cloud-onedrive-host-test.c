@@ -1333,6 +1333,51 @@ test_read_faults_and_auth_isolation(void)
 	free(sb.data);
 	ol_outcome_clear(&out);
 
+	/* 4i. An item without downloadUrl, also after the address expired: /content says where the bytes are. */
+	ci.size = sizeof(payload) - 1U;
+	ctrl_call("POST", "/plan", "[]", NULL);
+	ctrl_call("POST", "/change", "{\"op\":\"config\",\"omit_dl\":true}", NULL);
+	for (idx = 0U; idx < 2U; idx++) {
+		ctrl_call("POST", "/change", "{\"op\":\"expire_download_urls\",\"status\":403}", NULL);
+		memset(&sb, 0, sizeof(sb));
+		sb.expected_base = 7ULL;
+		memset(&out, 0, sizeof(out));
+		cl_onedrive_remote()->read(env.od, &env.line, "RF1", &ci, 7ULL, 9ULL, sink_collect, &sb, &out);
+		CHECK(out.kind == OL_DONE && sb.len == 9U);
+		CHECK(memcmp(sb.data, payload + 7, 9U) == 0);
+		free(sb.data);
+		ol_outcome_clear(&out);
+	}
+
+	/* 4j. The address is kept: the next read is one request. */
+	stats = ctrl_get_json("/stats");
+	CHECK(ol_json_integer(stats, "total_requests", &before_reqs) == 0);
+	mj_free(stats);
+	memset(&sb, 0, sizeof(sb));
+	memset(&out, 0, sizeof(out));
+	cl_onedrive_remote()->read(env.od, &env.line, "RF1", &ci, 0ULL, 4ULL, sink_collect, &sb, &out);
+	CHECK(out.kind == OL_DONE && sb.len == 4U);
+	free(sb.data);
+	ol_outcome_clear(&out);
+	stats = ctrl_get_json("/stats");
+	CHECK(ol_json_integer(stats, "total_requests", &after_reqs) == 0);
+	CHECK(after_reqs == before_reqs + 1);
+	mj_free(stats);
+
+	/* 4k. A redirect to something that is not https is refused, with a word that says so. */
+	test_mono_advance(301000LL);
+	ctrl_call("POST", "/plan",
+		  "[{\"when\":{\"method\":\"GET\",\"path\":\"^/v1.0/me/drive/items/RF1/content$\"},\"do\":{\"location\":\"http://example.invalid/a\"}}]",
+		  NULL);
+	memset(&sb, 0, sizeof(sb));
+	memset(&out, 0, sizeof(out));
+	cl_onedrive_remote()->read(env.od, &env.line, "RF1", &ci, 0ULL, 4ULL, sink_collect, &sb, &out);
+	CHECK(out.kind == OL_BROKEN && out.status == 302 && strcmp(out.word, "no_address") == 0);
+	CHECK(sb.len == 0U);
+	free(sb.data);
+	ol_outcome_clear(&out);
+
+	ctrl_call("POST", "/change", "{\"op\":\"config\",\"omit_dl\":false}", NULL);
 	ctrl_call("POST", "/plan", "[]", NULL);
 	cl_item_clear(&ci);
 	od_env_close(&env);

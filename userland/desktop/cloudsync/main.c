@@ -23,6 +23,7 @@
 #include <keiland/keiland_online_account.h>
 
 #include <errno.h>
+#include <syslog.h>
 
 #define CLOUD_PARALLEL		7U	/* three fetches, the round, three senders */
 #define CLOUD_FRONT_MS		30000
@@ -61,6 +62,9 @@ main(
 	char **argv)
 {
 	int status;
+
+	/* The name its lines have in the system log. */
+	openlog("cloudsync", 0, LOG_USER);
 
 	/* The services' addresses and the queue's functions, then libonline's loop. */
 	kind.services = cl_services(&kind.service_count);

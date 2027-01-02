@@ -38,6 +38,7 @@
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
+#include <syslog.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -183,6 +184,7 @@ static void fetch_record(struct fetch_worker *worker, struct cl_open *open_conte
 static int fetch_line_begin(struct fetch_worker *worker, struct cl_line *line);
 static int fetch_line_end(struct fetch_worker *worker);
 static int fetch_outcome_error(const struct ol_outcome *outcome, int stalled);
+static void fetch_tell(const char *step, const struct ol_outcome *outcome);
 static void fetch_note(struct cl_fetch *fetch, uint64_t node, int error);
 
 /*
@@ -1348,6 +1350,8 @@ fetch_look(
 	mount->account->remote->item(mount->account->remote_ctx, &line, chunk->object, &item, &outcome);
 	stalled = fetch_line_end(worker);
 	error = fetch_outcome_error(&outcome, stalled);
+	if (error != 0)
+		fetch_tell("item", &outcome);
 	ol_outcome_clear(&outcome);
 	if (error != 0) {
 		cl_item_clear(&item);
@@ -1363,11 +1367,13 @@ fetch_look(
 	/* Another version than the content was opened as: nothing more is taken. */
 	same = cl_item_same(&item, chunk->version);
 	if (same == 0) {
+		fetch_tell(item.version != NULL && item.version[0] == chunk->version[0] ? "version" : "version-kind", NULL);
 		cl_item_clear(&item);
 		fetch_distrust(worker, open_content);
 		return EIO;
 	}
 	if (item.size != chunk->size) {
+		fetch_tell("size", NULL);
 		cl_item_clear(&item);
 		fetch_distrust(worker, open_content);
 		return EIO;
@@ -1422,6 +1428,8 @@ fetch_read(
 	    chunk->offset, chunk->length, fetch_sink_bytes, &sink, &outcome);
 	stalled = fetch_line_end(worker);
 	error = fetch_outcome_error(&outcome, stalled);
+	if (error != 0 || sink.received != chunk->length)
+		fetch_tell("read", &outcome);
 	ol_outcome_clear(&outcome);
 
 	/* More bytes than asked, or bytes out of order, are not this version. */
@@ -1538,6 +1546,7 @@ fetch_verify(
 	/* The bytes are not this version's: none of them is trusted any more. */
 	compared = strcmp(version, chunk->version);
 	if (compared != 0) {
+		fetch_tell("hash", NULL);
 		fetch_distrust(worker, open_content);
 		return EIO;
 	}
@@ -1687,8 +1696,10 @@ fetch_fill(
 		error = userfs_fill(mount->session, chunk->content, chunk->offset, bytes, (size_t)chunk->length);
 		if (error == 0)
 			return 0;
-		if (error != ENOENT)
+		if (error != ENOENT) {
+			fetch_tell("fill", NULL);
 			return EIO;
+		}
 
 		/* A content let go, or made a job, is not filled. */
 		(void)pthread_mutex_lock(&mount->lock);
@@ -1816,6 +1827,29 @@ fetch_outcome_error(
 		break;
 	}
 	return EIO;
+}
+
+/*
+ * Tells the system log the step a download failed at and the service's status,
+ * and nothing that names the file.  outcome is NULL when no call failed; being
+ * offline or cancelled is not told.
+ */
+static void
+fetch_tell(
+	const char *step,
+	const struct ol_outcome *outcome)
+{
+	/* A failure that no answer of the service explains. */
+	if (outcome == NULL) {
+		syslog(LOG_WARNING, "a download failed: step=%s", step);
+		return;
+	}
+	if (outcome->kind == OL_OFFLINE || outcome->kind == OL_CANCELLED)
+		return;
+
+	/* The word is a fixed one or the service's error code, cleaned. */
+	syslog(LOG_WARNING, "a download failed: step=%s kind=%u status=%d word=%s",
+	    step, outcome->kind, outcome->status, outcome->word[0] != '\0' ? outcome->word : "-");
 }
 
 /*

@@ -14,7 +14,7 @@ What could not be sent may also be renamed, when the service does not take its n
 .PP
 A file that was written but not yet stored when the machine lost power is kept and sent again. Bytes found without a record are copied into \fI~/Documents/<service> Recovered Files\fR, named in the screen's language. They never replace a file there: when the name is taken, by a file of yours or of another account of the service, a number is added to it.
 .PP
-The daemon writes to the system log. It puts no file name, path, address or token there.
+The daemon writes to the system log. When a file could not be downloaded, it tells the step that failed and the status of the service's answer. It puts no file name, path, address or token there.
 .SH FILES
 .TP
 ~/.local/share/keiland/cloud/\fIaccount\fR
