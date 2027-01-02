@@ -19,6 +19,7 @@
 #include "keymap.h"
 #include "ime.h"
 #include "input-mode.h"
+#include "app-indicator.h"
 #include "data.h"
 #include "titlebar.h"
 #include "rdp-headless.h"
@@ -1615,6 +1616,9 @@ event_loop(
 
 		/* The mode each text input is told, after the input method has followed (input-mode.c). */
 		kwl_input_mode_tick(server);
+
+		/* The app indicators' commits that waited for their time (app-indicator.c). */
+		kwl_app_indicator_tick(server, now);
 		server->perf.tick_cycles += kwl_cycles() - part;
 
 		/* Count exactly the poll entries the presently live client and device set needs. */

@@ -41,6 +41,7 @@ KEILAND_SOURCES := \
 	userland/desktop/wayland/pointer-accel.c \
 	userland/desktop/wayland/network-info.c \
 	userland/desktop/wayland/super-tap.c \
+	userland/desktop/wayland/app-indicator.c \
 	userland/desktop/wayland/apps.c \
 	userland/desktop/wayland/apps-bar.c \
 	userland/desktop/wayland/switcher.c \
