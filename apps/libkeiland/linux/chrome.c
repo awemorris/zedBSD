@@ -78,6 +78,8 @@ keiui_chrome_open(
 	    window->toplevel == NULL ||
 	    window->shm == NULL)
 		return;
+
+	/* Nor Keiland's, which does. */
 	keiland = chrome_keiland(window);
 	if (keiland)
 		return;
@@ -86,6 +88,8 @@ keiui_chrome_open(
 	chrome = calloc(1, sizeof(*chrome));
 	if (chrome == NULL)
 		return;
+
+	/* The window it is of. */
 	chrome->window = window;
 	error = chrome_subcompositor(chrome);
 	if (error != 0) {
@@ -110,6 +114,8 @@ keiui_chrome_open(
 	/* The compositor frames the window until its decoration's configure says otherwise. */
 	if (window->decoration != NULL)
 		chrome->server = 1;
+
+	/* The window has its record. */
 	window->chrome = chrome;
 
 	/* Its title from the start. */
@@ -249,6 +255,8 @@ keiui_chrome_configure(
 	for (index = 0; index < count; index++) {
 		if (state[index] == XDG_TOPLEVEL_STATE_ACTIVATED)
 			chrome->active = 1;
+
+		/* A tiled edge squares the bar's corners. */
 		if (state[index] >= CHROME_STATE_TILED_FIRST && state[index] <= CHROME_STATE_TILED_LAST)
 			chrome->tiled = 1;
 	}
@@ -280,6 +288,8 @@ keiui_chrome_geometry(
 	chrome = window->chrome;
 	if (chrome == NULL || window->role == NULL)
 		return;
+
+	/* Before the first size there is nothing to tell. */
 	if (window->width == 0U || window->height == 0U)
 		return;
 
@@ -287,6 +297,8 @@ keiui_chrome_geometry(
 	top = keiui_chrome_top(window);
 	if (top > 0U)
 		chrome->framed = 1;
+
+	/* Without one now or before, nothing is said. */
 	if (!chrome->framed)
 		return;
 
@@ -320,6 +332,8 @@ keiui_chrome_decoration(
 	chrome->server = 0;
 	if (mode == CHROME_DECORATION_SERVER)
 		chrome->server = 1;
+
+	/* The bar comes or goes with the next draw. */
 	chrome->dirty = 1;
 }
 
@@ -349,6 +363,8 @@ keiui_chrome_owns(
 	/* No bar, no surface, or another's. */
 	if (window->chrome == NULL || surface == NULL)
 		return 0;
+
+	/* Another surface of the window's. */
 	if (surface != window->chrome->surface)
 		return 0;
 
@@ -397,6 +413,8 @@ keiui_chrome_update(
 		height = 1U;
 		if (outer > top)
 			height = outer - top;
+
+		/* The page takes the new height. */
 		chrome->content_top = top;
 		chrome->dirty = 1;
 		keiui_window_content(window, window->width, height);
@@ -478,6 +496,8 @@ keiui_chrome_draw(
 	resized = 0;
 	if (window->width != chrome->shown_width || top != chrome->shown_top)
 		resized = 1;
+
+	/* The frame callback of the last draw brings it. */
 	if (!resized && chrome->frame != NULL)
 		return;
 
@@ -521,6 +541,8 @@ keiui_chrome_draw(
 	wl_surface_attach(chrome->surface, buffer->buffer, 0, 0);
 	if (chrome->viewport != NULL)
 		wp_viewport_set_destination(chrome->viewport, (int32_t)window->width, (int32_t)top);
+
+	/* The whole bar is new. */
 	wl_surface_damage_buffer(chrome->surface, 0, 0, buffer->width, buffer->height);
 	wl_surface_commit(chrome->surface);
 	buffer->busy = 1;
@@ -546,10 +568,14 @@ chrome_keiland(
 	/* A library window on an application's connection binds its globals apart, and is asked here. */
 	if (!window->shared || window->app != NULL)
 		return 0;
+
+	/* Looks for its title bar manager among the globals. */
 	found = 0;
 	error = keiui_global_find(&search, window->display, "kl_titlebar_manager_v1");
 	if (error == 0 && search.name != 0U)
 		found = 1;
+
+	/* The search is over. */
 	keiui_global_end(&search);
 
 	/* Reports what was announced. */
@@ -574,6 +600,8 @@ chrome_subcompositor(
 	error = keiui_global_find(&search, chrome->window->display, "wl_subcompositor");
 	if (error == 0)
 		chrome->subcompositor = keiui_global_bind(&search, &wl_subcompositor_interface, 1U);
+
+	/* The search is over; without one there can be no bar. */
 	keiui_global_end(&search);
 	if (chrome->subcompositor == NULL)
 		return EOPNOTSUPP;
@@ -593,18 +621,28 @@ chrome_destroy(
 	/* The surface's objects, then the surface and the buffers. */
 	if (chrome->frame != NULL)
 		wl_callback_destroy(chrome->frame);
+
+	/* The viewport goes before its surface. */
 	if (chrome->viewport != NULL)
 		wp_viewport_destroy(chrome->viewport);
+
+	/* So does the sub-surface role. */
 	if (chrome->subsurface != NULL)
 		wl_subsurface_destroy(chrome->subsurface);
+
+	/* The surface itself. */
 	if (chrome->surface != NULL)
 		wl_surface_destroy(chrome->surface);
+
+	/* The shared memory of the buffers. */
 	for (index = 0; index < KEIUI_CHROME_BUFFERS; index++)
 		keiui_shm_free(&chrome->buffers[index]);
 
 	/* What it was drawn with, and the record. */
 	if (chrome->own_subcompositor)
 		wl_subcompositor_destroy(chrome->subcompositor);
+
+	/* The widgets' state and the fonts. */
 	kl_ui_destroy(chrome->ui);
 	kl_text_close(&chrome->text);
 	free(chrome);
@@ -680,6 +718,8 @@ chrome_scale(
 	for (index = 0U; index < KEIUI_OUTPUTS; index++) {
 		if (window->outputs->slots[index].output == NULL)
 			continue;
+
+		/* The first one, or one entered later. */
 		if (screen == NULL || window->entered_serial[index] > latest) {
 			latest = window->entered_serial[index];
 			screen = &window->outputs->slots[index];
@@ -719,6 +759,8 @@ chrome_buffer(
 		error = keiui_shm_make(chrome->window, buffer, width, height);
 		if (error != 0)
 			return NULL;
+
+		/* Reports the new one. */
 		return buffer;
 	}
 
@@ -750,6 +792,8 @@ chrome_paint(
 	error = kl_canvas_init(&canvas, buffer->pixels, (size_t)buffer->width, buffer->width, buffer->height);
 	if (error != 0)
 		return error;
+
+	/* Units to the screen's pixels. */
 	kl_canvas_set_scale(&canvas, keiui_scale_96(scale));
 	width = (int)chrome->window->width;
 	theme = kl_theme_default();
@@ -758,6 +802,8 @@ chrome_paint(
 	rounded = 0;
 	if (!chrome->window->maximized && !chrome->tiled)
 		rounded = 1;
+
+	/* The focused window's colour, then the tint over it. */
 	chrome_ground(&canvas, width, rounded, theme->ground_top);
 	ink = theme->text;
 	if (!chrome->active) {
@@ -778,6 +824,8 @@ chrome_paint(
 	x = (width - text_width) / 2;
 	if (x < CHROME_TITLE_MARGIN)
 		x = CHROME_TITLE_MARGIN;
+
+	/* The baseline in the middle of the bar, and the title up to the right margin. */
 	baseline = kl_text_center(CHROME_TITLE_SIZE, 0, KEIUI_CHROME_HEIGHT);
 	(void)kl_text_draw_fit(&chrome->text, &canvas, x, baseline, chrome->title, CHROME_TITLE_SIZE, 1, width - x - CHROME_TITLE_MARGIN, ink);
 	kl_canvas_release(&canvas);

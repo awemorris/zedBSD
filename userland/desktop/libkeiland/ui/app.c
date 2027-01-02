@@ -482,6 +482,7 @@ kl_app_take(
 		if (app->event_count == 0U)
 			return 0;
 
+		/* Takes the oldest one. */
 		*event = app->events[app->event_first];
 		app->event_first = (app->event_first + 1U) % KEIUI_APP_EVENTS;
 		app->event_count--;
@@ -492,6 +493,8 @@ kl_app_take(
 		framed = 0;
 		if (event->kind == KL_APP_WINDOW && event->window != NULL)
 			framed = keiui_chrome_take(event->window, &event->input);
+
+		/* One the program is to see. */
 		if (!framed)
 			break;
 	}
