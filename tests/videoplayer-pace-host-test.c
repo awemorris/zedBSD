@@ -649,7 +649,7 @@ pace_frame(void)
 	bar = 0;
 	if (now_us <= pace.bar_until)
 		bar = 1;
-	due = vp_frame_due(pace.dirty, 1, bar, pace.bar_shown, pace.overlay_us, now_us);
+	due = vp_frame_due(pace.dirty, 1, bar, pace.bar_shown, pace.overlay_us, now_us, VP_BAR_STEP_US);
 	rides = 0;
 	if (due && !taken && pace.rides) {
 		ahead = 0.0;

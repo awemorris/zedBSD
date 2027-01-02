@@ -10,7 +10,7 @@
  * (libkeiland's kl_tr_*, domain "wayland") in the session's language, the
  * setting ui.language, or before a login in the system's language, the
  * one line of KEILAND_SYSCONFDIR/keiland/language ("en", "ja"); and the
- * dates of the system bar and the login screen in it.
+ * dates of the system bar, the login screen and the notifications in it.
  */
 
 #ifndef KWL_LANGUAGE_H
@@ -27,9 +27,13 @@ struct kwl_server;
 /* The system's language before a login (the login screen's), set by an administrator. */
 #define KWL_LANGUAGE_SYSTEM_PATH	KEILAND_SYSCONFDIR "/keiland/language"
 
-/* The two forms of a date: the system bar's short one, and the login screen's long one. */
+/*
+ * The forms of a date: the system bar's short one, the login screen's long
+ * one, and the month and day alone (an older notification's).
+ */
 #define KWL_LANGUAGE_DATE_SHORT	0
 #define KWL_LANGUAGE_DATE_LONG	1
+#define KWL_LANGUAGE_DATE_DAY	2
 
 /*
  * Reads the system's language for the login screen (English when the
@@ -51,7 +55,7 @@ void kwl_language_set(struct kwl_server *server, int setting);
 
 /*
  * Writes a date in the language: the short form "Mon Oct 5  14:05" with
- * the time, or the long "Monday, October 5" without it.
+ * the time, the long "Monday, October 5" without it, or the day "Oct 5".
  */
 void kwl_language_date(const struct tm *local, int form, char *out, size_t size);
 

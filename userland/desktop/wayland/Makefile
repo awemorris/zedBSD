@@ -172,6 +172,7 @@ KEILAND_SOURCES := \
 	userland/desktop/wayland/notify-popup.c \
 	userland/desktop/wayland/notify-system.c \
 	userland/desktop/wayland/notify-log.c \
+	userland/desktop/wayland/notify-rules.c \
 	userland/desktop/wayland/mail-shell.c \
 	userland/desktop/wayland/phone-shell.c \
 	userland/desktop/wayland/printers-shell.c \

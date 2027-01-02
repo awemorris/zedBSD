@@ -53,6 +53,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 /* The longest string a post carries, with its NUL (longer words than the model keeps are refused as INVALID, not as a broken request). */
 #define NOTIFY_WIRE_TEXT_MAX	4096U
@@ -67,6 +68,7 @@
 static struct kwl_notify_model notify_model;
 static int notify_ready;
 
+static int64_t notify_now(void);
 static void notify_open(void);
 static void notify_left(uint64_t client, uint32_t object);
 static int notify_post(struct kwl_object *object, const unsigned char *bytes, size_t size, int lock);
@@ -236,7 +238,7 @@ kwl_notify_post_as(
 
 	/* Kept as the application's. */
 	notify_open();
-	error = kwl_notify_post(&notify_model, 0U, 0U, 0U, app, title, body, flags, &id, closed, &closed_count);
+	error = kwl_notify_post(&notify_model, 0U, 0U, 0U, app, title, body, flags, notify_now(), &id, closed, &closed_count);
 	if (error != 0) {
 		printf("KWL NOTIFY post-failed client=0 error=%d\n", error);
 		return 0U;
@@ -418,6 +420,21 @@ kwl_notify_model(void)
 	return &notify_model;
 }
 
+/* The wall clock's seconds, which a notification keeps for the words of when it came; 0 when it cannot be read. */
+static int64_t
+notify_now(void)
+{
+	time_t now;
+
+	/* A clock that cannot be read is no time. */
+	now = time(NULL);
+	if (now == (time_t)-1)
+		return 0;
+
+	/* Succeeded: the seconds. */
+	return (int64_t)now;
+}
+
 /* Makes the model the first time it is needed. */
 static void
 notify_open(void)
@@ -515,7 +532,7 @@ notify_post(
 	}
 
 	/* Kept, or refused: words too long, a number not the client's, too many. */
-	error = kwl_notify_post(&notify_model, object->client->number, object->id, replaces, app, title, body, flags, &id, closed, &closed_count);
+	error = kwl_notify_post(&notify_model, object->client->number, object->id, replaces, app, title, body, flags, notify_now(), &id, closed, &closed_count);
 	if (error != 0) {
 		printf("KWL NOTIFY refused client=%llu request=%u error=%d\n", (unsigned long long)object->client->number, request, error);
 		if (error == EBUSY)
@@ -687,10 +704,10 @@ notify_bus_posted(
 		kept_flags |= KWL_NOTIFY_ACTION;
 
 	/* Kept; a replaces that is not the sender's (gone, or another's) makes a new one. */
-	status = kwl_notify_post(&notify_model, client, 0U, replaces, app, title, body, kept_flags, &id, closed, &closed_count);
+	status = kwl_notify_post(&notify_model, client, 0U, replaces, app, title, body, kept_flags, notify_now(), &id, closed, &closed_count);
 	if (status == ENOENT && replaces != 0U) {
 		replaces = 0U;
-		status = kwl_notify_post(&notify_model, client, 0U, 0U, app, title, body, kept_flags, &id, closed, &closed_count);
+		status = kwl_notify_post(&notify_model, client, 0U, 0U, app, title, body, kept_flags, notify_now(), &id, closed, &closed_count);
 	}
 
 	/* A sender with as many as it may: its oldest logged one expires for this one. */
@@ -704,7 +721,7 @@ notify_bus_posted(
 
 		/* The expired one told, then the post again. */
 		notify_tell_closed(server, &expired);
-		status = kwl_notify_post(&notify_model, client, 0U, replaces, app, title, body, kept_flags, &id, closed, &closed_count);
+		status = kwl_notify_post(&notify_model, client, 0U, replaces, app, title, body, kept_flags, notify_now(), &id, closed, &closed_count);
 	}
 
 	/* Refused otherwise (the words are cut to fit by the backend, so this is rare). */

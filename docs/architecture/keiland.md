@@ -134,6 +134,22 @@ desktop's icons, the sidebar and the Go menu) and the file chooser use it.
 Only `~/Desktop` is made when it is not there; a folder named elsewhere is not
 made.
 
+While the desktop folder is one of an online account, the file has three lines:
+`XDG_DESKTOP_DIR` with that folder, `KEILAND_DESKTOP_ACCOUNT` with the account
+and `KEILAND_DESKTOP_LOCAL` with this computer's folder, which turning it off
+puts back. Only `userland/desktop/user-dirs-write.c` writes these lines, under
+a lock and by renaming a new file over the old one; every other line stays
+byte for byte.
+
+Files looks at the file every two seconds (`files/desktop-folder.c`) and
+changes the desktop once nothing is being done on it. An account's folder can
+be shown when a cloud storage folder of the same account (as the sync daemon
+tells) is that folder or holds it; the folder itself is not asked about, since
+a folder a server holds could hold up a window. Until then nothing of it is
+read or laid out. The icons' places are kept per folder:
+`keiland/desktop-layout` for this computer's and
+`keiland/desktop-layout-<account>` for an account's.
+
 ### Input mode of a text input
 
 `kl_input_mode_manager_v1.get_mode` makes a `kl_input_mode_v1` for one of the

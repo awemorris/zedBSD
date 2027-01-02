@@ -52,7 +52,8 @@ kwl_notify_model_free(
 /*
  * Posts a notification of a client (0: the compositor's) by one of its
  * objects: a new one waits, or the client's earlier one numbered replaces
- * takes the new words where it is.  *id is its number.  A notification sent
+ * takes the new words where it is; now is when, in seconds of the wall
+ * clock (0: not known).  *id is its number.  A notification sent
  * on to the log to make room in the queue may push the log's oldest out:
  * the ones that closed so are in closed (room for 1), their count in
  * *closed_count.  Returns 0, EINVAL for words too long, ENOENT for a
@@ -69,6 +70,7 @@ kwl_notify_post(
 	const char *title,
 	const char *body,
 	unsigned flags,
+	int64_t now,
 	uint32_t *id,
 	struct kwl_notify_closed *closed,
 	size_t *closed_count)
@@ -92,6 +94,7 @@ kwl_notify_post(
 			return ENOENT;
 		notify_words(item, app, title, body, flags);
 		item->object = object;
+		item->at = now;
 		*id = item->id;
 		return 0;
 	}
@@ -131,6 +134,7 @@ kwl_notify_post(
 	item->where = KWL_NOTIFY_WAITING;
 	model->serial++;
 	item->order = model->serial;
+	item->at = now;
 	notify_words(item, app, title, body, flags);
 
 	/* Succeeded: its number. */

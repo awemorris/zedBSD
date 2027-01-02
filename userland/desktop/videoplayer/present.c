@@ -15,8 +15,10 @@
  * handle, and turned into RGB by the fragment shader -- and lays the
  * overlay over it by its premultiplied alpha: the bar of controls, a
  * notice, or a picture the CPU scaled, drawn by the CPU into ordinary
- * memory and copied into the overlay's image only when it changed.  An
- * empty overlay is not drawn.  Two frames may be on the GPU at once (each
+ * memory and copied into the overlay's image only when it changed.  The
+ * overlay may be a band of rows down to the bottom edge (the bar alone over
+ * a picture): only those rows are copied and drawn.  An empty overlay is
+ * not drawn.  Two frames may be on the GPU at once (each
  * with its command buffer, fence and acquire semaphore): a frame waits
  * only for the one two before it, and the overlay is written only once
  * every frame that may read it is done.  The caller frees a picture once
@@ -74,7 +76,7 @@ static VkResult present_import(struct vp_present *present, const struct media_gp
 static VkResult present_import_make(struct vp_present *present, const struct media_gpu_picture *picture, struct vp_present_import *entry);
 static void present_import_free(struct vp_present *present, struct vp_present_import *entry);
 static void present_imports_free(struct vp_present *present);
-static void present_record(struct vp_present *present, uint32_t slot, uint32_t image, const struct vp_present_quad *quad, struct vp_present_import *picture, int overlay);
+static void present_record(struct vp_present *present, uint32_t slot, uint32_t image, const struct vp_present_quad *quad, struct vp_present_import *picture, int overlay, uint32_t overlay_top);
 static VkResult present_wait_slot(struct vp_present *present, uint32_t slot);
 static VkResult present_wait_all(struct vp_present *present);
 static uint64_t present_clock_us(void);
@@ -227,8 +229,11 @@ vp_present_resize(
 /*
  * Shows a frame: black, the picture the GPU holds where quad places it
  * (NULL for none), and the overlay (pixels of the swapchain's size, stride
- * words a row, premultiplied) when overlay_shown, copied first when
- * overlay_changed.  The frame is submitted and presented, not waited for:
+ * words a row, premultiplied) when overlay_shown, from row overlay_top down
+ * to the bottom edge.  Those rows are copied first when overlay_changed, or
+ * when the overlay's image does not hold all of them yet; rows above
+ * overlay_top are neither read nor shown.  The frame is submitted and
+ * presented, not waited for:
  * it is present->serial when this returns, and done once vp_present_done
  * reports it.
  *
@@ -242,6 +247,7 @@ vp_present_frame(
 	size_t stride,
 	int overlay_shown,
 	int overlay_changed,
+	uint32_t overlay_top,
 	const struct vp_present_quad *quad)
 {
 	struct vp_present_import *picture;
@@ -253,6 +259,7 @@ vp_present_frame(
 	uint32_t image;
 	uint32_t row;
 	VkResult error;
+	int overlay;
 
 	/* The frame's slot, free once the frame two before it is done. */
 	slot = (uint32_t)(present->serial % VP_PRESENT_FRAMES);
@@ -262,17 +269,18 @@ vp_present_frame(
 	if (error != VK_SUCCESS)
 		return error;
 
-	/* The overlay's rows into its image, when they changed (a new overlay image has none yet), once no frame reads it. */
-	if (overlay_shown && (overlay_changed || present->overlay_ready == 0)) {
+	/* The overlay's rows into its image, when they changed or the image lacks some (a new one has none yet), once no frame reads it. */
+	if (overlay_shown && (overlay_changed || present->overlay_ready == 0 || overlay_top < present->overlay_valid_top)) {
 		started = present_clock_us();
 		error = present_wait_all(present);
 		present->wait_us += present_clock_us() - started;
 		if (error != VK_SUCCESS)
 			return error;
 
-		/* Each row, into the image's row as its pitch places it. */
-		for (row = 0; row < present->extent.height; row++)
+		/* Each row of the band, into the image's row as its pitch places it. */
+		for (row = overlay_top; row < present->extent.height; row++)
 			memcpy(present->overlay_map + (size_t)row * present->overlay_pitch, pixels + (size_t)row * stride, (size_t)present->extent.width * 4U);
+		present->overlay_valid_top = overlay_top;
 		present->overlay_written = 1;
 	}
 
@@ -298,8 +306,13 @@ vp_present_frame(
 	if (error != VK_SUCCESS)
 		return error;
 
+	/* The overlay is drawn when it shows, has been written and has a row in the image. */
+	overlay = 0;
+	if (overlay_shown && present->overlay_written && overlay_top < present->extent.height)
+		overlay = 1;
+
 	/* Records the frame and closes the recording. */
-	present_record(present, slot, image, quad, picture, overlay_shown && present->overlay_written);
+	present_record(present, slot, image, quad, picture, overlay, overlay_top);
 	present->operation = "vkEndCommandBuffer";
 	error = vkEndCommandBuffer(present->commands[slot]);
 	if (error != VK_SUCCESS)
@@ -1048,6 +1061,7 @@ present_overlay(
 	present->overlay_pitch = (size_t)layout.rowPitch;
 	present->overlay_ready = 0;
 	present->overlay_written = 0;
+	present->overlay_valid_top = present->extent.height;
 
 	/* The view the shader samples. */
 	memset(&view, 0, sizeof(view));
@@ -1599,7 +1613,8 @@ present_record(
 	uint32_t image,
 	const struct vp_present_quad *quad,
 	struct vp_present_import *picture,
-	int overlay)
+	int overlay,
+	uint32_t overlay_top)
 {
 	VkCommandBufferBeginInfo begin;
 	VkImageMemoryBarrier barriers[2];
@@ -1722,8 +1737,11 @@ present_record(
 		vkCmdDraw(present->commands[slot], PRESENT_VERTICES, 1U, (1U + slot) * PRESENT_VERTICES, 0U);
 	}
 
-	/* The overlay's quad over the whole image: the unit square's corners divided by one. */
+	/* The overlay's quad over the whole image, cut to its band: the unit square's corners divided by one. */
 	if (overlay) {
+		scissor.offset.y = (int32_t)overlay_top;
+		scissor.extent.height = present->extent.height - overlay_top;
+		vkCmdSetScissor(present->commands[slot], 0U, 1U, &scissor);
 		memset(push, 0, sizeof(push));
 		push[0] = 1.0f;
 		push[1] = 1.0f;

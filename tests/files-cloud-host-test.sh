@@ -61,7 +61,7 @@ build_variant() {
 	timeout 120 "$CC" $FILES_FLAGS $san -c tests/files-cloud-host-test.c -o "$objdir/test.o" || return 2
 	OBJECTS="$OBJECTS $objdir/test.o"
 	for src in \
-		"$F/work.c" "$F/read.c" "$F/ui.c" "$F/palette.c" "$F/ui-tabs.c" "$F/ui-grid.c" "$F/dir.c" "$F/counts.c" \
+		"$F/work.c" "$F/read.c" "$F/ui.c" "$F/desktop-folder.c" "$U/user-dirs-write.c" "$F/palette.c" "$F/ui-tabs.c" "$F/ui-grid.c" "$F/dir.c" "$F/counts.c" \
 		"$F/mime.c" "$F/places.c" "$F/devices.c" "$F/mounts.c" \
 		"$F/actions.c" "$F/undo.c" "$F/task.c" "$F/task-run.c" "$F/trash.c" "$F/clip.c" \
 		"$F/ui-input.c" "$F/suggest.c" "$F/ui-list.c" "$F/ui-scrollbar.c" "$F/ui-field.c" \

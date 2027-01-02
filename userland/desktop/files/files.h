@@ -454,6 +454,27 @@ struct fm_desktop {
 	time_t painted_modified;
 	uint32_t painted_names;
 	struct fm_desktop_painted *painted_cells;
+
+	/*
+	 * The folder shown, followed from the user's directories' file
+	 * (desktop-folder.c): the folder and the online account it belongs to
+	 * (empty for a folder of this computer); while that account's folder
+	 * cannot be shown yet, since when and what is drawn for it (0 nothing,
+	 * 1 the words, 2 the card), the service's name for the words (empty for
+	 * a folder outside Cloud), and where the card's button was drawn (no
+	 * width while there is no card).
+	 */
+	char folder[FM_PATH_MAX];
+	char account[64];
+	int waiting;
+	uint64_t waiting_since;
+	int waiting_stage;
+	char service[FM_NAME_MAX];
+	struct kl_rect local_button;
+	/* The words' chip as last drawn (no width without it), when its mark last turned, and whether the button is lit. */
+	struct kl_rect chip;
+	uint64_t spun_at;
+	int button_lit;
 };
 
 /*
@@ -1388,12 +1409,26 @@ struct fm_app {
 
 	/*
 	 * The desktop mode (files --desktop): the icons of the tab's
-	 * folder (~/Desktop) on the compositor's desktop surface instead of the
+	 * folder (the user's desktop folder) on the compositor's desktop surface instead of the
 	 * window, and their places, the saved places and the pointer's state
 	 * (ui-desktop.c, desktop-layout.c).
 	 */
 	int desktop;
 	struct fm_desktop desk;
+
+	/*
+	 * The mark of the user's directories' file as it was last looked at
+	 * (desktop-folder.c): dirs_seen 0 before the first look, 1 after it, -1
+	 * for a desktop started on a folder of its own, which follows nothing;
+	 * dirs_modified, dirs_size and dirs_inode are zero without the file.
+	 * dirs_pending is 1 while the desktop waits for what the user is doing
+	 * to end before it changes to the folder the file names now.
+	 */
+	int dirs_seen;
+	struct timespec dirs_modified;
+	off_t dirs_size;
+	ino_t dirs_inode;
+	int dirs_pending;
 
 	/* The user's home folder, and the name the Home page greets (the display name). */
 	char home[FM_PATH_MAX];
@@ -1808,6 +1843,7 @@ enum fm_dialog {
 #define FM_BUTTON_CLEAR_RECENTS	21
 #define FM_BUTTON_CLOUD_DOWNLOAD 22
 #define FM_BUTTON_EXTRACT_CANCEL 23
+#define FM_BUTTON_LOCAL_DESKTOP	24
 #define FM_BUTTON_TASK_CANCEL	100
 #define FM_BUTTON_OPENER	180
 
@@ -1850,6 +1886,13 @@ void fm_desktop_event(struct fm_app *app, const struct fm_event *event);
 void fm_desktop_open_selected(struct fm_app *app);
 int fm_desktop_item_at(struct fm_app *app, int x, int y);
 
+/* The desktop's folder followed from the user's directories' file, and the wait for an account's folder (desktop-folder.c). */
+void fm_desktop_folder_begin(struct fm_app *app);	/* desktop: once, after app->desktop is set */
+void fm_desktop_folder_tick(struct fm_app *app, int look);	/* look: 1 at the two-second check */
+uint64_t fm_desktop_folder_due(const struct fm_app *app);	/* UINT64_MAX: nothing timed */
+int fm_desktop_folder_draw(struct fm_app *app, struct kl_canvas *canvas);	/* 1: the folder is waited for, and the frame is done but for the overlay */
+int fm_desktop_folder_event(struct fm_app *app, const struct fm_event *event);	/* 1: taken, the folder is waited for */
+
 /* The desktop's drag of items and the drops on it (ui-desktop-drag.c). */
 void fm_desktop_drag_press(struct fm_app *app, int index, int x, int y);
 int fm_desktop_drag_motion(struct fm_app *app, int x, int y);
@@ -1875,7 +1918,7 @@ void fm_desktop_arrange(const char *const *names, size_t count, const struct fm_
 /* An item's name as the desktop shows it under its icon: one or two lines, the middle left out of a longer one (desktop-layout.c). */
 #define FM_DESKTOP_LABEL_MAX	256U
 void fm_desktop_label(struct kl_text *text, const char *name, int width, unsigned pixels, char *first, char *second);
-int fm_desktop_layout_path(char *path, size_t size);
+int fm_desktop_layout_path(const struct fm_desktop *desk, char *path, size_t size);
 int fm_desktop_layout_read(const char *path, struct fm_desktop_saved **saved, size_t *count);
 int fm_desktop_layout_write(const char *path, const struct fm_desktop_saved *saved, size_t count);
 int fm_desktop_layout_set(struct fm_desktop *desk, const char *name, int column, int row);

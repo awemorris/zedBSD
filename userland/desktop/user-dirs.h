@@ -79,7 +79,6 @@ user_dirs_line(
 	size_t home_length;
 	size_t length;
 	int differs;
-	int written;
 
 	/* The blanks before the name. */
 	at = line;
@@ -98,10 +97,13 @@ user_dirs_line(
 	variable_length = strlen("$HOME");
 	differs = strncmp(at, "$HOME", variable_length);
 	if (differs == 0 && (at[variable_length] == '/' || at[variable_length] == '"')) {
-		written = snprintf(value, sizeof(value), "%s", home);
-		if (written < 0 || (size_t)written >= sizeof(value))
+		/* The home without the slashes at its end, so that one slash joins the rest (the root leaves nothing). */
+		length = strlen(home);
+		while (length > 0U && home[length - 1U] == '/')
+			length--;
+		if (length >= sizeof(value))
 			return 0;
-		length = (size_t)written;
+		memcpy(value, home, length);
 		at += variable_length;
 	} else if (*at != '/') {
 		return 0;
@@ -124,6 +126,8 @@ user_dirs_line(
 	while (length > 1U && value[length - 1U] == '/')
 		length--;
 	value[length] = '\0';
+	if (length == 0U)
+		return 0;
 	if (length == 1U && value[0] == '/')
 		return 0;
 

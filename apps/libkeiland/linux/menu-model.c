@@ -11,7 +11,7 @@
  * so the tree is kept here, and every call is checked as libkeiland checks
  * it for the Keiland compositor (userland/desktop/libkeiland/menu.c), so that
  * an application gets the same answers on both.  Nothing here touches
- * Wayland.
+ * Wayland: a menu's destruction only tells the popups (menu-popup.c).
  */
 
 #include <keiland/keiland.h>
@@ -68,6 +68,9 @@ kl_menu_destroy(
 	/* No menu, nothing to destroy. */
 	if (menu == NULL)
 		return;
+
+	/* A popup showing it closes, and no window keeps it. */
+	keiui_menus_forget(menu);
 
 	/* The tree, then the record. */
 	free(menu->items);

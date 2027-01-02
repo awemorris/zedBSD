@@ -73,7 +73,8 @@
  * serial that grows: the waiting by when they came, the log by when they
  * entered it), its flags, and its words.  lock_text is what the lock
  * screen shows of it (ws197-p004c, "New message from <name>"; empty: the
- * lock screen shows nothing of it).
+ * lock screen shows nothing of it).  at is only for the words of when it
+ * came: the wall clock may jump, so the order never follows it.
  */
 struct kwl_notification {
 	uint32_t id;
@@ -82,6 +83,7 @@ struct kwl_notification {
 	unsigned where;
 	uint64_t order;
 	unsigned flags;
+	int64_t at;		/* when it was posted or last replaced, in seconds of the wall clock; 0: not known */
 	char app[KWL_NOTIFY_APP_MAX + 1U];
 	char title[KWL_NOTIFY_TITLE_MAX + 1U];
 	char body[KWL_NOTIFY_BODY_MAX + 1U];
@@ -125,7 +127,7 @@ struct kwl_notify_model {
 void kwl_notify_model_init(struct kwl_notify_model *model);
 void kwl_notify_model_free(struct kwl_notify_model *model);
 int kwl_notify_post(struct kwl_notify_model *model, uint64_t client, uint32_t object, uint32_t replaces, const char *app, const char *title,
-		    const char *body, unsigned flags, uint32_t *id, struct kwl_notify_closed *closed, size_t *closed_count);
+		    const char *body, unsigned flags, int64_t now, uint32_t *id, struct kwl_notify_closed *closed, size_t *closed_count);
 int kwl_notify_withdraw(struct kwl_notify_model *model, uint64_t client, uint32_t id, struct kwl_notify_closed *closed);
 int kwl_notify_expire_oldest(struct kwl_notify_model *model, uint64_t client, struct kwl_notify_closed *closed);
 int kwl_notify_show_next(struct kwl_notify_model *model, uint32_t *id);

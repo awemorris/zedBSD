@@ -22,6 +22,7 @@
 #include "work.h"
 
 #include "userland/desktop/paths.h"
+#include "userland/desktop/user-dirs-write.h"
 #include "userland/desktop/user-dirs.h"
 
 #include <keiland/keiland.h>
@@ -388,6 +389,12 @@ main(
 	 * the compositor, which is importing the surface's images then).
 	 */
 	main_app.desktop = options.desktop;
+	if (options.desktop) {
+		/* The desktop's folder is followed from the user's directories' file; one named on the command line stays. */
+		if (options.start != main_desktop_folder)
+			main_app.dirs_seen = -1;
+		fm_desktop_folder_begin(&main_app);
+	}
 	if (!options.desktop) {
 		/* A window's glass, menus and titlebar; without the compositor's titlebar the file manager does not start. */
 		status = main_open_decorations();
@@ -1732,6 +1739,7 @@ static int
 main_desktop_prepare(
 	struct main_options *options)
 {
+	struct user_dirs_cloud cloud;
 	const char *token;
 	const char *home;
 	char usual[FM_PATH_MAX];
@@ -1772,6 +1780,15 @@ main_desktop_prepare(
 		if (error != 0 && errno != EEXIST)
 			return errno;
 	}
+
+	/*
+	 * An online account's folder is not read before it is mounted: the
+	 * program starts on the root, and desktop-folder.c waits for the folder
+	 * before anything is drawn.
+	 */
+	error = user_dirs_cloud_read(home, &cloud);
+	if (error == 0 && cloud.on)
+		(void)snprintf(main_desktop_folder, sizeof(main_desktop_folder), "%s", "/");
 
 	/* Succeeded: the desktop shows the user's desktop folder. */
 	options->start = main_desktop_folder;
