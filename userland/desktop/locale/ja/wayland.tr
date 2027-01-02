@@ -851,7 +851,7 @@ msg	Full resolution ({1} × {2})	元の解像度（{1} × {2}）
 msg	Screen Recording	画面の録画
 # userland/desktop/wayland/record-panel.c:1277
 msg	System sound	システムの音
-# userland/desktop/wayland/record-panel.c:1279
+# userland/desktop/wayland/record-panel.c:1279, userland/desktop/wayland/volume.c:1994
 msg	Microphone	マイク
 # userland/desktop/wayland/record-panel.c:1413
 ctx	record	Screen	画面
@@ -971,7 +971,7 @@ msg	Notifications	通知
 msg	More	その他
 # userland/desktop/wayland/status-top.c:585, userland/desktop/wayland/status-top.c:1111
 msg	Cloud	クラウド
-# userland/desktop/wayland/status-top.c:621, userland/desktop/wayland/volume.c:1739
+# userland/desktop/wayland/status-top.c:621, userland/desktop/wayland/volume.c:1789
 msg	Input	入力
 # userland/desktop/wayland/status-top.c:622
 msg	Press to change	押すと切り替わります
@@ -983,7 +983,7 @@ msg	Saving the recording…	録画を保存しています…
 msg	Press to stop	押すと終わります
 # userland/desktop/wayland/status-top.c:947
 msg	No sound	サウンドなし
-# userland/desktop/wayland/status-top.c:949, userland/desktop/wayland/volume.c:764
+# userland/desktop/wayland/status-top.c:949, userland/desktop/wayland/volume.c:816
 msg	Muted	消音
 # userland/desktop/wayland/status-top.c:968
 msg	Volume	音量
@@ -993,15 +993,21 @@ plural	{1} notification	{1} notifications	通知 {1} 件
 msg	The PIN was set	PIN を設定しました
 # userland/desktop/wayland/system.c:1526
 msg	If this was not you, look at Sign-in in Settings.	心当たりが無ければ、設定の「サインイン」で確かめてください。
-# userland/desktop/wayland/volume.c:759, userland/desktop/wayland/volume.c:1595
+# userland/desktop/wayland/volume.c:811, userland/desktop/wayland/volume.c:1645, userland/desktop/wayland/volume.c:1909
 msg	Sound	サウンド
-# userland/desktop/wayland/volume.c:786
+# userland/desktop/wayland/volume.c:838
 msg	Mute	消音
-# userland/desktop/wayland/volume.c:793, userland/desktop/wayland/volume.c:1594
+# userland/desktop/wayland/volume.c:845, userland/desktop/wayland/volume.c:1644, userland/desktop/wayland/volume.c:2008
 msg	Sound service is not running	サウンドサービスが動いていません
-# userland/desktop/wayland/volume.c:795, userland/desktop/wayland/volume.c:1592
+# userland/desktop/wayland/volume.c:847, userland/desktop/wayland/volume.c:1642, userland/desktop/wayland/volume.c:2010
 msg	No sound output	音声の出力がありません
-# userland/desktop/wayland/volume.c:835
+# userland/desktop/wayland/volume.c:887
 msg	Sound Settings...	サウンド設定...
-# userland/desktop/wayland/volume.c:1738
+# userland/desktop/wayland/volume.c:1788
 msg	Output	出力
+# userland/desktop/wayland/volume.c:1989
+msg	Output Device	出力先
+# userland/desktop/wayland/volume.c:1990
+msg	No output	出力先はありません
+# userland/desktop/wayland/volume.c:1995
+msg	No microphone	マイクはありません
