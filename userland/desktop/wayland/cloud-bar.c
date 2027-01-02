@@ -2302,6 +2302,8 @@ cloud_account_state(
 {
 	char number[32];
 	unsigned waiting;
+	unsigned syncing;
+	unsigned preparing;
 	unsigned held;
 	unsigned stopped;
 	unsigned offline;
@@ -2315,12 +2317,31 @@ cloud_account_state(
 		return CLOUD_EXTRA_NONE;
 	}
 
-	/* The daemon still reads its own record of an account that never finished a round. */
+	/* Names the phases the words depend on, and whether a check has gone on long enough to be shown. */
 	waiting = 0U;
 	compared = strcmp(info->phase, "waiting");
 	if (compared == 0)
 		waiting = 1U;
-	if (waiting != 0U && info->last == 0 && info->paused == 0 && info->error[0] == '\0' && info->work.listing == 0U) {
+	syncing = 0U;
+	compared = strcmp(info->phase, "syncing");
+	if (compared == 0)
+		syncing = 1U;
+	shown_busy = kwl_online_bar_shown_busy();
+
+	/*
+	 * An account that never finished a round prepares: while the daemon
+	 * reads its own record of it, and during the first moment of a first
+	 * check, as the status panel's row says it.
+	 */
+	preparing = 0U;
+	if (info->last == 0 && info->paused == 0 && info->work.listing == 0U) {
+		if (waiting != 0U && info->error[0] == '\0')
+			preparing = 1U;
+		else if (syncing != 0U && shown_busy == 0U && info->work.up_all <= 0 && info->work.down_all <= 0)
+			preparing = 1U;
+	}
+
+	if (preparing != 0U) {
 		(void)snprintf(text, room, "%s", kl_tr("Getting ready"));
 		return CLOUD_EXTRA_NONE;
 	}
@@ -2397,10 +2418,8 @@ cloud_account_state(
 	 * check that has gone on long enough to be shown.  The daemon counts the
 	 * refused changes among the pending ones; those do not wait to be sent.
 	 */
-	shown_busy = kwl_online_bar_shown_busy();
-	compared = strcmp(info->phase, "syncing");
 	if (info->work.up_all > 0 || info->work.down_all > 0 || info->pending > info->blocked ||
-	    (compared == 0 && shown_busy != 0U)) {
+	    (syncing != 0U && shown_busy != 0U)) {
 		(void)snprintf(text, room, "%s", kl_tr("Syncing..."));
 		return CLOUD_EXTRA_NONE;
 	}

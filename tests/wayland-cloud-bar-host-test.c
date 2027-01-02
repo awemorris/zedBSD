@@ -1600,6 +1600,8 @@ struct state_case {
 static const struct state_case state_cases[] = {
 	{ "never synced, waiting", "waiting", "", 0, 0U, 0U, 0, 1U, 0, 0, -1, 0, 0, "Getting ready", 0U, 0U, 0U },
 	{ "never synced, waiting, changes held", "waiting", "", 0, 2U, 0U, 0, 1U, 0, 0, -1, 0, 0, "Getting ready", 0U, 0U, 0U },
+	{ "a first check, not yet shown", "syncing", "", 0, 0U, 0U, 0, 0U, 0, 0, -1, 0, 0, "Getting ready", 0U, 0U, 0U },
+	{ "a first check gone on", "syncing", "", 0, 0U, 0U, 0, 1U, 0, 0, -1, 0, 0, "Syncing...", 0U, 0U, 0U },
 	{ "held", "held", "", 1, 0U, 0U, 0, 1U, 0, 0, -1, 0, 0, "Getting ready to remove", 0U, 0U, 0U },
 	{ "keeping", "keeping", "", 1, 0U, 0U, 0, 1U, 0, 0, -1, 0, 0, "Getting ready to remove", 0U, 0U, 0U },
 	{ "off with changes", "paused", "", 0, 3U, 0U, 1, 1U, 0, 0, -1, 0, 0, "Off - 3 changes waiting", 0U, 0U, 0U },
