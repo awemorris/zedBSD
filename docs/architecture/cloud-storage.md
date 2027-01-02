@@ -180,6 +180,14 @@ implements `OL_HOW_REPEAT | OL_HOW_JOINS` execution, `engine_child` ownership
 checks, `ol_stall_*` progress monitoring, and `cl_order_waits`/`cl_order_join`
 integration.
 
+## Reading from OneDrive
+
+The bytes come from a pre-authenticated address, with a `Range` and never with
+the access token.  The address is the item's `@microsoft.graph.downloadUrl`; the
+service may leave that out of a selection, and then `GET .../content` is asked
+without following its 302, whose `Location` is the address.  A download that
+fails writes the step, the kind and the HTTP status to the system log.
+
 ## Writing to OneDrive
 
 `onedrive-write.c` implements `make`, `content`, `change` and `bin` of the

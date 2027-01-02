@@ -63,6 +63,7 @@ static void onedrive_remember_root(struct cl_onedrive *od, const char *root_id);
 static int onedrive_resolve_parent(struct cl_onedrive *od, struct mj_value *obj, char *out, size_t room);
 static int onedrive_parse_timestamp(struct mj_value *obj, const char *key, int64_t *sec_out, int *bad_type);
 static void onedrive_fetch_item(struct cl_onedrive *od, struct cl_line *line, const char *id, struct cl_item *item_out, char **dl_url_out, struct ol_outcome *outcome);
+static void onedrive_find_url(struct cl_onedrive *od, struct cl_line *line, const char *id, char **dl_url_out, struct ol_outcome *outcome);
 static void onedrive_page_clear_local(struct ol_page *page);
 
 static void onedrive_root(void *remote, struct cl_line *line, char id[1025], struct ol_outcome *outcome);
@@ -826,7 +827,9 @@ onedrive_classify_hook(
 	char deep[65];
 	const char *eff_word;
 
-	(void)call;
+	/* A redirect that is asked for instead of followed is the answer. */
+	if (call->request.stay != 0 && reply != NULL && reply->status == 302 && reply->location != NULL)
+		return OL_DONE;
 
 	/* Uses the innermost Graph error code when deeper innerError nesting exists. */
 	eff_word = word;
@@ -1219,6 +1222,78 @@ onedrive_fetch_item(
 		*dl_url_out = dl_url;
 	else
 		free(dl_url);
+}
+
+/*
+ * Finds the pre-authenticated address of a file's bytes and caches it: the
+ * item's @microsoft.graph.downloadUrl, or, as the service may leave that out of
+ * a selection, where /content redirects to.  The redirect is not followed here,
+ * so that the address gets the Range and never the credential.
+ */
+static void
+onedrive_find_url(
+	struct cl_onedrive *od,
+	struct cl_line *line,
+	const char *id,
+	char **dl_url_out,
+	struct ol_outcome *outcome)
+{
+	char enc_id[3U * 1024U + 1U];
+	char suffix[sizeof(enc_id) + 64U];
+	char url[OL_HTTP_URL_MAX + 1U];
+	struct cl_item fetched;
+	struct ol_call call;
+	int unsafe;
+	int valid;
+
+	/* The item says whether its bytes are handed over, and maybe where they are. */
+	memset(&fetched, 0, sizeof(fetched));
+	onedrive_fetch_item(od, line, id, &fetched, dl_url_out, outcome);
+	unsafe = fetched.unsafe;
+	cl_item_clear(&fetched);
+	if (outcome->kind != OL_DONE)
+		return;
+	if (unsafe != 0) {
+		free(*dl_url_out);
+		*dl_url_out = NULL;
+		outcome->kind = OL_DENIED;
+		(void)snprintf(outcome->word, sizeof(outcome->word), "unsafe");
+		return;
+	}
+	if (*dl_url_out != NULL)
+		return;
+
+	/* Asks where the content is. */
+	if (cl_onedrive_encode_component(id, enc_id, sizeof(enc_id), 1) != 0 ||
+	    snprintf(suffix, sizeof(suffix), "/me/drive/items/%s/content", enc_id) >= (int)sizeof(suffix) ||
+	    cl_onedrive_format_url(od, suffix, url, sizeof(url)) != 0) {
+		outcome->kind = OL_FAILED;
+		return;
+	}
+	ol_outcome_clear(outcome);
+	memset(&call, 0, sizeof(call));
+	ol_request_init(&call.request);
+	call.request.method = "GET";
+	call.request.url = url;
+	call.request.stay = 1;
+	call.cost = 1U;
+	cl_onedrive_call(line, &call, 1, outcome);
+	if (outcome->kind != OL_DONE)
+		return;
+
+	/* Only an https address is taken. */
+	valid = cl_onedrive_valid_https_url(outcome->reply.location, OL_HTTP_URL_MAX);
+	if (valid == 0) {
+		outcome->kind = OL_BROKEN;
+		(void)snprintf(outcome->word, sizeof(outcome->word), "no_address");
+	} else {
+		*dl_url_out = strdup(outcome->reply.location);
+		if (*dl_url_out == NULL)
+			outcome->kind = OL_FAILED;
+		else
+			onedrive_cache_put(od, id, *dl_url_out);
+	}
+	ol_reply_clear(&outcome->reply);
 }
 
 /* Releases all allocations owned by a partially built ol_page. */
@@ -1722,7 +1797,6 @@ onedrive_read(
 {
 	struct cl_onedrive *od;
 	char *dl_url;
-	struct cl_item fetched;
 	uint64_t req_len;
 	struct ol_call call;
 	int retried_url;
@@ -1763,26 +1837,10 @@ onedrive_read(
 	}
 
 	dl_url = NULL;
-	memset(&fetched, 0, sizeof(fetched));
 	if (onedrive_cache_get(od, id, &dl_url) == 0) {
-		onedrive_fetch_item(od, line, id, &fetched, &dl_url, outcome);
-		if (outcome->kind != OL_DONE) {
-			cl_item_clear(&fetched);
-			free(dl_url);
+		onedrive_find_url(od, line, id, &dl_url, outcome);
+		if (outcome->kind != OL_DONE)
 			return;
-		}
-		if (fetched.unsafe != 0) {
-			cl_item_clear(&fetched);
-			free(dl_url);
-			outcome->kind = OL_DENIED;
-			(void)snprintf(outcome->word, sizeof(outcome->word), "unsafe");
-			return;
-		}
-		if (dl_url == NULL || dl_url[0] == '\0') {
-			cl_item_clear(&fetched);
-			outcome->kind = OL_BROKEN;
-			return;
-		}
 	}
 
 	/* Executes plain Range GET and refreshes downloadUrl once on 401/403/404/410. */
@@ -1812,26 +1870,10 @@ onedrive_read(
 			free(dl_url);
 			dl_url = NULL;
 			ol_outcome_clear(outcome);
-			cl_item_clear(&fetched);
 
-			onedrive_fetch_item(od, line, id, &fetched, &dl_url, outcome);
-			if (outcome->kind != OL_DONE) {
-				cl_item_clear(&fetched);
-				free(dl_url);
+			onedrive_find_url(od, line, id, &dl_url, outcome);
+			if (outcome->kind != OL_DONE)
 				return;
-			}
-			if (fetched.unsafe != 0) {
-				cl_item_clear(&fetched);
-				free(dl_url);
-				outcome->kind = OL_DENIED;
-				(void)snprintf(outcome->word, sizeof(outcome->word), "unsafe");
-				return;
-			}
-			if (dl_url == NULL || dl_url[0] == '\0') {
-				cl_item_clear(&fetched);
-				outcome->kind = OL_BROKEN;
-				return;
-			}
 			retried_url = 1;
 			continue;
 		}
@@ -1843,7 +1885,6 @@ onedrive_read(
 		size_t deliver_len;
 
 		if (offset != 0ULL) {
-			cl_item_clear(&fetched);
 			free(dl_url);
 			return;
 		}
@@ -1866,14 +1907,12 @@ onedrive_read(
 		dl_url = NULL;
 
 		if (outcome->kind != OL_DONE || outcome->status != 200) {
-			cl_item_clear(&fetched);
 			ol_reply_clear(&outcome->reply);
 			if (outcome->kind == OL_DONE)
 				outcome->kind = OL_BROKEN;
 			return;
 		}
 		if (item != NULL && (uint64_t)outcome->reply.length != item->size) {
-			cl_item_clear(&fetched);
 			ol_reply_clear(&outcome->reply);
 			outcome->kind = OL_BROKEN;
 			return;
@@ -1885,7 +1924,6 @@ onedrive_read(
 		if (deliver_len > 0U)
 			sink_err = sink(context, offset, outcome->reply.body, deliver_len);
 		ol_reply_clear(&outcome->reply);
-		cl_item_clear(&fetched);
 		if (sink_err != 0)
 			outcome->kind = OL_FAILED;
 		return;
@@ -1893,7 +1931,6 @@ onedrive_read(
 
 	free(dl_url);
 	dl_url = NULL;
-	cl_item_clear(&fetched);
 
 	if (outcome->kind != OL_DONE)
 		return;
