@@ -51,7 +51,8 @@ static time_t dos_time(unsigned int date, unsigned int clock);
  * Reads the central directory of an archive and makes an entry from each of
  * its records.
  *
- * source, context and length are set by the caller and the rest is zero.
+ * source, context, length and the bounds are set by the caller and the rest
+ * is zero.
  * Returns UNZIP_LOAD_OK, or why not.  unzip_unload releases what was made,
  * also after a failure.
  */
@@ -74,6 +75,10 @@ unzip_load(
 
 	/* Refuses a directory that cannot be held in memory on this machine. */
 	if (place.size > (uint64_t)(SIZE_MAX / (sizeof(struct unzip_entry) + 1U)))
+		return UNZIP_LOAD_LARGE;
+
+	/* Refuses one longer than the caller takes, before any memory is taken for it. */
+	if (archive->central_max != 0 && place.size > (uint64_t)archive->central_max)
 		return UNZIP_LOAD_LARGE;
 
 	/* Takes a copy of the central directory, one byte more so that it is never empty. */
@@ -196,6 +201,10 @@ parse_directory(
 
 	/* Each record takes at least its fixed part, which bounds how many there are. */
 	room = archive->central_size / ZIP_CENTRAL_SIZE + 1U;
+
+	/* Never makes room for more entries than the caller takes. */
+	if (archive->count_max != 0 && room > archive->count_max)
+		room = archive->count_max;
 	archive->entries = calloc(room, sizeof(*archive->entries));
 	if (archive->entries == NULL)
 		return UNZIP_LOAD_MEMORY;
@@ -220,6 +229,10 @@ parse_directory(
 		length = (size_t)ZIP_CENTRAL_SIZE + unzip_get16(record + 28) + unzip_get16(record + 30) + unzip_get16(record + 32);
 		if (length > left)
 			return UNZIP_LOAD_DAMAGED;
+
+		/* A record past the last entry the caller takes refuses the archive. */
+		if (archive->count_max != 0 && archive->count == archive->count_max)
+			return UNZIP_LOAD_LARGE;
 
 		/* Reads the record into the next entry. */
 		error = parse_record(archive, record, &archive->entries[archive->count], shift);

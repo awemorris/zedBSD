@@ -108,13 +108,18 @@ struct unzip_entry {
 typedef int (*unzip_source)(void *context, void *buffer, size_t size, off_t position);
 
 /*
- * One open archive: where its bytes come from, its length, where the central
- * directory starts, the copy of it and the entries read from it.
+ * One open archive: where its bytes come from, its length, how much of it may
+ * be held, where the central directory starts, the copy of it and the entries
+ * read from it.  Whoever calls unzip_load sets the first five; central_max is
+ * the most bytes of the central directory and count_max the most entries that
+ * are taken, 0 for no bound.
  */
 struct unzip_archive {
 	unzip_source source;
 	void *context;
 	off_t length;
+	size_t central_max;
+	size_t count_max;
 	off_t directory_start;
 	unsigned char *central;
 	size_t central_size;
