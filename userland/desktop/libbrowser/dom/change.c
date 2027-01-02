@@ -643,10 +643,14 @@ change_record(
 
 	/*
 	 * A subtree that went out of the document leaves the top layer (popover, modal dialog, fullscreen), drops scroll offsets,
-	 * and the style engine drops what it kept for it; a moving one stays in the document and keeps them.
+	 * and the style engine drops what it kept for it; a moving one stays in the document and keeps them.  The page takes the
+	 * states of the user's doings from it: that it had some is noted for the style engine.
 	 */
+	document->user_left = 0U;
 	if (kind == DOM_CHANGE_CHILDREN && child != NULL && child->parent == NULL && !document->moving) {
 		change_leave_top_layer(child, 0U);
+		if (child->type == DOM_ELEMENT)
+			document->user_left = ((const struct dom_element *)child)->user_state;
 		if (document->change_removed != NULL)
 			document->change_removed(document->change_scope_context, child);
 	}

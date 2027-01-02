@@ -47,7 +47,8 @@ const selectors = [
 	'.a:has(:first-child.b)', '.a:has(> :last-child.c) .b', '.a:has(> .b:nth-child(2))', '.a:has(> :nth-last-child(2 of .c))',
 	'.a:has(:empty)', '.a:has(> i:only-child)', '.a:not(:has(.b)) .c', '.a:has(:not(.b))', '.a:has([data-x] .c)', '.a[data-x]:has(.c)',
 	'.a[data-x]:has(.c) .b', ':is(.a .b):has(.c)', '.a:has(:is(.b .c))', '.a:has(:is(.b + .c))', '.a:has(:checked) .b', '.a:has(a:any-link)',
-	'#top:has(.b.c)', '#top:has(.b.c) .a', 'body:has(.a.b.c) i', '#top:has(> .c:first-child) .b', '.a:has(> .b):has(> .c)'
+	'#top:has(.b.c)', '#top:has(.b.c) .a', 'body:has(.a.b.c) i', '#top:has(> .c:first-child) .b', '.a:has(> .b):has(> .c)',
+	'.a:has(:not(.a .b).c)', '.a:has(:is(.b .c, i.a) > .b)', '.a:has(.b:is(.a .c, #one)) .c', '.c:has([data-x]:not(.b .b))', '.a:has(.b:focus, i.c)'
 ];
 let text = selectors.map((selector, index) => '@property --r' + index + ' { syntax: "*"; inherits: false; initial-value: 0 }\n' +
     selector + ' { --r' + index + ': 1 }\n').join('');
@@ -214,7 +215,8 @@ i { display: inline-block; width: 200px; height: 20px }
 const selectors = [
 	'.a:has(:hover)', '.a:has(> :hover) .b', '.a:has(.b:hover)', '.a:has(.b:hover) ~ .b i', '#outer:has(i:hover) .c', '.b:has(:hover)',
 	'.a:has(> .c:hover + .b)', '.b:has(+ :hover)', '.b:has(~ .c:hover) i', '.a:not(:has(:hover))', '.a:not(:has(:hover)) ~ .b', '.a:has(> :hover:last-child)',
-	'.a:has(> .b:nth-child(2):hover)', '.a:has(:focus-visible:hover)', '.a:has([data-x]:hover)', 'body:has(.c:hover > i:hover) .b', '.a:has(:is(.b :hover)) .c'
+	'.a:has(> .b:nth-child(2):hover)', '.a:has(:focus-visible:hover)', '.a:has([data-x]:hover)', 'body:has(.c:hover > i:hover) .b', '.a:has(:is(.b :hover)) .c',
+	'.a:has(.b:not(:hover))', '.a:has(:is(.b, .c):hover) .b', '.a:has(.b i:hover)', '.a:has(.b:hover > i) .c', '#outer:has(i:focus-within) .b'
 ];
 let text = selectors.map((selector, index) => '@property --r' + index + ' { syntax: "*"; inherits: false; initial-value: 0 }\n' +
     selector + ' { --r' + index + ': 1 }\n').join('');
