@@ -896,6 +896,23 @@ pointer_process_capture(
 			goto done;
 	}
 
+	/* Its listeners took it out: none holds the pointer, and its document is told before the input's own events. */
+	shown = 1;
+	if (state->capture != NULL)
+		shown = page_pointer_shows(page, &state->capture->node);
+	if (!shown) {
+		target = &state->capture->node.document->node;
+		shown = pointer_shown_document(page, state->capture->node.document);
+		if (state->pending == state->capture)
+			state->pending = NULL;
+		state->capture = NULL;
+		if (shown) {
+			error = pointer_send(page, state, target, "lostpointercapture", BIND_EVENT_BUBBLES | BIND_EVENT_COMPOSED, input, button, state->buttons, NULL, &canceled);
+			if (error != 0)
+				goto done;
+		}
+	}
+
 	/* The mouse's own events of the crossing. */
 	if (crossed && state->capture != NULL && state->type == BIND_POINTER_MOUSE) {
 		error = pointer_cross(page, state, before, &state->capture->node, input, button, POINTER_KINDS_MOUSE);

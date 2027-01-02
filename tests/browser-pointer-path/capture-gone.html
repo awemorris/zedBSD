@@ -1,0 +1,10 @@
+<!DOCTYPE html><meta charset=utf-8><title>an element that leaves the document when it is told of its capture</title>
+<style>body{margin:0} div{position:absolute;width:100px;height:100px;background:#9cf} #a{left:0;top:0} #b{left:200px;top:0} #c{left:400px;top:0}</style>
+<div id=a></div><div id=b></div><div id=c></div>
+<script>
+function name(t){return t.id||t.nodeName}
+for (const t of ['pointerover','pointerout','pointerdown','pointerup','gotpointercapture','lostpointercapture'])
+ document.addEventListener(t,e=>console.log('TT',t,name(e.target)),true);
+a.addEventListener('pointerdown',e=>b.setPointerCapture(e.pointerId));
+b.addEventListener('gotpointercapture',e=>{ b.remove(); });
+</script>

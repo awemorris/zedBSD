@@ -1,0 +1,8 @@
+pointerover a
+pointerdown a
+pointerout a
+pointerover b
+gotpointercapture b
+lostpointercapture #document
+pointerover a
+pointerup a
