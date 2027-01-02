@@ -83,6 +83,7 @@ static void begin_many(struct stage *stage, unsigned count);
 static unsigned filled_copies(const struct stage *stage);
 static unsigned wait_filled(struct stage *stage, unsigned want, int timeout_ms, long base_fds, long *most_fds, int64_t *worst);
 static long daemon_fds(pid_t pid);
+static long long cache_blocks(const struct stage *stage);
 static int64_t status_took(struct stage *stage);
 static int status_has(struct stage *stage, const char *text);
 static int wait_status(struct stage *stage, const char *text, int wanted_there);
@@ -1116,6 +1117,32 @@ wait_filled(
 	return count;
 }
 
+/* The disk blocks the store's copies take. */
+static long long
+cache_blocks(
+	const struct stage *stage)
+{
+	struct dirent *entry;
+	struct stat status;
+	char directory[700];
+	char path[1000];
+	DIR *list;
+	long long blocks;
+
+	(void)snprintf(directory, sizeof(directory), "%s/.local/share/keiland/cloud/" ID_A "/cache", stage->place.home);
+	list = opendir(directory);
+	if (list == NULL)
+		return 0LL;
+	blocks = 0LL;
+	while ((entry = readdir(list)) != NULL) {
+		(void)snprintf(path, sizeof(path), "%s/%s", directory, entry->d_name);
+		if (stat(path, &status) == 0 && S_ISREG(status.st_mode))
+			blocks += (long long)status.st_blocks;
+	}
+	(void)closedir(list);
+	return blocks;
+}
+
 /* How many files the daemon has open. */
 static long
 daemon_fds(
@@ -1252,6 +1279,7 @@ test_room(void)
 	int64_t deadline;
 	int64_t total;
 	int64_t before;
+	long long blocks;
 	unsigned filled;
 	int i;
 
@@ -1272,6 +1300,7 @@ test_room(void)
 	sleep_ms(500);
 	CHECK(path_op(&stage, OP_DOWNLOAD, "zq-many", NULL) == 0);
 	CHECK(command(&stage.child, NULL, 0U, "low\t%s\t1", stage.place.mount) == 0);
+	blocks = cache_blocks(&stage);
 	CHECK(control(stage.watch, OL_OP_RESUME, "{}", NULL) == 0);
 	deadline = mono_ms() + 20000;
 	total = 0;
@@ -1290,6 +1319,9 @@ test_room(void)
 		CHECK(strcmp(text_of(row_at(answer, i), "word"), "disk") == 0);
 	mj_free(answer);
 	CHECK(wait_status(&stage, "\"no_room\":1", 1));
+
+	/* Nothing was written into the space that stays free. */
+	CHECK(cache_blocks(&stage) == blocks);
 
 	/* With room again, nothing more comes of it. */
 	CHECK(command(&stage.child, NULL, 0U, "low\t%s\t0", stage.place.mount) == 0);
@@ -1324,7 +1356,7 @@ test_room(void)
 	finish(&stage);
 }
 
-/* A folder asked of a paused account waits, and comes after the resume. */
+/* A file or a folder asked of a paused account waits, and comes after the resume. */
 static void
 test_paused(void)
 {
@@ -1332,12 +1364,23 @@ test_paused(void)
 
 	printf("== test_paused\n");
 	begin_many(&stage, 30U);
+
+	/* One file, asked at once after the pause. */
+	CHECK(control(stage.watch, OL_OP_PAUSE, "{}", NULL) == 0);
+	CHECK(wait_phase(stage.watch, ID_A, "paused", 5000) == 1);
+	CHECK(path_op(&stage, OP_DOWNLOAD, "zq-many/zq-m0007.txt", NULL) == 0);
+	sleep_ms(1500);
+	CHECK(filled_copies(&stage) == 0U);
+	CHECK(control(stage.watch, OL_OP_RESUME, "{}", NULL) == 0);
+	CHECK(wait_filled(&stage, 1U, 30000, 0L, NULL, NULL) == 1U);
+
+	/* The folder. */
 	CHECK(control(stage.watch, OL_OP_PAUSE, "{}", NULL) == 0);
 	CHECK(wait_phase(stage.watch, ID_A, "paused", 5000) == 1);
 	sleep_ms(500);
 	CHECK(path_op(&stage, OP_DOWNLOAD, "zq-many", NULL) == 0);
 	sleep_ms(1500);
-	CHECK(filled_copies(&stage) == 0U);
+	CHECK(filled_copies(&stage) == 1U);
 	CHECK(control(stage.watch, OL_OP_RESUME, "{}", NULL) == 0);
 	CHECK(wait_filled(&stage, 30U, 30000, 0L, NULL, NULL) == 30U);
 	finish(&stage);
