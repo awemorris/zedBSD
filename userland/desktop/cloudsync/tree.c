@@ -142,7 +142,7 @@ struct tree_obj {
 	uint32_t svc_head;
 	uint32_t svc_prev;
 	uint32_t svc_next;
-	struct tree_obj *svc_parent_obj;
+	uint32_t svc_parent;		/* the folder the service has it in; 0: none */
 
 	struct tree_edit *edits;
 	size_t edit_count;
@@ -898,7 +898,7 @@ cl_tree_became(
 		tree_shown_detach(obj_from);
 		tree->visible_count--;
 	}
-	if (obj_from->has_item != 0 && obj_from->svc_parent_obj != NULL) {
+	if (obj_from->has_item != 0 && obj_from->svc_parent != 0U) {
 		tree_svc_detach(tree, obj_from);
 		tree->service_item_count--;
 	}
@@ -1379,6 +1379,7 @@ cl_tree_service_at(
 	struct cl_tree *tree;
 	const char *resolved;
 	struct tree_obj *obj;
+	struct tree_obj *folder;
 
 	/* Validates arguments and resolves object against became mappings. */
 	if (context == NULL || object == NULL || object[0] == '\0' ||
@@ -1392,8 +1393,10 @@ cl_tree_service_at(
 
 	/* Returns the stored service parent identifier and raw service name. */
 	*parent = NULL;
-	if (obj->svc_parent_obj != NULL)
-		*parent = tree_text(tree, obj->svc_parent_obj->object);
+	if (obj->svc_parent != 0U) {
+		folder = tree_at(tree, obj->svc_parent);
+		*parent = tree_text(tree, folder->object);
+	}
 	*name = tree_text(tree, obj->item_name);
 
 	/* Succeeded: located object in the service list. */
@@ -1438,7 +1441,7 @@ cl_tree_service_holder(
 		number = tree->name_heads[(size_t)hash & (tree->name_cap - 1U)];
 	} else {
 		obj = tree_at(tree, (uint32_t)*at);
-		if (obj == NULL || obj->number == 0U || obj->svc_parent_obj != parent_obj)
+		if (obj == NULL || obj->number == 0U || obj->svc_parent != parent_obj->number)
 			return ENOENT;
 		number = obj->name_next;
 	}
@@ -1446,7 +1449,7 @@ cl_tree_service_holder(
 	/* A chain also holds other folders and names, which are passed over. */
 	while (number != 0U) {
 		obj = tree_at(tree, number);
-		if (obj->svc_parent_obj == parent_obj) {
+		if (obj->svc_parent == parent_obj->number) {
 			same = cl_name_same_folded(tree_text(tree, obj->item_name), name);
 			if (same != 0) {
 				*object = tree_text(tree, obj->object);
@@ -1494,7 +1497,7 @@ cl_tree_service_inside(
 		number = folder_obj->svc_head;
 	} else {
 		obj = tree_at(tree, (uint32_t)*at);
-		if (obj == NULL || obj->number == 0U || obj->svc_parent_obj != folder_obj)
+		if (obj == NULL || obj->number == 0U || obj->svc_parent != folder_obj->number)
 			return ENOENT;
 		number = obj->svc_next;
 	}
@@ -1518,6 +1521,7 @@ cl_tree_test_chains(
 	const struct cl_tree *tree)
 {
 	struct tree_obj *obj;
+	struct tree_obj *folder;
 	uint64_t hash;
 	size_t idx;
 	size_t seen;
@@ -1530,9 +1534,10 @@ cl_tree_test_chains(
 		before = 0U;
 		for (number = tree->name_heads[idx]; number != 0U; number = obj->name_next) {
 			obj = tree_at(tree, number);
-			if (obj == NULL || obj->name_prev != before || obj->svc_parent_obj == NULL)
+			if (obj == NULL || obj->name_prev != before || obj->svc_parent == 0U)
 				return 1;
-			hash = tree_hash_name(obj->svc_parent_obj, tree_text(tree, obj->item_name));
+			folder = tree_at(tree, obj->svc_parent);
+			hash = tree_hash_name(folder, tree_text(tree, obj->item_name));
 			if (((size_t)hash & (tree->name_cap - 1U)) != idx)
 				return 1;
 			seen++;
@@ -2113,6 +2118,7 @@ tree_name_grow(
 	uint32_t *heads;
 	struct tree_obj *obj;
 	struct tree_obj *head;
+	struct tree_obj *folder;
 	uint64_t hash;
 	size_t cap;
 	size_t idx;
@@ -2139,7 +2145,8 @@ tree_name_grow(
 		for (number = tree->name_heads[idx]; number != 0U; number = next) {
 			obj = tree_at(tree, number);
 			next = obj->name_next;
-			hash = tree_hash_name(obj->svc_parent_obj, tree_text(tree, obj->item_name));
+			folder = tree_at(tree, obj->svc_parent);
+			hash = tree_hash_name(folder, tree_text(tree, obj->item_name));
 			pos = (size_t)hash & (cap - 1U);
 			obj->name_prev = 0U;
 			obj->name_next = heads[pos];
@@ -2173,7 +2180,7 @@ tree_svc_attach(
 	size_t pos;
 
 	/* Says where the service has it. */
-	child->svc_parent_obj = parent;
+	child->svc_parent = parent->number;
 
 	/* Puts the object at the head of the folder's list. */
 	child->svc_prev = 0U;
@@ -2222,7 +2229,7 @@ tree_svc_detach(
 	uint64_t hash;
 
 	/* An object in no service folder is in no chain either. */
-	parent = child->svc_parent_obj;
+	parent = tree_at(tree, child->svc_parent);
 	if (parent == NULL)
 		return;
 
@@ -2263,7 +2270,7 @@ tree_svc_detach(
 	child->svc_next = 0U;
 
 	/* The service's folder is left. */
-	child->svc_parent_obj = NULL;
+	child->svc_parent = 0U;
 }
 
 /* Takes a record of zeroes from the arena for the identifier. */
@@ -2719,7 +2726,7 @@ tree_compute_overlay(
 		obj->eff_name = tree_text(tree, obj->item_name);
 		obj->eff_version = tree_text(tree, obj->item_version);
 		obj->eff_url = tree_text(tree, obj->item_url);
-		eff_parent = obj->svc_parent_obj;
+		eff_parent = tree_at(tree, obj->svc_parent);
 	}
 
 	/* Overlays non-suppressed changes in seq order. */
