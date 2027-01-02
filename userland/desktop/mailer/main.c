@@ -1215,6 +1215,7 @@ ml_draw(
 
 	/* The view, all of it. */
 	mailer->dirty = 0;
+	mailer->view.acted = 0;
 	if (part_count == 0U) {
 		kl_ui_begin(mailer->ui, now_us);
 		ml_view_draw(&mailer->view, mailer->ui, &mailer->style, (int)mailer->logical_width, (int)mailer->logical_height, now_us);
@@ -1235,6 +1236,10 @@ ml_draw(
 
 	/* The question over it. */
 	ml_draw_question(mailer, now_us);
+
+	/* A widget pressed acted while the view was drawn, which may still show what was before: it is drawn once more. */
+	if (mailer->view.acted)
+		mailer->dirty = 1;
 
 	/*
 	 * The text input is asked for while a field has the keyboard, and told
