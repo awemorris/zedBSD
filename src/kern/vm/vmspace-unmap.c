@@ -1068,7 +1068,7 @@ object_mapping_may_store(
 
 /*
  * Records that a writable shared mapping may have changed its object page,
- * before the mapping goes away.
+ * before the mapping goes away or loses the right to store.
  *
  * A store through a shared file mapping sets only the hardware dirty bit;
  * the object page learns of it when a sync revokes the mapping.  Unmapping
@@ -1078,6 +1078,10 @@ object_mapping_may_store(
  * never reached the filesystem (BUG-026: ld.lld's output, empty on disk).
  * The page is taken as dirty whenever the mapping could write it; a page
  * that was only read is written back once more, which is harmless.
+ *
+ * The caller holds the VM locks until the entry is changed.  A store that
+ * still comes before that is covered: a write-back makes the page clean only
+ * after it has taken this mapping's stores, for which it needs those locks.
  */
 static void
 object_mapping_note_dirty(
@@ -2071,6 +2075,19 @@ vmspace_protect_locked(
 	}
 
 	/*
+	 * Records what the shared mappings may have stored before they lose the
+	 * right to: a sync learns nothing from an entry taken off here, and an
+	 * unmap asks only for the protection the region has by then.
+	 */
+	if ((prot & HAL_SPACE_WRITE) == 0) {
+		for (region = first; region != NULL && region->start < end;
+		     region = region->next) {
+			for (page = region->pages; page != NULL; page = page->next)
+				object_mapping_note_dirty(page);
+		}
+	}
+
+	/*
 	 * Applies the new protection to every resident page.
 	 *
 	 * A small region that was accessible has its mapped pages changed in
@@ -2220,6 +2237,19 @@ vmspace_protect_locked(
 rollback:
 	/* Reports an allocation failure of the HAL as such, not as bad input. */
 	error = (hal_error == HAL_ERR_NOMEM) ? ENOMEM : EINVAL;
+
+	/* Another thread may have stored through the entries that took write meanwhile. */
+	for (region = first; region != NULL && region->start < end;
+	     region = region->next) {
+		if ((prot & HAL_SPACE_WRITE) == 0 ||
+		    (region->flags & VM_REGION_SHARED) == 0)
+			continue;
+		for (page = region->pages; page != NULL; page = page->next) {
+			if (page->object_page != NULL &&
+			    (page->flags & (VM_MAPPING_MAPPED | VM_MAPPING_COW)) == VM_MAPPING_MAPPED)
+				vm_object_mark_dirty(page->object_page);
+		}
+	}
 
 	/* Restores every page changed before the failure. */
 	for (region = first; region != NULL && region->start < end;
