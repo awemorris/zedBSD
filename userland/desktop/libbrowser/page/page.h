@@ -877,6 +877,8 @@ struct page_over {
 	uint32_t layout;
 	/* Whether the last crossing of the mouse asked for a layout that is not made yet: that one is not looked at. */
 	int own;
+	/* The document's generation when the page was told: a change after it makes that layout the page's own too. */
+	uint32_t generation;
 	/* The page's scroll and the time of the inner scroller's mark at the last round. */
 	double scroll_y;
 	double shown_due;

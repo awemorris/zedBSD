@@ -84,24 +84,24 @@ page_over_next(
 	struct page *page,
 	int layouts)
 {
-	int needs;
-
 	/* What was noted. */
 	if (page->over.due != 0)
 		return page->over.due;
-	if (!layouts || page->layout_serial == page->over.layout)
-		return UINT64_MAX;
 
 	/* The layout the last crossing asked for needs no round. */
-	needs = page_needs_layout(page);
-	if (page->over.own && !needs)
+	page_over_absorb(page);
+	if (!layouts || page->layout_serial == page->over.layout)
 		return UINT64_MAX;
 
 	/* The frame drawn after the last round laid the page out: a round notes that soon. */
 	return wb_os_monotonic_ns() + OVER_LAYOUT_NS;
 }
 
-/* Lets the layout the last crossing asked for go by, once it is made: the ones after it are the page's own. */
+/*
+ * Lets the layout the last crossing asked for go by, once it is made: the
+ * ones after it are the page's own.  So is that one when a script changed
+ * the document before it was made: it may have moved what is under the mouse.
+ */
 void
 page_over_absorb(
 	struct page *page)
@@ -111,6 +111,12 @@ page_over_absorb(
 	/* No crossing asked for one. */
 	if (!page->over.own)
 		return;
+
+	/* A script changed the document since: the layout stands for both, and is looked at. */
+	if (page->document->generation != page->over.generation) {
+		page->over.own = 0;
+		return;
+	}
 
 	/* It is not made yet. */
 	needs = page_needs_layout(page);
@@ -130,4 +136,5 @@ page_over_told(
 	page->over.due = 0;
 	page->over.layout = page->layout_serial;
 	page->over.own = page_needs_layout(page);
+	page->over.generation = page->document->generation;
 }
