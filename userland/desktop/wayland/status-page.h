@@ -127,6 +127,7 @@ extern const struct kwl_status_page_ops kwl_status_controls_page;	/* status-top.
 extern const struct kwl_status_page_ops kwl_status_news_page;		/* status-top.c */
 extern const struct kwl_status_page_ops kwl_status_more_page;		/* status-top.c */
 extern const struct kwl_status_page_ops kwl_status_news_alone_page;	/* status-top.c: the second page without cloud storage */
+extern const struct kwl_status_page_ops kwl_status_wifi_page;		/* network.c */
 
 /* status-panel.c: the popup, and what the pages ask of it. */
 void kwl_status_panel_open_page(struct kwl_server *server, unsigned slot, enum kwl_status_page page, const char *via);
@@ -155,6 +156,7 @@ extern const float kwl_status_warning[4];
 
 int kwl_status_list_add(struct kwl_status_list *list, unsigned action, unsigned index, const char *name, int32_t x, int32_t y, int32_t width, int32_t height);
 void kwl_status_draw_card(struct kwl_server *server, struct kwl_list *command, int32_t x, int32_t y, int32_t width, int32_t height, unsigned lit);
+void kwl_status_draw_plate(struct kwl_server *server, struct kwl_list *command, int32_t x, int32_t y, int32_t width, int32_t height, float radius);
 void kwl_status_draw_switch(struct kwl_server *server, struct kwl_list *command, int32_t x, int32_t y, unsigned on, unsigned usable);
 void kwl_status_draw_slider(struct kwl_server *server, struct kwl_list *command, const struct kwl_status_rect *track, unsigned value, unsigned usable);
 void kwl_status_draw_bar(struct kwl_server *server, struct kwl_list *command, int32_t x, int32_t y, int32_t width, float fraction);

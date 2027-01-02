@@ -24,6 +24,7 @@
 #include "icons.h"
 #include "compose.h"
 #include "notify.h"
+#include "status-page.h"
 #include "status-rules.h"
 
 #include "userland/desktop/paths.h"
@@ -259,6 +260,9 @@ kl_tr_format(char *out, size_t size, const char *pattern, ...)
 
 int kwl_input_alt_held(const struct kwl_server *server) { (void)server; return stub_alt_held; }
 int kwl_network_is_open(void) { return 0; }
+
+/* The Wi-Fi page is the network's and is not opened here. */
+const struct kwl_status_page_ops kwl_status_wifi_page;
 int kwl_bluetooth_is_open(void) { return 0; }
 int kwl_volume_is_open(void) { return 0; }
 int kwl_power_menu_is_open(void) { return 0; }

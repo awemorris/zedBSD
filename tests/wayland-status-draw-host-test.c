@@ -536,7 +536,7 @@ case_list(
 	check(list.items[223].action == 1U && list.items[223].index == 223U, "the last place is as it was");
 }
 
-/* The card: white, or the accent when lit. */
+/* The card: white, grey in the dark appearance, or the accent when lit. */
 static void
 case_card(
 	void)
@@ -545,7 +545,11 @@ case_card(
 	kwl_status_draw_card(&test_server, NULL, 10, 20, 100, 60, 0U);
 	check(test_draws == 1U, "card: one shape");
 	check_solid(0U, 10.0f, 20.0f, 100.0f, 60.0f, 14.0f, "card: its place and corners");
-	check(colour_is(test_drawn[0].color, 1.0f, 1.0f, 1.0f, 0.92f), "card: white at 0.92");
+	if (test_server.dark) {
+		check(colour_is(test_drawn[0].color, 0.20f, 0.24f, 0.30f, 1.0f) && test_drawn[0].kept == 1U, "card: grey as it is in the dark");
+	} else {
+		check(colour_is(test_drawn[0].color, 1.0f, 1.0f, 1.0f, 0.92f) && test_drawn[0].kept == 0U, "card: white at 0.92");
+	}
 
 	begin();
 	kwl_status_draw_card(&test_server, NULL, 10, 20, 100, 60, 1U);
