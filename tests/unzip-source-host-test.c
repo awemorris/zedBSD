@@ -473,6 +473,12 @@ test_ranges(void)
 	result = load(&archive, &memory, bytes, length, 1);
 	check(result == UNZIP_LOAD_OVERLAP && memory.reads == 3UL, "ranges: the same data twice");
 	unzip_unload(&archive);
+
+	/* Nor may one begin before the other's header and data can have ended. */
+	put(record(bytes, length, 1) + 42, TEST_LOCAL + TEST_DATA - 1U, 4);
+	result = load(&archive, &memory, bytes, length, 1);
+	check(result == UNZIP_LOAD_OVERLAP, "ranges: one beginning within the other");
+	unzip_unload(&archive);
 	free(bytes);
 }
 
