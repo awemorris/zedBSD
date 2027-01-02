@@ -104,8 +104,6 @@ static void recording_mark_damage(struct kwl_server *server);
 static int recording_mark_reachable(struct kwl_server *server);
 static void recording_follow(unsigned bit, unsigned running, uint64_t *gone_at, uint64_t now);
 static uint64_t recording_next_time(void);
-static void recording_draw_dot(struct kwl_server *server, struct kwl_list *command, float centre, float middle);
-static void recording_draw_microphone(struct kwl_server *server, struct kwl_list *command, float centre, float middle);
 
 /*
  * Follows the running recordings and decides which marks show.
@@ -204,13 +202,13 @@ kwl_recording_bar_draw(
 
 	/* The sound's recording, at the left; the microphone then takes the next slot. */
 	if ((recording_view.shown & KWL_RECORDING_SOUND) != 0U) {
-		recording_draw_dot(server, command, centre, middle);
+		kwl_record_draw_dot(server, command, centre, middle);
 		centre += (float)RECORDING_SLOT;
 	}
 
 	/* The microphone. */
 	if ((recording_view.shown & KWL_RECORDING_MICROPHONE) != 0U)
-		recording_draw_microphone(server, command, centre, middle);
+		kwl_record_draw_microphone(server, command, centre, middle);
 }
 
 /*
@@ -539,9 +537,9 @@ recording_next_time(
 	return next;
 }
 
-/* Draws the red dot of the sound's recording about a centre. */
-static void
-recording_draw_dot(
+/* Draws the red dot of the sound's recording about a centre (the bar's and the status popup's). */
+void
+kwl_record_draw_dot(
 	struct kwl_server *server,
 	struct kwl_list *command,
 	float centre,
@@ -555,8 +553,8 @@ recording_draw_dot(
 }
 
 /* Draws the orange microphone about a centre: the body, the stem and the base, centred up and down. */
-static void
-recording_draw_microphone(
+void
+kwl_record_draw_microphone(
 	struct kwl_server *server,
 	struct kwl_list *command,
 	float centre,

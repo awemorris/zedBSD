@@ -137,6 +137,8 @@ void glass_shape_draw_except(struct kwl_server *server, struct kwl_list *command
 int glass_shape_crop(const struct glass_shape *shape, const float *rect, struct glass_shape *piece);
 void glass_opaque_inside(const float *box, float radius, float *hole);
 void glass_draw_solid(struct kwl_server *server, struct kwl_list *command, float x, float y, float width, float height, float radius, const float *color);
+/* The battery of the bar and of the status popup: 25 wide, 38 with the "+" while plugged in (shell.c). */
+void glass_draw_battery(struct kwl_server *server, struct kwl_list *command, int32_t x, int32_t middle, int percent, unsigned plugged, const float *ink);
 int32_t glass_text_width(struct kwl_server *server, enum glass_size size, const char *text);
 /*
  * Where a caret and a selection (byte offsets) fall in a line with

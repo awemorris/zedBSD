@@ -3780,6 +3780,10 @@ int kwl_recording_bar_width(void);
 void kwl_recording_bar_draw(struct kwl_server *server, struct kwl_list *command, int32_t x, int32_t top);
 unsigned kwl_recording_bar_state(void);
 
+/* The two marks alone, about a centre (recording-bar.c): the sound's red dot and the microphone's picture. */
+void kwl_record_draw_dot(struct kwl_server *server, struct kwl_list *command, float centre, float middle);
+void kwl_record_draw_microphone(struct kwl_server *server, struct kwl_list *command, float centre, float middle);
+
 /*
  * The screen recording's mark left of those (recording-bar.c): a red dot and
  * the file's length, kwl_record_mark_width 0 while it does not show.  A press
