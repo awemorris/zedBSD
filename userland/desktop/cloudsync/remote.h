@@ -25,11 +25,16 @@ struct ol_session;
 
 /*
  * Per-thread transport handles passed to remote service operations.
+ *
+ * progress is called, on the thread of the call, each time bytes of an answer
+ * arrive, long before the operation returns or a sink gets them.
  */
 struct cl_line {
 	struct ol_session *session;
 	struct ol_http *http;
 	struct ol_cancel *cancel;
+	void (*progress)(void *context, uint64_t done, uint64_t total);	/* NULL: not wanted; else as in struct ol_request */
+	void *progress_context;
 };
 
 /*

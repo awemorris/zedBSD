@@ -81,6 +81,7 @@
 #define GLASS_GLYPHS		98U
 #define GLASS_SIZES		6U
 #define GLASS_CLOCK_LAST	(':' - 32U)
+#define GLASS_CHECK_TEXT	"\xe2\x9c\x93"	/* the check mark as a character */
 #define GLASS_ATLAS_WIDTH	1024U
 #define GLASS_ATLAS_HEIGHT	1024U
 #define GLASS_FILE_MAX		(16U * 1024U * 1024U)
@@ -4116,9 +4117,17 @@ glass_draw_glyph(
 	const struct glass_glyph *sharp_glyph;
 	struct glass_atlas *sharp;
 	struct kwl_glass *glass;
+	int32_t width;
+
+	/* A check the atlas's font lacks is a character of another font. */
+	glass = server->compose->glass;
+	if (index == GLASS_CHECK_GLYPH && glass->atlas.glyphs[size][index].advance == 0) {
+		width = glass_text_width(server, size, GLASS_CHECK_TEXT);
+		glass_draw_text(server, command, size, x, baseline, GLASS_CHECK_TEXT, width, color);
+		return;
+	}
 
 	/* The sharp atlas's glyph at the pass's scale, when it is not 100 %. */
-	glass = server->compose->glass;
 	sharp = glass_sharp(server);
 	sharp_glyph = NULL;
 	if (sharp != NULL)
@@ -4136,6 +4145,7 @@ glass_glyph_advance(
 	unsigned index)
 {
 	struct kwl_glass *glass;
+	int32_t advance;
 
 	/* Nothing without the device (the GPU lost) or without glyphs. */
 	if (server->compose == NULL)
@@ -4144,8 +4154,13 @@ glass_glyph_advance(
 	if (glass == NULL || !glass->text)
 		return 0;
 
+	/* A check the atlas's font lacks is a character of another font, and 0 wide when none has it. */
+	advance = glass->atlas.glyphs[size][index].advance;
+	if (index == GLASS_CHECK_GLYPH && advance == 0)
+		advance = glass_text_width(server, size, GLASS_CHECK_TEXT);
+
 	/* Succeeded. */
-	return glass->atlas.glyphs[size][index].advance;
+	return advance;
 }
 
 /*

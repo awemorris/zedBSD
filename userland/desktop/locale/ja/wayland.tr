@@ -49,7 +49,7 @@ msg	Ethernet	イーサネット
 msg	Interface	インターフェイス
 # userland/desktop/locale/wayland.keys:30
 msg	Status	状態
-# userland/desktop/locale/wayland.keys:31, userland/desktop/wayland/bluetooth-bar.c:970, userland/desktop/wayland/network.c:3036
+# userland/desktop/locale/wayland.keys:31, userland/desktop/wayland/bluetooth-bar.c:1098, userland/desktop/wayland/network.c:3036
 msg	Connected	接続済み
 # userland/desktop/locale/wayland.keys:32, userland/desktop/wayland/network.c:1543
 msg	Not connected	未接続
@@ -58,7 +58,7 @@ msg	Network service not running	ネットワークサービスが動いていま
 # userland/desktop/locale/wayland.keys:34
 msg	IPv4 address	IPv4 アドレス
 # userland/desktop/locale/wayland.keys:35
-msg	Subnet mask	サブネットマスク
+msg	Subnet mask	サブネット
 # userland/desktop/locale/wayland.keys:36
 msg	DNS	DNS
 # userland/desktop/locale/wayland.keys:37
@@ -325,32 +325,42 @@ msg	Type this number on the device, then press Enter.	機器でこの数字を�
 msg	Closes in {1} s	あと {1} 秒で閉じます
 # userland/desktop/wayland/bluetooth-ask.c:636
 msg	Pair	ペアリング
-# userland/desktop/wayland/bluetooth-bar.c:334
+# userland/desktop/wayland/bluetooth-bar.c:419
 msg	On	オン
-# userland/desktop/wayland/bluetooth-bar.c:491, userland/desktop/wayland/bluetooth-bar.c:755, userland/desktop/wayland/cloud-bar.c:2129
+# userland/desktop/wayland/bluetooth-bar.c:576, userland/desktop/wayland/bluetooth-bar.c:881, userland/desktop/wayland/cloud-bar.c:2129
 msg	The request failed.	できませんでした。
-# userland/desktop/wayland/bluetooth-bar.c:617
+# userland/desktop/wayland/bluetooth-bar.c:709
 msg	No paired devices	ペアリングした機器はありません
-# userland/desktop/wayland/bluetooth-bar.c:620
+# userland/desktop/wayland/bluetooth-bar.c:712
 msg	{1} more in Settings	ほか {1} 台は設定で
-# userland/desktop/wayland/bluetooth-bar.c:626
+# userland/desktop/wayland/bluetooth-bar.c:718
 msg	Bluetooth Settings...	Bluetooth の設定...
-# userland/desktop/wayland/bluetooth-bar.c:753
+# userland/desktop/wayland/bluetooth-bar.c:879
 msg	Bluetooth is busy. Try again.	Bluetooth が使用中です。もう一度試してください。
-# userland/desktop/wayland/bluetooth-bar.c:857
+# userland/desktop/wayland/bluetooth-bar.c:985
 msg	Bluetooth is off	Bluetooth はオフです
-# userland/desktop/wayland/bluetooth-bar.c:859
+# userland/desktop/wayland/bluetooth-bar.c:987
 msg	Starting...	起動中...
-# userland/desktop/wayland/bluetooth-bar.c:861
+# userland/desktop/wayland/bluetooth-bar.c:989
 msg	Adapter firmware is missing	ファームウェアがありません
-# userland/desktop/wayland/bluetooth-bar.c:863
+# userland/desktop/wayland/bluetooth-bar.c:991
 msg	Adapter not supported	対応していないアダプタです
-# userland/desktop/wayland/bluetooth-bar.c:865
+# userland/desktop/wayland/bluetooth-bar.c:993
 msg	Bluetooth is not available	Bluetooth は使えません
-# userland/desktop/wayland/bluetooth-bar.c:972, userland/desktop/wayland/network.c:3038
+# userland/desktop/wayland/bluetooth-bar.c:1100, userland/desktop/wayland/network.c:3038
 msg	Disconnect	切断
-# userland/desktop/wayland/bluetooth-bar.c:974
+# userland/desktop/wayland/bluetooth-bar.c:1102
 msg	Connect	接続
+# userland/desktop/wayland/bluetooth-bar.c:1231
+msg	Other Devices	ほかのデバイス
+# userland/desktop/wayland/bluetooth-bar.c:1235
+msg	Connected Devices	接続済みのデバイス
+# userland/desktop/wayland/bluetooth-bar.c:1250
+msg	Nothing connected	何も接続していません
+# userland/desktop/wayland/bluetooth-bar.c:1252
+msg	No other devices	ほかのデバイスはありません
+# userland/desktop/wayland/bluetooth-bar.c:1341, userland/desktop/wayland/status-top.c:568
+msg	Bluetooth	Bluetooth
 # userland/desktop/wayland/cloud-bar.c:1014, userland/desktop/wayland/cloud-bar.c:2133, userland/desktop/wayland/online-bar.c:600
 msg	Sync is not running	同期が動いていません
 # userland/desktop/wayland/cloud-bar.c:1015
@@ -809,14 +819,22 @@ msg	Could not restart	再起動できませんでした
 msg	Hold the power button to turn off. Recent changes may be lost.	切るには電源ボタンを長押し。最近の変更が失われることがあります。
 # userland/desktop/wayland/power-dialog.c:630
 msg	Power Off	電源を切る
-# userland/desktop/wayland/power-menu.c:494, userland/desktop/wayland/status-top.c:648
+# userland/desktop/wayland/power-menu.c:557, userland/desktop/wayland/power-menu.c:887, userland/desktop/wayland/power-menu.c:1023
 msg	Power Mode	電源モード
-# userland/desktop/wayland/power-menu.c:502, userland/desktop/wayland/power-menu.c:597
+# userland/desktop/wayland/power-menu.c:565, userland/desktop/wayland/power-menu.c:857
 msg	Power Saving	省電力
-# userland/desktop/wayland/power-menu.c:503, userland/desktop/wayland/power-menu.c:602
+# userland/desktop/wayland/power-menu.c:566, userland/desktop/wayland/power-menu.c:862
 msg	Balanced	バランス
-# userland/desktop/wayland/power-menu.c:504, userland/desktop/wayland/power-menu.c:599
+# userland/desktop/wayland/power-menu.c:567, userland/desktop/wayland/power-menu.c:859
 msg	Performance	パフォーマンス
+# userland/desktop/wayland/power-menu.c:969, userland/desktop/wayland/power-menu.c:989
+msg	Plugged in	電源に接続中
+# userland/desktop/wayland/power-menu.c:985
+msg	On battery	バッテリーで動作中
+# userland/desktop/wayland/power-menu.c:987
+msg	Charging	充電中
+# userland/desktop/wayland/power-menu.c:1012, userland/desktop/wayland/power-menu.c:1050
+msg	This mode cannot be changed.	この機械では変えられません。
 # userland/desktop/wayland/record-panel.c:1006, userland/desktop/wayland/record.c:1371, userland/desktop/wayland/record.c:1443
 msg	This display cannot be captured.	このディスプレイは撮影できません。
 # userland/desktop/wayland/record-panel.c:1008, userland/desktop/wayland/record.c:1378, userland/desktop/wayland/record.c:1782
@@ -951,8 +969,6 @@ msg	Cloud and Notifications	クラウドと通知
 msg	Notifications	通知
 # userland/desktop/wayland/status-top.c:462
 msg	More	その他
-# userland/desktop/wayland/status-top.c:568
-msg	Bluetooth	Bluetooth
 # userland/desktop/wayland/status-top.c:585, userland/desktop/wayland/status-top.c:1111
 msg	Cloud	クラウド
 # userland/desktop/wayland/status-top.c:621, userland/desktop/wayland/volume.c:1789

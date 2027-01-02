@@ -49,7 +49,7 @@ msg	Ethernet	Ethernet
 msg	Interface	Schnittstelle
 # userland/desktop/locale/wayland.keys:30
 msg	Status	Status
-# userland/desktop/locale/wayland.keys:31, userland/desktop/wayland/bluetooth-bar.c:970, userland/desktop/wayland/network.c:3036
+# userland/desktop/locale/wayland.keys:31, userland/desktop/wayland/bluetooth-bar.c:1098, userland/desktop/wayland/network.c:3036
 msg	Connected	Verbunden
 # userland/desktop/locale/wayland.keys:32, userland/desktop/wayland/network.c:1543
 msg	Not connected	Nicht verbunden
@@ -325,32 +325,42 @@ msg	Type this number on the device, then press Enter.	Geben Sie diese Nummer auf
 msg	Closes in {1} s	Schließt in {1} s
 # userland/desktop/wayland/bluetooth-ask.c:636
 msg	Pair	Koppeln
-# userland/desktop/wayland/bluetooth-bar.c:334
+# userland/desktop/wayland/bluetooth-bar.c:419
 msg	On	Ein
-# userland/desktop/wayland/bluetooth-bar.c:491, userland/desktop/wayland/bluetooth-bar.c:755, userland/desktop/wayland/cloud-bar.c:2129
+# userland/desktop/wayland/bluetooth-bar.c:576, userland/desktop/wayland/bluetooth-bar.c:881, userland/desktop/wayland/cloud-bar.c:2129
 msg	The request failed.	Die Anfrage ist fehlgeschlagen.
-# userland/desktop/wayland/bluetooth-bar.c:617
+# userland/desktop/wayland/bluetooth-bar.c:709
 msg	No paired devices	Keine gekoppelten Geräte
-# userland/desktop/wayland/bluetooth-bar.c:620
+# userland/desktop/wayland/bluetooth-bar.c:712
 msg	{1} more in Settings	{1} weitere in Einstellungen
-# userland/desktop/wayland/bluetooth-bar.c:626
+# userland/desktop/wayland/bluetooth-bar.c:718
 msg	Bluetooth Settings...	Bluetooth-Einstellungen...
-# userland/desktop/wayland/bluetooth-bar.c:753
+# userland/desktop/wayland/bluetooth-bar.c:879
 msg	Bluetooth is busy. Try again.	Bluetooth ist beschäftigt. Erneut versuchen.
-# userland/desktop/wayland/bluetooth-bar.c:857
+# userland/desktop/wayland/bluetooth-bar.c:985
 msg	Bluetooth is off	Bluetooth ist aus
-# userland/desktop/wayland/bluetooth-bar.c:859
+# userland/desktop/wayland/bluetooth-bar.c:987
 msg	Starting...	Wird gestartet...
-# userland/desktop/wayland/bluetooth-bar.c:861
+# userland/desktop/wayland/bluetooth-bar.c:989
 msg	Adapter firmware is missing	Adapter-Firmware fehlt
-# userland/desktop/wayland/bluetooth-bar.c:863
+# userland/desktop/wayland/bluetooth-bar.c:991
 msg	Adapter not supported	Adapter nicht unterstützt
-# userland/desktop/wayland/bluetooth-bar.c:865
+# userland/desktop/wayland/bluetooth-bar.c:993
 msg	Bluetooth is not available	Bluetooth nicht verfügbar
-# userland/desktop/wayland/bluetooth-bar.c:972, userland/desktop/wayland/network.c:3038
+# userland/desktop/wayland/bluetooth-bar.c:1100, userland/desktop/wayland/network.c:3038
 msg	Disconnect	Trennen
-# userland/desktop/wayland/bluetooth-bar.c:974
+# userland/desktop/wayland/bluetooth-bar.c:1102
 msg	Connect	Verbinden
+# userland/desktop/wayland/bluetooth-bar.c:1231
+msg	Other Devices	
+# userland/desktop/wayland/bluetooth-bar.c:1235
+msg	Connected Devices	
+# userland/desktop/wayland/bluetooth-bar.c:1250
+msg	Nothing connected	
+# userland/desktop/wayland/bluetooth-bar.c:1252
+msg	No other devices	
+# userland/desktop/wayland/bluetooth-bar.c:1341, userland/desktop/wayland/status-top.c:568
+msg	Bluetooth	Bluetooth
 # userland/desktop/wayland/cloud-bar.c:1014, userland/desktop/wayland/cloud-bar.c:2133, userland/desktop/wayland/online-bar.c:600
 msg	Sync is not running	Synchronisation läuft nicht
 # userland/desktop/wayland/cloud-bar.c:1015
@@ -809,14 +819,22 @@ msg	Could not restart	Kein Neustart
 msg	Hold the power button to turn off. Recent changes may be lost.	Netztaste halten. Änderungen können verloren gehen.
 # userland/desktop/wayland/power-dialog.c:630
 msg	Power Off	Ausschalten
-# userland/desktop/wayland/power-menu.c:494, userland/desktop/wayland/status-top.c:648
+# userland/desktop/wayland/power-menu.c:557, userland/desktop/wayland/power-menu.c:887, userland/desktop/wayland/power-menu.c:1023
 msg	Power Mode	Energiemodus
-# userland/desktop/wayland/power-menu.c:502, userland/desktop/wayland/power-menu.c:597
+# userland/desktop/wayland/power-menu.c:565, userland/desktop/wayland/power-menu.c:857
 msg	Power Saving	Energiesparen
-# userland/desktop/wayland/power-menu.c:503, userland/desktop/wayland/power-menu.c:602
+# userland/desktop/wayland/power-menu.c:566, userland/desktop/wayland/power-menu.c:862
 msg	Balanced	Ausgeglichen
-# userland/desktop/wayland/power-menu.c:504, userland/desktop/wayland/power-menu.c:599
+# userland/desktop/wayland/power-menu.c:567, userland/desktop/wayland/power-menu.c:859
 msg	Performance	Leistung
+# userland/desktop/wayland/power-menu.c:969, userland/desktop/wayland/power-menu.c:989
+msg	Plugged in	
+# userland/desktop/wayland/power-menu.c:985
+msg	On battery	
+# userland/desktop/wayland/power-menu.c:987
+msg	Charging	
+# userland/desktop/wayland/power-menu.c:1012, userland/desktop/wayland/power-menu.c:1050
+msg	This mode cannot be changed.	
 # userland/desktop/wayland/record-panel.c:1006, userland/desktop/wayland/record.c:1371, userland/desktop/wayland/record.c:1443
 msg	This display cannot be captured.	Dieser Bildschirm kann nicht aufgenommen werden.
 # userland/desktop/wayland/record-panel.c:1008, userland/desktop/wayland/record.c:1378, userland/desktop/wayland/record.c:1782
@@ -951,8 +969,6 @@ msg	Cloud and Notifications
 msg	Notifications	Benachrichtigungen
 # userland/desktop/wayland/status-top.c:462
 msg	More	
-# userland/desktop/wayland/status-top.c:568
-msg	Bluetooth	Bluetooth
 # userland/desktop/wayland/status-top.c:585, userland/desktop/wayland/status-top.c:1111
 msg	Cloud	
 # userland/desktop/wayland/status-top.c:621, userland/desktop/wayland/volume.c:1789

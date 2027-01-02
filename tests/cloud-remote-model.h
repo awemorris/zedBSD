@@ -93,6 +93,7 @@ struct cl_model_fault {
 	int sticky;			/* 0: one-shot, 1: repeats */
 	int64_t advance_mono_ms;
 	int delay_ms;			/* read: waits so long before the first byte; a cancel ends the wait */
+	int64_t trickle_ms;		/* read: the bytes take so long on the clock, some every 30 s, before the sink gets them */
 };
 
 /*

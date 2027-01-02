@@ -31,7 +31,7 @@
  * by asking the service once more.
  *
  * Every line a call is made on carries a cancel of its own, so that a release,
- * a stall (a watchdog thread; 60 seconds without a byte) or the closing of the
+ * a stall (a watchdog thread; a minute without a byte) or the closing of the
  * account ends a transfer.  All state is guarded by mount->lock; no lock is
  * held over the network, a hash, userfs_fill or a done callback.
  */
@@ -60,7 +60,7 @@
 #define FETCH_THREADS		3
 #define FETCH_CHUNK_UNITS	128U			/* 8 MiB */
 #define FETCH_CHECK_MS		60000LL			/* how long a look at the item counts */
-#define FETCH_STALL_MS		60000LL			/* a transfer without a byte for longer is cancelled */
+#define FETCH_STALL_MS		59000LL			/* a transfer without a byte for longer is cancelled; below OL_HTTP_IDLE_MS, whose end holds up every call of the account */
 #define FETCH_RECORD_BYTES	(64ULL * 1024ULL * 1024ULL)	/* how often the present parts are recorded */
 #define FETCH_READ_BYTES	65536U			/* the pieces a file is read in for its hash */
 #define FETCH_HASH_STEP		(1024ULL * 1024ULL)	/* hashed between looks at whether to stop */
@@ -216,6 +216,7 @@ static int fetch_fill(struct fetch_worker *worker, const struct cl_open *open_co
 static int fetch_deliver(struct fetch_worker *worker, struct cl_open *open_content, const struct fetch_chunk *chunk, const unsigned char *bytes, const char *sha256);
 static void fetch_record(struct fetch_worker *worker, struct cl_open *open_content, int every);
 static int fetch_line_begin(struct fetch_worker *worker, struct cl_line *line);
+static void fetch_heard(void *context, uint64_t done, uint64_t total);
 static int fetch_line_end(struct fetch_worker *worker);
 static int fetch_outcome_error(const struct ol_outcome *outcome, int stalled);
 static void fetch_tell(const char *step, const struct ol_outcome *outcome);
@@ -2067,7 +2068,6 @@ fetch_sink_bytes(
 	size_t length)
 {
 	struct fetch_sink *sink;
-	struct cl_mount *mount;
 
 	sink = context;
 	if (offset != sink->offset + sink->received || (uint64_t)length > sink->length - sink->received) {
@@ -2076,14 +2076,6 @@ fetch_sink_bytes(
 	}
 	memcpy(sink->bytes + sink->received, bytes, length);
 	sink->received += (uint64_t)length;
-
-	/* Bytes came: the watchdog counts from now. */
-	mount = sink->worker->fetch->mount;
-	(void)pthread_mutex_lock(&mount->lock);
-
-	sink->worker->progress = cl_account_mono_now(mount->account);
-
-	(void)pthread_mutex_unlock(&mount->lock);
 	return 0;
 }
 
@@ -2377,6 +2369,8 @@ fetch_line_begin(
 		return EIO;
 	*line = worker->line;
 	line->cancel = cancel;
+	line->progress = fetch_heard;
+	line->progress_context = worker;
 
 	/* The watchdog and a release find the cancel here. */
 	(void)pthread_mutex_lock(&mount->lock);
@@ -2394,6 +2388,29 @@ fetch_line_begin(
 
 	(void)pthread_mutex_unlock(&mount->lock);
 	return 0;
+}
+
+/* Bytes of a call came, on the thread of the worker: the watchdog counts from now. */
+static void
+fetch_heard(
+	void *context,
+	uint64_t done,
+	uint64_t total)
+{
+	struct fetch_worker *worker;
+	struct cl_mount *mount;
+
+	(void)done;
+	(void)total;
+
+	worker = context;
+	mount = worker->fetch->mount;
+
+	(void)pthread_mutex_lock(&mount->lock);
+
+	worker->progress = cl_account_mono_now(mount->account);
+
+	(void)pthread_mutex_unlock(&mount->lock);
 }
 
 /* Ends a call's line; reports whether the watchdog cancelled it. */

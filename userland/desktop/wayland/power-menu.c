@@ -16,10 +16,16 @@
  * kernel header and calls no device.  Where the backend has no strategy
  * (Linux, FreeBSD: ENOTSUP) the menu offers no choice, and shows only its
  * title.
+ *
+ * The same is the Power Mode page of the system indicator's popup
+ * (kwl_status_power_page, status-panel.c): the battery at the left and the
+ * modes at the right, a press choosing one without closing the popup.
  */
 
 #include "kwl.h"
 #include "glass.h"
+#include "status-page.h"
+#include "text-wrap.h"
 #include <keiland/keiland.h>
 
 #include <errno.h>
@@ -42,6 +48,24 @@
 #define POWER_CONF_FOLDER	".config/keiland"
 #define POWER_CONF_FILE		"power.conf"
 #define POWER_PATH_MAX		512U
+
+/* A parameter a function does not use. */
+#define UNUSED_PARAMETER(name)	((void)(name))
+
+/*
+ * The popup's page: its words' inset from a card's edge, the left pane's
+ * height with a battery, the picture's middle and the baselines of the
+ * charge and the state below its top, a wrapped line's height and the most
+ * lines of it, and what a press of a mode asks.
+ */
+#define POWER_PAGE_INSET	10
+#define POWER_PAGE_BATTERY	100
+#define POWER_PAGE_PICTURE	24
+#define POWER_PAGE_CHARGE	66
+#define POWER_PAGE_STATE	90
+#define POWER_PAGE_LINE		22
+#define POWER_PAGE_LINES	3
+#define POWER_PAGE_CHOOSE	1U
 
 enum power_row_kind {
 	POWER_ROW_TITLE = 0,
@@ -115,6 +139,45 @@ static void power_io_run(struct kwl_lane_job *lane);
 static void power_io_done(void *context, struct kwl_lane_job *lane);
 static void power_io_drop(struct kwl_lane_job *lane);
 static void power_layout(struct kwl_server *server);
+static const char *power_mode_label(uint32_t strategy);
+static void power_choose(struct kwl_server *server, uint32_t strategy);
+static const char *power_page_title(void);
+static void power_page_layout(struct kwl_server *server, unsigned pane, int32_t width, struct kwl_status_list *list);
+static void power_page_draw(struct kwl_server *server, struct kwl_list *command, unsigned pane, const struct kwl_status_area *area, const struct kwl_status_list *list);
+static void power_page_draw_battery(struct kwl_server *server, struct kwl_list *command, const struct kwl_status_area *area);
+static void power_page_draw_modes(struct kwl_server *server, struct kwl_list *command, const struct kwl_status_area *area);
+static unsigned power_page_wrap(struct kwl_server *server, int32_t width, size_t *start, size_t *length);
+static void power_page_act(struct kwl_server *server, const struct kwl_status_item *item, int32_t x);
+static void power_page_opened(struct kwl_server *server);
+
+/* The modes in the order they are listed. */
+static const uint32_t power_modes[] = {
+	KL_BACKEND_POWER_STRATEGY_POWERSAVE,
+	KL_BACKEND_POWER_STRATEGY_BALANCED,
+	KL_BACKEND_POWER_STRATEGY_PERFORMANCE
+};
+
+#define POWER_MODES		((unsigned)(sizeof(power_modes) / sizeof(power_modes[0])))
+
+/* The Power Mode page of the system indicator's popup (status-panel.c): the battery at the left, the modes at the right. */
+const struct kwl_status_page_ops kwl_status_power_page = {
+	"power",
+	"power",
+	KWL_STATUS_SIDE,
+	1U,
+	power_page_title,
+	power_page_layout,
+	power_page_draw,
+	power_page_act,
+	NULL,
+	NULL,
+	NULL,
+	power_page_opened,
+	NULL,
+	NULL,
+	NULL,
+	NULL
+};
 
 static const struct kwl_lane_ops power_io_ops = {
 	power_io_run,
@@ -591,16 +654,11 @@ const char *
 kwl_power_menu_strategy_label(
 	void)
 {
+	const char *label;
+
 	power_conf_load();
-	switch (power_view.current_strategy) {
-	case KL_BACKEND_POWER_STRATEGY_POWERSAVE:
-		return kl_tr("Power Saving");
-	case KL_BACKEND_POWER_STRATEGY_PERFORMANCE:
-		return kl_tr("Performance");
-	case KL_BACKEND_POWER_STRATEGY_BALANCED:
-	default:
-		return kl_tr("Balanced");
-	}
+	label = power_mode_label(power_view.current_strategy);
+	return label;
 }
 
 void
@@ -749,11 +807,7 @@ kwl_power_menu_button(
 	}
 	row = power_row_at(server->pointer_x, server->pointer_y);
 	if (row != NULL && button == KWL_BUTTON_LEFT) {
-		if (server->power.source == KL_BACKEND_POWER_SOURCE_AC)
-			power_view.ac_strategy = row->strategy;
-		else
-			power_view.battery_strategy = row->strategy;
-		power_io_dispatch(server, POWER_JOB_SET, row->strategy, 1);
+		power_choose(server, row->strategy);
 		kwl_power_menu_dismiss(server, "select");
 	}
 	return 1;
@@ -790,4 +844,231 @@ kwl_power_menu_motion(
 		server->dirty = 1;
 	}
 	return 1;
+}
+
+/* Gives a mode's name on the screen. */
+static const char *
+power_mode_label(
+	uint32_t strategy)
+{
+	/* Each mode; one the system does not name reads as the middle one. */
+	switch (strategy) {
+	case KL_BACKEND_POWER_STRATEGY_POWERSAVE:
+		return kl_tr("Power Saving");
+	case KL_BACKEND_POWER_STRATEGY_PERFORMANCE:
+		return kl_tr("Performance");
+	case KL_BACKEND_POWER_STRATEGY_BALANCED:
+	default:
+		return kl_tr("Balanced");
+	}
+}
+
+/* Keeps a chosen mode as the preference of the power source in use, and sets and saves it. */
+static void
+power_choose(
+	struct kwl_server *server,
+	uint32_t strategy)
+{
+	/* AC has its own preference; every other source is the battery's. */
+	if (server->power.source == KL_BACKEND_POWER_SOURCE_AC)
+		power_view.ac_strategy = strategy;
+	else
+		power_view.battery_strategy = strategy;
+
+	/* Set, and written to the preferences. */
+	power_io_dispatch(server, POWER_JOB_SET, strategy, 1);
+}
+
+/* Gives the page's title. */
+static const char *
+power_page_title(void)
+{
+	/* Succeeded: the subject's name. */
+	return kl_tr("Power Mode");
+}
+
+/* Lists the places of a pane that take a press: the modes, while one can be chosen. */
+static void
+power_page_layout(
+	struct kwl_server *server,
+	unsigned pane,
+	int32_t width,
+	struct kwl_status_list *list)
+{
+	size_t start[POWER_PAGE_LINES];
+	size_t length[POWER_PAGE_LINES];
+	unsigned lines;
+	unsigned index;
+	int32_t top;
+
+	/* The left pane: the battery's picture and words, or one line without a battery. */
+	if (pane == 0U) {
+		list->height = POWER_PAGE_BATTERY;
+		if (server->power.percent < 0)
+			list->height = KWL_STATUS_ROW;
+		return;
+	}
+
+	/* A system whose mode cannot be changed has only the words saying so. */
+	if (power_view.unsupported) {
+		lines = power_page_wrap(server, width, start, length);
+		list->height = (int32_t)lines * POWER_PAGE_LINE;
+		return;
+	}
+
+	/* A heading, then a row for each mode. */
+	top = KWL_STATUS_HEADING;
+	for (index = 0U; index < POWER_MODES; index++) {
+		(void)kwl_status_list_add(list, POWER_PAGE_CHOOSE, power_modes[index], "mode", 0, top, width, KWL_STATUS_ROW);
+		top += KWL_STATUS_ROW;
+	}
+	list->height = top;
+}
+
+/* Draws a pane of the page. */
+static void
+power_page_draw(
+	struct kwl_server *server,
+	struct kwl_list *command,
+	unsigned pane,
+	const struct kwl_status_area *area,
+	const struct kwl_status_list *list)
+{
+	UNUSED_PARAMETER(list);
+
+	/* The battery at the left, the modes at the right. */
+	if (pane == 0U) {
+		power_page_draw_battery(server, command, area);
+		return;
+	}
+	power_page_draw_modes(server, command, area);
+}
+
+/* Draws the left pane: the battery's picture, its charge and its state; without a battery only that the machine is plugged in. */
+static void
+power_page_draw_battery(
+	struct kwl_server *server,
+	struct kwl_list *command,
+	const struct kwl_status_area *area)
+{
+	const char *state;
+	char percent[16];
+	float accent[4];
+	unsigned plugged;
+	unsigned kept;
+	int32_t x;
+	int32_t width;
+
+	/* The words stand in from the card's edge. */
+	x = area->x + POWER_PAGE_INSET;
+	width = area->width - 2 * POWER_PAGE_INSET;
+
+	/* A machine without a battery says only that it is plugged in, and only when it is known to be. */
+	if (server->power.percent < 0) {
+		if (server->power.source == KL_BACKEND_POWER_SOURCE_AC)
+			glass_draw_text(server, command, SIZE_BAR, x, area->y + KWL_STATUS_ROW / 2 + 5, kl_tr("Plugged in"), width, kwl_status_soft);
+		return;
+	}
+
+	/* The picture, in the accent that reads on the card. */
+	plugged = kwl_shell_battery_plugged(server);
+	kwl_accent_colour(server, server->dark, KWL_ACCENT_TEXT, 1.0f, accent);
+	kept = kwl_accent_as_is(server);
+	glass_draw_battery(server, command, x, area->y + POWER_PAGE_PICTURE, server->power.percent, plugged, accent);
+	kwl_accent_done(server, kept);
+
+	/* The charge. */
+	(void)snprintf(percent, sizeof(percent), "%d%%", server->power.percent);
+	glass_draw_text(server, command, SIZE_TITLE, x, area->y + POWER_PAGE_CHARGE, percent, width, kwl_status_ink);
+
+	/* Charging, on the adapter, or else (an unknown source too) on the battery. */
+	state = kl_tr("On battery");
+	if (server->power.charging != 0U)
+		state = kl_tr("Charging");
+	else if (server->power.source == KL_BACKEND_POWER_SOURCE_AC)
+		state = kl_tr("Plugged in");
+	glass_draw_text(server, command, SIZE_BAR, x, area->y + POWER_PAGE_STATE, state, width, kwl_status_soft);
+}
+
+/* Draws the right pane: the modes with the one in force chosen, or that the mode cannot be changed. */
+static void
+power_page_draw_modes(
+	struct kwl_server *server,
+	struct kwl_list *command,
+	const struct kwl_status_area *area)
+{
+	const char *words;
+	struct kwl_status_row shown;
+	struct kwl_status_rect rect;
+	size_t start[POWER_PAGE_LINES];
+	size_t length[POWER_PAGE_LINES];
+	char line[160];
+	unsigned lines;
+	unsigned index;
+	int32_t baseline;
+
+	/* Nothing to choose: the words alone, a line at a time. */
+	if (power_view.unsupported) {
+		words = kl_tr("This mode cannot be changed.");
+		lines = power_page_wrap(server, area->width, start, length);
+		for (index = 0U; index < lines; index++) {
+			(void)snprintf(line, sizeof(line), "%.*s", (int)length[index], words + start[index]);
+			baseline = area->y + (int32_t)index * POWER_PAGE_LINE + POWER_PAGE_LINE / 2 + 5;
+			glass_draw_text(server, command, SIZE_BAR, area->x + POWER_PAGE_INSET, baseline, line, area->width - 2 * POWER_PAGE_INSET, kwl_status_soft);
+		}
+		return;
+	}
+
+	/* The heading, then the modes. */
+	kwl_status_draw_heading(server, command, area, 0, kl_tr("Power Mode"));
+	rect.x = 0;
+	rect.width = area->width;
+	rect.height = KWL_STATUS_ROW;
+	for (index = 0U; index < POWER_MODES; index++) {
+		memset(&shown, 0, sizeof(shown));
+		shown.icon = GLASS_ICON_COUNT;
+		shown.name = power_mode_label(power_modes[index]);
+		shown.mark = GLASS_ICON_COUNT;
+		if (power_modes[index] == power_view.current_strategy)
+			shown.chosen = 1U;
+		rect.y = KWL_STATUS_HEADING + (int32_t)index * KWL_STATUS_ROW;
+		kwl_status_draw_row(server, command, area, &rect, &shown);
+	}
+}
+
+/* Breaks the words of a mode that cannot be changed into the lines of a pane of a width; returns how many. */
+static unsigned
+power_page_wrap(
+	struct kwl_server *server,
+	int32_t width,
+	size_t *start,
+	size_t *length)
+{
+	unsigned lines;
+
+	/* Within the words' inset on both sides. */
+	lines = kwl_text_wrap(server, SIZE_BAR, kl_tr("This mode cannot be changed."), width - 2 * POWER_PAGE_INSET, POWER_PAGE_LINES, start, length);
+	return lines;
+}
+
+/* Takes a press on a mode: chosen, the popup staying open. */
+static void
+power_page_act(
+	struct kwl_server *server,
+	const struct kwl_status_item *item,
+	int32_t x)
+{
+	UNUSED_PARAMETER(x);
+
+	/* The place's number is the mode. */
+	power_choose(server, item->index);
+}
+
+/* The page comes: the preferences read and the strategy in force asked for. */
+static void
+power_page_opened(
+	struct kwl_server *server)
+{
+	power_conf_load();
+	power_io_dispatch(server, POWER_JOB_GET, 0U, 0);
 }
