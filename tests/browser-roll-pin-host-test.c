@@ -64,7 +64,9 @@ enum roll_shape {
 	SHAPE_DIRECT_TOP,
 	SHAPE_DIRECT_BOTTOM,
 	/* Sticky sections after a box whose height is changed between two layouts. */
-	SHAPE_GROWN
+	SHAPE_GROWN,
+	/* A top and a bottom sticky box among the rows, children of the scroller itself. */
+	SHAPE_OWN
 };
 
 /* What a case is checked by: its pictures, a count of differing pixels that is only told, or the refusal flags. */
@@ -96,6 +98,9 @@ static const struct roll_case roll_cases[] = {
 	{ "sticky-bottom 2000-1800", SHAPE_STICKY_BOTTOM, 2000.0, 1800.0, 0.0, 0.0, CHECK_PICTURES },
 	{ "sticky-direct 200-420", SHAPE_DIRECT_TOP, 200.0, 420.0, 0.0, 0.0, CHECK_PICTURES },
 	{ "sticky-bottom-direct 2000-1800", SHAPE_DIRECT_BOTTOM, 2000.0, 1800.0, 0.0, 0.0, CHECK_PICTURES },
+	{ "sticky-own 0-150", SHAPE_OWN, 0.0, 150.0, 0.0, 0.0, CHECK_PICTURES },
+	{ "sticky-own 100-300", SHAPE_OWN, 100.0, 300.0, 0.0, 0.0, CHECK_PICTURES },
+	{ "sticky-own 2000-1800", SHAPE_OWN, 2000.0, 1800.0, 0.0, 0.0, CHECK_PICTURES },
 	{ "round", SHAPE_ROUND, 100.0, 300.0, 0.0, 0.0, CHECK_PICTURES },
 	{ "round-in", SHAPE_ROUND_IN, 0.0, 150.0, 0.0, 0.0, CHECK_PICTURES },
 	{ "inner", SHAPE_INNER, 100.0, 300.0, 0.0, 0.0, CHECK_PICTURES },
@@ -207,6 +212,10 @@ source_content(
 			source_add(source, "<section><div id=\"head%d\" style=\"position:sticky;top:0;height:30px;background:#000;color:#fff\">head %d</div>",
 			    index / 10, index / 10);
 		}
+		if (shape == SHAPE_OWN && index == 2)
+			source_add(source, "<div style=\"position:sticky;top:0;height:30px;background:#000;color:#fff\">own top</div>");
+		if (shape == SHAPE_OWN && index == 52)
+			source_add(source, "<div style=\"position:sticky;bottom:0;height:30px;background:#840;color:#fff\">own bottom</div>");
 		if (shape == SHAPE_LAYERS && index == 9)
 			source_add(source, "<div style=\"opacity:.5\">");
 		if (shape == SHAPE_LAYERS && index == 13)
