@@ -798,6 +798,18 @@ cl_run_stream_changed(
 }
 
 /*
+ * Ends the wait the account's session keeps after the network failed, so that
+ * the next call is tried at once; a wait the service asked for stays.  Between
+ * begin and end.
+ */
+void
+cl_run_stream_again(
+	struct cl_run_stream *use)
+{
+	ol_session_network_changed(use->line.session);
+}
+
+/*
  * The queue's functions of the daemon's kind.
  */
 const struct ol_queue_ops *

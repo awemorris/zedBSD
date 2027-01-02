@@ -59,9 +59,12 @@ struct stage {
 };
 
 struct ol_worker;
+struct cl_run_stream;
 
 void __real_cl_run_end(struct ol_worker *worker);	/* the daemon's, by --wrap */
 void __wrap_cl_run_end(struct ol_worker *worker);
+void __real_cl_run_stream_changed(struct cl_run_stream *use);
+void __wrap_cl_run_stream_changed(struct cl_run_stream *use);
 
 static unsigned char payload[BIG_SIZE];		/* what a reading brought */
 static unsigned char wanted_bytes[BIG_SIZE];	/* what it should have */
@@ -82,6 +85,7 @@ static int stream_connect(const struct stage *stage);
 static int send_all(int fd, const void *bytes, size_t length);
 static int receive(int fd, void *bytes, size_t length, int timeout_ms);
 static int send_request(int fd, uint32_t op, uint64_t offset, uint32_t length, uint32_t serial);
+static int send_flagged(int fd, uint32_t op, uint64_t offset, uint32_t length, uint32_t serial, uint32_t flags);
 static int send_path(int fd, const char *path, size_t length);
 static int take_answer(int fd, struct cl_stream_answer *answer, unsigned char *bytes, int timeout_ms);
 static int open_path(const struct stage *stage, const char *path, struct cl_stream_answer *answer);
@@ -93,6 +97,10 @@ static int is_closed(int fd, int timeout_ms);
 static int read_range(int fd, uint64_t offset, uint32_t length, uint32_t serial, unsigned seed);
 static int read_error(int fd, uint64_t offset, uint32_t length, uint32_t serial);
 static int64_t answered_in(int fd, uint32_t serial, int error);
+static int timed_error(int fd, uint32_t op, uint32_t flags, uint32_t serial, int64_t *took);
+static int dl_at_most_two(unsigned ctrl, int64_t apart_ms);
+static int64_t marks(const struct stage *stage);
+static void drain(int fds[4]);
 static unsigned count_files(const char *directory, int inside);
 static char *files_answer(struct stage *stage, const char *section);
 static void test_content(void);
@@ -108,6 +116,11 @@ static void test_slow(void);
 static void test_removal(void);
 static void test_hold(void);
 static void test_limits(void);
+static void test_offline(void);
+static void test_busy(void);
+static void test_turns(void);
+static void test_look(void);
+static void test_race(void);
 
 int
 main(
@@ -163,6 +176,16 @@ main(
 		test_hold();
 	if (wanted(only, "limits"))
 		test_limits();
+	if (wanted(only, "offline"))
+		test_offline();
+	if (wanted(only, "busy"))
+		test_busy();
+	if (wanted(only, "turns"))
+		test_turns();
+	if (wanted(only, "look"))
+		test_look();
+	if (wanted(only, "race"))
+		test_race();
 
 	if (failures != 0) {
 		printf("%d checks failed\n", failures);
@@ -186,6 +209,26 @@ __wrap_cl_run_end(
 	if (late != NULL)
 		sleep_ms(atoi(late));
 	__real_cl_run_end(worker);
+}
+
+/*
+ * A round the stream wakes (--wrap): counted in a file of the home, which the
+ * test reads.
+ */
+void
+__wrap_cl_run_stream_changed(
+	struct cl_run_stream *use)
+{
+	char path[700];
+	FILE *file;
+
+	(void)snprintf(path, sizeof(path), "%s/stream-changed", getenv("HOME"));
+	file = fopen(path, "a");
+	if (file != NULL) {
+		(void)fputc('.', file);
+		(void)fclose(file);
+	}
+	__real_cl_run_stream_changed(use);
 }
 
 /* 1 when a scenario is to run: all of them, or the one named. */
@@ -516,6 +559,19 @@ send_request(
 	uint32_t length,
 	uint32_t serial)
 {
+	return send_flagged(fd, op, offset, length, serial, 0U);
+}
+
+/* The same with flags. */
+static int
+send_flagged(
+	int fd,
+	uint32_t op,
+	uint64_t offset,
+	uint32_t length,
+	uint32_t serial,
+	uint32_t flags)
+{
 	struct cl_stream_request request;
 
 	memset(&request, 0, sizeof(request));
@@ -524,6 +580,7 @@ send_request(
 	request.offset = offset;
 	request.length = length;
 	request.serial = serial;
+	request.flags = flags;
 
 	return send_all(fd, &request, sizeof(request));
 }
@@ -1272,8 +1329,9 @@ test_slow(void)
 	(void)close(fds[0]);
 	start = mono_ms();
 	for (;;) {
+		/* The mount itself, refused without a turn at the service. */
 		fd = stream_connect(&stage);
-		(void)send_path(fd, path, strlen(path));
+		(void)send_path(fd, stage.place.mount, strlen(stage.place.mount));
 		status = take_answer(fd, &answer, payload, 5000);
 		(void)close(fd);
 		if (status == 0 && answer.error != EMFILE)
@@ -1282,7 +1340,7 @@ test_slow(void)
 			break;
 		sleep_ms(50);
 	}
-	CHECK(status == 0 && answer.error == 0);
+	CHECK(status == 0 && answer.error == EISDIR);
 	CHECK(mono_ms() - start < PROMPT_MS);
 	for (at = 1; at < 8; at++)
 		(void)close(fds[at]);
@@ -1410,4 +1468,440 @@ test_limits(void)
 	sleep_ms(1000);
 	finish(&stage);
 	(void)close(fd);
+}
+
+/* Sends a request for the first bytes and reports the error answered (-1 without an answer) and how long it took. */
+static int
+timed_error(
+	int fd,
+	uint32_t op,
+	uint32_t flags,
+	uint32_t serial,
+	int64_t *took)
+{
+	struct cl_stream_answer answer;
+	int64_t start;
+	int status;
+
+	start = mono_ms();
+	CHECK(send_flagged(fd, op, 0U, 10U, serial, flags) == 0);
+	status = take_answer(fd, &answer, payload, 20000);
+	*took = mono_ms() - start;
+	if (status != 0)
+		return -1;
+	CHECK(answer.serial == serial);
+
+	return answer.error;
+}
+
+/*
+ * 1 when the service saw at most two downloads at once: each download came at
+ * least apart_ms after the second one before it.
+ */
+static int
+dl_at_most_two(
+	unsigned ctrl,
+	int64_t apart_ms)
+{
+	struct mj_value *root;
+	struct mj_value *items;
+	struct mj_value *item;
+	const char *path;
+	char *text;
+	int64_t before[2];
+	int64_t at;
+	int differs;
+	int seen;
+	int right;
+
+	text = ctrl_http(ctrl, "GET", "/stats", NULL);
+	CHECK(text != NULL);
+	if (text == NULL)
+		return 0;
+	root = NULL;
+	CHECK(ol_json_parse(text, strlen(text), &root) == 0);
+	free(text);
+	items = ol_json_array(root, "timestamps_ms");
+	seen = 0;
+	right = 1;
+	before[0] = 0;
+	before[1] = 0;
+	for (item = items != NULL ? items->child : NULL; item != NULL; item = item->next) {
+		path = ol_json_text(item, "path");
+		if (path == NULL)
+			continue;
+		differs = strncmp(path, "/dl/", 4U);
+		if (differs != 0)
+			continue;
+		at = 0;
+		CHECK(ol_json_integer(item, "t_ms", &at) == 0);
+		if (seen >= 2 && at - before[seen % 2] < apart_ms)
+			right = 0;
+		before[seen % 2] = at;
+		seen++;
+	}
+	mj_free(root);
+	CHECK(seen >= 4);
+
+	return right;
+}
+
+/* How many rounds the stream has woken. */
+static int64_t
+marks(
+	const struct stage *stage)
+{
+	char path[700];
+	struct stat status;
+
+	(void)snprintf(path, sizeof(path), "%s/stream-changed", stage->place.home);
+	if (stat(path, &status) != 0)
+		return 0;
+
+	return (int64_t)status.st_size;
+}
+
+/* Reads and throws away what has come on the connections; a closed one is given up. */
+static void
+drain(
+	int fds[4])
+{
+	static unsigned char bytes[65536];
+	struct pollfd polled;
+	ssize_t got;
+	int at;
+
+	for (at = 0; at < 4; at++) {
+		while (fds[at] >= 0) {
+			polled.fd = fds[at];
+			polled.events = POLLIN;
+			polled.revents = 0;
+			if (poll(&polled, 1U, 0) <= 0)
+				break;
+			got = recv(fds[at], bytes, sizeof(bytes), 0);
+			if (got <= 0) {
+				(void)close(fds[at]);
+				fds[at] = -1;
+			}
+		}
+	}
+}
+
+/* The service cannot be reached: a request ends at its limit; the user asking again ends the wait for the network. */
+static void
+test_offline(void)
+{
+	struct stage stage;
+	int64_t took;
+	int64_t start;
+	uint32_t serial;
+	int error;
+	int fd;
+
+	printf("== test_offline\n");
+	(void)setenv("CL_STREAM_TEST_LIMIT_MS", "3000", 1);
+	begin(&stage, 0);
+	(void)unsetenv("CL_STREAM_TEST_LIMIT_MS");
+	fd = open_remote(&stage, stage.place.mount, "zq-big.bin", BIG_SIZE);
+	cut_service(graph_ctrl, 1);
+	for (serial = 1U; serial <= 2U; serial++) {
+		error = timed_error(fd, CL_STREAM_READ, 0U, serial, &took);
+		CHECK(error == ETIMEDOUT || error == ENETUNREACH);
+		CHECK(took >= 2000 && took <= 4000);
+	}
+
+	/* An OPEN meets the same wait and the same limit. */
+	start = mono_ms();
+	error = error_of(&stage, stage.place.mount, "zq-small.bin");
+	CHECK(error == ETIMEDOUT || error == ENETUNREACH);
+	CHECK(mono_ms() - start <= 5000);
+
+	/* The service is back: without the user's word the wait goes on to the limit. */
+	rule_none(graph_ctrl);
+	error = timed_error(fd, CL_STREAM_READ, 0U, 3U, &took);
+	CHECK(error == ETIMEDOUT);
+	CHECK(took >= 2000);
+	error = timed_error(fd, CL_STREAM_READ, CL_STREAM_AGAIN, 4U, &took);
+	CHECK(error == 0);
+	CHECK(took < 2000);
+	pattern(wanted_bytes, 10U, 1U);
+	CHECK(memcmp(payload, wanted_bytes, 10U) == 0);
+
+	/* Again within five seconds of that is as without it. */
+	cut_service(graph_ctrl, 1);
+	CHECK(timed_error(fd, CL_STREAM_READ, 0U, 5U, &took) != 0);
+	rule_none(graph_ctrl);
+	CHECK(timed_error(fd, CL_STREAM_READ, CL_STREAM_AGAIN, 6U, &took) == ETIMEDOUT);
+	CHECK(timed_error(fd, CL_STREAM_READ, CL_STREAM_AGAIN, 7U, &took) == 0);
+	CHECK(took < 2000);
+	(void)close(fd);
+	finish(&stage);
+}
+
+/* The service says to wait: until then every request is EBUSY at once, without asking it. */
+static void
+test_busy(void)
+{
+	static const uint32_t ops[4] = { CL_STREAM_READ, CL_STREAM_READ, CL_STREAM_LOOK, CL_STREAM_LOOK };
+	static const uint32_t flags[4] = { 0U, CL_STREAM_AGAIN, 0U, CL_STREAM_AGAIN };
+	struct stage stage;
+	int64_t requests;
+	int64_t took;
+	uint32_t at;
+	int fd;
+
+	printf("== test_busy\n");
+	begin(&stage, 0);
+	fd = open_remote(&stage, stage.place.mount, "zq-big.bin", BIG_SIZE);
+	ctrl_post(graph_ctrl, "/plan",
+		  "{\"rules\":[{\"method\":\"GET\",\"path\":\"^/dl/\",\"count\":null,"
+		  "\"do\":{\"status\":429,\"retry_after\":120,\"reason\":\"activityLimitReached\"}}]}");
+	CHECK(timed_error(fd, CL_STREAM_READ, 0U, 1U, &took) == EBUSY);
+	sleep_ms(500);
+	requests = server_requests(graph_ctrl);
+	for (at = 0U; at < 4U; at++) {
+		CHECK(timed_error(fd, ops[at], flags[at], 2U + at, &took) == EBUSY);
+		CHECK(took < 200);
+	}
+	CHECK(server_requests(graph_ctrl) == requests);
+	(void)close(fd);
+	finish(&stage);
+}
+
+/* Two connections use the service at once; the rest wait in order, and can be cancelled while they do. */
+static void
+test_turns(void)
+{
+	struct stage stage;
+	struct cl_stream_answer answer;
+	int64_t start;
+	int64_t took;
+	int fds[8];
+	int status;
+	int fd;
+	int at;
+
+	printf("== test_turns\n");
+	begin(&stage, 0);
+	for (at = 0; at < 8; at++)
+		fds[at] = open_remote(&stage, stage.place.mount, "zq-big.bin", BIG_SIZE);
+
+	/* Four downloads of 1.5 s each, two at a time. */
+	rule_slow(graph_ctrl, "^/dl/", 1500);
+	ctrl_post(graph_ctrl, "/reset", "{}");
+	start = mono_ms();
+	for (at = 0; at < 4; at++)
+		CHECK(send_request(fds[at], CL_STREAM_READ, (uint64_t)at * 1000U, 1000U, 1U) == 0);
+	pattern(wanted_bytes, 4000U, 1U);
+	for (at = 0; at < 4; at++) {
+		CHECK(answered_in(fds[at], 1U, 0) < 20000);
+		CHECK(memcmp(payload, wanted_bytes + at * 1000, 1000U) == 0);
+	}
+	took = mono_ms() - start;
+	printf("four downloads took %lld ms\n", (long long)took);
+	CHECK(took >= 2900 && took < 6000);
+	CHECK(dl_at_most_two(graph_ctrl, 1400));
+
+	/* Two hold the turns with slow downloads, two wait for one. */
+	rule_slow(graph_ctrl, "^/dl/", SLOW_MS);
+	CHECK(send_request(fds[0], CL_STREAM_READ, 0U, 1000U, 2U) == 0);
+	CHECK(send_request(fds[1], CL_STREAM_READ, 0U, 1000U, 2U) == 0);
+	sleep_ms(300);
+	CHECK(send_request(fds[2], CL_STREAM_READ, 0U, 1000U, 2U) == 0);
+	CHECK(send_request(fds[3], CL_STREAM_READ, 0U, 1000U, 2U) == 0);
+	sleep_ms(300);
+
+	/* A CANCEL and a new READ end the waiting one at once. */
+	CHECK(send_request(fds[2], CL_STREAM_CANCEL, 0U, 0U, 2U) == 0);
+	CHECK(answered_in(fds[2], 2U, ECANCELED) < PROMPT_MS);
+	CHECK(send_request(fds[3], CL_STREAM_READ, 1000U, 1000U, 3U) == 0);
+	CHECK(answered_in(fds[3], 2U, ECANCELED) < PROMPT_MS);
+
+	/* A send of the user's goes on while both turns are taken. */
+	CHECK(command(&stage.child, NULL, 0U, "write\t%s\tzq-sent.txt\thello", stage.place.mount) == 0);
+	CHECK(wait_server_file(graph_ctrl, 0, "zq-sent.txt", 5, 5000));
+
+	/* A waiting connection that goes away frees its place at once. */
+	(void)close(fds[3]);
+	start = mono_ms();
+	for (;;) {
+		fd = stream_connect(&stage);
+		(void)send_path(fd, stage.place.mount, strlen(stage.place.mount));
+		status = take_answer(fd, &answer, payload, 5000);
+		(void)close(fd);
+		if (status == 0 && answer.error != EMFILE)
+			break;
+		if (mono_ms() - start >= PROMPT_MS)
+			break;
+		sleep_ms(50);
+	}
+	CHECK(status == 0 && answer.error == EISDIR);
+	CHECK(mono_ms() - start < PROMPT_MS);
+	rule_none(graph_ctrl);
+	for (at = 0; at < 8; at++) {
+		if (at != 3)
+			(void)close(fds[at]);
+	}
+
+	/* A program that takes none of its bytes does not keep a turn. */
+	sleep_ms(500);
+	for (at = 0; at < 3; at++)
+		fds[at] = open_remote(&stage, stage.place.mount, "zq-big.bin", BIG_SIZE);
+	CHECK(send_request(fds[0], CL_STREAM_READ, 0U, CL_STREAM_READ_MAX, 1U) == 0);
+	CHECK(send_request(fds[1], CL_STREAM_READ, 0U, CL_STREAM_READ_MAX, 1U) == 0);
+	sleep_ms(1000);
+	start = mono_ms();
+	CHECK(read_range(fds[2], 0U, 10U, 1U, 1U));
+	CHECK(mono_ms() - start < 3000);
+	for (at = 0; at < 3; at++)
+		(void)close(fds[at]);
+	finish(&stage);
+}
+
+/* LOOK asks the service at once whether the file is still the one opened; it is cancelled like a READ. */
+static void
+test_look(void)
+{
+	struct stage stage;
+	struct cl_stream_answer answer;
+	const char *mount;
+	int64_t requests;
+	int64_t woken;
+	int64_t took;
+	int google;
+	int fd;
+
+	printf("== test_look\n");
+	(void)setenv("CL_STREAM_TEST_CHECK_MS", "1500", 1);
+	begin(&stage, 1);
+	(void)unsetenv("CL_STREAM_TEST_CHECK_MS");
+	for (google = 0; google < 2; google++) {
+		mount = google != 0 ? stage.google : stage.place.mount;
+		fd = open_remote(&stage, mount, "zq-small.bin", SMALL_SIZE);
+		CHECK(send_request(fd, CL_STREAM_LOOK, 0U, 0U, 1U) == 0);
+		CHECK(take_answer(fd, &answer, payload, 20000) == 0);
+		CHECK(answer.serial == 1U && answer.error == 0 && answer.length == 0U);
+		CHECK(send_request(fd, CL_STREAM_LOOK, 0U, 0U, 0U) == 0);
+		CHECK(take_answer(fd, &answer, payload, 20000) == 0);
+		CHECK(answer.serial == 0U && answer.error == EINVAL);
+
+		/* The service alone changes: the tree stays behind, LOOK sees it and wakes a round. */
+		rule_stale(google);
+		sleep_ms(600);
+		put_bytes(google, google != 0 ? "update_file" : "update", "F9", "zq-small.bin", SMALL_SIZE, 5U);
+		woken = marks(&stage);
+		CHECK(timed_error(fd, CL_STREAM_LOOK, 0U, 2U, &took) == ESTALE);
+		CHECK(marks(&stage) > woken);
+		CHECK(read_error(fd, 0U, 10U, 3U) == ESTALE);
+		CHECK(timed_error(fd, CL_STREAM_LOOK, 0U, 4U, &took) == ESTALE);
+		(void)close(fd);
+		rule_none(google != 0 ? google_ctrl : graph_ctrl);
+	}
+
+	/* A new LOOK cancels the READ before it, and a CANCEL the LOOK. */
+	sleep_ms(STALE_MS);
+	fd = open_remote(&stage, stage.place.mount, "zq-big.bin", BIG_SIZE);
+	rule_slow(graph_ctrl, "^/dl/", SLOW_MS);
+	CHECK(send_request(fd, CL_STREAM_READ, 0U, 1000U, 1U) == 0);
+	sleep_ms(300);
+	CHECK(send_request(fd, CL_STREAM_LOOK, 0U, 0U, 2U) == 0);
+	CHECK(answered_in(fd, 1U, ECANCELED) < PROMPT_MS);
+	CHECK(answered_in(fd, 2U, 0) < PROMPT_MS);
+	rule_slow(graph_ctrl, "/drive/items/", SLOW_MS);
+	CHECK(send_request(fd, CL_STREAM_LOOK, 0U, 0U, 3U) == 0);
+	sleep_ms(300);
+	CHECK(send_request(fd, CL_STREAM_CANCEL, 0U, 0U, 3U) == 0);
+	CHECK(answered_in(fd, 3U, ECANCELED) < PROMPT_MS);
+	rule_none(graph_ctrl);
+
+	/* Paused, so that the service is asked by the connection alone: a LOOK counts as the look of a minute. */
+	CHECK(control(stage.watch, OL_OP_PAUSE, "{}", NULL) == 0);
+	CHECK(wait_phase(stage.watch, ID_A, "paused", 5000) == 1);
+	sleep_ms(1600);
+	requests = server_requests(graph_ctrl);
+	CHECK(timed_error(fd, CL_STREAM_LOOK, 0U, 4U, &took) == 0);
+	CHECK(server_requests(graph_ctrl) == requests + 1);
+	CHECK(read_range(fd, 0U, 10U, 5U, 1U));
+	CHECK(server_requests(graph_ctrl) == requests + 2);
+	(void)close(fd);
+	finish(&stage);
+}
+
+/*
+ * Limits, closed connections, cancels and the account's end falling together:
+ * no turn is lost, and two connections still read at once at the end.
+ */
+static void
+test_race(void)
+{
+	struct stage stage;
+	char path[700];
+	unsigned seed;
+	uint32_t serial;
+	int64_t start;
+	int fds[4];
+	int round;
+	int at;
+	int what;
+
+	printf("== test_race\n");
+	(void)setenv("CL_STREAM_TEST_LIMIT_MS", "1000", 1);
+	begin(&stage, 0);
+	(void)unsetenv("CL_STREAM_TEST_LIMIT_MS");
+	(void)snprintf(path, sizeof(path), "%s/zq-big.bin", stage.place.mount);
+	seed = (unsigned)mono_ms();
+	printf("race seed %u\n", seed);
+	srand(seed);
+	for (at = 0; at < 4; at++)
+		fds[at] = -1;
+	serial = 1U;
+	for (round = 0; round < 200; round++) {
+		/* Slow for fifty rounds, then quick for fifty. */
+		if (round % 100 == 0)
+			rule_slow(graph_ctrl, "^/dl/", 1500);
+		else if (round % 100 == 50)
+			rule_none(graph_ctrl);
+		at = rand() % 4;
+		if (fds[at] < 0) {
+			fds[at] = stream_connect(&stage);
+			(void)send_path(fds[at], path, strlen(path));
+		}
+		what = rand() % 10;
+		if (what == 0) {
+			(void)send_request(fds[at], CL_STREAM_CANCEL, 0U, 0U, serial - 1U);
+		} else if (what == 1) {
+			(void)close(fds[at]);
+			fds[at] = -1;
+		} else if (what == 2) {
+			CHECK(control(stage.watch, OL_OP_HOLD, "{\"account\":\"" ID_A "\",\"use\":0}", NULL) == 0);
+			sleep_ms(rand() % 20);
+			CHECK(control(stage.watch, OL_OP_RELEASE, "{\"account\":\"" ID_A "\"}", NULL) == 0);
+		} else if (what == 3) {
+			(void)send_request(fds[at], CL_STREAM_LOOK, 0U, 0U, serial++);
+		} else {
+			(void)send_request(fds[at], CL_STREAM_READ, 0U, 10U, serial++);
+		}
+		sleep_ms(rand() % 60);
+		drain(fds);
+	}
+	for (at = 0; at < 4; at++) {
+		if (fds[at] >= 0)
+			(void)close(fds[at]);
+	}
+	rule_none(graph_ctrl);
+	sleep_ms(1500);
+
+	/* Both turns are free: two downloads of half a second go at once. */
+	fds[0] = open_remote(&stage, stage.place.mount, "zq-big.bin", BIG_SIZE);
+	fds[1] = open_remote(&stage, stage.place.mount, "zq-big.bin", BIG_SIZE);
+	rule_slow(graph_ctrl, "^/dl/", 500);
+	start = mono_ms();
+	CHECK(send_request(fds[0], CL_STREAM_READ, 0U, 10U, 1U) == 0);
+	CHECK(send_request(fds[1], CL_STREAM_READ, 0U, 10U, 1U) == 0);
+	CHECK(answered_in(fds[0], 1U, 0) < 20000);
+	CHECK(answered_in(fds[1], 1U, 0) < 20000);
+	CHECK(mono_ms() - start < 900);
+	(void)close(fds[0]);
+	(void)close(fds[1]);
+	finish(&stage);
 }

@@ -37,6 +37,8 @@ cl_stream_test_ms(
 #define CL_STREAM_CHECK_MS	cl_stream_test_ms("CL_STREAM_TEST_CHECK_MS", 60000)
 #define CL_STREAM_REQUEST_MS	cl_stream_test_ms("CL_STREAM_TEST_REQUEST_MS", 10000)
 #define CL_STREAM_IDLE_MS	cl_stream_test_ms("CL_STREAM_TEST_IDLE_MS", 300000)
+#define CL_STREAM_LIMIT_MS	cl_stream_test_ms("CL_STREAM_TEST_LIMIT_MS", 30000)
+#define CL_STREAM_AGAIN_MS	cl_stream_test_ms("CL_STREAM_TEST_AGAIN_MS", 5000)
 
 /* getpeereid, saying another user when CL_STREAM_TEST_UID is set. */
 static inline int

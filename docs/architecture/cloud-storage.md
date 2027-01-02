@@ -386,8 +386,11 @@ One connection is one file.  Its first request is `OPEN` with an absolute path.
 The answer is `LOCAL` (read it through the file system), `REMOTE` (the size,
 the time and a mark of the version; `READ` follows) or an `errno` value; after
 anything but `REMOTE` the daemon closes.  `READ` takes a range inside the size,
-of 1 byte to 4 MiB.  A new `READ`, a `CANCEL` or the end of the connection
-cancels the call under way, and the reading before is answered `ECANCELED`.
+of 1 byte to 4 MiB.  `LOOK` brings no bytes: it asks the service at once
+whether the file is still the one opened (a file read to the end in less than a
+minute is otherwise never checked again), and answers 0 or `ESTALE`.  A new
+`READ` or `LOOK`, a `CANCEL` or the end of the connection cancels the call
+under way, and the reading before is answered `ECANCELED`.
 
 **`LOCAL`** is the answer for a file the user has bytes of or that has nothing
 to fetch: a file being written, one with a change not yet sent, one
@@ -404,12 +407,33 @@ always what is read.  A folder is `EISDIR`.
 - Every `READ` looks at the tree: the object is still there, nothing waits to be
   sent, and its version is the one of the `OPEN` or the service's.
 - A `READ` a minute or more after the last look asks the service for the item
-  again.
+  again; a `LOOK` asks it whatever the time, and the minute counts from it.
 - The service's `Content-Range` must name the size.
 
 Otherwise the answer is `ESTALE`, and stays so on that connection; a new `OPEN`
 reads the file as it is then.  A change of the same size can go unseen for up to
 a minute, and the ranges read in that time can be of two versions.
+
+**Two at a time.**  At most two connections use the service at once, whatever
+the account, so that the sends and the rounds are not held up; the others wait
+in the order they came.  A turn is taken before the account is held and given
+back before the answer is written, so a program that takes its bytes slowly
+keeps none.  A `CANCEL`, a new request or the end of the connection ends the
+wait for a turn.
+
+**A limit.**  From its turn on, an `OPEN`, `READ` or `LOOK` has 30 seconds, the
+wait of the session's gate (after a failure it holds calls for seconds to half
+an hour, or as long as the service asked) within them.  Then the call is
+cancelled and answered `ETIMEDOUT`.  A cancelled call is not counted as a
+failure, so the waits of the sends and the rounds stay as they were.
+
+- A request with `CL_STREAM_AGAIN` (the user pressed "try again") first ends a
+  wait for the network (`ol_session_network_changed`) and tries once at once.
+  It counts at most once in 5 seconds on a connection.  A wait the service asked
+  for (a limit of calls, `Retry-After`, a 5xx) is not broken.
+- When the service asks to wait, the request is answered `EBUSY`, and so is
+  every later one of the connection until that time, at once and without
+  asking the service, with `CL_STREAM_AGAIN` too.
 
 **An account that ends** must not wait for a program.  The connection holds the
 account only during one call (`cl_run_stream_begin`), and the account's end
@@ -573,9 +597,8 @@ rounds that read the service's changes, and sends what waits around them.  The
 queue gives a change to one thread only, so a large file does not hold up the
 small ones.  Every thread that calls the service has its own connection and
 cancel: three fetches, three senders and the round.  The account's session
-admits nine calls at once: these seven, and two more for the connections of
-"Reading without a copy", which have threads of their own (they can use more
-while the seven are idle).
+admits nine calls at once: these seven, and two for "Reading without a copy",
+whose connections have threads of their own and take turns, two at a time.
 
 When the mount answers `EBUSY` (a program still holds an earlier mount), the
 account begins anyway and is shown as `waiting`: nothing is read from the
