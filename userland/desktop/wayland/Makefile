@@ -206,6 +206,7 @@ KEILAND_SOURCES := \
 	userland/desktop/wayland/typed-character.c \
 	userland/desktop/wayland/bluetooth-bar.c \
 	userland/desktop/wayland/status-panel.c \
+	userland/desktop/wayland/status-rules.c \
 	userland/desktop/wayland/power-menu.c \
 	userland/desktop/wayland/machine-shell.c \
 	userland/desktop/wayland/machine-wait.c \
