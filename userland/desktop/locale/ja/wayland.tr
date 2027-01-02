@@ -39,9 +39,9 @@ msg	PDF Viewer	PDF ビューア
 msg	Installer	インストーラ
 # userland/desktop/locale/wayland.keys:23
 msg	System Monitor	システムモニタ
-# userland/desktop/locale/wayland.keys:26, userland/desktop/wayland/status-panel.c:1171, userland/desktop/wayland/status-top.c:543
+# userland/desktop/locale/wayland.keys:26, userland/desktop/wayland/status-top.c:545
 msg	Network	ネットワーク
-# userland/desktop/locale/wayland.keys:27, userland/desktop/wayland/network.c:1171, userland/desktop/wayland/status-panel.c:1169
+# userland/desktop/locale/wayland.keys:27, userland/desktop/wayland/network.c:1171, userland/desktop/wayland/status-top.c:540
 msg	Wi-Fi	Wi-Fi
 # userland/desktop/locale/wayland.keys:28
 msg	Ethernet	イーサネット
@@ -421,7 +421,7 @@ msg	Google Drive	Google ドライブ
 msg	Sign in again	もう一度サインインしてください
 # userland/desktop/wayland/cloud-bar.c:2215
 msg	Sign in	サインイン
-# userland/desktop/wayland/cloud-bar.c:2247, userland/desktop/wayland/status-panel.c:1232
+# userland/desktop/wayland/cloud-bar.c:2247, userland/desktop/wayland/status-frame.c:401
 msg	Settings	設定
 # userland/desktop/wayland/cloud-bar.c:2316, userland/desktop/wayland/cloud-bar.c:2345, userland/desktop/wayland/online-bar.c:574
 msg	Getting ready	準備しています
@@ -757,13 +757,13 @@ msg	{1} did not accept the key	{1} がパスワードを受け付けませんで
 msg	{1} did not accept the key. The saved key was removed.	{1} がパスワードを受け付けませんでした。保存していたパスワードを削除しました
 # userland/desktop/wayland/network.c:2377
 msg	The Wi-Fi device failed while joining {1}; the key was not checked and not saved	{1} への接続中に Wi-Fi 機器が失敗しました。パスワードは確認も保存もされていません
-# userland/desktop/wayland/notify-log.c:217, userland/desktop/wayland/status-panel.c:1221, userland/desktop/wayland/status-top.c:1036
+# userland/desktop/wayland/notify-log.c:217, userland/desktop/wayland/status-top.c:1066
 msg	No notifications	通知はありません
 # userland/desktop/wayland/notify-log.c:234
 msg	Clear all notifications	通知をすべて消去
 # userland/desktop/wayland/notify-shell.c:211
 msg	System	システム
-# userland/desktop/wayland/notify-system.c:198, userland/desktop/wayland/record-panel.c:1264, userland/desktop/wayland/shell.c:5102
+# userland/desktop/wayland/notify-system.c:198, userland/desktop/wayland/record-panel.c:1264, userland/desktop/wayland/shell.c:5101
 msg	Window	ウインドウ
 # userland/desktop/wayland/notify-system.c:201
 msg	{1} is not responding	{1} が応答していません
@@ -795,7 +795,7 @@ msg	Could not restart	再起動できませんでした
 msg	Hold the power button to turn off. Recent changes may be lost.	切るには電源ボタンを長押し。最近の変更が失われることがあります。
 # userland/desktop/wayland/power-dialog.c:630
 msg	Power Off	電源を切る
-# userland/desktop/wayland/power-menu.c:494, userland/desktop/wayland/status-top.c:634
+# userland/desktop/wayland/power-menu.c:494, userland/desktop/wayland/status-top.c:642
 msg	Power Mode	電源モード
 # userland/desktop/wayland/power-menu.c:502, userland/desktop/wayland/power-menu.c:597
 msg	Power Saving	省電力
@@ -815,7 +815,7 @@ msg	This window is too large to record.	このウインドウは大きすぎて�
 ctx	record	Start	開始
 # userland/desktop/wayland/record-panel.c:1132
 msg	Full resolution ({1} × {2})	元の解像度（{1} × {2}）
-# userland/desktop/wayland/record-panel.c:1255, userland/desktop/wayland/status-panel.c:1248, userland/desktop/wayland/status-top.c:614
+# userland/desktop/wayland/record-panel.c:1255, userland/desktop/wayland/status-top.c:622
 msg	Screen Recording	画面の録画
 # userland/desktop/wayland/record-panel.c:1277
 msg	System sound	システムの音
@@ -891,13 +891,13 @@ msg	The Pictures folder cannot be written to.	ピクチャフォルダに書き�
 msg	Could not write the file ({1}).	ファイルに書き込めませんでした（{1}）。
 # userland/desktop/wayland/screenshot.c:1015, userland/desktop/wayland/screenshot.c:1163, userland/desktop/wayland/screenshot.c:1206
 msg	The screen could not be read.	画面を読み取れませんでした。
-# userland/desktop/wayland/shell.c:5106
+# userland/desktop/wayland/shell.c:5105
 msg	Administrator: {1}	管理者: {1}
-# userland/desktop/wayland/shell.c:5112
+# userland/desktop/wayland/shell.c:5111
 msg	{1} (not responding)	{1}（応答なし）
-# userland/desktop/wayland/shell.c:9981
+# userland/desktop/wayland/shell.c:9980
 msg	No other windows	ほかのウインドウはありません
-# userland/desktop/wayland/shell.c:9988
+# userland/desktop/wayland/shell.c:9987
 msg	Swipe left or right to choose · Swipe down to open	左右にスワイプして選ぶ · 下にスワイプして開く
 # userland/desktop/wayland/sleep.c:738
 msg	This computer cannot sleep.	このコンピュータはスリープできません。
@@ -925,58 +925,46 @@ msg	Sleep was cancelled: a network change is waiting to be confirmed.	スリー�
 msg	Sleep was cancelled: Wi-Fi was busy.	スリープを中止しました: Wi-Fi が使用中でした。
 # userland/desktop/wayland/sleep.c:800
 msg	Sleep	スリープ
-# userland/desktop/wayland/status-panel.c:1177, userland/desktop/wayland/status-top.c:562
-msg	Bluetooth	Bluetooth
-# userland/desktop/wayland/status-panel.c:1192
-msg	Cloud Storage	クラウドストレージ
-# userland/desktop/wayland/status-panel.c:1200, userland/desktop/wayland/status-top.c:607, userland/desktop/wayland/volume.c:1739
-msg	Input	入力
-# userland/desktop/wayland/status-panel.c:1201
-msg	Tap to switch the language	タップして言語を切り替え
-# userland/desktop/wayland/status-panel.c:1210
-msg	Battery	バッテリー
-# userland/desktop/wayland/status-panel.c:1212
-msg	Charging	充電中
-# userland/desktop/wayland/status-panel.c:1214
-msg	Plugged in	電源接続中
-# userland/desktop/wayland/status-panel.c:1225, userland/desktop/wayland/status-top.c:1027
-plural	{1} notification	{1} notifications	通知 {1} 件
-# userland/desktop/wayland/status-panel.c:1227, userland/desktop/wayland/status-top.c:416, userland/desktop/wayland/status-top.c:1024
-msg	Notifications	通知
-# userland/desktop/wayland/status-panel.c:1237
+# userland/desktop/wayland/status-frame.c:157
 msg	The microphone is in use	マイクを使用中です
-# userland/desktop/wayland/status-panel.c:1241
+# userland/desktop/wayland/status-frame.c:158
 msg	The sound of this device is being recorded	この機器の音が録音されています
-# userland/desktop/wayland/status-panel.c:1252, userland/desktop/wayland/status-top.c:621
-msg	Saving the recording…	録画を保存しています…
-# userland/desktop/wayland/status-panel.c:1255
-msg	Stop Recording	録画を停止
-# userland/desktop/wayland/status-panel.c:1344, userland/desktop/wayland/volume.c:759, userland/desktop/wayland/volume.c:1595
-msg	Sound	サウンド
-# userland/desktop/wayland/status-panel.c:1347, userland/desktop/wayland/status-top.c:917, userland/desktop/wayland/volume.c:764
-msg	Muted	消音
-# userland/desktop/wayland/status-panel.c:1349, userland/desktop/wayland/status-top.c:915
-msg	No sound	サウンドなし
 # userland/desktop/wayland/status-top.c:182
 msg	Controls	操作
 # userland/desktop/wayland/status-top.c:345
 msg	Cloud and Notifications	クラウドと通知
+# userland/desktop/wayland/status-top.c:416, userland/desktop/wayland/status-top.c:1054
+msg	Notifications	通知
 # userland/desktop/wayland/status-top.c:456
 msg	More	その他
-# userland/desktop/wayland/status-top.c:579, userland/desktop/wayland/status-top.c:1075
+# userland/desktop/wayland/status-top.c:562
+msg	Bluetooth	Bluetooth
+# userland/desktop/wayland/status-top.c:579, userland/desktop/wayland/status-top.c:1105
 msg	Cloud	クラウド
-# userland/desktop/wayland/status-top.c:608
+# userland/desktop/wayland/status-top.c:615, userland/desktop/wayland/volume.c:1739
+msg	Input	入力
+# userland/desktop/wayland/status-top.c:616
 msg	Press to change	押すと切り替わります
-# userland/desktop/wayland/status-top.c:618
+# userland/desktop/wayland/status-top.c:626
 msg	Press to start	押すと始まります
-# userland/desktop/wayland/status-top.c:625
+# userland/desktop/wayland/status-top.c:629
+msg	Saving the recording…	録画を保存しています…
+# userland/desktop/wayland/status-top.c:633
 msg	Press to stop	押すと終わります
-# userland/desktop/wayland/status-top.c:934
+# userland/desktop/wayland/status-top.c:941
+msg	No sound	サウンドなし
+# userland/desktop/wayland/status-top.c:943, userland/desktop/wayland/volume.c:764
+msg	Muted	消音
+# userland/desktop/wayland/status-top.c:962
 msg	Volume	音量
+# userland/desktop/wayland/status-top.c:1057
+plural	{1} notification	{1} notifications	通知 {1} 件
 # userland/desktop/wayland/system.c:1523
 msg	The PIN was set	PIN を設定しました
 # userland/desktop/wayland/system.c:1526
 msg	If this was not you, look at Sign-in in Settings.	心当たりが無ければ、設定の「サインイン」で確かめてください。
+# userland/desktop/wayland/volume.c:759, userland/desktop/wayland/volume.c:1595
+msg	Sound	サウンド
 # userland/desktop/wayland/volume.c:786
 msg	Mute	消音
 # userland/desktop/wayland/volume.c:793, userland/desktop/wayland/volume.c:1594
@@ -987,3 +975,11 @@ msg	No sound output	音声の出力がありません
 msg	Sound Settings...	サウンド設定...
 # userland/desktop/wayland/volume.c:1738
 msg	Output	出力
+
+# Not asked for by the source any more (kept for a text that comes back):
+# msg	Cloud Storage	クラウドストレージ
+# msg	Tap to switch the language	タップして言語を切り替え
+# msg	Battery	バッテリー
+# msg	Charging	充電中
+# msg	Plugged in	電源接続中
+# msg	Stop Recording	録画を停止
