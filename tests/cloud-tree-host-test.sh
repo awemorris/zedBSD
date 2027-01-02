@@ -7,8 +7,8 @@
 #
 # It runs once plainly, once under ASan and UBSan with the given-back places of
 # the arena poisoned, and once more under them with the tree's pass counts
-# starting near their end, so that they come round.  The last line is "cloud-tree: PASS" or "cloud-tree:
-# FAIL (number)".
+# starting near their end, so that they come round.  The last line is
+# "cloud-tree: PASS" or "cloud-tree: FAIL (number)".
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 set -eu
 if [ $# -ne 1 ]; then
