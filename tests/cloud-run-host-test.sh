@@ -95,7 +95,7 @@ cp "$ROOT/userland/desktop/locale/ja/cloudsync.tr" "$OUT/data/keiland/locale/ja/
 "$CC" $FLAGS -pthread -D_GNU_SOURCE -include "$ROOT/tests/accountd-peer-host.h" ${CLOUD_STREAM_FLAGS:-} -c "$CLOUD/stream.c" -o "$OUT/stream.o"
 "$CC" $FLAGS -pthread -D_GNU_SOURCE ${CLOUD_STREAM_FLAGS:-} -c "$CLOUD/stream-serve.c" -o "$OUT/stream-serve.o"
 
-"$CC" $FLAGS -pthread -Wl,--wrap=cl_tree_each \
+"$CC" $FLAGS -pthread -Wl,--wrap=cl_tree_each ${CLOUD_STREAM_LINK:-} \
 	-DOL_DAEMON_TIME_DIV="${TIME_DIV}LL" -DCL_STORE_TEST_HOOKS -DCL_MOUNT_TEST_HOOKS \
 	"$ROOT/tests/$NAME-host-test.c" \
 	"$ROOT/tests/cloud-daemon-driver.c" \

@@ -58,6 +58,11 @@ struct stage {
 	char google[300];	/* the second mount, with two accounts */
 };
 
+struct ol_worker;
+
+void __real_cl_run_end(struct ol_worker *worker);	/* the daemon's, by --wrap */
+void __wrap_cl_run_end(struct ol_worker *worker);
+
 static unsigned char payload[BIG_SIZE];		/* what a reading brought */
 static unsigned char wanted_bytes[BIG_SIZE];	/* what it should have */
 
@@ -164,6 +169,23 @@ main(
 		return 1;
 	}
 	return 0;
+}
+
+/*
+ * The daemon's end of an account (--wrap), made late when
+ * CL_STREAM_TEST_END_MS says: its session is stopped already, so the readings
+ * it cancels are answered before the account's end marks them.
+ */
+void
+__wrap_cl_run_end(
+	struct ol_worker *worker)
+{
+	const char *late;
+
+	late = getenv("CL_STREAM_TEST_END_MS");
+	if (late != NULL)
+		sleep_ms(atoi(late));
+	__real_cl_run_end(worker);
 }
 
 /* 1 when a scenario is to run: all of them, or the one named. */
@@ -1282,7 +1304,11 @@ test_removal(void)
 
 	printf("== test_removal\n");
 	for (round = 0; round < 3; round++) {
+		/* The account's end comes late in the first two rounds, as soon as it can in the last. */
+		if (round < 2)
+			(void)setenv("CL_STREAM_TEST_END_MS", "500", 1);
 		begin(&stage, 0);
+		(void)unsetenv("CL_STREAM_TEST_END_MS");
 		for (at = 0; at < 8; at++)
 			fds[at] = open_remote(&stage, stage.place.mount, "zq-big.bin", BIG_SIZE);
 		rule_slow(graph_ctrl, "^/dl/", SLOW_MS);

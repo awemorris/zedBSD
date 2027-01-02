@@ -16,4 +16,7 @@ fi
 ROOT=$(cd "$(dirname -- "$0")/.." && pwd)
 CLOUD_STREAM_FLAGS="-include $ROOT/tests/cloud-stream-host.h"
 export CLOUD_STREAM_FLAGS
+# The test makes an account's end late.
+CLOUD_STREAM_LINK="-Wl,--wrap=cl_run_end"
+export CLOUD_STREAM_LINK
 CLOUD_DAEMON_TEST=cloud-stream exec sh "$ROOT/tests/cloud-run-host-test.sh" "$1"
