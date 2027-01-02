@@ -397,7 +397,7 @@ struct paint_cut {
 
 /*
  * Where a list may be cut between the turns of its tree's painting order,
- * so that the turns of one stacking context can be painted again alone
+ * so that the turns of one box can be painted again alone
  * (paint_regions_make).  In the list's arena; read and written only by the
  * thread that paints the page.
  */
@@ -413,6 +413,8 @@ struct paint_cuts {
 	size_t built;
 	/* The box that gave the canvas its background (NULL: none). */
 	const struct layout_box *canvas_box;
+	/* How many boxes of the tree blend with what is under them. */
+	int blends;
 	/* Whether the list has a video's layer or a frame that may show one. */
 	int layers;
 	/* Whether the list has items after those built (paint_scene_make sets it: the scene's items may be gone when it is asked). */
@@ -420,7 +422,7 @@ struct paint_cuts {
 };
 
 /*
- * A run of a list painted again alone, the turns of one stacking context
+ * A run of a list painted again alone, the turns of one box
  * (paint_regions_make).  Kept by the scenes whose items point into it
  * (refs, changed atomically: a scene is let go on the drawing thread too).
  */

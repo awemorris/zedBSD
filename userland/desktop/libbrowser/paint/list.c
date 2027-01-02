@@ -680,6 +680,8 @@ static int paint_build_items(struct paint_list *list, const struct layout_tree *
 static void list_turn_paint(struct list_walk *walk, const struct layout_stack_entry *turn);
 static struct paint_cuts *list_cuts_new(struct paint_list *list, const struct layout_tree *tree, const struct layout_box *canvas_box, size_t count);
 static void list_cut_note(const struct list_walk *walk, struct paint_cut *cut);
+static void list_cuts_grow(struct paint_cuts *cuts, size_t at, size_t added);
+static void list_cut_grow(struct paint_cut *cut, size_t at, size_t added);
 static int list_holds_layers(const struct paint_list *list);
 static int list_region_runs(const struct paint_list *list, const struct layout_tree *tree, const struct layout_box *const *boxes, size_t count,
     const struct layout_stack_entry **order, struct wb_vector *runs);
@@ -687,6 +689,9 @@ static int list_region_lends_border(const struct layout_box *box);
 static const struct layout_box *list_region_cut_line(const struct layout_box *context);
 static int list_region_run_of(const struct paint_cuts *cuts, const struct layout_stack_entry *order, size_t flow_index, const struct layout_box *box,
     struct list_region_run *run);
+static int list_region_fill_outside(const struct layout_box *box);
+static int list_region_holds_turn(const struct layout_box *box);
+static int list_region_scattered(const struct layout_stack_entry *order, size_t count, size_t first, size_t end, const struct layout_box *box);
 static int list_region_inside(const struct layout_box *box, const struct layout_box *context);
 static int list_region_run_compare(const void *first, const void *second);
 static int list_region_paint(const struct paint_list *list, const struct layout_tree *tree, const struct layout_stack_entry *order,
@@ -1045,7 +1050,7 @@ static int list_frame_canvas(const struct paint_frame *frame, layout_unit width,
 static void list_frame_item(const struct paint_frame *frame, const struct paint_frame_slot *slot, size_t index, struct paint_item *item);
 static void list_frame_slots_check(struct paint_list *list);
 static int list_text_large(const struct paint_item *item);
-static int list_large_text(struct list_walk *walk, size_t *made);
+static int list_large_text(struct list_walk *walk, struct paint_cuts *cuts);
 static int list_large_text_push(struct list_walk *walk, const struct paint_item *text);
 static void list_clip_item(const struct layout_box *box, struct paint_item *item);
 static void list_clip(struct list_walk *walk, const struct layout_box *box);
@@ -1119,7 +1124,6 @@ paint_build_items(
 	const struct layout_stack_entry *order;
 	struct paint_cuts *cuts;
 	size_t order_count;
-	size_t large;
 	struct wb_vector order_vt;
 	const struct layout_stack_entry *turn;
 	const struct layout_box *layer;
@@ -1280,12 +1284,14 @@ paint_build_items(
 	}
 
 	/*
-	 * The places the list may be cut at, so that the turns of a stacking context may be painted again alone: not while
-	 * a view transition is shown, nor when a box blends with what is under it.
+	 * The places the list may be cut at, so that the turns of a box may be painted again alone: not while a view
+	 * transition is shown.
 	 */
 	cuts = NULL;
-	if (walk.pinning && walk.blends == 0)
+	if (walk.pinning)
 		cuts = list_cuts_new(list, tree, walk.canvas_box, order_count);
+	if (cuts != NULL)
+		cuts->blends = walk.blends;
 
 	/* The turns end where they begin when there are none: nothing is added to a pointer to no array. */
 	walk.turns_end = order;
@@ -1344,15 +1350,15 @@ paint_build_items(
 	/* And whether moving the rolled scroller's content would. */
 	list->roll_flags |= list_roll_apart(list, tree);
 
-	/* Text larger than the rasterizer draws is drawn as smaller text in a group that enlarges it. */
-	error = list_large_text(&walk, &large);
+	/* Text larger than the rasterizer draws is drawn as smaller text in a group that enlarges it (the cuts move with the items). */
+	error = list_large_text(&walk, cuts);
 	if (error != 0) {
 		paint_release(list);
 		return error;
 	}
 
-	/* The cuts are kept unless a background is cut to text (its runs are not painted alone) or the items have moved. */
-	if (cuts != NULL && walk.fills == NULL && large == 0) {
+	/* The cuts are kept with the list. */
+	if (cuts != NULL) {
 		cuts->built = list->items.count;
 		cuts->layers = list_holds_layers(list);
 		list->cuts = cuts;
@@ -11669,13 +11675,13 @@ list_text_large(
 /*
  * Puts each text of a finished list that is too large for the rasterizer in a
  * group of its own that enlarges it (list_large_text_push), and moves the
- * frames' places in the list with the items put in.  Reports in made how many
- * texts were so put.  Returns 0 or ENOMEM.
+ * frames' places in the list, and the places it may be cut at (cuts, NULL:
+ * none), with the items put in.  Returns 0 or ENOMEM.
  */
 static int
 list_large_text(
 	struct list_walk *walk,
-	size_t *made)
+	struct paint_cuts *cuts)
 {
 	struct paint_list *list;
 	struct wb_vector old;
@@ -11684,19 +11690,22 @@ list_large_text(
 	size_t index;
 	size_t at;
 	size_t number;
+	size_t made;
 	int large;
 	int error;
 
 	/* From the back, each large text moves the frames after it by the two items put in, and grows the frame that holds it. */
 	list = walk->list;
-	*made = 0;
+	made = 0;
 	for (index = list->items.count; index > 0; index--) {
 		at = index - 1U;
 		have = wb_vector_at(&list->items, at);
 		large = list_text_large(have);
 		if (!large)
 			continue;
-		(*made)++;
+		made++;
+		if (cuts != NULL)
+			list_cuts_grow(cuts, at, 2U);
 		for (number = 0; number < list->slots.count; number++) {
 			slot = wb_vector_at(&list->slots, number);
 			if (slot->first > at) {
@@ -11709,13 +11718,13 @@ list_large_text(
 	}
 
 	/* Most pages have none. */
-	if (*made == 0)
+	if (made == 0)
 		return 0;
 
 	/* The items are put into a new list, each large text in its group. */
 	old = list->items;
 	wb_vector_init(&list->items, sizeof(struct paint_item));
-	error = wb_vector_reserve(&list->items, old.count + 2U * *made);
+	error = wb_vector_reserve(&list->items, old.count + 2U * made);
 	for (index = 0; error == 0 && index < old.count; index++) {
 		have = wb_vector_at(&old, index);
 		large = list_text_large(have);
@@ -22695,6 +22704,35 @@ list_cut_note(
 	cut->pin = walk->pin_now;
 }
 
+/* Moves the places a list may be cut at past an item (at) by the items added around it. */
+static void
+list_cuts_grow(
+	struct paint_cuts *cuts,
+	size_t at,
+	size_t added)
+{
+	size_t index;
+
+	/* Each turn's place, and those around the flow. */
+	for (index = 0; index < cuts->count; index++)
+		list_cut_grow(&cuts->turns[index], at, added);
+	list_cut_grow(&cuts->flow, at, added);
+	list_cut_grow(&cuts->end, at, added);
+}
+
+/* Moves one place by the items added around an item before it. */
+static void
+list_cut_grow(
+	struct paint_cut *cut,
+	size_t at,
+	size_t added)
+{
+	/* No place, or one before the item. */
+	if (cut->first == PAINT_CUT_NONE || cut->first <= at)
+		return;
+	cut->first += added;
+}
+
 /* Tells whether a list has a video's layer or a frame that may show one. */
 static int
 list_holds_layers(
@@ -22873,9 +22911,10 @@ list_region_cut_line(
 }
 
 /*
- * Finds the run of turns of the nearest stacking context around a box (the
- * box itself included) whose places the list may be cut at.  Reports EAGAIN
- * when there is none, the root's being the whole list.
+ * Finds the run of turns of the nearest box around a box (the box itself
+ * included) that is painted in a turn of its own, with all that is inside
+ * it, and whose places the list may be cut at.  Reports EAGAIN when there is
+ * none, the rest being painted with the page's flow.
  */
 static int
 list_region_run_of(
@@ -22890,10 +22929,11 @@ list_region_run_of(
 	const struct layout_box *block;
 	size_t first;
 	size_t end;
-	size_t index;
-	int is_context;
 	int preserves;
+	int holds;
 	int inside;
+	int outside;
+	int scattered;
 
 	/* A 3D rendering context's planes are listed in order of depth, so its turns do not follow one another: the whole is painted. */
 	for (context = box; context != NULL; context = layout_above(context)) {
@@ -22902,41 +22942,49 @@ list_region_run_of(
 			return EAGAIN;
 	}
 
-	/* Each context from the box outwards. */
+	/* Each box with a turn from the box outwards. */
 	from = box;
 	for (;;) {
 		for (context = from; context != NULL; context = layout_above(context)) {
-			is_context = list_box_context(context);
-			if (is_context)
+			holds = list_region_holds_turn(context);
+			if (holds)
 				break;
 		}
 		if (context == NULL)
 			return EAGAIN;
 
-		/* An inline box's pieces on a line cut with an ellipsis are painted by the block: the block's context is taken. */
+		/* The next one outwards when this one's turns do not do. */
+		from = layout_above(context);
+
+		/* An inline box's pieces on a line cut with an ellipsis are painted by the block: the block's turn is taken. */
 		block = list_region_cut_line(context);
 		if (block != NULL) {
 			from = block;
 			continue;
 		}
 
-		/* Its first turn, and the turns of what is in it, which follow one another. */
+		/* Text in it that shows a background of a box outside is painted with that box. */
+		outside = list_region_fill_outside(context);
+		if (outside)
+			continue;
+
+		/* Its first turn (a context inside an effect has none, and is painted by what is around it), and the turns of what is in it that follow. */
 		for (first = 0; first < cuts->count; first++) {
 			if (order[first].box == context)
 				break;
 		}
 		if (first == cuts->count)
-			return EAGAIN;
+			continue;
 		for (end = first + 1U; end < cuts->count; end++) {
 			inside = list_region_inside(order[end].box, context);
 			if (!inside)
 				break;
 		}
-		for (index = end; index < cuts->count; index++) {
-			inside = list_region_inside(order[index].box, context);
-			if (inside)
-				return EAGAIN;
-		}
+
+		/* One that is no stacking context may have some of what is in it painted elsewhere, by its z-index. */
+		scattered = list_region_scattered(order, cuts->count, first, end, context);
+		if (scattered)
+			continue;
 
 		/* The normal flow painted among them is not part of the run. */
 		if (first < flow_index && flow_index < end)
@@ -22955,9 +23003,88 @@ list_region_run_of(
 		if (run->start.first != PAINT_CUT_NONE && run->stop.first != PAINT_CUT_NONE)
 			return 0;
 
-		/* A group around it cannot be cut through: the context outside is taken. */
-		from = layout_above(context);
+		/* A group around it cannot be cut through: the next one outwards is taken. */
 	}
+}
+
+/*
+ * Tells whether a box is painted in a turn of its own that a run may start
+ * with: a stacking context, or a block painted in its own turn without being
+ * one (a positioned one with z-index: auto).
+ */
+static int
+list_region_holds_turn(
+	const struct layout_box *box)
+{
+	int context;
+
+	/* A stacking context. */
+	context = list_box_context(box);
+	if (context)
+		return 1;
+
+	/* A block layered otherwise (an inline box's turn has only the pieces its lines give it). */
+	return box->parent != NULL && box->kind == LAYOUT_BLOCK && layout_is_layered(box);
+}
+
+/* Tells whether a turn outside a run (first to end) paints something that is inside the run's box. */
+static int
+list_region_scattered(
+	const struct layout_stack_entry *order,
+	size_t count,
+	size_t first,
+	size_t end,
+	const struct layout_box *box)
+{
+	size_t index;
+	int inside;
+
+	/* The turns before the run, then those after it. */
+	for (index = 0; index < count; index++) {
+		if (index == first)
+			index = end;
+		if (index >= count)
+			break;
+		inside = list_region_inside(order[index].box, box);
+		if (inside)
+			return 1;
+	}
+
+	/* None. */
+	return 0;
+}
+
+/*
+ * Tells whether the text in the flow of a box may show a background that a
+ * box around it cuts to text (list_fill_reaches).
+ */
+static int
+list_region_fill_outside(
+	const struct layout_box *box)
+{
+	const struct layout_box *up;
+	struct css_background_layer layer;
+	int count;
+	int index;
+
+	/* Each box around it, until one out of the flow, which the backgrounds outside do not reach into. */
+	for (up = box; up->parent != NULL; up = up->parent) {
+		if (up->out_of_flow || (up->floating != CSS_FLOAT_NONE && layout_is_layered(up)))
+			return 0;
+		if (up->parent->style->background_clip == 3)
+			return 1;
+		if (up->parent->style->background_more == NULL)
+			continue;
+		count = css_background_layer_count(up->parent->style);
+		for (index = 0; index < count; index++) {
+			css_background_layer(up->parent->style, index, &layer);
+			if (layer.clip == 3)
+				return 1;
+		}
+	}
+
+	/* None. */
+	return 0;
 }
 
 /* Tells whether a box is a context's box or inside it. */
@@ -23060,6 +23187,10 @@ list_region_paint(
 	walk.loop_groups = 1;
 	walk.pin_now = run->start.pin;
 	walk.turns_end = order + run->end;
+
+	/* The boxes that blend, and the contexts they blend within, as the whole list's walk finds them. */
+	if (list->cuts->blends != 0)
+		list_isolators_collect(&walk, tree->root);
 
 	/* The turns, their places noted as the list's are. */
 	for (index = run->first; index < run->end; index++) {
