@@ -45,6 +45,7 @@ systems such as x86_64.
 - [Ports](#ports)
 - [Hardware Support](#hardware-support)
 - [Keiland Desktop](#keiland-desktop)
+- [Remote Desktop Server](#remote-desktop-server)
 - [Keiland Desktop on Linux](#keiland-desktop-on-linux)
 - [Keiland Desktop on FreeBSD](#keiland-desktop-on-freebsd)
 - [Web Browser](#web-browser)
@@ -70,6 +71,10 @@ systems such as x86_64.
     touch. Extensions beyond existing compositors are added so input,
     display, and applications work as one system. The desktop also
     runs on Linux and FreeBSD.
+
+- **Native RDP server** — sign in from an RDP client and get a new
+    desktop session of your own, drawn by the GPU and sent as
+    low-latency H.264 video.
 
 - **Native Vulkan** — a GPU stack that does not sit on Linux DRM/KMS
     or Mesa, and does not use user-space drivers.
@@ -310,6 +315,37 @@ AMD GPU driver is tested on:
   mouse inputs.
 
 - GTK/Qt apps are also available via the standard Wayland protocol.
+
+---
+
+## Remote Desktop Server
+
+RDP is a native part of the desktop, not an add-on that copies a
+screen.  The server, `rdpd`, and the compositor are built to work
+together.
+
+- **A new session for each sign-in.**  A connection does not take over
+  the desktop on the computer's display.  The user signs in with their
+  account and gets a new desktop session, separate from the display
+  and from the other remote sessions.
+
+- **Drawn by the GPU, without a display.**  Each session has its own
+  Wayland compositor, which runs headless and draws with Vulkan, up to
+  3840x2160.
+
+- **Hardware H.264.**  The compositor encodes its own output with the
+  hardware encoder of the GPU, and `rdpd` sends the video to the client
+  over TLS.  A software encoder takes over when there is no hardware
+  encoder to use.
+
+- **Low latency.**  The picture goes from the compositor to the encoder
+  to the network, with no screen capture in between.
+
+- **Made for terminal servers.**  Many users can work on one computer
+  at the same time, each on their own desktop, from RDP clients that
+  take H.264.
+
+Turn it on in Settings.  See `man rdpd`.
 
 ---
 
