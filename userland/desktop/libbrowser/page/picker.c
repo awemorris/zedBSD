@@ -1700,7 +1700,7 @@ picker_position(
 	/* A fixed header's element keeps its picker with it as the page scrolls. */
 	picker->pin = 0;
 	if (tree == &page->layout)
-		picker->pin = layout_pin_of(tree, box);
+		picker->pin = layout_pin_tree_of(tree, box);
 
 	/* The place. */
 	picker->anchor = *rect;

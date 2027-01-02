@@ -12,7 +12,9 @@
  * move the sticky pass makes for that scroll.  The pass's own formula (one
  * axis: the trail offset first, so that the lead one wins, then the limits)
  * is written out here as the reference, and both are run over random boxes,
- * viewports, offsets and scrolls, and over hand-made corners.
+ * viewports, offsets and scrolls, and over hand-made corners.  A box that
+ * sticks to a rolled scroller (layout_pin_rolled) is checked the same way
+ * against the formula at another scroll of the scroller.
  *
  *   browser-layout-pin-host-test
  *
@@ -25,6 +27,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #define RANDOM_RUNS	1000000U
 #define RANGE_SCROLL_LOW	(-(1 << 20))
@@ -118,6 +121,58 @@ compare(const char *what, layout_unit scroll, layout_unit start, layout_unit end
 			printf("FAIL: %s: scroll %d start %d end %d viewport %d lead %d/%d trail %d/%d limit %d..%d: pin %d, pass %d\n",
 			    what, (int)scroll, (int)start, (int)end, (int)viewport, has_lead, (int)lead_inset, has_trail, (int)trail_inset,
 			    (int)limit_start, (int)limit_end, (int)got, (int)expected);
+	}
+}
+
+/*
+ * Compares a roll's sticky pin with the reference for one box in a scroller:
+ * the box and its containing block stand at start and limit_start when the
+ * content was laid out at rolled, and move up with the content at another
+ * scroll.
+ */
+static void
+compare_rolled(layout_unit rolled, layout_unit at, layout_unit port_top, layout_unit port_height, layout_unit start, layout_unit end,
+    int has_lead, layout_unit lead_inset, int has_trail, layout_unit trail_inset, layout_unit limit_start, layout_unit limit_end)
+{
+	struct layout_pin pin;
+	layout_unit port_bottom;
+	layout_unit on;
+	layout_unit expected;
+	layout_unit got;
+
+	/* The pin as the roll makes it, the box moved as the pass moves it at the scroll of the layout. */
+	port_bottom = port_top + port_height;
+	memset(&pin, 0, sizeof(pin));
+	pin.kind = LAYOUT_PIN_ROLL_STICKY;
+	pin.has_lead = has_lead;
+	pin.has_trail = has_trail;
+	pin.lead = port_top + lead_inset - start - rolled;
+	pin.trail = port_bottom - trail_inset - end - rolled;
+	pin.low = limit_start - start < 0 ? limit_start - start : 0;
+	pin.high = limit_end - end > 0 ? limit_end - end : 0;
+	pin.rolled = rolled;
+	pin.baked = reference_axis(start, end, port_top, port_bottom, has_lead, lead_inset, has_trail, trail_inset, limit_start, limit_end);
+
+	/* Nothing moves at the scroll of the layout. */
+	checks++;
+	if (layout_pin_rolled(&pin, rolled) != 0) {
+		failures++;
+		if (failures <= 20)
+			printf("FAIL: rolled: moved at its own scroll %d\n", (int)rolled);
+	}
+
+	/* Where the pass puts the box at the other scroll, and where the pin moves the painted one. */
+	on = at - rolled;
+	expected = start - on + reference_axis(start - on, end - on, port_top, port_bottom, has_lead, lead_inset, has_trail, trail_inset,
+	    limit_start - on, limit_end - on);
+	got = start + pin.baked - layout_pin_rolled(&pin, at);
+	checks++;
+	if (got != expected) {
+		failures++;
+		if (failures <= 20)
+			printf("FAIL: rolled: from %d to %d start %d end %d port %d+%d lead %d/%d trail %d/%d limit %d..%d: pin %d, pass %d\n",
+			    (int)rolled, (int)at, (int)start, (int)end, (int)port_top, (int)port_height, has_lead, (int)lead_inset, has_trail,
+			    (int)trail_inset, (int)limit_start, (int)limit_end, (int)got, (int)expected);
 	}
 }
 
@@ -217,6 +272,23 @@ main(void)
 		has_lead = (int)(run & 1U);
 		has_trail = (int)((run >> 1) & 1U);
 		compare("random", scroll, start, end, viewport, has_lead, lead_inset, has_trail, trail_inset, limit_start, limit_end);
+	}
+
+	/* Random boxes in a rolled scroller. */
+	for (run = 0; run < RANDOM_RUNS; run++) {
+		scroll = random_between(-RANGE_INSET, RANGE_START_HIGH);
+		viewport = random_between(1, RANGE_VIEWPORT_HIGH);
+		start = random_between(-RANGE_LIMIT, RANGE_VIEWPORT_HIGH);
+		height = random_between(0, RANGE_HEIGHT_HIGH);
+		end = start + height;
+		lead_inset = random_between(-RANGE_INSET, RANGE_INSET);
+		trail_inset = random_between(-RANGE_INSET, RANGE_INSET);
+		limit_start = start + random_between(-RANGE_LIMIT, RANGE_LIMIT);
+		limit_end = end + random_between(-RANGE_LIMIT, RANGE_LIMIT);
+		has_lead = (int)(run & 1U);
+		has_trail = (int)((run >> 1) & 1U);
+		compare_rolled(scroll, scroll + random_between(-RANGE_LIMIT, RANGE_LIMIT), random_between(-RANGE_INSET, RANGE_INSET), viewport,
+		    start, end, has_lead, lead_inset, has_trail, trail_inset, limit_start, limit_end);
 	}
 
 	printf("browser-layout-pin-host-test: %u checks, %u failed\n", checks, failures);

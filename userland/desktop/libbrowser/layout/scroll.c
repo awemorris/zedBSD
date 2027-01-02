@@ -141,6 +141,7 @@ layout_scroll_apply(
 		}
 		dx = -layout_place_from_px((float)x);
 		dy = -layout_place_from_px((float)y);
+		((struct layout_box *)box)->scrolled_y = -dy;
 		scroll_shift((struct layout_box *)box, box, dx, dy, 0, 0);
 
 		/*

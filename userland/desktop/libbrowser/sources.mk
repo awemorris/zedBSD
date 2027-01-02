@@ -679,6 +679,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/layout/snap.c \
 	$(LIBBROWSER_DIR)/layout/sticky.c \
 	$(LIBBROWSER_DIR)/layout/pin.c \
+	$(LIBBROWSER_DIR)/layout/roll.c \
 	$(LIBBROWSER_DIR)/layout/replaced.c \
 	$(LIBBROWSER_DIR)/layout/foreign.c \
 	$(LIBBROWSER_DIR)/layout/control.c \

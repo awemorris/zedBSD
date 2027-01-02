@@ -76,6 +76,11 @@ layout_sticky_build(
 	tree->pin_count = 0;
 	tree->pin_up = NULL;
 	tree->pin_flags = 0;
+	tree->roll_box = NULL;
+	tree->roll_pins = NULL;
+	tree->roll_count = 0;
+	tree->roll_of = NULL;
+	tree->roll_flags = 0;
 	tree->scroll_apart = 0;
 	error = layout_snap_collect(tree);
 	if (error != 0)
@@ -629,6 +634,24 @@ sticky_followed(
 }
 
 /*
+ * Gives the pin the items painted for a box have: the pin of the box that
+ * moves it (layout_pin_tree_of), or, for a box of the content of the rolled
+ * scroller, the roll's pin that stands for it (layout_roll_pin).
+ */
+uint32_t
+layout_pin_of(
+	const struct layout_tree *tree,
+	const struct layout_box *box)
+{
+	uint32_t pin;
+	uint32_t rolled;
+
+	pin = layout_pin_tree_of(tree, box);
+	rolled = layout_roll_pin(tree, box, pin);
+	return rolled;
+}
+
+/*
  * Gives the pin of the box that moves the box (the box's own, or the nearest
  * one around it that is a sticky or fixed box of the tree): 0 for none.  A
  * fixed box in the viewport that is not one of the tree's boxes does not move
@@ -636,7 +659,7 @@ sticky_followed(
  * is held by that box, so the search goes on from that box.
  */
 uint32_t
-layout_pin_of(
+layout_pin_tree_of(
 	const struct layout_tree *tree,
 	const struct layout_box *box)
 {
