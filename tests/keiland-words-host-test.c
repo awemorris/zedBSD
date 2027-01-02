@@ -130,6 +130,7 @@ main(
 	/* It is the home. */
 	setenv("HOME", real, 1);
 	unsetenv("XDG_DATA_HOME");
+	unsetenv("XDG_CONFIG_HOME");
 	snprintf(folder, sizeof(folder), "%s/list", real);
 	snprintf(empty, sizeof(empty), "%s/empty", real);
 	snprintf(locked, sizeof(locked), "%s/locked", real);

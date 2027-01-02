@@ -22,6 +22,7 @@
 #include "work.h"
 
 #include "userland/desktop/paths.h"
+#include "userland/desktop/user-dirs.h"
 
 #include <keiland/keiland.h>
 
@@ -112,8 +113,9 @@ struct main_band_frames {
 /*
  * The desktop mode (files --desktop): the token the compositor gave
  * the program, copied before it leaves the environment (unsetenv frees the
- * environment's string), and the folder shown (~/Desktop).  Empty outside
- * the desktop mode.
+ * environment's string), and the folder shown (the user's desktop folder,
+ * user-dirs.h; ~/Desktop unless the user's directories' file names another).
+ * Empty outside the desktop mode.
  */
 static char main_desktop_token[128];
 
@@ -568,7 +570,10 @@ main_parse(
 			continue;
 		}
 
-		/* The desktop mode: the icons of ~/Desktop on the compositor's desktop surface. */
+		/*
+		 * The desktop mode: the icons of the user's desktop folder (user-dirs.h; ~/Desktop
+		 * unless the user's directories' file names another) on the compositor's desktop surface.
+		 */
 		status = strcmp(argv[index], "--desktop");
 		if (status == 0) {
 			options->desktop = 1;
@@ -1718,8 +1723,10 @@ main_touch_pointer(
 /*
  * Prepares the desktop mode: the token the compositor gave (KEILAND_DESKTOP_TOKEN)
  * is copied and taken out of the environment, so that no program the
- * desktop starts can take the role, and the folder shown is ~/Desktop
- * (made when it is not there).  Returns 0 or an errno value.
+ * desktop starts can take the role, and the folder shown is the user's
+ * desktop folder (user-dirs.h; ~/Desktop unless the user's directories'
+ * file names another).  Only ~/Desktop is made when it is not there.
+ * Returns 0 or an errno value.
  */
 static int
 main_desktop_prepare(
@@ -1727,7 +1734,9 @@ main_desktop_prepare(
 {
 	const char *token;
 	const char *home;
+	char usual[FM_PATH_MAX];
 	int written;
+	int differs;
 	int error;
 
 	/* The token, copied before the environment's string is freed. */
@@ -1741,22 +1750,30 @@ main_desktop_prepare(
 	/* Nothing the desktop starts inherits it. */
 	(void)unsetenv("KEILAND_DESKTOP_TOKEN");
 
-	/* The folder: the one asked for, else ~/Desktop. */
+	/* The folder: the one asked for, else the user's desktop folder. */
 	if (options->start != NULL)
 		return 0;
 	home = getenv("HOME");
 	if (home == NULL || home[0] == '\0')
 		return ENOENT;
-	written = snprintf(main_desktop_folder, sizeof(main_desktop_folder), "%s/Desktop", home);
-	if (written < 0 || (size_t)written >= sizeof(main_desktop_folder))
-		return ENAMETOOLONG;
+	error = user_dirs_desktop(home, main_desktop_folder, sizeof(main_desktop_folder));
+	if (error != 0)
+		return error;
 
-	/* ~/Desktop, made when it is not there. */
-	error = mkdir(main_desktop_folder, 0755);
-	if (error != 0 && errno != EEXIST)
-		return errno;
+	/* ~/Desktop, to tell whether the folder is it. */
+	error = user_dirs_desktop_home(home, usual, sizeof(usual));
+	if (error != 0)
+		return error;
 
-	/* Succeeded: the desktop shows ~/Desktop. */
+	/* Only ~/Desktop is made when it is not there: a folder named elsewhere may be where nothing is mounted yet. */
+	differs = strcmp(main_desktop_folder, usual);
+	if (differs == 0) {
+		error = mkdir(main_desktop_folder, 0755);
+		if (error != 0 && errno != EEXIST)
+			return errno;
+	}
+
+	/* Succeeded: the desktop shows the user's desktop folder. */
 	options->start = main_desktop_folder;
 	return 0;
 }

@@ -105,7 +105,7 @@ The file manager of the desktop.
 - Opening a `.zip`, `.tar`, `.tar.gz` or `.tgz` archive extracts it.
 - Mount and eject removable drives.
 - The servers of Remote Files in the sidebar.
-- The files of `~/Desktop` on the desktop.
+- The files of `~/Desktop` (or the folder `XDG_DESKTOP_DIR` names) on the desktop.
 
 Start: `files [folder or file]`
 
