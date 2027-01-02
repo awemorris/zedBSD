@@ -77,7 +77,8 @@ cannot be moved, and `cmake --install --prefix <another directory>` stops
 without installing anything; configure again instead.  `DESTDIR` works, for
 building a package.
 
-It installs `bin/mikuscape`, its libraries in `<libdir>/mikuscape`, the PDF
+It installs `bin/mikuscape`, `bin/mikuscape-video-check` (see "Video"), the
+libraries in `<libdir>/mikuscape`, the PDF
 helper in `libexec/mikuscape` and the fonts, licenses and pages in
 `share/mikuscape`.  For the desktop it installs the entry in
 `share/applications`, the metainfo in `share/metainfo` and the icons in
@@ -108,6 +109,42 @@ What the sandbox is allowed to use (`finish-args`), and why:
 
 The only folder of the host the sandbox sees is the download folder, so the
 window that chooses a file shows no other file of the host.
+
+## Video
+
+The installed program `mikuscape-video-check` tells whether the GPU decodes the
+browser's H.264 video on this machine.  In the Flatpak:
+
+    flatpak run --command=mikuscape-video-check io.noctvm.mikuscape
+
+Outside it, run `<prefix>/bin/mikuscape-video-check`.  Running both on one
+machine shows whether the sandbox makes a difference.
+
+The browser decodes with the GPU through Vulkan Video only (not VA-API), and
+otherwise with the processor.  The processor decodes H.264 only: H.265 and VP9
+play with a GPU or not at all.  Outside zedBSD the browser does not offer VP9
+to pages unless it runs with `BROWSER_VP9=1`.
+
+What the check prints, and how to read it:
+
+- `Sandbox:` and `GL:`: the Flatpak's runtime and its GL extensions, which
+  carry the Vulkan drivers there.
+- `Devices:`: the render nodes, and whether they can be opened.
+- `GPU`: each device Vulkan sees, with its driver and the extensions video
+  decoding is made of.  `(software)` is a renderer on the processor.
+- `What the browser would use:`: the answer of the same library the browser
+  asks.  It is the one to go by when it differs from the extensions above.
+- `why:`: what that library logged, when the GPU does not decode H.264.
+- `Try:`: for an Intel or AMD GPU that offers no H.264 decode, the same check
+  with the variable of Mesa's driver that turns video decoding on
+  (`ANV_DEBUG=video-decode` or `RADV_EXPERIMENTAL=video_decode`).  Outside a
+  Flatpak the line expects `mikuscape-video-check` on the `PATH`.
+- `Result:`: the last line, one of three answers.
+
+It exits with 0 when the GPU decodes H.264, 1 when the processor does and 2 for
+a wrong argument.  `--verbose` adds libmedia's whole log and every extension of
+each GPU.  It writes no file, uses no network and prints no name of the machine
+or its user, so the screen can be pasted into a report.
 
 ## Running
 

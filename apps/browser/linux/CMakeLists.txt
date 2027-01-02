@@ -21,7 +21,8 @@
 #   -DMIKUSCAPE_COMMIT=<commit>             the commit About shows (empty: git's)
 #   -DMIKUSCAPE_WERROR=OFF                  do not make warnings errors
 #
-# Installed: bin/mikuscape, <libdir>/mikuscape (the tree's libraries, found by RUNPATH),
+# Installed: bin/mikuscape, bin/mikuscape-video-check (tells whether the GPU decodes the video),
+# <libdir>/mikuscape (the tree's libraries, found by RUNPATH),
 # libexec/mikuscape/keiland-pdf (the program that reads a PDF in a process of its own),
 # share/mikuscape (the fonts, their licenses and the browser's own pages), and for the desktop the
 # entry in share/applications, the metainfo in share/metainfo and the icons in share/icons/hicolor.
@@ -281,11 +282,21 @@ mikuscape_list(sources LIBKEILAND_LINUX_SOURCES)
 mikuscape_library(mikuscape_keiland libkeiland.so ${MIKUSCAPE_USERLAND}/desktop/libkeiland/exports.map ${sources})
 target_link_libraries(mikuscape_keiland PRIVATE mikuscape_wayland mikuscape_truetype mikuscape_png mikuscape_vulkan m)
 
+# libmedia, compiled once for both the browser's engine and the video check, with the engine's options.
+mikuscape_list(sources LIBMEDIA_SOURCES)
+add_library(mikuscape_media OBJECT ${sources})
+target_link_libraries(mikuscape_media PRIVATE mikuscape_flags)
+target_include_directories(mikuscape_media PRIVATE ${MIKUSCAPE_USERLAND}/desktop/libmedia)
+target_compile_options(mikuscape_media PRIVATE -fwrapv)
+if(CMAKE_C_COMPILER_ID STREQUAL "GNU")
+	target_compile_options(mikuscape_media PRIVATE -Wno-maybe-uninitialized)
+endif()
+
 #
 # The browser's engine, libbrowser.so: with the media, picture, compression, TLS and crypto code
 # built in; its version script lets only the engine's own calls out.
 #
-mikuscape_list(sources LIBBROWSER_SOURCES LIBBROWSER_WEBGL_SOURCES LIBMEDIA_SOURCES LIBWEBP_SOURCES LIBWOFF_SOURCES
+mikuscape_list(sources LIBBROWSER_SOURCES LIBBROWSER_WEBGL_SOURCES LIBWEBP_SOURCES LIBWOFF_SOURCES
 	LIBBROTLI_SOURCES LIBZSTD_SOURCES LIBCRYPTO_SOURCES LIBCRYPTO_POSIX_SOURCES LIBSSL_SOURCES)
 mikuscape_library(mikuscape_browser libbrowser.so ${MIKUSCAPE_USERLAND}/desktop/libbrowser/exports.map ${sources})
 target_include_directories(mikuscape_browser PRIVATE
@@ -299,7 +310,7 @@ target_compile_options(mikuscape_browser PRIVATE -fwrapv)
 if(CMAKE_C_COMPILER_ID STREQUAL "GNU")
 	target_compile_options(mikuscape_browser PRIVATE -Wno-maybe-uninitialized)
 endif()
-target_link_libraries(mikuscape_browser PRIVATE mikuscape_truetype mikuscape_jpeg mikuscape_png mikuscape_z mikuscape_gif
+target_link_libraries(mikuscape_browser PRIVATE mikuscape_media mikuscape_truetype mikuscape_jpeg mikuscape_png mikuscape_z mikuscape_gif
 	mikuscape_vulkan mikuscape_egl mikuscape_gles m ${CMAKE_DL_LIBS} pthread)
 
 # The program.  Its entry (start.c) sets the host's allocator up, then calls the one the POSIX systems share under another name.
@@ -320,6 +331,14 @@ target_compile_definitions(mikuscape PRIVATE
 target_link_libraries(mikuscape PRIVATE mikuscape_flags mikuscape_browser mikuscape_keiland mikuscape_vulkan
 	mikuscape_wayland mikuscape_z m pthread)
 install(TARGETS mikuscape RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+
+# The program that tells whether this machine's GPU decodes the video: libmedia, as the browser asks it, over the same Vulkan layer.
+add_executable(mikuscape-video-check ${MIKUSCAPE_DIR}/video-check.c)
+target_compile_definitions(mikuscape-video-check PRIVATE
+	CHECK_APPLICATION_ID="${MIKUSCAPE_APP_ID}"
+	CHECK_VERSION="${PROJECT_VERSION}")
+target_link_libraries(mikuscape-video-check PRIVATE mikuscape_flags mikuscape_media mikuscape_vulkan m pthread ${CMAKE_DL_LIBS})
+install(TARGETS mikuscape-video-check RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 
 #
 # The data of share/mikuscape: the fonts, the licenses and the browser's own pages, as the
