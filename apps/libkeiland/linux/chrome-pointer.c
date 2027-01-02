@@ -262,6 +262,11 @@ chrome_pointer_enter(
 	chrome = data;
 	if (chrome->menus != NULL && surface != NULL) {
 		menu = keiui_menus_enter(chrome->menus, surface, wl_fixed_to_double(x), wl_fixed_to_double(y));
+
+		/* The program was told the menu closed, and may have taken the window. */
+		if (menu == 2)
+			return;
+
 		if (menu) {
 			chrome->over = NULL;
 			chrome->enter_serial = serial;

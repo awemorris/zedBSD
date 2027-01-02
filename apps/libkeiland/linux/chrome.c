@@ -573,6 +573,7 @@ keiui_chrome_update(
 	struct kl_window *window)
 {
 	struct keiui_chrome *chrome;
+	int told;
 	uint32_t top;
 	uint32_t outer;
 	uint32_t height;
@@ -584,9 +585,12 @@ keiui_chrome_update(
 	if (chrome == NULL)
 		return;
 
-	/* The menu is drawn even while the bar's controls are being changed. */
-	if (chrome->menus != NULL)
-		keiui_menus_update(chrome->menus);
+	/* The menu is drawn even while the bar's controls are being changed; a program told that it closed may have taken the window. */
+	if (chrome->menus != NULL) {
+		told = keiui_menus_update(chrome->menus);
+		if (told)
+			return;
+	}
 
 	/* The bar waits for its first configure, and for the end of a change of its controls. */
 	if (!window->configured || chrome->updating)

@@ -43,7 +43,7 @@ static struct keiui_menus *menus_list;
 static pthread_mutex_t menus_list_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static int menus_measure(void *context, const char *text);
-static void menus_relayout(struct keiui_menus *menus);
+static int menus_relayout(struct keiui_menus *menus);
 static int menus_clamp(int value, int last);
 
 /*
@@ -277,21 +277,30 @@ keiui_menus_destroy(
 
 /*
  * Lays the popups out again after a change of the menu, and draws the ones
- * that are to be drawn.
+ * that are to be drawn.  Returns 1 when the change closed the menu and the
+ * program was told: it may have taken the menus away in that, so the caller
+ * touches nothing of them after; 0 otherwise.
  */
-void
+int
 keiui_menus_update(
 	struct keiui_menus *menus)
 {
 	unsigned level;
+	int told;
 
 	/* A change of the menu shown; it may close the menu altogether. */
-	if (menus->menu != NULL && menus->menu->changes != menus->changes)
-		menus_relayout(menus);
+	if (menus->menu != NULL && menus->menu->changes != menus->changes) {
+		told = menus_relayout(menus);
+		if (told)
+			return 1;
+	}
 
 	/* Each popup that waits for a drawing. */
 	for (level = 0U; level < menus->depth; level++)
 		keiui_menu_paint(&menus->popups[level]);
+
+	/* Succeeded: the menus are as they were or drawn again. */
+	return 0;
 }
 
 /*
@@ -514,9 +523,10 @@ menus_measure(
 /*
  * Shows a changed menu: popups of the same size are drawn again; a level whose
  * size changed, or whose submenu went, closes with the deeper ones, and a
- * change of the first level's size closes the menu.
+ * change of the first level's size closes the menu and tells the program, when
+ * 1 is returned and the menus may be gone.
  */
-static void
+static int
 menus_relayout(
 	struct keiui_menus *menus)
 {
@@ -543,7 +553,7 @@ menus_relayout(
 				selectable = keiui_menu_selectable(item);
 			if (!selectable) {
 				keiui_menus_close(menus, level);
-				return;
+				return 0;
 			}
 		}
 
@@ -552,10 +562,10 @@ menus_relayout(
 		if (width != popup->wanted || height != popup->full) {
 			if (level == 0U) {
 				keiui_menus_finish(menus);
-				return;
+				return 1;
 			}
 			keiui_menus_close(menus, level);
-			return;
+			return 0;
 		}
 
 		/* A row selected that can no longer be chosen is not selected. */
@@ -571,6 +581,9 @@ menus_relayout(
 
 		popup->dirty = 1U;
 	}
+
+	/* Succeeded: the popups show the menu as it is. */
+	return 0;
 }
 
 /* Keeps a coordinate between 0 and the last one there is (0 when there is none). */

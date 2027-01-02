@@ -29,8 +29,9 @@ static void input_choose(struct keiui_menus *menus, unsigned level, uint32_t id)
 static int input_apart(double x, double y, double other_x, double other_y);
 
 /*
- * The pointer comes onto a surface: 1 when it is a popup of the menu.  A popup
- * appearing under a pointer that stayed where it was selects nothing.
+ * The pointer comes onto a surface: 1 when it is a popup of the menu, 2 when
+ * it is one and the program was told that the menu closed.  A popup appearing
+ * under a pointer that stayed where it was selects nothing.
  */
 int
 keiui_menus_enter(
@@ -44,6 +45,7 @@ keiui_menus_enter(
 	double across;
 	double down;
 	int apart;
+	int told;
 
 	/* The popup of the surface, if it is one. */
 	menus->over = -1;
@@ -80,7 +82,9 @@ keiui_menus_enter(
 	if (apart)
 		menus->moved = 1;
 	input_hover(menus);
-	keiui_menus_update(menus);
+	told = keiui_menus_update(menus);
+	if (told)
+		return 2;
 
 	/* The menu's. */
 	return 1;
@@ -138,7 +142,7 @@ keiui_menus_motion(
 		menus->moved = 1;
 
 	input_hover(menus);
-	keiui_menus_update(menus);
+	(void)keiui_menus_update(menus);
 
 	/* The menu's. */
 	return 1;
@@ -229,9 +233,11 @@ keiui_menus_take(
 		return 1;
 	}
 
-	/* Then its release. */
-	if (event->pressed)
+	/* Then its release; another press first means that it was lost, and that press is the program's. */
+	if (event->pressed) {
+		menus->swallow = 0U;
 		return 0;
+	}
 	menus->swallow = 0U;
 
 	/* Taken. */

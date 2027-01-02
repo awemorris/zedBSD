@@ -133,10 +133,10 @@ struct keiui_menus {
 	struct keiui_menus *next;
 };
 
-/* The menu state of a window (menu-popup.c): made, given back, its popups drawn again where needed, and whether a surface is one of its popups'. */
+/* The menu state of a window (menu-popup.c): made, given back, its popups drawn again where needed (1: the program was told the menu closed, and the menus may be gone), and whether a surface is one of its popups'. */
 struct keiui_menus *keiui_menus_create(struct keiui_chrome *chrome);
 void keiui_menus_destroy(struct keiui_menus *menus);
-void keiui_menus_update(struct keiui_menus *menus);
+int keiui_menus_update(struct keiui_menus *menus);
 int keiui_menus_owns(const struct keiui_menus *menus, const struct wl_surface *surface);
 
 /* Closes the popups from a level on, opens a submenu, closes every popup and hands the context menu over, and closes with the program told (menu-popup.c). */
@@ -158,7 +158,9 @@ void keiui_menu_paint(struct menu_popup *popup);
 
 /*
  * The pointer over the popups (menu-input.c).  Each reports 1 when the event
- * is the menu's.  The button is told whether the pointer is on the program's
+ * is the menu's; enter reports 2 when the menu is its own and the program was
+ * told that it closed, so that nothing of the title bar may be touched after.
+ * The button is told whether the pointer is on the program's
  * page rather than on the bar or a strip; take drops the press and release of
  * a press that closed the menu.
  */
