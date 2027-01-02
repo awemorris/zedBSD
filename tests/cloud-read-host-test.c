@@ -2659,7 +2659,9 @@ test_batch_open(
 	struct cl_fetch_batch batch;
 	struct cl_fetch_row *rows;
 	struct fake_file *file;
+	struct cl_open *content;
 	struct reading reading;
+	uint64_t big_node;
 	struct whole whole;
 	struct whole wholes[3];
 	static char ids[3][128];
@@ -2707,12 +2709,14 @@ test_batch_open(
 	whole_start(&whole);
 	CHECK(cl_fetch_whole(env.fetch, big_id, whole_done, &whole) == 0);
 	expect_batch(&env, 0U, 1U, BIG_SIZE, __LINE__);
+	/* The node first: the account is not locked with mount->lock held. */
+	big_node = node_of(&env, big_id);
 	fake_close(file);
 	open_left = 1;
 	for (waited = 0U; waited < 3000U && open_left != 0; waited++) {
 		(void)pthread_mutex_lock(&env.mount->lock);
-		open_left = cl_mount_content_of_node_locked(env.mount, node_of(&env, big_id)) != NULL &&
-			cl_mount_content_of_node_locked(env.mount, node_of(&env, big_id))->content != 0U;
+		content = cl_mount_content_of_node_locked(env.mount, big_node);
+		open_left = content != NULL && content->content != 0U;
 		(void)pthread_mutex_unlock(&env.mount->lock);
 		if (open_left != 0)
 			(void)usleep(10000U);
