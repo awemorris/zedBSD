@@ -86,6 +86,17 @@ struct db_entry {
 };
 
 /*
+ * The live entries of one table by key, with the keys they name.
+ *
+ * A handle holds one, and an open or a refresh builds one aside before it
+ * publishes it.
+ */
+struct db_index {
+	struct db_entry *entries;
+	size_t count;
+};
+
+/*
  * One pending put or delete accumulated inside an uncommitted batch.
  *
  * order records insertion sequence so that when the same key is modified more
@@ -205,8 +216,7 @@ struct ol_db {
 	char *path;
 	char *dir_path;
 	char *base_name;
-	struct db_entry *entries;
-	size_t count;
+	struct db_index index;
 	struct ol_db_watch *watches;
 };
 
@@ -278,7 +288,7 @@ static int db_header_is_newer_version(const unsigned char *bytes, size_t length)
 static int db_header_is_truncated_prefix(const unsigned char *bytes, size_t length);
 static int db_check_damaged_marker(const struct ol_db *db, int *exists_out);
 static int db_create_damaged_marker(const struct ol_db *db);
-static void db_entries_free(struct db_entry *entries, size_t count);
+static void db_index_clear(struct db_index *index);
 static void db_load_list_free(struct db_load_list *list);
 static int db_load_list_push(struct db_load_list *list, unsigned op, const unsigned char *key, uint16_t key_len, uint64_t val_offset, uint32_t val_len);
 static int db_load_rec_cmp(const void *a, const void *b);
@@ -290,19 +300,19 @@ static int db_read_valid_frame(int fd, uint64_t pos, uint64_t file_size, const u
 static int db_find_next_frame(int fd, uint64_t start_pos, uint64_t file_size, const unsigned char nonce[DB_NONCE_LEN], uint64_t min_serial, uint64_t *found_pos, uint32_t *payload_len_out, uint64_t *serial_out, unsigned char **buf_ptr, size_t *buf_cap);
 static int db_bad_tail_shows_more(int fd, uint64_t pos, uint64_t file_size, uint64_t prev_serial, int *more_out);
 static int db_verify_frames(int fd, uint64_t file_size, const unsigned char nonce[DB_NONCE_LEN], uint64_t expected_serial);
-static int db_build_index_from_list(struct db_load_list *list, struct db_entry **entries_out, size_t *count_out, uint64_t *live_bytes_out);
+static int db_build_index_from_list(struct db_load_list *list, struct db_index *index, uint64_t *live_bytes_out);
 static int db_merge_list_into_index(struct ol_db *db, struct db_load_list *list);
 static int db_choose_damaged_nonce(int fd, uint64_t file_size, const unsigned char header[DB_HEADER_LEN], unsigned char nonce_out[DB_NONCE_LEN], int *found_out);
 static int db_scan_reader(int fd, uint64_t start_pos, uint64_t file_size, const unsigned char nonce[DB_NONCE_LEN], uint64_t start_serial, struct db_load_list *list, uint64_t *end_pos_out, uint64_t *end_serial_out);
 static int db_backup_bad_file(const struct ol_db *db, int src_fd, uint64_t file_size, char **created_path_out);
 static void db_prune_bad_files(const struct ol_db *db, const char *keep_name);
-static int db_write_compacted(struct ol_db *db, int src_fd, struct db_entry *entries, size_t count, uint64_t start_serial, int write_empty_serial, int *new_fd_out, struct stat *new_st_out, unsigned char new_nonce_out[DB_NONCE_LEN], uint64_t *new_size_out, uint64_t *new_serial_out, uint64_t **new_offsets_out);
+static int db_write_compacted(struct ol_db *db, int src_fd, const struct db_index *index, uint64_t start_serial, int write_empty_serial, int *new_fd_out, struct stat *new_st_out, unsigned char new_nonce_out[DB_NONCE_LEN], uint64_t *new_size_out, uint64_t *new_serial_out, uint64_t **new_offsets_out);
 static int db_compact_locked(struct ol_db *db);
 static int db_open_writer(struct ol_db *db, unsigned *damaged_out);
 static int db_open_reader(struct ol_db *db);
 static int db_refresh_reopen_locked(struct ol_db *db);
-static size_t db_lower_bound(const struct db_entry *entries, size_t count, const char *key, size_t key_len);
-static size_t db_upper_bound(const struct db_entry *entries, size_t count, const char *key, size_t key_len);
+static size_t db_lower_bound(const struct db_index *index, const char *key, size_t key_len);
+static size_t db_upper_bound(const struct db_index *index, const char *key, size_t key_len);
 static uint64_t db_hash_key(const char *key, size_t key_len);
 static void db_watch_discard_keys_locked(struct ol_db_watch *watch);
 static void db_watch_set_all_locked(struct ol_db_watch *watch);
@@ -394,7 +404,7 @@ ol_db_open(
 fail:
 	if (handle->fd >= 0)
 		(void)close(handle->fd);
-	db_entries_free(handle->entries, handle->count);
+	db_index_clear(&handle->index);
 	free(handle->path);
 	free(handle->dir_path);
 	free(handle->base_name);
@@ -465,7 +475,7 @@ ol_db_close(
 	/* Releases the file descriptor, index entries, paths and lock. */
 	if (db->fd >= 0)
 		(void)close(db->fd);
-	db_entries_free(db->entries, db->count);
+	db_index_clear(&db->index);
 	free(db->path);
 	free(db->dir_path);
 	free(db->base_name);
@@ -662,20 +672,20 @@ ol_db_get(
 	}
 
 	/* Locates the key in the sorted index. */
-	idx = db_lower_bound(db->entries, db->count, key, key_len);
-	if (idx >= db->count) {
+	idx = db_lower_bound(&db->index, key, key_len);
+	if (idx >= db->index.count) {
 		(void)pthread_rwlock_unlock(&db->lock);
 		return ENOENT;
 	}
-	cmp = db_key_cmp(db->entries[idx].key, db->entries[idx].key_len, key, key_len);
+	cmp = db_key_cmp(db->index.entries[idx].key, db->index.entries[idx].key_len, key, key_len);
 	if (cmp != 0) {
 		(void)pthread_rwlock_unlock(&db->lock);
 		return ENOENT;
 	}
 
 	/* Allocates the return buffer with one extra byte for the trailing NUL. */
-	val_offset = db->entries[idx].val_offset;
-	val_len = db->entries[idx].val_len;
+	val_offset = db->index.entries[idx].val_offset;
+	val_len = db->index.entries[idx].val_len;
 	buf = malloc((size_t)val_len + 1U);
 	if (buf == NULL) {
 		(void)pthread_rwlock_unlock(&db->lock);
@@ -752,18 +762,18 @@ ol_db_next(
 	}
 
 	/* Finds the first candidate at or after prefix and strictly after cursor. */
-	prefix_idx = db_lower_bound(db->entries, db->count, search_prefix, prefix_len);
+	prefix_idx = db_lower_bound(&db->index, search_prefix, prefix_len);
 	if (after == NULL) {
 		idx = prefix_idx;
 	} else {
 		after_len = strlen(after);
-		idx = db_upper_bound(db->entries, db->count, after, after_len);
+		idx = db_upper_bound(&db->index, after, after_len);
 		if (idx < prefix_idx)
 			idx = prefix_idx;
 	}
 
 	/* Reports end of iteration when no entry remains. */
-	if (idx >= db->count) {
+	if (idx >= db->index.count) {
 		(void)pthread_rwlock_unlock(&db->lock);
 		return ENOENT;
 	}
@@ -771,10 +781,10 @@ ol_db_next(
 	/* Stops when the candidate no longer begins with the requested prefix. */
 	match = 1;
 	if (prefix_len > 0U) {
-		if (db->entries[idx].key_len < prefix_len) {
+		if (db->index.entries[idx].key_len < prefix_len) {
 			match = 0;
 		} else {
-			error = memcmp(db->entries[idx].key, prefix, prefix_len);
+			error = memcmp(db->index.entries[idx].key, prefix, prefix_len);
 			if (error != 0)
 				match = 0;
 		}
@@ -785,13 +795,13 @@ ol_db_next(
 	}
 
 	/* Refuses to truncate a key that does not fit in the caller's buffer. */
-	if ((size_t)db->entries[idx].key_len + 1U > room) {
+	if ((size_t)db->index.entries[idx].key_len + 1U > room) {
 		(void)pthread_rwlock_unlock(&db->lock);
 		return ERANGE;
 	}
 
 	/* Copies the key and its terminating NUL into the caller's buffer. */
-	memcpy(key, db->entries[idx].key, (size_t)db->entries[idx].key_len + 1U);
+	memcpy(key, db->index.entries[idx].key, (size_t)db->index.entries[idx].key_len + 1U);
 
 	(void)pthread_rwlock_unlock(&db->lock);
 
@@ -826,19 +836,19 @@ ol_db_count(
 
 	/* Returns the total entry count when no prefix is given. */
 	if (prefix == NULL || prefix[0] == '\0') {
-		result = db->count;
+		result = db->index.count;
 		(void)pthread_rwlock_unlock(&db->lock);
 		return result;
 	}
 
 	/* Finds the contiguous range of entries starting with prefix. */
 	prefix_len = strlen(prefix);
-	lo = db_lower_bound(db->entries, db->count, prefix, prefix_len);
-	hi = db->count;
+	lo = db_lower_bound(&db->index, prefix, prefix_len);
+	hi = db->index.count;
 	while (lo < hi) {
 		mid = lo + (hi - lo) / 2U;
-		if (db->entries[mid].key_len >= prefix_len) {
-			cmp = memcmp(db->entries[mid].key, prefix, prefix_len);
+		if (db->index.entries[mid].key_len >= prefix_len) {
+			cmp = memcmp(db->index.entries[mid].key, prefix, prefix_len);
 			if (cmp == 0) {
 				lo = mid + 1U;
 				continue;
@@ -848,7 +858,7 @@ ol_db_count(
 	}
 
 	/* Computes the count from the start and end indices of the range. */
-	mid = db_lower_bound(db->entries, db->count, prefix, prefix_len);
+	mid = db_lower_bound(&db->index, prefix, prefix_len);
 	result = lo - mid;
 
 	(void)pthread_rwlock_unlock(&db->lock);
@@ -1193,11 +1203,11 @@ ol_db_commit(
 	j = 0U;
 	new_count = 0U;
 	new_live_bytes = 0U;
-	while (i < db->count && j < uniq_count) {
-		cmp = db_key_cmp(db->entries[i].key, db->entries[i].key_len, uniq[j]->key, uniq[j]->key_len);
+	while (i < db->index.count && j < uniq_count) {
+		cmp = db_key_cmp(db->index.entries[i].key, db->index.entries[i].key_len, uniq[j]->key, uniq[j]->key_len);
 		if (cmp < 0) {
 			new_count++;
-			new_live_bytes += DB_RECORD_HEADER_LEN + (uint64_t)db->entries[i].key_len + (uint64_t)db->entries[i].val_len;
+			new_live_bytes += DB_RECORD_HEADER_LEN + (uint64_t)db->index.entries[i].key_len + (uint64_t)db->index.entries[i].val_len;
 			i++;
 		} else if (cmp == 0) {
 			if (uniq[j]->op == DB_OP_PUT) {
@@ -1214,9 +1224,9 @@ ol_db_commit(
 			j++;
 		}
 	}
-	while (i < db->count) {
+	while (i < db->index.count) {
 		new_count++;
-		new_live_bytes += DB_RECORD_HEADER_LEN + (uint64_t)db->entries[i].key_len + (uint64_t)db->entries[i].val_len;
+		new_live_bytes += DB_RECORD_HEADER_LEN + (uint64_t)db->index.entries[i].key_len + (uint64_t)db->index.entries[i].val_len;
 		i++;
 	}
 	while (j < uniq_count) {
@@ -1269,8 +1279,8 @@ ol_db_commit(
 	i = 0U;
 	j = 0U;
 	while (j < uniq_count) {
-		if (i < db->count) {
-			cmp = db_key_cmp(db->entries[i].key, db->entries[i].key_len, uniq[j]->key, uniq[j]->key_len);
+		if (i < db->index.count) {
+			cmp = db_key_cmp(db->index.entries[i].key, db->index.entries[i].key_len, uniq[j]->key, uniq[j]->key_len);
 			if (cmp < 0) {
 				i++;
 				continue;
@@ -1363,21 +1373,21 @@ ol_db_commit(
 	i = 0U;
 	j = 0U;
 	out = 0U;
-	while (i < db->count && j < uniq_count) {
-		cmp = db_key_cmp(db->entries[i].key, db->entries[i].key_len, uniq[j]->key, uniq[j]->key_len);
+	while (i < db->index.count && j < uniq_count) {
+		cmp = db_key_cmp(db->index.entries[i].key, db->index.entries[i].key_len, uniq[j]->key, uniq[j]->key_len);
 		if (cmp < 0) {
-			new_entries[out] = db->entries[i];
+			new_entries[out] = db->index.entries[i];
 			out++;
 			i++;
 		} else if (cmp == 0) {
 			if (uniq[j]->op == DB_OP_PUT) {
-				new_entries[out].key = db->entries[i].key;
+				new_entries[out].key = db->index.entries[i].key;
 				new_entries[out].key_len = uniq[j]->key_len;
 				new_entries[out].val_offset = frame_offset + rel_val_offsets[j];
 				new_entries[out].val_len = uniq[j]->val_len;
 				out++;
 			} else {
-				free(db->entries[i].key);
+				free(db->index.entries[i].key);
 			}
 			i++;
 			j++;
@@ -1393,8 +1403,8 @@ ol_db_commit(
 			j++;
 		}
 	}
-	while (i < db->count) {
-		new_entries[out] = db->entries[i];
+	while (i < db->index.count) {
+		new_entries[out] = db->index.entries[i];
 		out++;
 		i++;
 	}
@@ -1411,9 +1421,9 @@ ol_db_commit(
 	}
 
 	/* Publishes the new index and updated file state. */
-	free(db->entries);
-	db->entries = new_entries;
-	db->count = out;
+	free(db->index.entries);
+	db->index.entries = new_entries;
+	db->index.count = out;
 	db->live_bytes = new_live_bytes;
 	db->file_size = frame_offset + (uint64_t)frame_size;
 	db->read_offset = db->file_size;
@@ -2688,20 +2698,19 @@ db_create_damaged_marker(
 	return 0;
 }
 
-/* Frees a live index array and every key string it owns. */
+/* Frees a live index, every key string it owns, and leaves it empty. */
 static void
-db_entries_free(
-	struct db_entry *entries,
-	size_t count)
+db_index_clear(
+	struct db_index *index)
 {
 	size_t i;
 
 	/* Frees each key string before releasing the array. */
-	if (entries == NULL)
-		return;
-	for (i = 0U; i < count; i++)
-		free(entries[i].key);
-	free(entries);
+	for (i = 0U; i < index->count; i++)
+		free(index->entries[i].key);
+	free(index->entries);
+	index->entries = NULL;
+	index->count = 0U;
 }
 
 /* Frees a temporary load list and any key strings still owned by it. */
@@ -3248,8 +3257,7 @@ db_verify_frames(
 static int
 db_build_index_from_list(
 	struct db_load_list *list,
-	struct db_entry **entries_out,
-	size_t *count_out,
+	struct db_index *index,
 	uint64_t *live_bytes_out)
 {
 	struct db_entry *entries;
@@ -3260,8 +3268,8 @@ db_build_index_from_list(
 	int cmp;
 
 	/* Handles an empty load list without allocating. */
-	*entries_out = NULL;
-	*count_out = 0U;
+	index->entries = NULL;
+	index->count = 0U;
 	*live_bytes_out = 0U;
 	if (list->count == 0U)
 		return 0;
@@ -3327,8 +3335,8 @@ db_build_index_from_list(
 		}
 	}
 
-	*entries_out = entries;
-	*count_out = out;
+	index->entries = entries;
+	index->count = out;
 	*live_bytes_out = live_bytes;
 
 	/* Succeeded: caller owns the sorted live index. */
@@ -3377,11 +3385,11 @@ db_merge_list_into_index(
 	j = 0U;
 	new_count = 0U;
 	new_live_bytes = 0U;
-	while (i < db->count && j < uniq_count) {
-		cmp = db_key_cmp(db->entries[i].key, db->entries[i].key_len, uniq[j]->key, uniq[j]->key_len);
+	while (i < db->index.count && j < uniq_count) {
+		cmp = db_key_cmp(db->index.entries[i].key, db->index.entries[i].key_len, uniq[j]->key, uniq[j]->key_len);
 		if (cmp < 0) {
 			new_count++;
-			new_live_bytes += DB_RECORD_HEADER_LEN + (uint64_t)db->entries[i].key_len + (uint64_t)db->entries[i].val_len;
+			new_live_bytes += DB_RECORD_HEADER_LEN + (uint64_t)db->index.entries[i].key_len + (uint64_t)db->index.entries[i].val_len;
 			i++;
 		} else if (cmp == 0) {
 			if (uniq[j]->op == DB_OP_PUT) {
@@ -3398,9 +3406,9 @@ db_merge_list_into_index(
 			j++;
 		}
 	}
-	while (i < db->count) {
+	while (i < db->index.count) {
 		new_count++;
-		new_live_bytes += DB_RECORD_HEADER_LEN + (uint64_t)db->entries[i].key_len + (uint64_t)db->entries[i].val_len;
+		new_live_bytes += DB_RECORD_HEADER_LEN + (uint64_t)db->index.entries[i].key_len + (uint64_t)db->index.entries[i].val_len;
 		i++;
 	}
 	while (j < uniq_count) {
@@ -3411,7 +3419,7 @@ db_merge_list_into_index(
 		j++;
 	}
 
-	/* Allocates the merged index array before mutating db->entries. */
+	/* Allocates the merged index array before mutating db->index.entries. */
 	new_entries = NULL;
 	if (new_count > 0U) {
 		new_entries = malloc(new_count * sizeof(*new_entries));
@@ -3425,21 +3433,21 @@ db_merge_list_into_index(
 	i = 0U;
 	j = 0U;
 	out = 0U;
-	while (i < db->count && j < uniq_count) {
-		cmp = db_key_cmp(db->entries[i].key, db->entries[i].key_len, uniq[j]->key, uniq[j]->key_len);
+	while (i < db->index.count && j < uniq_count) {
+		cmp = db_key_cmp(db->index.entries[i].key, db->index.entries[i].key_len, uniq[j]->key, uniq[j]->key_len);
 		if (cmp < 0) {
-			new_entries[out] = db->entries[i];
+			new_entries[out] = db->index.entries[i];
 			out++;
 			i++;
 		} else if (cmp == 0) {
 			if (uniq[j]->op == DB_OP_PUT) {
-				new_entries[out].key = db->entries[i].key;
+				new_entries[out].key = db->index.entries[i].key;
 				new_entries[out].key_len = uniq[j]->key_len;
 				new_entries[out].val_offset = uniq[j]->val_offset;
 				new_entries[out].val_len = uniq[j]->val_len;
 				out++;
 			} else {
-				free(db->entries[i].key);
+				free(db->index.entries[i].key);
 			}
 			i++;
 			j++;
@@ -3455,8 +3463,8 @@ db_merge_list_into_index(
 			j++;
 		}
 	}
-	while (i < db->count) {
-		new_entries[out] = db->entries[i];
+	while (i < db->index.count) {
+		new_entries[out] = db->index.entries[i];
 		out++;
 		i++;
 	}
@@ -3473,13 +3481,13 @@ db_merge_list_into_index(
 	}
 
 	/* Publishes the merged index. */
-	free(db->entries);
-	db->entries = new_entries;
-	db->count = out;
+	free(db->index.entries);
+	db->index.entries = new_entries;
+	db->index.count = out;
 	db->live_bytes = new_live_bytes;
 	free(uniq);
 
-	/* Succeeded: db->entries incorporates the new frames. */
+	/* Succeeded: db->index.entries incorporates the new frames. */
 	return 0;
 }
 
@@ -3896,8 +3904,7 @@ static int
 db_write_compacted(
 	struct ol_db *db,
 	int src_fd,
-	struct db_entry *entries,
-	size_t count,
+	const struct db_index *index,
 	uint64_t start_serial,
 	int write_empty_serial,
 	int *new_fd_out,
@@ -3907,12 +3914,14 @@ db_write_compacted(
 	uint64_t *new_serial_out,
 	uint64_t **new_offsets_out)
 {
+	const struct db_entry *entries;
 	unsigned char header[DB_HEADER_LEN];
 	unsigned char empty_frame[DB_FRAME_HEADER_LEN];
 	unsigned char *frame_buf;
 	unsigned char *grown;
 	uint64_t *offsets;
 	char *new_path;
+	size_t count;
 	size_t buf_cap;
 	size_t frame_start;
 	size_t frame_end;
@@ -3929,6 +3938,10 @@ db_write_compacted(
 	int rename_result;
 	int stat_result;
 	int error;
+
+	/* The entries written, in key order, and how many. */
+	entries = index->entries;
+	count = index->count;
 
 	/* Initializes outputs and temporary allocations. */
 	*new_fd_out = -1;
@@ -4177,8 +4190,7 @@ db_compact_locked(
 	new_offsets = NULL;
 	error = db_write_compacted(db,
 				   db->fd,
-				   db->entries,
-				   db->count,
+				   &db->index,
 				   db->serial,
 				   1,
 				   &new_fd,
@@ -4190,8 +4202,8 @@ db_compact_locked(
 	if (error != 0) {
 		if (new_fd >= 0) {
 			/* Rename succeeded but directory fsync failed; switch fd and mark handle broken. */
-			for (i = 0U; i < db->count; i++)
-				db->entries[i].val_offset = new_offsets[i];
+			for (i = 0U; i < db->index.count; i++)
+				db->index.entries[i].val_offset = new_offsets[i];
 			free(new_offsets);
 			(void)close(db->fd);
 			db->fd = new_fd;
@@ -4211,8 +4223,8 @@ db_compact_locked(
 	}
 
 	/* Switches the handle to the compacted descriptor and updated offsets. */
-	for (i = 0U; i < db->count; i++)
-		db->entries[i].val_offset = new_offsets[i];
+	for (i = 0U; i < db->index.count; i++)
+		db->index.entries[i].val_offset = new_offsets[i];
 	free(new_offsets);
 	(void)close(db->fd);
 	db->fd = new_fd;
@@ -4239,7 +4251,8 @@ db_open_writer(
 	struct stat st;
 	struct stat new_st;
 	struct db_load_list list;
-	struct db_entry *entries;
+	struct db_index index;
+	struct db_index empty;
 	uint64_t *new_offsets;
 	unsigned char *buf;
 	char *new_path;
@@ -4247,7 +4260,6 @@ db_open_writer(
 	const char *keep_base;
 	size_t buf_cap;
 	size_t head_len;
-	size_t entry_count;
 	size_t i;
 	uint64_t file_size;
 	uint64_t pos;
@@ -4277,6 +4289,9 @@ db_open_writer(
 	int sync_result;
 	int write_empty_serial;
 	int error;
+
+	/* Nothing has been read yet, and a file of nothing holds no entries. */
+	memset(&empty, 0, sizeof(empty));
 
 	/* Opens or creates the database file without deleting anything yet. */
 	*damaged_out = 0U;
@@ -4401,8 +4416,7 @@ db_open_writer(
 		new_offsets = NULL;
 		error = db_write_compacted(db,
 					   fd,
-					   NULL,
-					   0U,
+					   &empty,
 					   0U,
 					   0,
 					   &new_fd,
@@ -4550,10 +4564,9 @@ db_open_writer(
 	free(buf);
 
 	/* Builds the sorted live index from all valid frames collected. */
-	entries = NULL;
-	entry_count = 0U;
+	memset(&index, 0, sizeof(index));
 	live_bytes = 0U;
-	error = db_build_index_from_list(&list, &entries, &entry_count, &live_bytes);
+	error = db_build_index_from_list(&list, &index, &live_bytes);
 	db_load_list_free(&list);
 	if (error != 0) {
 		(void)close(fd);
@@ -4566,7 +4579,7 @@ db_open_writer(
 			trunc_result = db_sys_ftruncate(fd, (off_t)good_end);
 			if (trunc_result != 0) {
 				error = errno;
-				db_entries_free(entries, entry_count);
+				db_index_clear(&index);
 				(void)close(fd);
 				return error;
 			}
@@ -4574,13 +4587,13 @@ db_open_writer(
 		sync_result = db_sys_fsync(fd);
 		if (sync_result != 0) {
 			error = errno;
-			db_entries_free(entries, entry_count);
+			db_index_clear(&index);
 			(void)close(fd);
 			return error;
 		}
 		error = db_fsync_dir(db->dir_path);
 		if (error != 0) {
-			db_entries_free(entries, entry_count);
+			db_index_clear(&index);
 			(void)close(fd);
 			return error;
 		}
@@ -4592,8 +4605,7 @@ db_open_writer(
 		db->read_offset = good_end;
 		db->serial = last_serial;
 		db->live_bytes = live_bytes;
-		db->entries = entries;
-		db->count = entry_count;
+		db->index = index;
 		if (had_damaged_marker != 0)
 			*damaged_out = 1U;
 		return 0;
@@ -4602,14 +4614,14 @@ db_open_writer(
 	/* Damaged path: persists ".damaged", copies to ".bad-<seconds>", then rewrites. */
 	error = db_create_damaged_marker(db);
 	if (error != 0) {
-		db_entries_free(entries, entry_count);
+		db_index_clear(&index);
 		(void)close(fd);
 		return error;
 	}
 	bad_path = NULL;
 	error = db_backup_bad_file(db, fd, file_size, &bad_path);
 	if (error != 0) {
-		db_entries_free(entries, entry_count);
+		db_index_clear(&index);
 		(void)close(fd);
 		return error;
 	}
@@ -4622,8 +4634,7 @@ db_open_writer(
 		write_empty_serial = 1;
 	error = db_write_compacted(db,
 				   fd,
-				   entries,
-				   entry_count,
+				   &index,
 				   last_serial,
 				   write_empty_serial,
 				   &new_fd,
@@ -4639,7 +4650,7 @@ db_open_writer(
 			(void)unlink(bad_path);
 		free(bad_path);
 		free(new_offsets);
-		db_entries_free(entries, entry_count);
+		db_index_clear(&index);
 		(void)close(fd);
 		return error;
 	}
@@ -4650,8 +4661,8 @@ db_open_writer(
 		keep_base = bad_path;
 
 	/* Updates entry value offsets to point into the freshly written file. */
-	for (i = 0U; i < entry_count; i++)
-		entries[i].val_offset = new_offsets[i];
+	for (i = 0U; i < index.count; i++)
+		index.entries[i].val_offset = new_offsets[i];
 	free(new_offsets);
 	(void)close(fd);
 	db_prune_bad_files(db, keep_base);
@@ -4666,8 +4677,7 @@ db_open_writer(
 	db->read_offset = new_size;
 	db->serial = new_serial;
 	db->live_bytes = live_bytes;
-	db->entries = entries;
-	db->count = entry_count;
+	db->index = index;
 	memcpy(db->nonce, new_nonce, DB_NONCE_LEN);
 	*damaged_out = 1U;
 
@@ -4683,9 +4693,8 @@ db_open_reader(
 	unsigned char header[DB_HEADER_LEN];
 	struct stat st;
 	struct db_load_list list;
-	struct db_entry *entries;
+	struct db_index index;
 	size_t head_len;
-	size_t entry_count;
 	uint64_t file_size;
 	uint64_t end_pos;
 	uint64_t end_serial;
@@ -4784,10 +4793,9 @@ db_open_reader(
 	}
 
 	/* Builds the sorted live index from the validated prefix. */
-	entries = NULL;
-	entry_count = 0U;
+	memset(&index, 0, sizeof(index));
 	live_bytes = 0U;
-	error = db_build_index_from_list(&list, &entries, &entry_count, &live_bytes);
+	error = db_build_index_from_list(&list, &index, &live_bytes);
 	db_load_list_free(&list);
 	if (error != 0)
 		return error;
@@ -4797,8 +4805,7 @@ db_open_reader(
 	db->read_offset = end_pos;
 	db->serial = end_serial;
 	db->live_bytes = live_bytes;
-	db->entries = entries;
-	db->count = entry_count;
+	db->index = index;
 
 	/* Succeeded: reader handle is ready. */
 	return 0;
@@ -4820,14 +4827,14 @@ db_refresh_reopen_locked(
 	if (error != 0) {
 		if (temp.fd >= 0)
 			(void)close(temp.fd);
-		db_entries_free(temp.entries, temp.count);
+		db_index_clear(&temp.index);
 		return error;
 	}
 
 	/* Replaces the old descriptor and index with the freshly read state. */
 	if (db->fd >= 0)
 		(void)close(db->fd);
-	db_entries_free(db->entries, db->count);
+	db_index_clear(&db->index);
 	db->fd = temp.fd;
 	db->dev = temp.dev;
 	db->ino = temp.ino;
@@ -4837,8 +4844,7 @@ db_refresh_reopen_locked(
 	db->read_offset = temp.read_offset;
 	db->serial = temp.serial;
 	db->live_bytes = temp.live_bytes;
-	db->entries = temp.entries;
-	db->count = temp.count;
+	db->index = temp.index;
 
 	/* Succeeded: handle now reflects the replaced file. */
 	return 0;
@@ -4847,8 +4853,7 @@ db_refresh_reopen_locked(
 /* Returns the first index in entries whose key is greater than or equal to key. */
 static size_t
 db_lower_bound(
-	const struct db_entry *entries,
-	size_t count,
+	const struct db_index *index,
 	const char *key,
 	size_t key_len)
 {
@@ -4859,10 +4864,10 @@ db_lower_bound(
 
 	/* Binary searches for the insertion point of key. */
 	lo = 0U;
-	hi = count;
+	hi = index->count;
 	while (lo < hi) {
 		mid = lo + (hi - lo) / 2U;
-		cmp = db_key_cmp(entries[mid].key, entries[mid].key_len, key, key_len);
+		cmp = db_key_cmp(index->entries[mid].key, index->entries[mid].key_len, key, key_len);
 		if (cmp < 0)
 			lo = mid + 1U;
 		else
@@ -4876,8 +4881,7 @@ db_lower_bound(
 /* Returns the first index in entries whose key is strictly greater than key. */
 static size_t
 db_upper_bound(
-	const struct db_entry *entries,
-	size_t count,
+	const struct db_index *index,
 	const char *key,
 	size_t key_len)
 {
@@ -4888,10 +4892,10 @@ db_upper_bound(
 
 	/* Binary searches for the first entry strictly past key. */
 	lo = 0U;
-	hi = count;
+	hi = index->count;
 	while (lo < hi) {
 		mid = lo + (hi - lo) / 2U;
-		cmp = db_key_cmp(entries[mid].key, entries[mid].key_len, key, key_len);
+		cmp = db_key_cmp(index->entries[mid].key, index->entries[mid].key_len, key, key_len);
 		if (cmp <= 0)
 			lo = mid + 1U;
 		else
