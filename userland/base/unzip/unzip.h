@@ -58,6 +58,11 @@
 #define UNZIP_LOAD_DAMAGED	6
 #define UNZIP_LOAD_OVERLAP	7
 
+/* What unzip_entry_place reports. */
+#define UNZIP_PLACE_OK		0
+#define UNZIP_PLACE_BROKEN	1	/* the entry does not lie where the directory says; it is marked broken */
+#define UNZIP_PLACE_UNREAD	2	/* its header could not be read; nothing changed */
+
 /* What unzip_entry_read reports. */
 #define UNZIP_READ_OK		0
 #define UNZIP_READ_ENCRYPTED	1
@@ -81,7 +86,8 @@
  * name is the converted name, owned by the entry and set by unzip_names.
  * The positions and the packed length lie within the file, and so fit an
  * off_t; the expanded length is what the archive claims, kept in 64 bits
- * so that a claim past a 32-bit off_t is not cut short.
+ * so that a claim past a 32-bit off_t is not cut short.  data, where the
+ * bytes begin, is not known while unplaced is set.
  */
 struct unzip_entry {
 	const unsigned char *raw;
@@ -100,6 +106,7 @@ struct unzip_entry {
 	off_t data;
 	time_t mtime;
 	int broken;
+	int unplaced;
 	int nul;
 	int directory;
 };
@@ -110,9 +117,11 @@ typedef int (*unzip_source)(void *context, void *buffer, size_t size, off_t posi
 /*
  * One open archive: where its bytes come from, its length, how much of it may
  * be held, where the central directory starts, the copy of it and the entries
- * read from it.  Whoever calls unzip_load sets the first five; central_max is
+ * read from it.  Whoever calls unzip_load sets the first six; central_max is
  * the most bytes of the central directory and count_max the most entries that
- * are taken, 0 for no bound.
+ * are taken, 0 for no bound.  With later 0 each entry's local header is read
+ * with the directory; with later 1 it is read when unzip_entry_place asks for
+ * it, which spares a slow source one reading for every entry.
  */
 struct unzip_archive {
 	unzip_source source;
@@ -120,6 +129,7 @@ struct unzip_archive {
 	off_t length;
 	size_t central_max;
 	size_t count_max;
+	int later;
 	off_t directory_start;
 	unsigned char *central;
 	size_t central_size;
@@ -164,6 +174,7 @@ int unzip_open(struct unzip_archive *archive, const char *path);
 void unzip_close(struct unzip_archive *archive);
 int unzip_load(struct unzip_archive *archive);
 void unzip_unload(struct unzip_archive *archive);
+int unzip_entry_place(const struct unzip_archive *archive, struct unzip_entry *entry);
 int unzip_read(const struct unzip_archive *archive, void *buffer, size_t size, off_t position);
 
 int unzip_charset_parse(const char *word, int *charset);

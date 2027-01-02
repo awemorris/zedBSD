@@ -8,7 +8,7 @@
 /*
  * Reads the central directory of a ZIP archive (end.c finds it) with its
  * extra fields, and the local headers, which only say where each entry's
- * data begins.
+ * data begins.  The local headers may be left to be read entry by entry.
  *
  * Nothing the archive says about sizes or counts is trusted: every position
  * is checked against the file before it is used, the entries are counted by
@@ -42,7 +42,8 @@ struct entry_span {
 static int parse_directory(struct unzip_archive *archive, uint64_t shift);
 static int parse_record(struct unzip_archive *archive, const unsigned char *record, struct unzip_entry *entry, uint64_t shift);
 static int parse_extras(const unsigned char *record, struct unzip_entry *entry, uint64_t *unpacked, uint64_t *packed, uint64_t *local, unsigned int *disk);
-static void parse_local(const struct unzip_archive *archive, struct unzip_entry *entry);
+static void place_record(const struct unzip_archive *archive, struct unzip_entry *entry);
+static int mark_broken(struct unzip_entry *entry);
 static int check_overlaps(const struct unzip_archive *archive);
 static int compare_spans(const void *left, const void *right);
 static time_t dos_time(unsigned int date, unsigned int clock);
@@ -51,8 +52,8 @@ static time_t dos_time(unsigned int date, unsigned int clock);
  * Reads the central directory of an archive and makes an entry from each of
  * its records.
  *
- * source, context, length and the bounds are set by the caller and the rest
- * is zero.
+ * source, context, length, the bounds and later are set by the caller and the
+ * rest is zero.
  * Returns UNZIP_LOAD_OK, or why not.  unzip_unload releases what was made,
  * also after a failure.
  */
@@ -128,6 +129,69 @@ unzip_unload(
 	archive->central = NULL;
 	archive->central_size = 0;
 	archive->directory_start = 0;
+}
+
+/*
+ * Reads the local header of an entry and learns where its data begins.
+ *
+ * Returns UNZIP_PLACE_OK with data filled in, UNZIP_PLACE_BROKEN with the
+ * entry marked broken, or UNZIP_PLACE_UNREAD with nothing changed, so that
+ * it can be asked again.  An entry whose place is known is not read again.
+ */
+int
+unzip_entry_place(
+	const struct unzip_archive *archive,
+	struct unzip_entry *entry)
+{
+	unsigned char header[ZIP_LOCAL_SIZE];
+	off_t skip;
+	off_t data;
+	int error;
+	int result;
+
+	/* A broken entry stays broken. */
+	if (entry->broken != 0)
+		return UNZIP_PLACE_BROKEN;
+
+	/* A place that is known needs no reading. */
+	if (entry->unplaced == 0)
+		return UNZIP_PLACE_OK;
+
+	/* The header, and the data after it, lie before the central directory. */
+	if (entry->local > archive->directory_start - (off_t)ZIP_LOCAL_SIZE) {
+		result = mark_broken(entry);
+		return result;
+	}
+
+	/* A header that cannot be read says nothing of the entry. */
+	error = unzip_read(archive, header, sizeof(header), entry->local);
+	if (error != 0)
+		return UNZIP_PLACE_UNREAD;
+
+	/* What is there must be a local header. */
+	if (unzip_get32(header) != ZIP_LOCAL) {
+		result = mark_broken(entry);
+		return result;
+	}
+
+	/* The local name and extra may differ in length from the central ones. */
+	skip = (off_t)ZIP_LOCAL_SIZE + (off_t)unzip_get16(header + 26) + (off_t)unzip_get16(header + 28);
+	if (skip > archive->directory_start - entry->local) {
+		result = mark_broken(entry);
+		return result;
+	}
+
+	/* The data, all of it, lies before the central directory too. */
+	data = entry->local + skip;
+	if (entry->packed > archive->directory_start - data) {
+		result = mark_broken(entry);
+		return result;
+	}
+
+	/* Succeeded: the entry lies where it says. */
+	entry->data = data;
+	entry->unplaced = 0;
+	return UNZIP_PLACE_OK;
 }
 
 /*
@@ -307,7 +371,7 @@ parse_record(
 	entry->local = (off_t)(local + shift);
 
 	/* The local header says where the data begins. */
-	parse_local(archive, entry);
+	place_record(archive, entry);
 
 	/* Succeeded: the entry is filled in. */
 	return UNZIP_SUCCESS;
@@ -410,36 +474,45 @@ parse_extras(
 	return UNZIP_SUCCESS;
 }
 
-/* Reads the local header for the data's place; marks the entry broken when it does not fit. */
+/* Places an entry as its record is read, or leaves it to be placed later with what the directory alone can check. */
 static void
-parse_local(
+place_record(
 	const struct unzip_archive *archive,
 	struct unzip_entry *entry)
 {
-	unsigned char header[ZIP_LOCAL_SIZE];
-	off_t skip;
-	int error;
+	int placed;
 
-	/* The header, and the data after it, lie before the central directory. */
+	/* Without later, the header is read now and one that cannot be read breaks the entry. */
+	entry->unplaced = 1;
+	if (archive->later == 0) {
+		placed = unzip_entry_place(archive, entry);
+		if (placed == UNZIP_PLACE_UNREAD)
+			(void)mark_broken(entry);
+		return;
+	}
+
+	/* The header's fixed part lies before the central directory. */
+	if (entry->local > archive->directory_start - (off_t)ZIP_LOCAL_SIZE) {
+		(void)mark_broken(entry);
+		return;
+	}
+
+	/* So does the data, which begins after that part; checked second, so that the difference is not negative. */
+	if (entry->packed > archive->directory_start - entry->local - (off_t)ZIP_LOCAL_SIZE)
+		(void)mark_broken(entry);
+}
+
+/* Marks an entry that does not lie where the directory says; returns UNZIP_PLACE_BROKEN. */
+static int
+mark_broken(
+	struct unzip_entry *entry)
+{
+	/* A broken entry has no place left to learn. */
 	entry->broken = 1;
-	if (entry->local > archive->directory_start - (off_t)ZIP_LOCAL_SIZE)
-		return;
-	error = unzip_read(archive, header, sizeof(header), entry->local);
-	if (error != 0)
-		return;
-	if (unzip_get32(header) != ZIP_LOCAL)
-		return;
+	entry->unplaced = 0;
 
-	/* The local name and extra may differ in length from the central ones. */
-	skip = (off_t)ZIP_LOCAL_SIZE + (off_t)unzip_get16(header + 26) + (off_t)unzip_get16(header + 28);
-	if (skip > archive->directory_start - entry->local)
-		return;
-	entry->data = entry->local + skip;
-	if (entry->packed > archive->directory_start - entry->data)
-		return;
-
-	/* The entry lies where it says. */
-	entry->broken = 0;
+	/* What unzip_entry_place reports for it. */
+	return UNZIP_PLACE_BROKEN;
 }
 
 /* Refuses entries whose header and data overlap another's; returns UNZIP_LOAD_*. */
@@ -461,7 +534,17 @@ check_overlaps(
 		if (archive->entries[i].broken != 0)
 			continue;
 		spans[count].start = archive->entries[i].local;
-		spans[count].end = archive->entries[i].data + archive->entries[i].packed;
+
+		/*
+		 * An entry whose header is not read yet is taken to have data
+		 * right after the header's fixed part.  That misses the length of
+		 * the local name and extra, but still finds entries that point at
+		 * the same data again and again.
+		 */
+		if (archive->entries[i].unplaced != 0)
+			spans[count].end = archive->entries[i].local + (off_t)ZIP_LOCAL_SIZE + archive->entries[i].packed;
+		else
+			spans[count].end = archive->entries[i].data + archive->entries[i].packed;
 		count++;
 	}
 
