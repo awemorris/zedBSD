@@ -800,6 +800,9 @@ struct kl_window {
 	uint32_t text_commits;
 	uint32_t text_since;
 	int32_t text_cursor[4];
+
+	/* Set while the title bar asks for the text of its field: the caret the widgets give is in the bar, and the bar tells it moved. */
+	int text_caret_skip;
 	char text_commit[KEIUI_TEXT_COMMIT];
 	/*
 	 * A text to commit or a deletion came and the text around the caret

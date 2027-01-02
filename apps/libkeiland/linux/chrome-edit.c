@@ -513,6 +513,8 @@ edit_text_input(
 {
 	struct kl_window *window;
 	struct chrome_field_text program;
+	struct kl_rect caret;
+	int wanted;
 	int x;
 	int y;
 	int width;
@@ -531,18 +533,41 @@ edit_text_input(
 	window->text_ui_secret = chrome->field_text.secret;
 	window->text_ui_told = chrome->field_text.told;
 
-	/* On for the field, with the text around its caret. */
-	chrome->edit_own_text = 1;
-	kl_ui_window_text(chrome->ui, window);
-
-	/* Its caret, which the widgets gave in the bar's units, moved up into the window's pixels. */
-	if (window->text_wanted) {
-		x = (int)keiui_window_pixels(window, (double)window->text_cursor[0]);
-		y = (int)keiui_window_pixels(window, (double)(window->text_cursor[1] - KEIUI_CHROME_HEIGHT));
-		width = (int)keiui_window_pixels(window, (double)window->text_cursor[2]);
-		height = (int)keiui_window_pixels(window, (double)window->text_cursor[3]);
-		kl_window_text_cursor(window, x, y, width, height);
+	/* The field's caret, which the widgets give in the bar's units, moved up into the window's pixels above its surface. */
+	x = 0;
+	y = 0;
+	width = 0;
+	height = 0;
+	wanted = kl_ui_text_wanted(chrome->ui, &caret);
+	if (wanted) {
+		x = (int)keiui_window_pixels(window, (double)caret.x);
+		y = (int)keiui_window_pixels(window, (double)(caret.y - KEIUI_CHROME_HEIGHT));
+		width = (int)keiui_window_pixels(window, (double)caret.width);
+		height = (int)keiui_window_pixels(window, (double)caret.height);
 	}
+
+	/* A text input that is off comes on with that caret, so it is noted before. */
+	if (wanted && !window->text_enabled) {
+		window->text_cursor[0] = x;
+		window->text_cursor[1] = y;
+		window->text_cursor[2] = width;
+		window->text_cursor[3] = height;
+	}
+
+	/*
+	 * On for the field, with the text around its caret.  The widgets' own
+	 * caret is not told: told in turn with the moved one, each frame would
+	 * change it twice, and the input method answers a change with its
+	 * composing again, which draws the next frame.
+	 */
+	chrome->edit_own_text = 1;
+	window->text_caret_skip = 1;
+	kl_ui_window_text(chrome->ui, window);
+	window->text_caret_skip = 0;
+
+	/* The moved caret, told when it changed. */
+	if (wanted && window->text_wanted)
+		kl_window_text_cursor(window, x, y, width, height);
 	chrome->edit_own_text = 0;
 
 	/* The field's notes kept, the program's back. */

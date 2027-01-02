@@ -277,6 +277,10 @@ kl_window_text_cursor(
 		return;
 	}
 
+	/* The title bar asks for its field's text: the widgets give the caret in the bar, which the bar moves up and tells itself. */
+	if (window->text_caret_skip)
+		return;
+
 	/* The same as before: nothing to say. */
 	if (window->text_cursor[0] == x && window->text_cursor[1] == y && window->text_cursor[2] == width && window->text_cursor[3] == height)
 		return;
