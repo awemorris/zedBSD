@@ -2773,6 +2773,13 @@ keiui_window_content(
 	window->width = width;
 	window->height = height;
 	(void)window_scale_resize(window);
+
+	/*
+	 * The surface's logical size and geometry go before the application
+	 * draws: a program with its own presenter sends no frame through the
+	 * library, and its next commit takes them.
+	 */
+	window_viewport_send(window);
 	(void)window_push(window, KL_WINDOW_RESIZE);
 }
 
