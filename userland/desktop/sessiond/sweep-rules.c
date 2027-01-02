@@ -11,8 +11,9 @@
  * The processes are asked to end with SIGTERM, and the sweep goes on as
  * soon as none is left; the next session or the greeter then takes the
  * screen in a fraction of a second.  Processes that are still there after
- * SESSIOND_SWEEP_LIMIT_MS are made to go with SIGKILL, sent again at every
- * step until none is left or SESSIOND_SWEEP_KILL_MS has passed.
+ * the caller's time (SESSIOND_SWEEP_LIMIT_MS, less while the machine stops)
+ * are made to go with SIGKILL, sent again at every step until none is left
+ * or SESSIOND_SWEEP_KILL_MS has passed.
  *
  * A session told to end is waited for SESSIOND_LEAVE_LIMIT_MS, then killed,
  * and left behind SESSIOND_LEAVE_KILL_MS after that.
@@ -24,9 +25,9 @@
 #include <stddef.h>
 
 /*
- * Asks the user's processes to end, waits until none is left or the limit
- * has passed, and kills what is still there until none is left.  kill_now
- * kills at once, without asking first.
+ * Asks the user's processes to end, waits until none is left or ask_ms
+ * milliseconds have passed, and kills what is still there until none is
+ * left.  An ask_ms of 0 kills at once, without asking first.
  *
  * Returns 1 when none was seen to be left, 0 when some still were after the
  * kill's limit.
@@ -35,14 +36,14 @@ int
 sessiond_sweep_run(
 	const struct sessiond_sweep_ops *ops,
 	void *context,
-	int kill_now)
+	long long ask_ms)
 {
 	long long start;
 	long long elapsed;
 	int left;
 
 	/* Asks them to end, and looks again every step until none is left or the limit has passed. */
-	if (!kill_now) {
+	if (ask_ms > 0) {
 		start = ops->now(context);
 		ops->send(context, SIGTERM);
 		for (;;) {
@@ -50,7 +51,7 @@ sessiond_sweep_run(
 			if (!left)
 				return 1;
 			elapsed = ops->now(context) - start;
-			if (elapsed >= SESSIOND_SWEEP_LIMIT_MS)
+			if (elapsed >= ask_ms)
 				break;
 			ops->pause(context, SESSIOND_SWEEP_STEP_MS);
 		}
