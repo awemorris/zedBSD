@@ -16,6 +16,9 @@
 
 #include "userland/desktop/libonline/control.h"
 
+#include <stddef.h>
+#include <stdint.h>
+
 /* The kind's operations (docs/architecture/cloud-storage.md). */
 #define CL_OP_FILES		(OL_OP_KIND_BASE + 0U)
 #define CL_OP_MARKS		(OL_OP_KIND_BASE + 1U)
@@ -28,6 +31,8 @@
 #define CL_OP_AGAIN		(OL_OP_KIND_BASE + 8U)
 #define CL_OP_DROP		(OL_OP_KIND_BASE + 9U)
 
+struct cl_run_view;
+struct cl_seen;
 struct mj_value;
 struct ol_worker;
 
@@ -45,5 +50,15 @@ int cl_control(struct ol_worker *worker, unsigned op, struct mj_value *json, str
  * time in the order they came.  ENOTSUP for the rest.
  */
 int cl_control_command(unsigned op, struct mj_value *json, struct mj_value **answer);
+
+/*
+ * The object a path under view's mount names, and what the tree tells of it in
+ * seen (good while the account is locked); EINVAL for a path not under this
+ * mount.  The account is locked by the caller.
+ */
+int cl_control_resolve(struct cl_run_view *view, const char *path, struct cl_seen *seen, char *object, size_t room);
+
+/* Reports 1 when the store holds the whole of this version of object, of this size. */
+int cl_control_present(struct cl_run_view *view, const char *object, const char *version, uint64_t size);
 
 #endif

@@ -301,7 +301,6 @@ static int control_set_has(const struct control_set *set, const char *object);
 static int control_string_compare(const void *left, const void *right);
 static void control_set_free(struct control_set *set);
 static int control_array_add(struct mj_value *array, const char *text);
-static int control_resolve(struct cl_run_view *view, const char *path, struct cl_seen *seen, char *object, size_t room);
 static int control_under(const char *mount, const char *path);
 static int control_trash(struct mj_value *json, struct mj_value **answer);
 static int control_trash_each(void *context, struct cl_run_view *view);
@@ -430,6 +429,83 @@ cl_control_command(
 	else
 		error = ENOTSUP;
 	return error;
+}
+
+/*
+ * Finds the object a path under an account's mount names, byte for byte, from
+ * the top; the mount itself is the top folder.  EINVAL for a path that is not
+ * under this mount.  The account is locked.
+ */
+int
+cl_control_resolve(
+	struct cl_run_view *view,
+	const char *path,
+	struct cl_seen *seen,
+	char *object,
+	size_t room)
+{
+	const char *rest;
+	const char *end;
+	char name[NAME_MAX + 1U];
+	size_t length;
+	int under;
+	int error;
+
+	under = control_under(view->path, path);
+	if (under == 0)
+		return EINVAL;
+	memset(seen, 0, sizeof(*seen));
+	seen->kind = CL_FOLDER;
+	(void)snprintf(object, room, "%s", view->account->root_id);
+	rest = path + strlen(view->path);
+	for (;;) {
+		while (*rest == '/')
+			rest++;
+		if (*rest == '\0')
+			break;
+		end = strchr(rest, '/');
+		length = end != NULL ? (size_t)(end - rest) : strlen(rest);
+		if (length > NAME_MAX)
+			return ENAMETOOLONG;
+		memcpy(name, rest, length);
+		name[length] = '\0';
+		error = cl_tree_find(view->account->tree, object, name, seen);
+		if (error != 0)
+			return error;
+		(void)snprintf(object, room, "%s", seen->object);
+		rest += length;
+	}
+
+	/* Succeeded: the object. */
+	return 0;
+}
+
+/*
+ * Reports 1 when the store holds the whole of a version of an object, of the
+ * size given, so that it is read on this computer.
+ */
+int
+cl_control_present(
+	struct cl_run_view *view,
+	const char *object,
+	const char *version,
+	uint64_t size)
+{
+	struct cl_copy copy;
+	const char *held;
+	int differs;
+	int present;
+	int error;
+
+	memset(&copy, 0, sizeof(copy));
+	error = cl_store_copy(view->store, object, &copy);
+	if (error != 0)
+		return 0;
+	held = copy.version != NULL ? copy.version : "";
+	differs = strcmp(held, version);
+	present = copy.ranges.whole != 0U && copy.size == size && differs == 0;
+	cl_copy_clear(&copy);
+	return present;
 }
 
 /* FILES: {"section":"failed"|"moving"|"recent","after":key}. */
@@ -1961,7 +2037,7 @@ control_marks_each(
 	memset(&moving, 0, sizeof(moving));
 	memset(&failed, 0, sizeof(failed));
 	cl_account_lock(view->account);
-	error = control_resolve(view, request->path, &folder, object, sizeof(object));
+	error = cl_control_resolve(view, request->path, &folder, object, sizeof(object));
 	if (error == 0)
 		error = control_marks_sets(view, &moving, &failed);
 
@@ -2173,54 +2249,6 @@ control_array_add(
 	return 0;
 }
 
-/*
- * The object a path under an account's mount names, byte for byte, from the
- * top; the mount itself is the top folder.  The account is locked.
- */
-static int
-control_resolve(
-	struct cl_run_view *view,
-	const char *path,
-	struct cl_seen *seen,
-	char *object,
-	size_t room)
-{
-	const char *rest;
-	const char *end;
-	char name[NAME_MAX + 1U];
-	size_t length;
-	int under;
-	int error;
-
-	under = control_under(view->path, path);
-	if (under == 0)
-		return EINVAL;
-	memset(seen, 0, sizeof(*seen));
-	seen->kind = CL_FOLDER;
-	(void)snprintf(object, room, "%s", view->account->root_id);
-	rest = path + strlen(view->path);
-	for (;;) {
-		while (*rest == '/')
-			rest++;
-		if (*rest == '\0')
-			break;
-		end = strchr(rest, '/');
-		length = end != NULL ? (size_t)(end - rest) : strlen(rest);
-		if (length > NAME_MAX)
-			return ENAMETOOLONG;
-		memcpy(name, rest, length);
-		name[length] = '\0';
-		error = cl_tree_find(view->account->tree, object, name, seen);
-		if (error != 0)
-			return error;
-		(void)snprintf(object, room, "%s", seen->object);
-		rest += length;
-	}
-
-	/* Succeeded: the object. */
-	return 0;
-}
-
 /* 1 when path is the mount or inside it. */
 static int
 control_under(
@@ -2351,7 +2379,7 @@ control_trash_one(
 	cl_account_lock(view->account);
 	error = cl_account_sync_locked(view->account);
 	if (error == 0)
-		error = control_resolve(view, path, &seen, object, sizeof(object));
+		error = cl_control_resolve(view, path, &seen, object, sizeof(object));
 	node = 0U;
 	kind = CL_FILE;
 	if (error == 0 && (seen.read_only != 0 || seen.kind == CL_DOCUMENT || seen.kind == CL_SHORTCUT))
@@ -2373,7 +2401,7 @@ control_trash_one(
 	cl_account_lock(view->account);
 	error = cl_account_sync_locked(view->account);
 	if (error == 0)
-		error = control_resolve(view, path, &seen, object, sizeof(object));
+		error = cl_control_resolve(view, path, &seen, object, sizeof(object));
 	if (error == 0) {
 		kind = seen.kind;
 		error = control_removable(view, kind, object, 0U);
@@ -2561,7 +2589,7 @@ control_download_each(
 	/* The file, or every file in the folder. */
 	folder = 0;
 	cl_account_lock(view->account);
-	error = control_resolve(view, request->path, &seen, object, sizeof(object));
+	error = cl_control_resolve(view, request->path, &seen, object, sizeof(object));
 	differs = strcmp(view->path, request->path);
 	if (error == 0 && differs == 0)
 		error = EINVAL;
@@ -2665,20 +2693,9 @@ control_want_present(
 	struct cl_run_view *view,
 	const struct control_want *want)
 {
-	struct cl_copy copy;
-	const char *version;
-	int differs;
 	int present;
-	int error;
 
-	memset(&copy, 0, sizeof(copy));
-	error = cl_store_copy(view->store, want->object, &copy);
-	if (error != 0)
-		return 0;
-	version = copy.version != NULL ? copy.version : "";
-	differs = strcmp(version, want->version);
-	present = copy.ranges.whole != 0U && copy.size == want->size && differs == 0;
-	cl_copy_clear(&copy);
+	present = cl_control_present(view, want->object, want->version, want->size);
 	return present;
 }
 
@@ -3026,7 +3043,7 @@ control_free_each(
 	cl_account_lock(view->account);
 	error = cl_account_sync_locked(view->account);
 	if (error == 0)
-		error = control_resolve(view, request->path, &seen, object, sizeof(object));
+		error = cl_control_resolve(view, request->path, &seen, object, sizeof(object));
 	differs = strcmp(view->path, request->path);
 	if (error == 0 && differs == 0)
 		error = EINVAL;
