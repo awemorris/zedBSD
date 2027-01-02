@@ -1367,7 +1367,7 @@ desktop_band_select(
 	return;
 }
 
-/* Handles a left press: a double click opens, a click selects, a press where no item is starts a rubber band. */
+/* Handles a left press: a click selects, the second of a double click opens at its release, a press where no item is starts a rubber band. */
 static void
 desktop_press(
 	struct fm_app *app,
@@ -1383,6 +1383,7 @@ desktop_press(
 	tab = fm_ui_tab(app);
 	index = fm_desktop_item_at(app, event->x, event->y);
 	app->dirty = 1;
+	desk->press_open = 0;
 
 	/* A press on the field or the item whose name is being changed keeps the change; elsewhere it ends, keeping what was typed. */
 	if (app->focus == FM_FOCUS_RENAME) {
@@ -1412,12 +1413,16 @@ desktop_press(
 		return;
 	}
 
-	/* A second press on the same item soon after the first opens the selection. */
+	/*
+	 * A second press on the same item soon after the first can still become
+	 * a drag (a touch pad's tap and drag is a click and then a held press),
+	 * so opening waits for its release; the selection stays for the drag.
+	 */
 	if (index == desk->click_index && event->time - desk->click_ms <= DESKTOP_DOUBLE_CLICK_MS) {
 		desk->click_index = -1;
-		fm_select_only(tab, index);
-		fm_log("DESKTOP open name=%s via=double-click", tab->listing.entries[index].name);
-		fm_desktop_open_selected(app);
+		desk->press_alone = 0;
+		desk->press_open = 1;
+		fm_desktop_drag_press(app, index, event->x, event->y);
 		return;
 	}
 
