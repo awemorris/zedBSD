@@ -89,12 +89,16 @@ struct unzip_entry {
 	int directory;
 };
 
+/* Reads exactly size bytes of the archive at position; nonzero when it cannot. */
+typedef int (*unzip_source)(void *context, void *buffer, size_t size, off_t position);
+
 /*
- * One open archive: its descriptor, its length, where the central directory
- * starts, the copy of it and the entries read from it.
+ * One open archive: where its bytes come from, its length, where the central
+ * directory starts, the copy of it and the entries read from it.
  */
 struct unzip_archive {
-	int fd;
+	unzip_source source;
+	void *context;
 	off_t length;
 	off_t directory_start;
 	unsigned char *central;
@@ -138,7 +142,7 @@ typedef int (*unzip_sink)(void *context, const unsigned char *bytes, size_t coun
 
 int unzip_open(struct unzip_archive *archive, const char *path);
 void unzip_close(struct unzip_archive *archive);
-int unzip_read_at(int fd, void *buffer, size_t size, off_t position);
+int unzip_read(const struct unzip_archive *archive, void *buffer, size_t size, off_t position);
 
 int unzip_charset_parse(const char *word, int *charset);
 int unzip_names(struct unzip_archive *archive, int charset);

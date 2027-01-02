@@ -43,6 +43,13 @@ struct entry_span {
 	off_t end;
 };
 
+/* The descriptor behind an archive that was opened from a path. */
+struct open_file {
+	int fd;
+};
+
+static int read_descriptor(void *context, void *buffer, size_t size, off_t position);
+static int unzip_read_at(int fd, void *buffer, size_t size, off_t position);
 static int parse_directory(struct unzip_archive *archive, uint64_t shift);
 static int parse_record(struct unzip_archive *archive, const unsigned char *record, struct unzip_entry *entry, uint64_t shift);
 static int parse_extras(const unsigned char *record, struct unzip_entry *entry, uint64_t *unpacked, uint64_t *packed, uint64_t *local, unsigned int *disk);
@@ -63,7 +70,9 @@ unzip_open(
 	const char *path)
 {
 	struct unzip_directory place;
+	struct open_file *file;
 	struct stat status;
+	int descriptor;
 	int found;
 	int error;
 
@@ -72,14 +81,25 @@ unzip_open(
 	memset(&place, 0, sizeof(place));
 
 	/* Opens the file without waiting for a FIFO's writer. */
-	archive->fd = open(path, O_RDONLY | O_NONBLOCK);
-	if (archive->fd < 0) {
+	descriptor = open(path, O_RDONLY | O_NONBLOCK);
+	if (descriptor < 0) {
 		unzip_report(path, strerror(errno));
 		return UNZIP_NO_ARCHIVE;
 	}
 
+	/* Keeps the descriptor where unzip_close finds it. */
+	file = malloc(sizeof(*file));
+	if (file == NULL) {
+		unzip_report(path, "out of memory");
+		(void)close(descriptor);
+		return UNZIP_FAILED;
+	}
+	file->fd = descriptor;
+	archive->source = read_descriptor;
+	archive->context = file;
+
 	/* Only a regular file has a fixed length and can be read at any place. */
-	error = fstat(archive->fd, &status);
+	error = fstat(file->fd, &status);
 	if (error != 0) {
 		unzip_report(path, strerror(errno));
 		return UNZIP_NO_ARCHIVE;
@@ -119,7 +139,7 @@ unzip_open(
 	}
 
 	/* Reads it whole. */
-	error = unzip_read_at(archive->fd, archive->central, archive->central_size, archive->directory_start);
+	error = unzip_read(archive, archive->central, archive->central_size, archive->directory_start);
 	if (error != 0) {
 		unzip_report(path, "cannot read the central directory");
 		return UNZIP_BROKEN;
@@ -158,6 +178,7 @@ void
 unzip_close(
 	struct unzip_archive *archive)
 {
+	struct open_file *file;
 	size_t i;
 
 	/* The converted names belong to the entries. */
@@ -167,43 +188,33 @@ unzip_close(
 	/* The entries, the directory copy and the descriptor. */
 	free(archive->entries);
 	free(archive->central);
-	if (archive->fd >= 0)
-		(void)close(archive->fd);
+	file = archive->context;
+	if (file != NULL) {
+		(void)close(file->fd);
+		free(file);
+	}
 
 	memset(archive, 0, sizeof(*archive));
-	archive->fd = -1;
 }
 
 /*
- * Reads exactly size bytes at position.
+ * Reads exactly size bytes of an archive at position from its source.
  *
- * Returns 0, or -1 when the file ends early or cannot be read.
+ * Returns 0, or -1 when the source cannot give them.
  */
 int
-unzip_read_at(
-	int fd,
+unzip_read(
+	const struct unzip_archive *archive,
 	void *buffer,
 	size_t size,
 	off_t position)
 {
-	unsigned char *into;
-	size_t done;
-	ssize_t got;
+	int failed;
 
-	/* Reads until all of it arrived. */
-	into = buffer;
-	done = 0;
-	while (done < size) {
-		got = pread(fd, into + done, size - done, position + (off_t)done);
-		if (got < 0 && errno == EINTR)
-			continue;
-
-		/* A file that ends early does not have what was promised. */
-		if (got <= 0)
-			return -1;
-
-		done += (size_t)got;
-	}
+	/* Asks the source for exactly these bytes. */
+	failed = archive->source(archive->context, buffer, size, position);
+	if (failed != 0)
+		return -1;
 
 	/* Succeeded: the buffer is full. */
 	return 0;
@@ -240,6 +251,58 @@ unzip_get64(
 {
 	/* Low half first. */
 	return (uint64_t)unzip_get32(bytes) | ((uint64_t)unzip_get32(bytes + 4) << 32);
+}
+
+/* The source of an archive opened from a path: reads its descriptor. */
+static int
+read_descriptor(
+	void *context,
+	void *buffer,
+	size_t size,
+	off_t position)
+{
+	const struct open_file *file;
+	int failed;
+
+	/* Reads at the place from the file behind the context. */
+	file = context;
+	failed = unzip_read_at(file->fd, buffer, size, position);
+	if (failed != 0)
+		return -1;
+
+	/* Succeeded: the buffer is full. */
+	return 0;
+}
+
+/* Reads exactly size bytes of a file at position; returns 0, or -1 when it ends early or cannot be read. */
+static int
+unzip_read_at(
+	int fd,
+	void *buffer,
+	size_t size,
+	off_t position)
+{
+	unsigned char *into;
+	size_t done;
+	ssize_t got;
+
+	/* Reads until all of it arrived. */
+	into = buffer;
+	done = 0;
+	while (done < size) {
+		got = pread(fd, into + done, size - done, position + (off_t)done);
+		if (got < 0 && errno == EINTR)
+			continue;
+
+		/* A file that ends early does not have what was promised. */
+		if (got <= 0)
+			return -1;
+
+		done += (size_t)got;
+	}
+
+	/* Succeeded: the buffer is full. */
+	return 0;
 }
 
 /* Makes an entry from each central record; returns an exit status. */
@@ -472,7 +535,7 @@ parse_local(
 	entry->broken = 1;
 	if (entry->local > archive->directory_start - (off_t)ZIP_LOCAL_SIZE)
 		return;
-	error = unzip_read_at(archive->fd, header, sizeof(header), entry->local);
+	error = unzip_read(archive, header, sizeof(header), entry->local);
 	if (error != 0)
 		return;
 	if (unzip_get32(header) != ZIP_LOCAL)

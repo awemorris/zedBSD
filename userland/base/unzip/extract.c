@@ -157,7 +157,7 @@ read_stored(
 		count = EXTRACT_CHUNK;
 		if (state->left < (off_t)count)
 			count = (size_t)state->left;
-		error = unzip_read_at(archive->fd, state->input, count, state->at);
+		error = unzip_read(archive, state->input, count, state->at);
 		if (error != 0)
 			return UNZIP_READ_ARCHIVE;
 		state->at += (off_t)count;
@@ -221,7 +221,7 @@ inflate_stream(
 			count = EXTRACT_CHUNK;
 			if (state->left < (off_t)count)
 				count = (size_t)state->left;
-			error = unzip_read_at(archive->fd, state->input, count, state->at);
+			error = unzip_read(archive, state->input, count, state->at);
 			if (error != 0)
 				return UNZIP_READ_ARCHIVE;
 			state->at += (off_t)count;
