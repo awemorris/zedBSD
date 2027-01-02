@@ -2585,10 +2585,18 @@ tree_stage_input(
 		error = cl_arena_text(tree->arena, item->name, &stage->item_name);
 		if (error == 0)
 			error = cl_arena_text(tree->arena, item->version, &stage->item_version);
-		if (error == 0)
-			error = cl_arena_text(tree->arena, item->url, &stage->item_url);
 		if (error != 0)
 			return error;
+
+		/*
+		 * Keeps the URL of a document or a shortcut only: a service gives a
+		 * page for every file, but only a link's is ever read.
+		 */
+		if (item->kind == CL_DOCUMENT || item->kind == CL_SHORTCUT) {
+			error = cl_arena_text(tree->arena, item->url, &stage->item_url);
+			if (error != 0)
+				return error;
+		}
 		if (item->parent != NULL && item->parent[0] != '\0') {
 			res_parent = tree_resolve(tree, item->parent);
 			error = tree_obj_ensure(tree, res_parent, &stage->svc_parent_obj);
