@@ -44,6 +44,8 @@ msg	This file is not on this computer yet. Opening it will download it from the 
 msg	Download Now	Jetzt herunterladen
 # userland/desktop/locale/files.keys:24, userland/desktop/files/cloud.c:570, userland/desktop/files/cloud.c:596
 msg	Could not download this file.	Diese Datei konnte nicht heruntergeladen werden.
+# userland/desktop/files/cloud.c:1653
+msg	Could not download this folder.	Dieser Ordner konnte nicht heruntergeladen werden.
 # userland/desktop/locale/files.keys:25
 msg	Cloud documents cannot be moved. Open them from the cloud website.	Cloud-Dokumente können nicht verschoben werden. Öffnen Sie sie auf der Cloud-Website.
 # userland/desktop/files/cloud.c:348, userland/desktop/files/cloud.c:628, userland/desktop/files/cloud.c:653
@@ -54,6 +56,10 @@ msg	Not enough free space on this computer.	Nicht genügend freier Speicherplatz
 msg	Could not free up space.	Speicherplatz konnte nicht freigegeben werden.
 # userland/desktop/files/cloud.c:1446
 msg	This file is in use and cannot be freed.	Diese Datei wird verwendet und kann nicht freigegeben werden.
+# userland/desktop/files/cloud.c:1703
+msg	Some files were kept because they are open or still syncing.	Einige Dateien wurden behalten, weil sie geöffnet sind oder noch synchronisiert werden.
+# userland/desktop/files/cloud.c:1705
+msg	Nothing here takes up space on this computer.	Hier belegt nichts Speicherplatz auf diesem Computer.
 # userland/desktop/files/cloud.c:1498, userland/desktop/files/cloud.c:1562
 msg	Please delete this item from the cloud website.	Bitte löschen Sie dieses Objekt auf der Cloud-Website.
 # userland/desktop/files/cloud.c:1548

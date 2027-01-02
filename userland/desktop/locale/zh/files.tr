@@ -44,6 +44,8 @@ msg	This file is not on this computer yet. Opening it will download it from the 
 msg	Download Now	立即下载
 # userland/desktop/locale/files.keys:24, userland/desktop/files/cloud.c:570, userland/desktop/files/cloud.c:596
 msg	Could not download this file.	无法下载此文件。
+# userland/desktop/files/cloud.c:1653
+msg	Could not download this folder.	无法下载此文件夹。
 # userland/desktop/locale/files.keys:25
 msg	Cloud documents cannot be moved. Open them from the cloud website.	无法移动云文档。请从云端网站打开它们。
 # userland/desktop/files/cloud.c:348, userland/desktop/files/cloud.c:628, userland/desktop/files/cloud.c:653
@@ -54,6 +56,10 @@ msg	Not enough free space on this computer.	此计算机上可用空间不足。
 msg	Could not free up space.	无法释放空间。
 # userland/desktop/files/cloud.c:1446
 msg	This file is in use and cannot be freed.	此文件正在使用中，无法释放。
+# userland/desktop/files/cloud.c:1703
+msg	Some files were kept because they are open or still syncing.	部分文件已打开或仍在同步，因此予以保留。
+# userland/desktop/files/cloud.c:1705
+msg	Nothing here takes up space on this computer.	此处没有占用此计算机空间的内容。
 # userland/desktop/files/cloud.c:1498, userland/desktop/files/cloud.c:1562
 msg	Please delete this item from the cloud website.	请从云端网站删除此项目。
 # userland/desktop/files/cloud.c:1548

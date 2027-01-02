@@ -3260,6 +3260,11 @@ Thumbnails, content sniffing, Quick Look previews, and Get Info skip opening
 `AWAY` files and rely on filename extensions (showing previously cached
 thumbnails when size and modification time match); the preview pane displays a
 **Download Now** button for `AWAY` files.
+The context menu of a folder inside a cloud folder, other than an account's
+top folder, always offers **Download Now** and **Free Up Space on This
+Computer**, without looking inside it; the daemon does the walking, and Files
+sums the `FREE` replies of one selection and says once, after the last one,
+that some files were kept or that nothing there took up space.
 
 ## Files and servers
 
