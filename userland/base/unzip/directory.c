@@ -54,6 +54,7 @@ static time_t dos_time(unsigned int date, unsigned int clock);
  *
  * source, context, length, the bounds and later are set by the caller and the
  * rest is zero.
+ *
  * Returns UNZIP_LOAD_OK, or why not.  unzip_unload releases what was made,
  * also after a failure.
  */

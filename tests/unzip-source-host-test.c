@@ -397,7 +397,7 @@ test_unread(void)
 	check(result == UNZIP_PLACE_OK && archive.entries[0].data == (off_t)(TEST_LOCAL + TEST_NAME), "unread: the second asking places it");
 	unzip_unload(&archive);
 
-	/* Read with the directory, such an entry is broken, as unzip has always had it. */
+	/* Read with the directory, as the unzip command reads it, such an entry is broken. */
 	result = load(&archive, &memory, bytes, length, 0);
 	check(result == UNZIP_LOAD_OK && archive.entries[0].broken == 1 && archive.entries[0].unplaced == 0, "unread at once: broken");
 	check(archive.entries[1].broken == 0, "unread at once: the next entry is whole");
