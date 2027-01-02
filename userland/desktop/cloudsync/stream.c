@@ -480,12 +480,15 @@ stream_accept(void)
 {
 	struct stream_peer *peer;
 	uid_t user;
+	uid_t own;
 	gid_t group;
 	int status;
 	int error;
 	int fd;
 	int at;
 
+	/* The daemon's own user, the only one a peer may be. */
+	own = geteuid();
 	for (;;) {
 		fd = accept(stream_listen_fd, NULL, NULL);
 		if (fd < 0)
@@ -493,7 +496,7 @@ stream_accept(void)
 
 		/* Only the daemon's own user; nothing of another's is read. */
 		status = getpeereid(fd, &user, &group);
-		if (status != 0 || user != geteuid()) {
+		if (status != 0 || user != own) {
 			(void)close(fd);
 			continue;
 		}
@@ -801,6 +804,7 @@ stream_hand(
 
 	(void)pthread_mutex_unlock(&peer->lock);
 
+	/* Reports whether the request was taken. */
 	return taken;
 }
 

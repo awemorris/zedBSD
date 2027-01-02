@@ -169,9 +169,11 @@ stream_take(
 			peer->serial = request->serial;
 	}
 
+	/* The listener may hold a request there was no place for. */
 	(void)pthread_mutex_unlock(&peer->lock);
 	cl_stream_wake_listener();
 
+	/* Reports what was taken up. */
 	return work;
 }
 
@@ -223,6 +225,7 @@ stream_open(
 	if (error != 0 || look.local != 0)
 		return 0;
 
+	/* Reports whether readings can follow. */
 	return goes_on;
 }
 
@@ -367,8 +370,13 @@ stream_open_ask(
 	cl_item_clear(&fresh);
 	cl_run_stream_end(&peer->use);
 
+	/* Puts the account's end before what the call said. */
 	error = stream_call_error(peer, error);
-	return error;
+	if (error != 0)
+		return error;
+
+	/* Succeeded: REMOTE, or LOCAL as look says. */
+	return 0;
 }
 
 /* Reports the 64-bit FNV-1a of a version's text, which is compared but never handed out. */
@@ -383,6 +391,7 @@ stream_version_mark(
 	for (at = (const unsigned char *)version; *at != '\0'; at++)
 		mark = (mark ^ *at) * 1099511628211ULL;
 
+	/* Reports the mark. */
 	return mark;
 }
 
@@ -447,6 +456,7 @@ stream_read(
 	goes_on = stream_answer(peer, &answer, bytes);
 	free(bytes);
 
+	/* Reports whether the connection goes on. */
 	return goes_on;
 }
 
@@ -641,15 +651,21 @@ stream_call_error(
 {
 	int asked;
 
+	/* Whether the connection itself set the cancel of this request. */
 	(void)pthread_mutex_lock(&peer->lock);
 	asked = peer->asked;
 	(void)pthread_mutex_unlock(&peer->lock);
+
+	/* The account's end comes before what the call said. */
 	if (peer->use.ended != 0)
 		return ENETDOWN;
 	if (error == ECANCELED && asked == 0)
 		return ENETDOWN;
+	if (error != 0)
+		return error;
 
-	return error;
+	/* Succeeded: the call's success stands. */
+	return 0;
 }
 
 /* Reports whether the connection is closing, so that nothing is answered. */
@@ -663,6 +679,7 @@ stream_closing(
 	closing = peer->closing;
 	(void)pthread_mutex_unlock(&peer->lock);
 
+	/* Reports whether it closes. */
 	return closing;
 }
 
@@ -696,6 +713,7 @@ stream_write(
 	struct pollfd polled;
 	const unsigned char *at;
 	int64_t progress;
+	int64_t now;
 	size_t sent;
 	ssize_t written;
 	int closing;
@@ -715,8 +733,13 @@ stream_write(
 		}
 		if (written < 0 && errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK)
 			return errno;
-		if (ol_clock_ms() - progress >= CL_STREAM_WRITE_MS)
+
+		/* A peer that takes nothing for too long is given up. */
+		now = ol_clock_ms();
+		if (now - progress >= CL_STREAM_WRITE_MS)
 			return ETIMEDOUT;
+
+		/* Waits for room, looking for the end now and then. */
 		polled.fd = peer->fd;
 		polled.events = POLLOUT;
 		polled.revents = 0;
