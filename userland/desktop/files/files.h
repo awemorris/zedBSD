@@ -1388,7 +1388,7 @@ struct fm_app {
 
 	/*
 	 * The desktop mode (files --desktop): the icons of the tab's
-	 * folder (~/Desktop) on the compositor's desktop surface instead of the
+	 * folder (the user's desktop folder) on the compositor's desktop surface instead of the
 	 * window, and their places, the saved places and the pointer's state
 	 * (ui-desktop.c, desktop-layout.c).
 	 */

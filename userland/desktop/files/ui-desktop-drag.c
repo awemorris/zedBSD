@@ -18,7 +18,7 @@
  * move into the folder, elsewhere they move to the cell under the pointer
  * (the pressed item there, the others keeping their places from it), and
  * the places are saved.  A drop of another window's items moves (or
- * copies) them into ~/Desktop or a folder item, the new items placed from
+ * copies) them into the user's desktop folder or a folder item, the new items placed from
  * the cell of the drop.  The target is lit while a drop is over the
  * desktop; the compositor draws what is carried.
  */
@@ -387,7 +387,7 @@ fm_desktop_drop_place(
 }
 
 /*
- * Places the items another window dropped into ~/Desktop, by their names:
+ * Places the items another window dropped into the user's desktop folder, by their names:
  * from the cell of the drop down its column and on to the left, in the
  * free cells.  The places are saved, so the items appear there when the
  * operation has made them.

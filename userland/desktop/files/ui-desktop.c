@@ -6,8 +6,8 @@
  */
 
 /*
- * The desktop's icons (files --desktop): the items of ~/Desktop drawn on
- * the compositor's desktop surface, over the wallpaper, in the cells
+ * The desktop's icons (files --desktop): the items of the user's desktop
+ * folder drawn on the compositor's desktop surface, over the wallpaper, in the cells
  * desktop-layout.c gives them, and what the pointer and the keys do to them.
  *
  * Each cell has the item's icon (a picture's thumbnail) and its name under
