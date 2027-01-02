@@ -36,7 +36,7 @@ for name in network bluetooth-bar cloud-bar cloud-words volume power-menu; do
 done
 
 # The status panel's drawing, rules and top pages, which call the fakes by their own names.
-for name in status-frame status-draw status-rules status-top; do
+for name in status-frame status-input status-draw status-rules status-top; do
 	$CC $FLAGS -c "userland/desktop/wayland/$name.c" -o "$WORK/$name.o"
 	OBJECTS="$OBJECTS $WORK/$name.o"
 done

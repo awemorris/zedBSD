@@ -39,6 +39,7 @@ $CC $CFLAGS \
 	"$WAYLAND/cloud-words.c" \
 	"$WAYLAND/status-panel.c" \
 	"$WAYLAND/status-frame.c" \
+	"$WAYLAND/status-input.c" \
 	"$WAYLAND/status-draw.c" \
 	"$WAYLAND/status-rules.c" \
 	"$WAYLAND/status-top.c" \

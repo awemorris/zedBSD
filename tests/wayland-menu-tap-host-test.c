@@ -492,10 +492,10 @@ begin(
 	test_presses = 0U;
 	test_moves = 0U;
 	memset(&arrange_menu, 0, sizeof(arrange_menu));
-	status_view.open = 0U;
-	memset(&status_view.press, 0, sizeof(status_view.press));
-	status_view.island_width[KWL_PLANE_ANCHOR] = TEST_STATUS_WIDTH;
-	status_view.island_right[KWL_PLANE_ANCHOR] = TEST_STATUS_X + TEST_STATUS_WIDTH;
+	kwl_status_panel_view.open = 0U;
+	memset(&kwl_status_panel_view.press, 0, sizeof(kwl_status_panel_view.press));
+	kwl_status_panel_view.island_width[KWL_PLANE_ANCHOR] = TEST_STATUS_WIDTH;
+	kwl_status_panel_view.island_right[KWL_PLANE_ANCHOR] = TEST_STATUS_X + TEST_STATUS_WIDTH;
 	kwl_bar_popups_dismiss(&test_server, KWL_BAR_POPUP_NONE, "test");
 	test_server.popup_grab = NULL;
 	test_server.popup_eaten_button = 0U;
@@ -673,22 +673,22 @@ status_middle(
 	unsigned index;
 
 	/* The head's and the foot's. */
-	for (index = 0U; index < status_view.place_count; index++) {
-		if (strcmp(status_view.places[index].name, name) != 0)
+	for (index = 0U; index < kwl_status_panel_view.place_count; index++) {
+		if (strcmp(kwl_status_panel_view.places[index].name, name) != 0)
 			continue;
-		rect = status_view.places[index].rect;
+		rect = kwl_status_panel_view.places[index].rect;
 		*x = rect.x + rect.width / 2;
 		*y = rect.y + rect.height / 2;
 		return 1;
 	}
 
 	/* The panes'. */
-	for (pane = 0U; pane < status_view.frame.pane_count; pane++) {
-		kwl_status_area_of(&status_view.frame, status_view.scroll, pane, &area);
-		for (index = 0U; index < status_view.lists[pane].count; index++) {
-			if (strcmp(status_view.lists[pane].items[index].name, name) != 0)
+	for (pane = 0U; pane < kwl_status_panel_view.frame.pane_count; pane++) {
+		kwl_status_area_of(&kwl_status_panel_view.frame, kwl_status_panel_view.scroll, pane, &area);
+		for (index = 0U; index < kwl_status_panel_view.lists[pane].count; index++) {
+			if (strcmp(kwl_status_panel_view.lists[pane].items[index].name, name) != 0)
 				continue;
-			status_item_place(&area, &status_view.lists[pane].items[index], &rect);
+			kwl_status_item_place(&area, &kwl_status_panel_view.lists[pane].items[index], &rect);
 			*x = rect.x + rect.width / 2;
 			*y = rect.y + rect.height / 2;
 			return 1;
@@ -786,9 +786,9 @@ test_popup_inside(void)
 	check(test_slides != 0U, "slider", "a tap sets the volume");
 	test_now += 60U;
 	finger(TEST_TO_ROW, 10);
-	check(status_view.press.active != 0U && status_view.press.sliding != 0U && test_server.buttons_down == 1U, "slider", "a tap drag holds the slider");
+	check(kwl_status_panel_view.press.active != 0U && kwl_status_panel_view.press.sliding != 0U && test_server.buttons_down == 1U, "slider", "a tap drag holds the slider");
 	lift();
-	check(status_view.press.active == 0U && kwl_status_panel_is_open(), "slider", "the lift lets it go");
+	check(kwl_status_panel_view.press.active == 0U && kwl_status_panel_is_open(), "slider", "the lift lets it go");
 }
 
 /* What stays as it was. */
