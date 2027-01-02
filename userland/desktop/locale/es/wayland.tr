@@ -193,7 +193,7 @@ msg	No progress for 5 minutes.	Sin avance durante 5 minutos.
 msg	Sync will try again automatically. You can also start over.	La sincronización lo intentará de nuevo automáticamente. También puede empezar de nuevo.
 # userland/desktop/locale/wayland.keys:104
 msg	Failed repeatedly.	Falló varias veces.
-# userland/desktop/locale/wayland.keys:105, userland/desktop/wayland/cloud-bar.c:2021
+# userland/desktop/locale/wayland.keys:105, userland/desktop/wayland/cloud-bar.c:2131
 msg	This item is still in use.	Este elemento aún está en uso.
 # userland/desktop/locale/wayland.keys:106
 msg	Close the application using it to sync.	Cierre la aplicación que lo usa para sincronizarlo.
@@ -201,7 +201,7 @@ msg	Close the application using it to sync.	Cierre la aplicación que lo usa par
 msg	Another person has this open.	Otra persona lo tiene abierto.
 # userland/desktop/locale/wayland.keys:108
 msg	Sync will continue automatically once it is closed.	La sincronización continuará automáticamente cuando se cierre.
-# userland/desktop/locale/wayland.keys:109, userland/desktop/wayland/cloud-bar.c:2025
+# userland/desktop/locale/wayland.keys:109, userland/desktop/wayland/cloud-bar.c:2135
 msg	This computer is out of storage.	Este equipo no tiene espacio.
 # userland/desktop/locale/wayland.keys:110
 msg	Free up some space on this computer.	Libere espacio en este equipo.
@@ -301,14 +301,6 @@ msg	Use four to six digits.	Use de cuatro a seis dígitos.
 msg	The two do not match. Choose again.	Las dos no coinciden. Elija de nuevo.
 # userland/desktop/locale/wayland.keys:159
 msg	Use at least 8 characters.	Use al menos 8 caracteres.
-# userland/desktop/locale/wayland.keys:161
-msg	Waiting for the service ({1} items so far)	Esperando al servicio ({1} elementos hasta ahora)
-# userland/desktop/locale/wayland.keys:162
-msg	Offline - the list is not complete ({1} items)	Sin conexión - lista incompleta ({1} elementos)
-# userland/desktop/locale/wayland.keys:163
-msg	Off - the list is not complete ({1} items)	Desactivado - lista incompleta ({1} elementos)
-# userland/desktop/locale/wayland.keys:164
-msg	Some files do not appear until this finishes.	Hasta que termine, faltarán algunos archivos.
 # userland/desktop/wayland/accounts.c:226
 msg	Sign in to {1} again	Vuelva a iniciar sesión en {1}
 # userland/desktop/wayland/accounts.c:239, userland/desktop/wayland/accounts.c:256
@@ -321,7 +313,7 @@ msg	Administrator permission	Permiso de administrador
 msg	Asked by {1}	Solicitado por {1}
 # userland/desktop/wayland/admin-ask.c:2022
 msg	Allow	Permitir
-# userland/desktop/wayland/admin-ask.c:2032, userland/desktop/wayland/bluetooth-ask.c:646, userland/desktop/wayland/cloud-bar.c:1535
+# userland/desktop/wayland/admin-ask.c:2032, userland/desktop/wayland/bluetooth-ask.c:646, userland/desktop/wayland/cloud-bar.c:1645
 msg	Cancel	Cancelar
 # userland/desktop/wayland/bluetooth-ask.c:402
 msg	Pair with this device?	¿Emparejar con este dispositivo?
@@ -335,7 +327,7 @@ msg	Closes in {1} s	Se cierra en {1} s
 msg	Pair	Emparejar
 # userland/desktop/wayland/bluetooth-bar.c:334
 msg	On	Activado
-# userland/desktop/wayland/bluetooth-bar.c:491, userland/desktop/wayland/bluetooth-bar.c:755, userland/desktop/wayland/cloud-bar.c:2019
+# userland/desktop/wayland/bluetooth-bar.c:491, userland/desktop/wayland/bluetooth-bar.c:755, userland/desktop/wayland/cloud-bar.c:2129
 msg	The request failed.	La solicitud falló.
 # userland/desktop/wayland/bluetooth-bar.c:617
 msg	No paired devices	No hay dispositivos emparejados
@@ -359,97 +351,103 @@ msg	Bluetooth is not available	Bluetooth no disponible
 msg	Disconnect	Desconectar
 # userland/desktop/wayland/bluetooth-bar.c:974
 msg	Connect	Conectar
-# userland/desktop/wayland/cloud-bar.c:999, userland/desktop/wayland/cloud-bar.c:2023, userland/desktop/wayland/online-bar.c:600
+# userland/desktop/wayland/cloud-bar.c:1014, userland/desktop/wayland/cloud-bar.c:2133, userland/desktop/wayland/online-bar.c:600
 msg	Sync is not running	La sincronización no está en ejecución
-# userland/desktop/wayland/cloud-bar.c:1000
+# userland/desktop/wayland/cloud-bar.c:1015
 msg	Start	Iniciar
-# userland/desktop/wayland/cloud-bar.c:1013, userland/desktop/wayland/cloud-bar.c:1423
+# userland/desktop/wayland/cloud-bar.c:1028, userland/desktop/wayland/cloud-bar.c:1533
 msg	Moved to "{1}"	Movido a «{1}»
-# userland/desktop/wayland/cloud-bar.c:1015, userland/desktop/wayland/cloud-bar.c:1426
+# userland/desktop/wayland/cloud-bar.c:1030, userland/desktop/wayland/cloud-bar.c:1536
 msg	Open	Abrir
-# userland/desktop/wayland/cloud-bar.c:1029
+# userland/desktop/wayland/cloud-bar.c:1044
 msg	Cloud settings...	Ajustes de la nube…
-# userland/desktop/wayland/cloud-bar.c:1047
+# userland/desktop/wayland/cloud-bar.c:1062
 msg	Cloud Storage Sync	Sincronización de la nube
-# userland/desktop/wayland/cloud-bar.c:1148
+# userland/desktop/wayland/cloud-bar.c:1162
+msg	Some files do not appear until this finishes.	Hasta que termine, faltarán algunos archivos.
+# userland/desktop/wayland/cloud-bar.c:1195
 msg	Files that could not be synced: {1}	Archivos sin sincronizar: {1}
-# userland/desktop/wayland/cloud-bar.c:1150, userland/desktop/wayland/cloud-bar.c:1151
+# userland/desktop/wayland/cloud-bar.c:1197, userland/desktop/wayland/cloud-bar.c:1198
 msg	Try all again	Reintentar todo
-# userland/desktop/wayland/cloud-bar.c:1212
+# userland/desktop/wayland/cloud-bar.c:1259
 msg	Rename	Renombrar
-# userland/desktop/wayland/cloud-bar.c:1215
+# userland/desktop/wayland/cloud-bar.c:1262
 msg	Try Again	Reintentar
-# userland/desktop/wayland/cloud-bar.c:1273
-msg	Syncing: {1}	Sincronizando: {1}
-# userland/desktop/wayland/cloud-bar.c:1299
+# userland/desktop/wayland/cloud-bar.c:1414
 msg	Waiting for {1} first	Esperando primero a {1}
-# userland/desktop/wayland/cloud-bar.c:1342
+# userland/desktop/wayland/cloud-bar.c:1452
 msg	Recently synced files	Archivos sincronizados recientemente
-# userland/desktop/wayland/cloud-bar.c:1363
+# userland/desktop/wayland/cloud-bar.c:1473
 msg	Removed	Eliminado
-# userland/desktop/wayland/cloud-bar.c:1365
+# userland/desktop/wayland/cloud-bar.c:1475
 msg	Restored file	Archivo restaurado
-# userland/desktop/wayland/cloud-bar.c:1411
+# userland/desktop/wayland/cloud-bar.c:1521
 msg	Back	Atrás
-# userland/desktop/wayland/cloud-bar.c:1454
+# userland/desktop/wayland/cloud-bar.c:1564
 msg	{1} items	{1} elementos
-# userland/desktop/wayland/cloud-bar.c:1459
+# userland/desktop/wayland/cloud-bar.c:1569
 msg	Retrying automatically.	Reintentando automáticamente.
-# userland/desktop/wayland/cloud-bar.c:1493
+# userland/desktop/wayland/cloud-bar.c:1603
 msg	Start Over	Empezar de nuevo
-# userland/desktop/wayland/cloud-bar.c:1500
+# userland/desktop/wayland/cloud-bar.c:1610
 msg	Rename...	Renombrar…
-# userland/desktop/wayland/cloud-bar.c:1502
+# userland/desktop/wayland/cloud-bar.c:1612
 msg	Move to a local folder	Mover a una carpeta local
-# userland/desktop/wayland/cloud-bar.c:1508
+# userland/desktop/wayland/cloud-bar.c:1618
 msg	Discard Changes...	Descartar cambios…
-# userland/desktop/wayland/cloud-bar.c:1534
+# userland/desktop/wayland/cloud-bar.c:1644
 msg	Change	Cambiar
-# userland/desktop/wayland/cloud-bar.c:1552
+# userland/desktop/wayland/cloud-bar.c:1662
 msg	Discard the changes to "{1}"?	¿Descartar los cambios de «{1}»?
-# userland/desktop/wayland/cloud-bar.c:1558
+# userland/desktop/wayland/cloud-bar.c:1668
 msg	It goes back to the version of {1}. Your changes on this computer are lost.	Volverá a la versión del {1}. Se perderán sus cambios en este equipo.
-# userland/desktop/wayland/cloud-bar.c:1560
+# userland/desktop/wayland/cloud-bar.c:1670
 msg	This file is not kept anywhere.	Este archivo no se conserva en ningún otro lugar.
-# userland/desktop/wayland/cloud-bar.c:1567
+# userland/desktop/wayland/cloud-bar.c:1677
 msg	Discard	Descartar
-# userland/desktop/wayland/cloud-bar.c:1617
+# userland/desktop/wayland/cloud-bar.c:1727
 msg	Details	Detalles
-# userland/desktop/wayland/cloud-bar.c:1618, userland/desktop/wayland/cloud-bar.c:1619
+# userland/desktop/wayland/cloud-bar.c:1728, userland/desktop/wayland/cloud-bar.c:1729
 msg	Copy	Copiar
-# userland/desktop/wayland/cloud-bar.c:1958
+# userland/desktop/wayland/cloud-bar.c:2068
 msg	{1} more	{1} más
-# userland/desktop/wayland/cloud-bar.c:1985
+# userland/desktop/wayland/cloud-bar.c:2095
 msg	A file with no known name {1}	Archivo sin nombre conocido {1}
-# userland/desktop/wayland/cloud-bar.c:2027
+# userland/desktop/wayland/cloud-bar.c:2137
 msg	This name is already used.	Este nombre ya está en uso.
-# userland/desktop/wayland/cloud-bar.c:2078
+# userland/desktop/wayland/cloud-bar.c:2188
 msg	Google Drive	Google Drive
-# userland/desktop/wayland/cloud-bar.c:2102, userland/desktop/wayland/online-bar.c:630
+# userland/desktop/wayland/cloud-bar.c:2214, userland/desktop/wayland/online-bar.c:630
 msg	Sign in again	Vuelve a iniciar sesión
-# userland/desktop/wayland/cloud-bar.c:2103
+# userland/desktop/wayland/cloud-bar.c:2215
 msg	Sign in	Iniciar sesión
-# userland/desktop/wayland/cloud-bar.c:2122, userland/desktop/wayland/status-panel.c:1232
+# userland/desktop/wayland/cloud-bar.c:2247, userland/desktop/wayland/status-panel.c:1232
 msg	Settings	Ajustes
-# userland/desktop/wayland/cloud-bar.c:2127, userland/desktop/wayland/online-bar.c:642
-msg	Offline	Sin conexión
-# userland/desktop/wayland/cloud-bar.c:2145, userland/desktop/wayland/online-bar.c:574
+# userland/desktop/wayland/cloud-bar.c:2314, userland/desktop/wayland/cloud-bar.c:2324, userland/desktop/wayland/online-bar.c:574
 msg	Getting ready	Preparando
-# userland/desktop/wayland/cloud-bar.c:2151
+# userland/desktop/wayland/cloud-bar.c:2337
 msg	Getting ready to remove	Preparando la eliminación
-# userland/desktop/wayland/cloud-bar.c:2163, userland/desktop/wayland/online-bar.c:610
-msg	Off	Desactivado
-# userland/desktop/wayland/cloud-bar.c:2165, userland/desktop/wayland/online-bar.c:608
+# userland/desktop/wayland/cloud-bar.c:2352, userland/desktop/wayland/online-bar.c:608
 msg	Off - {1} changes waiting	Desactivado - {1} cambios pendientes
-# userland/desktop/wayland/cloud-bar.c:2170
-msg	Syncing {1} items	Sincronizando {1} elementos
-# userland/desktop/wayland/cloud-bar.c:2177, userland/desktop/wayland/online-bar.c:621
-msg	{1} items could not be synced	No se pudieron sincronizar {1} elementos
-# userland/desktop/wayland/cloud-bar.c:2181, userland/desktop/wayland/cloud-words.c:111, userland/desktop/wayland/online-bar.c:677
+# userland/desktop/wayland/cloud-bar.c:2354
+msg	Off - the list is not complete ({1} items)	Desactivado - lista incompleta ({1} elementos)
+# userland/desktop/wayland/cloud-bar.c:2356, userland/desktop/wayland/online-bar.c:610
+msg	Off	Desactivado
+# userland/desktop/wayland/cloud-bar.c:2366
+msg	Offline - the list is not complete ({1} items)	Sin conexión - lista incompleta ({1} elementos)
+# userland/desktop/wayland/cloud-bar.c:2368, userland/desktop/wayland/online-bar.c:642
+msg	Offline	Sin conexión
+# userland/desktop/wayland/cloud-bar.c:2377
+msg	Waiting for the service ({1} items so far)	Esperando al servicio ({1} elementos hasta ahora)
+# userland/desktop/wayland/cloud-bar.c:2381, userland/desktop/wayland/online-bar.c:568
+msg	Trying again	Intentándolo de nuevo
+# userland/desktop/wayland/cloud-bar.c:2404, userland/desktop/wayland/cloud-words.c:111, userland/desktop/wayland/online-bar.c:677
 msg	Syncing...	Sincronizando...
-# userland/desktop/wayland/cloud-bar.c:2186, userland/desktop/wayland/online-bar.c:578
+# userland/desktop/wayland/cloud-bar.c:2428, userland/desktop/wayland/online-bar.c:621
+msg	{1} items could not be synced	No se pudieron sincronizar {1} elementos
+# userland/desktop/wayland/cloud-bar.c:2433, userland/desktop/wayland/online-bar.c:578
 msg	Up to date	Al día
-# userland/desktop/wayland/cloud-bar.c:2194
+# userland/desktop/wayland/cloud-bar.c:2441
 msg	Up to date · Last synced {1}	Al día · Última sincronización: {1}
 # userland/desktop/wayland/cloud-words.c:90
 msg	Uploading {1} of {2} ({3}%)	Subiendo {1} de {2} ({3} %)
@@ -785,8 +783,6 @@ msg	The disk of this computer failed, and nothing can be saved. Restart the comp
 msg	The disk failed, and nothing can be saved in {1}. Eject it and connect it again, or restart the computer.	El disco ha fallado y no se puede guardar nada en {1}. Expúlselo y conéctelo de nuevo, o reinicie el equipo.
 # userland/desktop/wayland/notify-system.c:329
 msg	Files cannot be saved	No se pueden guardar archivos
-# userland/desktop/wayland/online-bar.c:568
-msg	Trying again	Intentándolo de nuevo
 # userland/desktop/wayland/online-bar.c:632
 msg	The cloud storage is full	El almacenamiento en la nube está lleno
 # userland/desktop/wayland/online-bar.c:634
@@ -977,3 +973,7 @@ msg	No sound output	Sin salida de audio
 msg	Sound Settings...	Ajustes de sonido...
 # userland/desktop/wayland/volume.c:1700
 msg	Output	Salida
+
+# Not asked for by the source any more (kept for a text that comes back):
+# msg	Syncing: {1}	Sincronizando: {1}
+# msg	Syncing {1} items	Sincronizando {1} elementos

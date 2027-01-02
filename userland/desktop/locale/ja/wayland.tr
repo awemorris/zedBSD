@@ -193,7 +193,7 @@ msg	No progress for 5 minutes.	5 分間進んでいません。
 msg	Sync will try again automatically. You can also start over.	同期は自動でもう一度試します。最初からやり直すこともできます。
 # userland/desktop/locale/wayland.keys:104
 msg	Failed repeatedly.	何度も失敗しました。
-# userland/desktop/locale/wayland.keys:105, userland/desktop/wayland/cloud-bar.c:2021
+# userland/desktop/locale/wayland.keys:105, userland/desktop/wayland/cloud-bar.c:2131
 msg	This item is still in use.	この項目はまだ使われています。
 # userland/desktop/locale/wayland.keys:106
 msg	Close the application using it to sync.	同期するには、使っているアプリを閉じてください。
@@ -201,7 +201,7 @@ msg	Close the application using it to sync.	同期するには、使っている
 msg	Another person has this open.	ほかの人が開いています。
 # userland/desktop/locale/wayland.keys:108
 msg	Sync will continue automatically once it is closed.	閉じられると同期は自動で続きます。
-# userland/desktop/locale/wayland.keys:109, userland/desktop/wayland/cloud-bar.c:2025
+# userland/desktop/locale/wayland.keys:109, userland/desktop/wayland/cloud-bar.c:2135
 msg	This computer is out of storage.	このコンピュータの空きがありません。
 # userland/desktop/locale/wayland.keys:110
 msg	Free up some space on this computer.	このコンピュータの空きを増やしてください。
@@ -301,14 +301,6 @@ msg	Use four to six digits.	4〜6 桁の数字にしてください。
 msg	The two do not match. Choose again.	2 つの入力が一致しません。もう一度決めてください。
 # userland/desktop/locale/wayland.keys:159
 msg	Use at least 8 characters.	8 文字以上にしてください。
-# userland/desktop/locale/wayland.keys:161
-msg	Waiting for the service ({1} items so far)	サービスからの応答を待っています（{1} 件まで取得済み）
-# userland/desktop/locale/wayland.keys:162
-msg	Offline - the list is not complete ({1} items)	オフライン・一覧は途中です（{1} 件）
-# userland/desktop/locale/wayland.keys:163
-msg	Off - the list is not complete ({1} items)	オフ・一覧は途中です（{1} 件）
-# userland/desktop/locale/wayland.keys:164
-msg	Some files do not appear until this finishes.	終わるまで、一部のファイルは表示されません。
 # userland/desktop/wayland/accounts.c:226
 msg	Sign in to {1} again	{1} にもう一度サインインしてください
 # userland/desktop/wayland/accounts.c:239, userland/desktop/wayland/accounts.c:256
@@ -321,7 +313,7 @@ msg	Administrator permission	管理者の許可
 msg	Asked by {1}	{1} が求めています
 # userland/desktop/wayland/admin-ask.c:2022
 msg	Allow	許可
-# userland/desktop/wayland/admin-ask.c:2032, userland/desktop/wayland/bluetooth-ask.c:646, userland/desktop/wayland/cloud-bar.c:1535
+# userland/desktop/wayland/admin-ask.c:2032, userland/desktop/wayland/bluetooth-ask.c:646, userland/desktop/wayland/cloud-bar.c:1645
 msg	Cancel	キャンセル
 # userland/desktop/wayland/bluetooth-ask.c:402
 msg	Pair with this device?	この機器とペアリングしますか？
@@ -335,7 +327,7 @@ msg	Closes in {1} s	あと {1} 秒で閉じます
 msg	Pair	ペアリング
 # userland/desktop/wayland/bluetooth-bar.c:334
 msg	On	オン
-# userland/desktop/wayland/bluetooth-bar.c:491, userland/desktop/wayland/bluetooth-bar.c:755, userland/desktop/wayland/cloud-bar.c:2019
+# userland/desktop/wayland/bluetooth-bar.c:491, userland/desktop/wayland/bluetooth-bar.c:755, userland/desktop/wayland/cloud-bar.c:2129
 msg	The request failed.	できませんでした。
 # userland/desktop/wayland/bluetooth-bar.c:617
 msg	No paired devices	ペアリングした機器はありません
@@ -359,97 +351,103 @@ msg	Bluetooth is not available	Bluetooth は使えません
 msg	Disconnect	切断
 # userland/desktop/wayland/bluetooth-bar.c:974
 msg	Connect	接続
-# userland/desktop/wayland/cloud-bar.c:999, userland/desktop/wayland/cloud-bar.c:2023, userland/desktop/wayland/online-bar.c:600
+# userland/desktop/wayland/cloud-bar.c:1014, userland/desktop/wayland/cloud-bar.c:2133, userland/desktop/wayland/online-bar.c:600
 msg	Sync is not running	同期が動いていません
-# userland/desktop/wayland/cloud-bar.c:1000
+# userland/desktop/wayland/cloud-bar.c:1015
 msg	Start	起動する
-# userland/desktop/wayland/cloud-bar.c:1013, userland/desktop/wayland/cloud-bar.c:1423
+# userland/desktop/wayland/cloud-bar.c:1028, userland/desktop/wayland/cloud-bar.c:1533
 msg	Moved to "{1}"	「{1}」へ移しました
-# userland/desktop/wayland/cloud-bar.c:1015, userland/desktop/wayland/cloud-bar.c:1426
+# userland/desktop/wayland/cloud-bar.c:1030, userland/desktop/wayland/cloud-bar.c:1536
 msg	Open	開く
-# userland/desktop/wayland/cloud-bar.c:1029
+# userland/desktop/wayland/cloud-bar.c:1044
 msg	Cloud settings...	クラウドの設定…
-# userland/desktop/wayland/cloud-bar.c:1047
+# userland/desktop/wayland/cloud-bar.c:1062
 msg	Cloud Storage Sync	クラウドストレージの同期
-# userland/desktop/wayland/cloud-bar.c:1148
+# userland/desktop/wayland/cloud-bar.c:1162
+msg	Some files do not appear until this finishes.	終わるまで、一部のファイルは表示されません。
+# userland/desktop/wayland/cloud-bar.c:1195
 msg	Files that could not be synced: {1}	同期できないファイル {1}
-# userland/desktop/wayland/cloud-bar.c:1150, userland/desktop/wayland/cloud-bar.c:1151
+# userland/desktop/wayland/cloud-bar.c:1197, userland/desktop/wayland/cloud-bar.c:1198
 msg	Try all again	すべてもう一度
-# userland/desktop/wayland/cloud-bar.c:1212
+# userland/desktop/wayland/cloud-bar.c:1259
 msg	Rename	名前を変える
-# userland/desktop/wayland/cloud-bar.c:1215
+# userland/desktop/wayland/cloud-bar.c:1262
 msg	Try Again	もう一度
-# userland/desktop/wayland/cloud-bar.c:1273
-msg	Syncing: {1}	同期中 {1}
-# userland/desktop/wayland/cloud-bar.c:1299
+# userland/desktop/wayland/cloud-bar.c:1414
 msg	Waiting for {1} first	先に {1} の反映を待っています
-# userland/desktop/wayland/cloud-bar.c:1342
+# userland/desktop/wayland/cloud-bar.c:1452
 msg	Recently synced files	最近同期したファイル
-# userland/desktop/wayland/cloud-bar.c:1363
+# userland/desktop/wayland/cloud-bar.c:1473
 msg	Removed	削除
-# userland/desktop/wayland/cloud-bar.c:1365
+# userland/desktop/wayland/cloud-bar.c:1475
 msg	Restored file	戻したファイル
-# userland/desktop/wayland/cloud-bar.c:1411
+# userland/desktop/wayland/cloud-bar.c:1521
 msg	Back	戻る
-# userland/desktop/wayland/cloud-bar.c:1454
+# userland/desktop/wayland/cloud-bar.c:1564
 msg	{1} items	{1} 個の項目
-# userland/desktop/wayland/cloud-bar.c:1459
+# userland/desktop/wayland/cloud-bar.c:1569
 msg	Retrying automatically.	自動でまた試しています。
-# userland/desktop/wayland/cloud-bar.c:1493
+# userland/desktop/wayland/cloud-bar.c:1603
 msg	Start Over	最初からやり直す
-# userland/desktop/wayland/cloud-bar.c:1500
+# userland/desktop/wayland/cloud-bar.c:1610
 msg	Rename...	名前を変える…
-# userland/desktop/wayland/cloud-bar.c:1502
+# userland/desktop/wayland/cloud-bar.c:1612
 msg	Move to a local folder	ローカルフォルダへ移す
-# userland/desktop/wayland/cloud-bar.c:1508
+# userland/desktop/wayland/cloud-bar.c:1618
 msg	Discard Changes...	変更を破棄…
-# userland/desktop/wayland/cloud-bar.c:1534
+# userland/desktop/wayland/cloud-bar.c:1644
 msg	Change	変える
-# userland/desktop/wayland/cloud-bar.c:1552
+# userland/desktop/wayland/cloud-bar.c:1662
 msg	Discard the changes to "{1}"?	「{1}」の変更を破棄しますか？
-# userland/desktop/wayland/cloud-bar.c:1558
+# userland/desktop/wayland/cloud-bar.c:1668
 msg	It goes back to the version of {1}. Your changes on this computer are lost.	{1} の版に戻ります。このコンピュータでの変更は無くなります。
-# userland/desktop/wayland/cloud-bar.c:1560
+# userland/desktop/wayland/cloud-bar.c:1670
 msg	This file is not kept anywhere.	このファイルはどこにも残りません。
-# userland/desktop/wayland/cloud-bar.c:1567
+# userland/desktop/wayland/cloud-bar.c:1677
 msg	Discard	破棄
-# userland/desktop/wayland/cloud-bar.c:1617
+# userland/desktop/wayland/cloud-bar.c:1727
 msg	Details	詳細
-# userland/desktop/wayland/cloud-bar.c:1618, userland/desktop/wayland/cloud-bar.c:1619
+# userland/desktop/wayland/cloud-bar.c:1728, userland/desktop/wayland/cloud-bar.c:1729
 msg	Copy	コピー
-# userland/desktop/wayland/cloud-bar.c:1958
+# userland/desktop/wayland/cloud-bar.c:2068
 msg	{1} more	ほか {1} 件
-# userland/desktop/wayland/cloud-bar.c:1985
+# userland/desktop/wayland/cloud-bar.c:2095
 msg	A file with no known name {1}	名前の分からないファイル {1}
-# userland/desktop/wayland/cloud-bar.c:2027
+# userland/desktop/wayland/cloud-bar.c:2137
 msg	This name is already used.	この名前はすでに使われています。
-# userland/desktop/wayland/cloud-bar.c:2078
+# userland/desktop/wayland/cloud-bar.c:2188
 msg	Google Drive	Google ドライブ
-# userland/desktop/wayland/cloud-bar.c:2102, userland/desktop/wayland/online-bar.c:630
+# userland/desktop/wayland/cloud-bar.c:2214, userland/desktop/wayland/online-bar.c:630
 msg	Sign in again	もう一度サインインしてください
-# userland/desktop/wayland/cloud-bar.c:2103
+# userland/desktop/wayland/cloud-bar.c:2215
 msg	Sign in	サインイン
-# userland/desktop/wayland/cloud-bar.c:2122, userland/desktop/wayland/status-panel.c:1232
+# userland/desktop/wayland/cloud-bar.c:2247, userland/desktop/wayland/status-panel.c:1232
 msg	Settings	設定
-# userland/desktop/wayland/cloud-bar.c:2127, userland/desktop/wayland/online-bar.c:642
-msg	Offline	オフライン
-# userland/desktop/wayland/cloud-bar.c:2145, userland/desktop/wayland/online-bar.c:574
+# userland/desktop/wayland/cloud-bar.c:2314, userland/desktop/wayland/cloud-bar.c:2324, userland/desktop/wayland/online-bar.c:574
 msg	Getting ready	準備しています
-# userland/desktop/wayland/cloud-bar.c:2151
+# userland/desktop/wayland/cloud-bar.c:2337
 msg	Getting ready to remove	取り除く用意をしています
-# userland/desktop/wayland/cloud-bar.c:2163, userland/desktop/wayland/online-bar.c:610
-msg	Off	オフ
-# userland/desktop/wayland/cloud-bar.c:2165, userland/desktop/wayland/online-bar.c:608
+# userland/desktop/wayland/cloud-bar.c:2352, userland/desktop/wayland/online-bar.c:608
 msg	Off - {1} changes waiting	オフ・{1} 件の変更をためています
-# userland/desktop/wayland/cloud-bar.c:2170
-msg	Syncing {1} items	{1} 件を同期中
-# userland/desktop/wayland/cloud-bar.c:2177, userland/desktop/wayland/online-bar.c:621
-msg	{1} items could not be synced	{1} 件を同期できません
-# userland/desktop/wayland/cloud-bar.c:2181, userland/desktop/wayland/cloud-words.c:111, userland/desktop/wayland/online-bar.c:677
+# userland/desktop/wayland/cloud-bar.c:2354
+msg	Off - the list is not complete ({1} items)	オフ・一覧は途中です（{1} 件）
+# userland/desktop/wayland/cloud-bar.c:2356, userland/desktop/wayland/online-bar.c:610
+msg	Off	オフ
+# userland/desktop/wayland/cloud-bar.c:2366
+msg	Offline - the list is not complete ({1} items)	オフライン・一覧は途中です（{1} 件）
+# userland/desktop/wayland/cloud-bar.c:2368, userland/desktop/wayland/online-bar.c:642
+msg	Offline	オフライン
+# userland/desktop/wayland/cloud-bar.c:2377
+msg	Waiting for the service ({1} items so far)	サービスからの応答を待っています（{1} 件まで取得済み）
+# userland/desktop/wayland/cloud-bar.c:2381, userland/desktop/wayland/online-bar.c:568
+msg	Trying again	再試行しています
+# userland/desktop/wayland/cloud-bar.c:2404, userland/desktop/wayland/cloud-words.c:111, userland/desktop/wayland/online-bar.c:677
 msg	Syncing...	同期しています
-# userland/desktop/wayland/cloud-bar.c:2186, userland/desktop/wayland/online-bar.c:578
+# userland/desktop/wayland/cloud-bar.c:2428, userland/desktop/wayland/online-bar.c:621
+msg	{1} items could not be synced	{1} 件を同期できません
+# userland/desktop/wayland/cloud-bar.c:2433, userland/desktop/wayland/online-bar.c:578
 msg	Up to date	同期済み
-# userland/desktop/wayland/cloud-bar.c:2194
+# userland/desktop/wayland/cloud-bar.c:2441
 msg	Up to date · Last synced {1}	同期済み・最後の同期 {1}
 # userland/desktop/wayland/cloud-words.c:90
 msg	Uploading {1} of {2} ({3}%)	アップロード中 {1} / {2} 件（{3}%）
@@ -785,8 +783,6 @@ msg	The disk of this computer failed, and nothing can be saved. Restart the comp
 msg	The disk failed, and nothing can be saved in {1}. Eject it and connect it again, or restart the computer.	ディスクが故障したため、{1} に何も保存できません。取り出してもう一度接続するか、コンピュータを再起動してください。
 # userland/desktop/wayland/notify-system.c:329
 msg	Files cannot be saved	ファイルを保存できません
-# userland/desktop/wayland/online-bar.c:568
-msg	Trying again	再試行しています
 # userland/desktop/wayland/online-bar.c:632
 msg	The cloud storage is full	クラウドの容量が足りません
 # userland/desktop/wayland/online-bar.c:634
@@ -977,3 +973,7 @@ msg	No sound output	音声の出力がありません
 msg	Sound Settings...	サウンド設定...
 # userland/desktop/wayland/volume.c:1700
 msg	Output	出力
+
+# Not asked for by the source any more (kept for a text that comes back):
+# msg	Syncing: {1}	同期中 {1}
+# msg	Syncing {1} items	{1} 件を同期中

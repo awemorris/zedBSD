@@ -414,6 +414,14 @@ test_online_work(
 	count = kl_backend_online_status_accounts(watch, infos, 4U);
 	check(count == 1U && infos[0].work.listing == 1U && infos[0].work.first == 1U && infos[0].work.list_done == 120500, "the waiting account keeps its list");
 
+	/* Changes that wait for an answer of the service are not under way: no count of them is said. */
+	account_set(&accts[0], '1', "waiting");
+	(void)snprintf(accts[0].error, sizeof(accts[0].error), "service");
+	accts[0].last = 100;
+	account_batch(&accts[0], 0, 0, 12, 0);
+	check(wait_work(watch, &st, accts, 1U), "a retrying account with changes arrives");
+	check(st.retrying == 1U && st.busy == 0U && st.working == 0U && st.work.up_all == 0, "the changes of an unanswered account are not under way");
+
 	/* An account that never finished a round and has no trouble prepares. */
 	account_set(&accts[0], '1', "waiting");
 	check(wait_work(watch, &st, accts, 1U), "a new account arrives");
