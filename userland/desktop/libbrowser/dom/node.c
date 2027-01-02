@@ -160,6 +160,8 @@ static struct dom_node *character_data_create(struct dom_document *document, int
 static int node_set_attribute(struct dom_element *element, struct vm_string *name, struct vm_string *value, int *committed);
 static int node_attribute_notify(struct dom_element *element, struct vm_string *name, int ns, struct vm_string *namespace_uri, struct vm_string *old_value);
 static void node_attribute_changed(struct dom_element *element, int ns, const struct vm_string *name, const struct vm_string *old_value);
+static void node_nonces_hide(struct dom_node *root);
+static struct dom_attribute *node_nonce_attribute(const struct dom_element *element);
 static int node_style_judge(struct dom_element *element);
 static void node_note_url(struct dom_element *element, const struct vm_string *name);
 static void node_keep(struct dom_document *document, const struct dom_node *parent, struct dom_node *child);
@@ -664,6 +666,10 @@ dom_insert_before(
 	node_style_reset(parent);
 	node_style_reset_tree(child, 0);
 
+	/* The nonces of a document whose policy a header gave are out of its attributes before anything sees the insertion. */
+	if (parent->document->nonce_hidden != NULL && !parent->document->moving && dom_is_connected(parent))
+		node_nonces_hide(child);
+
 	/* Repair live boundaries before any option, layout or host observer sees the insertion. */
 	dom_insertion_notify(parent->document, child);
 	if (parent->document->inserted != NULL && !parent->document->moving)
@@ -677,6 +683,96 @@ dom_insert_before(
 
 	/* The slots the node goes into or holds are assigned again. */
 	dom_slots_inserted(parent, child);
+}
+
+/*
+ * Hides the nonces of a document a header gave a Content-Security-Policy: those of its elements now, and those of
+ * every element connected to it later.  A style sheet or a script that reads the attribute finds it empty; the nonce
+ * property and the policies read the nonce kept beside it.  Returns 0, or ENOMEM.
+ */
+int
+dom_nonces_hide(
+	struct dom_document *document)
+{
+	/* Once is enough. */
+	if (document->nonce_hidden != NULL)
+		return 0;
+
+	/* The value the attributes take, made here so that an insertion allocates nothing. */
+	document->nonce_hidden = vm_atom_from_ascii(document->heap, "");
+	if (document->nonce_hidden == NULL)
+		return ENOMEM;
+	dom_node_barrier(&document->node, document->nonce_hidden);
+
+	/* The elements a parser inserted before the policies were known. */
+	node_nonces_hide(&document->node);
+	return 0;
+}
+
+/* Moves the nonce of every HTML, SVG and MathML element of a connected subtree out of its attribute.  No change of an attribute is told. */
+static void
+node_nonces_hide(
+	struct dom_node *root)
+{
+	struct dom_attribute *attribute;
+	struct dom_element *element;
+	struct dom_node *node;
+
+	for (node = root; node != NULL; node = dom_shadow_following(node, root)) {
+		if (node->type != DOM_ELEMENT)
+			continue;
+		element = (struct dom_element *)node;
+		if (element->ns != DOM_NS_HTML && element->ns != DOM_NS_SVG && element->ns != DOM_NS_MATHML)
+			continue;
+		attribute = node_nonce_attribute(element);
+		if (attribute == NULL || attribute->value->length == 0U)
+			continue;
+
+		/* A nonce its property was given stays. */
+		if (element->nonce == NULL) {
+			element->nonce = attribute->value;
+			dom_node_barrier(node, element->nonce);
+		}
+		attribute->value = node->document->nonce_hidden;
+		dom_node_barrier(node, attribute->value);
+	}
+}
+
+/* Gives an element's nonce: the one kept beside its attribute, else the attribute's value (NULL: it has none). */
+struct vm_string *
+dom_element_nonce(
+	const struct dom_element *element)
+{
+	const struct dom_attribute *attribute;
+
+	if (element->nonce != NULL)
+		return element->nonce;
+	attribute = node_nonce_attribute(element);
+	if (attribute == NULL)
+		return NULL;
+	return attribute->value;
+}
+
+/* Finds an element's nonce attribute (NULL: it has none). */
+static struct dom_attribute *
+node_nonce_attribute(
+	const struct dom_element *element)
+{
+	struct dom_attribute *attribute;
+	size_t index;
+	int same;
+
+	for (index = 0; index < element->attribute_count; index++) {
+		attribute = &element->attributes[index];
+		if (attribute->ns != DOM_NS_NONE)
+			continue;
+		same = vm_string_equal_ascii(attribute->name, "nonce");
+		if (same)
+			return attribute;
+	}
+
+	/* None. */
+	return NULL;
 }
 
 /*
@@ -2311,6 +2407,7 @@ node_trace(
 		VM_HEAP_VISIT_FIELD(visitor->heap, node->document->blank_url);
 		VM_HEAP_VISIT_FIELD(visitor->heap, node->document->xml_encoding);
 		VM_HEAP_VISIT_FIELD(visitor->heap, node->document->referrer);
+		VM_HEAP_VISIT_FIELD(visitor->heap, node->document->nonce_hidden);
 		VM_HEAP_VISIT_FIELD(visitor->heap, node->document->target);
 
 		/* The box of all the pages of a PDF file the document shows. */
@@ -2418,6 +2515,8 @@ element_trace(
 		VM_HEAP_TRACE_FIELD(visitor->heap, element->inline_style_source);
 	if (element->inline_style_cache != NULL)
 		VM_HEAP_TRACE_FIELD(visitor->heap, element->inline_style_cache);
+	if (element->nonce != NULL)
+		VM_HEAP_TRACE_FIELD(visitor->heap, element->nonce);
 
 	/* A registry of the element's own lives as long as the element. */
 	if (element->registry != NULL)
@@ -2657,6 +2756,7 @@ element_finalize(
 	free(element->child_post);
 	free(element->child_shape);
 	free(element->frame_blank);
+	free(element->frame_source);
 	if (element->frame_session_free != NULL)
 		element->frame_session_free(element->frame_session);
 	dom_element_reset_link_judge(element);
@@ -3448,6 +3548,10 @@ node_attribute_changed(
 	uint16_t unit;
 	int styled;
 	int quiet;
+
+	/* A nonce attribute set or removed is the element's nonce from now on. */
+	if (element->nonce != NULL && ns == DOM_NS_NONE && vm_string_equal_ascii(name, "nonce"))
+		element->nonce = NULL;
 
 	/* A slot attribute moves its element to another slot; a slot's name takes other nodes. */
 	dom_slots_attribute_changed(element, ns, name);

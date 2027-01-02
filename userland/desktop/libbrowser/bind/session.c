@@ -2148,22 +2148,22 @@ session_history_copy(
  * none).  traverse is nonzero for a step of the history gone to and zero for a
  * reload.  The document is at the entry of number entry among its own (from
  * 0), or at the one the copy was made at when entry is negative or is none of
- * those copied.  whole is zero to take only the current entry's scroll restoration
- * mode, with no entry and no state, and so is it taken when either document
- * has an opaque origin, which is the same as no other document's.  An
- * exception the prelude throws is its own.  Returns 0, or ENOMEM.
+ * those copied.  Only the current entry's scroll restoration mode is taken,
+ * with no entry and no state, when either document has an opaque origin,
+ * which is the same as no other document's.  An exception the prelude throws
+ * is its own.  Returns 0, or ENOMEM.
  */
 int
 bind_window_history_adopt(
 	struct bind_window *window,
 	const struct bind_history_copy *copy,
 	int traverse,
-	int whole,
 	int entry)
 {
 	vm_value arguments[5];
 	vm_value returned;
 	size_t mark;
+	int whole;
 	int at;
 	int status;
 
@@ -2172,6 +2172,7 @@ bind_window_history_adopt(
 		return 0;
 
 	/* A document of an opaque origin neither hands its entries over nor takes another's. */
+	whole = 1;
 	if (copy != NULL && (copy->opaque || window->opaque))
 		whole = 0;
 

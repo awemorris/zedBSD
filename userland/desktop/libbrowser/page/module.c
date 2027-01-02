@@ -2887,9 +2887,9 @@ module_fetch_response(
 	}
 
 	/* A data: URL or a local file is read as it is, with no cookie. */
-	net_http_set_kind(NET_FETCH_SCRIPT);
 	if (own && !net_loader_takes(url)) {
 		wb_buffer_release(&origin);
+		net_http_set_kind(NET_FETCH_SCRIPT);
 		status = page_fetch_response(NULL, url, url, response);
 		net_http_set_kind(NET_FETCH_DOCUMENT);
 		return status;
@@ -2910,8 +2910,7 @@ module_fetch_response(
 		send.hop_rules = rules;
 	}
 	if (status == 0)
-		status = net_http_fetch_send(page_cookies(page), url, &send, response);
-	net_http_set_kind(NET_FETCH_DOCUMENT);
+		status = page_send_response_now(page, url, NET_FETCH_SCRIPT, &send, response);
 	wb_buffer_release(&header);
 	wb_buffer_release(&source);
 

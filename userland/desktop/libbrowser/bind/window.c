@@ -5945,7 +5945,6 @@ window_trace(
 	vm_heap_visit(heap, &window->trusted_default);
 	vm_heap_visit(heap, &window->refresh_hook);
 	vm_heap_visit(heap, &window->storage_hook);
-	vm_heap_visit(heap, &window->nonce_reader);
 	vm_heap_visit(heap, &window->prelude_registry);
 	vm_heap_visit(heap, &window->animation_hook);
 	vm_heap_visit(heap, &window->timeline_hook);

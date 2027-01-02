@@ -88,7 +88,7 @@
   // A platform object's state is one record (an object with no prototype) kept in a slot of its interface that no script sees:
   // PRIVATE_SLOT(name) is { get(object), put(object, record) }, the same by one name in every window of the agent.
   var PRIVATE_SLOT = native.shared.slot;
-  // What the check of a script's nonce calls while the page's script is stopped in the middle of it (a page may replace these).
+  // The accessors and methods of a mutation observer's records, kept before a page can replace them.
   var MUTATION_RECORD_TARGET = typeof g.MutationRecord === 'function' ? UNCURRY(Object.getOwnPropertyDescriptor(g.MutationRecord.prototype, 'target').get) : null;
   // Object.prototype.hasOwnProperty and toString and Function.prototype.bind, called on an object without looking the method up on it.
   var OBJECT_HAS_OWN = UNCURRY(Object.prototype.hasOwnProperty), OBJECT_TO_STRING = UNCURRY(Object.prototype.toString), FUNCTION_BIND = UNCURRY(Function.prototype.bind);

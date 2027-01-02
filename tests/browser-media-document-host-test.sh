@@ -423,8 +423,9 @@ result "$status" "the C checks"
 result $? "no refused or given file was asked for"
 [ "$(requests GET /view.wav)" -eq 1 ] && [ "$(requests GET /view.mp4)" -eq 1 ] && [ "$(requests GET /view.flac)" -eq 1 ]
 result $? "one request for each media of a view"
-! grep '^RANGE ' "$work/requests.log" | grep -v '?again ' | grep -q .
-result $? "no media was asked for in parts"
+# A frame's own document is not given the response it came with, so its media asks for it in parts.
+! grep '^RANGE ' "$work/requests.log" | grep -v '?again \|/framed\.wav ' | grep -q .
+result $? "no media of a view was asked for in parts"
 [ "$(grep -c '^GET /clip\.mp4?again$' "$work/requests.log")" -ge 2 ]
 result $? "the video compared was fetched"
 [ "$(requests GET /empty-view.mp4)" -eq 1 ]

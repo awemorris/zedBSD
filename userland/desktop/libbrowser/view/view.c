@@ -139,6 +139,9 @@
 /* How long work under way (a fetch, a frame's load) keeps a settle of a view of its own threads past its budget, in milliseconds. */
 #define VIEW_SETTLE_NETWORK_MS	30000.0
 
+/* How many milliseconds a load at once waits for its document, longer than the loader lets one of its requests take (view_arrive). */
+#define VIEW_ARRIVE_MS	90000U
+
 /* The largest budget, in milliseconds, that a headless settle accepts. */
 #define VIEW_SETTLE_BUDGET_MAX	3600000.0
 
@@ -788,6 +791,10 @@ struct browser_view {
 	 */
 	struct wb_instance_blob *opened_blob;
 	int opening;
+
+	/* The errno value the last load failed with, 0 since a load began (view_failed, view_arrive). */
+	int load_error;
+
 	/* Set by view_load_blob when the Blob went to the downloads, so that view_open_page says the load became one. */
 	int blob_downloaded;
 	/* The header lines of the document that arrived last (one "Name: value" and LF each), which its Content-Security-Policies are read from when its page is made (NULL for none). */
@@ -948,8 +955,8 @@ static int view_load_blob(struct browser_view *view, struct page *page, const ch
 static int view_blob_opened(const struct browser_view *view, const char *path, int step);
 static int view_blob_origin_is(const char *url, const char *origin);
 static int view_hold_blob(struct browser_view *view, const struct bind_open_request *asked, struct wb_buffer *referrer, uint64_t *serial);
-static void view_restore_give(struct browser_view *view, struct page *page, int reload, const char *url, int step, size_t history_index, int whole, int entry);
-static void view_left_give(struct browser_view *view, struct page *page, const char *url, int step, size_t history_index, int whole, int entry);
+static void view_restore_give(struct browser_view *view, struct page *page, int reload, const char *url, int step, size_t history_index, int entry);
+static void view_left_give(struct browser_view *view, struct page *page, const char *url, int step, size_t history_index, int entry);
 static void view_left_hold(struct browser_view *view, struct page *page, size_t index);
 static void view_left_release(struct browser_view *view, size_t index);
 static void view_left_fill(struct browser_view *view, struct page *page, struct view_left *left);
@@ -1009,8 +1016,6 @@ static void view_parse_discard(struct browser_view *view);
 static void view_parse_timers(struct browser_view *view);
 static int view_parse_timeout(const struct browser_view *view);
 static int view_scripts_preparing(const struct browser_view *view);
-static void view_shown_timers(struct browser_view *view);
-static int view_shown_timeout(const struct browser_view *view);
 static void view_opener_origin(const char *location, struct page_opener *opener);
 static void view_opener_note(struct browser_view *view, const char *headers, size_t length, const char *url, int redirects, int hops, int origin_changes);
 static int view_opener_url(const char *location, struct wb_buffer *out);
@@ -1028,7 +1033,8 @@ static int view_update_page(struct browser_view *view);
 static int view_update_content(struct browser_view *view);
 static int view_verify_followed(struct browser_view *view);
 static int view_renew_scene(struct browser_view *view);
-static int view_settle_network(struct browser_view *view, uint64_t deadline);
+static int view_arrive(struct browser_view *view);
+static int view_settle_network(struct browser_view *view, uint64_t deadline, int arrival);
 static void view_over_settle(struct browser_view *view);
 static int view_over_timeout(const struct browser_view *view);
 static void view_take_scroll(struct browser_view *view);
@@ -1327,16 +1333,6 @@ browser_view_create(
 		wb_mutex_destroy(&made->render_lock);
 		free(made);
 		return error;
-	}
-
-	/* A view that reads every page at once needs no loader; the instance counts it among its views. */
-	if (made->fetch == BROWSER_FETCH_AT_ONCE) {
-		instance->view_count++;
-		*view = made;
-
-		/* A view of the caller's thread has no place in the window registry, so the number is given back. */
-		browser_open_drop(instance, options->window_number);
-		return 0;
 	}
 
 	/* The loader of the http and https pages and images, with the instance's cookies, which wakes the program when it has news. */
@@ -1661,6 +1657,8 @@ browser_view_load(
 		view->navigation_program = 0;
 	}
 	wb_buffer_release(&path);
+	if (error == 0)
+		error = view_arrive(view);
 	if (error != 0)
 		return error;
 
@@ -1849,6 +1847,8 @@ browser_view_go(
 	/* A reload loads the step shown again. */
 	if (steps == 0) {
 		error = view_step_go(view, view->history_index, 0);
+		if (error == 0)
+			error = view_arrive(view);
 		if (error != 0)
 			return error;
 
@@ -1885,6 +1885,8 @@ browser_view_go(
 
 	/* The step that holds the entry. */
 	error = view_step_go(view, index, entry);
+	if (error == 0)
+		error = view_arrive(view);
 	if (error != 0)
 		return error;
 
@@ -2632,8 +2634,9 @@ browser_view_process(
 		return;
 	}
 
-	/* The round of work, then the navigation's marks the page reached in it. */
+	/* The round of work, with a load its scripts asked for (a failure was told), then the navigation's marks the page reached in it. */
 	view_process_round(view);
+	(void)view_arrive(view);
 	view_over_settle(view);
 	if (view->page != NULL)
 		vm_pin_round_end(view->page->heap);
@@ -6428,6 +6431,7 @@ browser_view_settle(
 	unsigned rounds;
 	int found;
 	int settled;
+	int late;
 	int error;
 	int windowed;
 
@@ -6451,20 +6455,30 @@ browser_view_settle(
 
 	/* Drains each task batch before laying out and releasing its font-ready reactions. */
 	settled = 0;
+	late = 0;
 	for (rounds = 0; rounds < VIEW_SETTLE_ROUNDS; rounds++) {
 		/* The C code of the pass before that pinned slots has returned. */
 		if (view->page != NULL)
 			vm_pin_round_end(view->page->heap);
 
 		/* The current page may change while queued native responses are delivered. */
-		error = view_settle_network(view, deadline);
+		error = view_settle_network(view, deadline, 1);
+		if (error == ETIMEDOUT) {
+			late = 1;
+			error = 0;
+		}
 		if (error != 0)
 			return error;
 		if (view->page == NULL)
 			return ENOENT;
 
-		/* Every pass uses the original absolute virtual deadline, never another budget. */
+		/* Every pass uses the original absolute virtual deadline, never another budget, and the same bound of the waiting. */
+		view->page->settle_deadline_ns = deadline * 1000000U;
 		error = page_settle(view->page, budget);
+		if (error == ETIMEDOUT) {
+			late = 1;
+			error = 0;
+		}
 		if (error != 0)
 			return error;
 
@@ -6487,7 +6501,11 @@ browser_view_settle(
 			return error;
 
 		/* Newly arrived resources are reflected before the initial font promise is observed. */
-		error = view_settle_network(view, deadline);
+		error = view_settle_network(view, deadline, 0);
+		if (error == ETIMEDOUT) {
+			late = 1;
+			error = 0;
+		}
 		if (error != 0)
 			return error;
 		error = view_update(view);
@@ -6497,6 +6515,10 @@ browser_view_settle(
 		/* Resource delivery can also replace or remove the page. */
 		if (view->page == NULL)
 			return ENOENT;
+
+		/* Past the bound the page stays as this pass laid it out. */
+		if (late)
+			break;
 
 		/* A script that came meanwhile and is being prepared runs in the next pass. */
 		if (page_scripts_preparing(view->page))
@@ -6530,8 +6552,8 @@ browser_view_settle(
 		}
 	}
 
-	/* Eligible work surviving the pass bound is explicitly incomplete. */
-	if (!settled)
+	/* Eligible work surviving the pass bound, or work under way past the bound of the waiting, is explicitly incomplete. */
+	if (!settled || late)
 		return ETIMEDOUT;
 
 	/* Succeeded: no released font-ready work remains within the original deadline. */
@@ -9525,9 +9547,11 @@ view_navigate(
     const struct bind_post *post)
 {
 	struct page *page;
-	int background;
 	int remote;
 	int error;
+
+	/* No load of this view failed yet since this one began. */
+	view->load_error = 0;
 
 	/* The document after the blank page a view begins with takes its place. */
 	view_blank_step(view, &step, &history_index);
@@ -9554,16 +9578,9 @@ view_navigate(
 		return 0;
 	}
 
-	/* Whether an http or https page is fetched without blocking: never without a loader, the first one only when asked. */
+	/* An http or https page is fetched; the page shown stays until it arrives (view_arrive waits for it, in a view that loads at once). */
 	remote = page_net_is_remote(path);
-	background = 0;
-	if (remote && view->loader != NULL) {
-		if (view->page != NULL || view->fetch == BROWSER_FETCH_BACKGROUND)
-			background = 1;
-	}
-
-	/* Such a page is fetched; the page shown stays until it arrives. */
-	if (background) {
+	if (remote) {
 		error = view_start_load(view, path, step, history_index, referrer, policy, initiator);
 		if (error != 0)
 			return error;
@@ -9826,7 +9843,8 @@ view_make_remote_page(
 
 /*
  * Makes a page and reads into it a location that joins the history at history_index by step; a failure goes to the
- * load callback.
+ * load callback.  The location is not an http or https one: view_navigate
+ * fetches those (view_start_load).
  */
 static int
 view_open_page(
@@ -9840,7 +9858,6 @@ view_open_page(
 	struct page *loaded;
 	char *plain;
 	int parted;
-	int remote;
 	int error;
 
 	/* The page, and the location the history compares it by, which has no fragment directive. */
@@ -9859,22 +9876,15 @@ view_open_page(
 	view_note_text_arrival(view, step, initiator, &loaded->text_arrival);
 
 	/* On a reload the place of the page shown, then the entries around the document in the history, for its scripts. */
-	/* This way gives before the load, so the origin an http or https redirect ends at is not known yet. */
-	remote = page_net_is_remote(path);
-	view_restore_give(view, loaded, view->navigation_reload, plain, step, history_index, !remote, view->navigation_entry);
+	view_restore_give(view, loaded, view->navigation_reload, plain, step, history_index, view->navigation_entry);
 	view_history_give(view, loaded, step, history_index);
 	free(plain);
 
 	/* The location: an object URL is the page shown's to read, or the Blob the view was opened at; else it is fetched. */
 	loaded->navigation_type = view_navigation_type(step, view->navigation_revalidate);
 
-	/* A page read at once shows no headers, so a web page read so counts as one a redirect with a policy led to. */
+	/* Publishes the document to the window registry with the origin of its location, before its first script runs. */
 	view_opener_origin(path, &loaded->opener);
-	if (remote) {
-		loaded->opener.redirected = 1;
-		loaded->opener.hop_policy = 1;
-	}
-
 	parted = view_opener_publish(view, loaded, path);
 	view_name_give(view, loaded, step, history_index, path, parted);
 	view->blob_downloaded = 0;
@@ -9986,7 +9996,7 @@ view_load_blob(
 	else if (error == 0 && view->navigation_rules != NULL && view->navigation_rules[0] == 'P')
 		error = wb_buffer_append_string(&policies, view->navigation_rules);
 	else if (error == 0)
-		error = bind_csp_carry(maker, &policies);
+		error = bind_csp_carry(maker, SIZE_MAX, &policies);
 	if (error == 0)
 		error = bind_csp_take(page->window, wb_buffer_string(&policies));
 
@@ -10120,8 +10130,7 @@ view_navigation_type(
  * fragment) the entries of the page shown's history, with their states, and
  * the place it is scrolled to; on a step gone back or forward to what that
  * step left, at its entry of number entry (-1: the one left at).  The page puts the place back itself (page_scroll_restore),
- * before its load is heard.  whole is zero to give no entries and no states,
- * only the scroll restoration mode and the place.
+ * before its load is heard.
  */
 static void
 view_restore_give(
@@ -10131,7 +10140,6 @@ view_restore_give(
 	const char *url,
 	int step,
 	size_t history_index,
-	int whole,
 	int entry)
 {
 	struct view_left *given;
@@ -10150,7 +10158,7 @@ view_restore_give(
 		same = view_same_location(given->url, url);
 		if (same) {
 			page->history_reloaded = given->reloaded;
-			error = bind_window_history_adopt(page->window, given->copy, 0, whole, -1);
+			error = bind_window_history_adopt(page->window, given->copy, 0, -1);
 			if (error != 0 && view->callbacks.script_error != NULL)
 				view->callbacks.script_error(view->callbacks.context, view, error);
 			view_left_drop(given);
@@ -10160,7 +10168,7 @@ view_restore_give(
 
 	/* A step gone back or forward to, whose document has to be loaded again, takes what that step left. */
 	if (!reload) {
-		view_left_give(view, page, url, step, history_index, whole, entry);
+		view_left_give(view, page, url, step, history_index, entry);
 		return;
 	}
 
@@ -10182,7 +10190,7 @@ view_restore_give(
 	 */
 	error = bind_window_history_copy(view->page->window, &copy);
 	if (error == 0)
-		error = bind_window_history_adopt(page->window, copy, 0, whole, -1);
+		error = bind_window_history_adopt(page->window, copy, 0, -1);
 	bind_history_copy_release(copy);
 	if (error != 0 && view->callbacks.script_error != NULL)
 		view->callbacks.script_error(view->callbacks.context, view, error);
@@ -10197,8 +10205,7 @@ view_restore_give(
  * Gives a page about to load at url for a step of the history gone to what
  * that step left: its document's entries, before any script runs, at its
  * entry of number entry (-1: the one left at), and where that entry was
- * scrolled when it was left.  whole is zero to give no entries and no
- * states, only the scroll restoration mode and the place.
+ * scrolled when it was left.
  */
 static void
 view_left_give(
@@ -10207,7 +10214,6 @@ view_left_give(
 	const char *url,
 	int step,
 	size_t history_index,
-	int whole,
 	int entry)
 {
 	const struct view_left *left;
@@ -10247,7 +10253,7 @@ view_left_give(
 		return;
 
 	/* The entries, which the document reads as gone to by a step of the history. */
-	error = bind_window_history_adopt(page->window, left->copy, 1, whole, at);
+	error = bind_window_history_adopt(page->window, left->copy, 1, at);
 	if (error != 0 && view->callbacks.script_error != NULL)
 		view->callbacks.script_error(view->callbacks.context, view, error);
 
@@ -12220,9 +12226,8 @@ view_opener_place(
 		address = wb_buffer_string(&url);
 
 	/*
-	 * The registry gives the address to whoever has the origin the document was published with.  An address of
-	 * another one (a page read at once, published with the URL asked for, that a redirect took elsewhere) is told
-	 * as about:blank.
+	 * The registry gives the address to whoever has the origin the document was published with, so an address
+	 * whose origin is another one is told as about:blank.
 	 */
 	if (address != NULL) {
 		memset(&seen, 0, sizeof(seen));
@@ -12298,7 +12303,7 @@ view_commit_document(
 
 		/* A PDF's viewer reads its own fragment, so only a document takes what the one before it kept. */
 		if (pdf == NULL)
-			view_restore_give(view, page, view->pending_reload, plain, step, history_index, 1, view->pending_entry);
+			view_restore_give(view, page, view->pending_reload, plain, step, history_index, view->pending_entry);
 		view_history_give(view, page, step, history_index);
 		if (error == 0) {
 			page_navigation_timing(page->window, plain, view->arrived_status, mime, mime_length, length, &view->arrived_timing,
@@ -13042,7 +13047,7 @@ view_prefetch_page(
 		page_sandbox_add(page, view->arrived_sandbox);
 
 		/* The entries around the document in the history, and the Content-Security-Policies its response's headers carry and its referrer, before its first script runs. */
-		view_restore_give(view, page, view->pending_reload, plain, view->pending_step, view->pending_index, 1, view->pending_entry);
+		view_restore_give(view, page, view->pending_reload, plain, view->pending_step, view->pending_index, view->pending_entry);
 		view_history_give(view, page, view->pending_step, view->pending_index);
 		error = page_policy_install(page->window, view->arrived_status, view->arrived_headers, view->arrived_headers_length, plain);
 		if (error == 0)
@@ -13600,63 +13605,6 @@ view_scripts_preparing(
 }
 
 /*
- * Runs the timers due of the page shown while its requests are waited for
- * (view_settle_network), on the clock the window's round keeps for it, until
- * its first settle puts it on its own clock: a script's request on its way
- * does not hold back the timers that are due meanwhile, as in the window.
- */
-static void
-view_shown_timers(
-	struct browser_view *view)
-{
-	struct page *page;
-	int error;
-
-	/* No page is shown, or its settle runs its timers. */
-	page = view->page;
-	if (page == NULL || page->settle_based)
-		return;
-
-	/* The timers due by now, in the page's own time. */
-	error = page_set_time(page, view_since(view->page_epoch));
-
-	/* A script whose task was asked to end is no error of the page (the console said so). */
-	if (error != 0 && error != VM_TERMINATED && view->callbacks.script_error != NULL)
-		view->callbacks.script_error(view->callbacks.context, view, error);
-}
-
-/* Reports in how many milliseconds the next timer of the page shown, or a script of it that was prepared, is due for view_shown_timers (-1: none). */
-static int
-view_shown_timeout(
-	const struct browser_view *view)
-{
-	const struct page *page;
-	double due;
-	double wait;
-
-	/* No page is shown, or its settle runs its timers. */
-	page = view->page;
-	if (page == NULL || page->settle_based)
-		return -1;
-
-	/* A script that was prepared on a parse thread runs with the timers. */
-	if (page_scripts_prepared_ready(page))
-		return 0;
-
-	/* It has no timer. */
-	if (!page_next_timer(page, &due))
-		return -1;
-
-	/* Its time to go, on its own clock. */
-	wait = due - view_since(view->page_epoch);
-	if (wait < 0.0)
-		wait = 0.0;
-	if (wait > VIEW_WAIT_MAX)
-		wait = VIEW_WAIT_MAX;
-	return view_wait_ceil(wait);
-}
-
-/*
  * Lets the resources fetched ahead for the load go, cancelling the requests
  * still running, but the preloads a page keeps a place for: those go to the
  * view's preloads, and their page or their end lets them go (the page may
@@ -14135,15 +14083,62 @@ view_verify_followed(
 }
 
 /*
- * Runs the loader until it has no request left (the headless modes): waits
- * for its news (its network thread times its requests out), then runs the
- * callbacks of the requests that ended, which may start others.
+ * Waits for the document on its way, in a view of the caller's thread that
+ * loads at once (BROWSER_FETCH_AT_ONCE, and the first page of
+ * BROWSER_FETCH_DEFAULT), so that the program's call ends with the page
+ * shown.  What the page embeds is not waited for: browser_view_settle does.
+ * Not called from a callback of the loader nor from a page's script.  Reports
+ * 0 (also when nothing is waited for), why the load failed, or ETIMEDOUT.
+ */
+static int
+view_arrive(
+	struct browser_view *view)
+{
+	uint64_t deadline;
+	uint32_t serial;
+	int loading;
+	int error;
+
+	/* A view that goes on while it fetches, or whose threads do. */
+	if (view->fetch == BROWSER_FETCH_BACKGROUND || view->front != NULL)
+		return 0;
+	if (view->fetch == BROWSER_FETCH_DEFAULT && view->page != NULL)
+		return 0;
+
+	/* No document is on its way: one that failed at once was told. */
+	loading = view_page_loading(view, &serial);
+	if (!loading)
+		return 0;
+
+	/* The document, for as long as its own requests may take. */
+	deadline = view_clock() + VIEW_ARRIVE_MS;
+	error = view_settle_network(view, deadline, 1);
+	if (error != 0)
+		return error;
+
+	/* Why it did not come. */
+	if (view->load_error != 0)
+		return view->load_error;
+
+	/* Succeeded: the document is shown, or brought no page. */
+	return 0;
+}
+
+/*
+ * Runs the loader (the headless modes): waits for its news (its network
+ * thread times its requests out), then runs the callbacks of the requests
+ * that ended, which may start others.  With arrival set it ends once no
+ * document is on its way any more: what the page shown asks for is waited for
+ * by page_settle, which runs the page's timers and events meanwhile.  Without
+ * it, it ends once the loader has no request left.
  */
 static int
 view_settle_network(
 	struct browser_view *view,
-	uint64_t deadline)
+	uint64_t deadline,
+	int arrival)
 {
+	uint32_t serial;
 	uint64_t now;
 	size_t pending;
 	int wait;
@@ -14155,11 +14150,15 @@ view_settle_network(
 
 	/* Each round, while a request runs. */
 	for (;;) {
-		pending = page_net_pending(view->loader);
-		if (pending == 0 && view->page != NULL && page_fonts_decoding(view->page))
-			pending = 1;
-		if (pending == 0 && view_scripts_preparing(view))
-			pending = 1;
+		if (arrival) {
+			pending = (size_t)view_page_loading(view, &serial);
+		} else {
+			pending = page_net_pending(view->loader);
+			if (pending == 0 && view->page != NULL && page_fonts_decoding(view->page))
+				pending = 1;
+			if (pending == 0 && view_scripts_preparing(view))
+				pending = 1;
+		}
 		if (pending == 0)
 			break;
 
@@ -14168,12 +14167,9 @@ view_settle_network(
 		if (now >= deadline)
 			return ETIMEDOUT;
 
-		/* The news, waited for until the bound or the next timer of the parsed document or of the page shown at most, then the callbacks, a parsed document whose sheets came, and the timers due. */
+		/* The news, waited for until the bound or the next timer of the parsed document at most, then the callbacks, a parsed document whose sheets came, and the timers due. */
 		wait = (int)(deadline - now);
 		timer = view_parse_timeout(view);
-		if (timer >= 0 && timer < wait)
-			wait = timer;
-		timer = view_shown_timeout(view);
 		if (timer >= 0 && timer < wait)
 			wait = timer;
 		page_net_wait(view->loader, wait);
@@ -14182,7 +14178,6 @@ view_settle_network(
 			page_fonts_take(view->page);
 		view_finish_check(view);
 		view_parse_timers(view);
-		view_shown_timers(view);
 		view_parse_navigation(view);
 	}
 
@@ -14524,6 +14519,8 @@ view_failed(
 	int error,
 	const char *reason)
 {
+	/* Kept for the call that waits for the load (view_arrive), and told to the program. */
+	view->load_error = error;
 	view_tell_load(view, BROWSER_LOAD_FAILED, url, error, reason);
 }
 
@@ -16780,7 +16777,7 @@ view_hold_blob(
 			error = bind_object_url_kept(view->page->window, asked->url, &blob->bytes, &blob->type);
 	}
 	if (error == 0)
-		error = bind_csp_carry(view->page->window, &blob->policies);
+		error = bind_csp_carry(view->page->window, SIZE_MAX, &blob->policies);
 
 	/* The referrer, made as for the URL the object URL holds, which is of the asking document's origin. */
 	memset(&target, 0, sizeof(target));
@@ -16909,6 +16906,8 @@ browser_view_open(
 		error = view_navigate(view, wb_buffer_string(&path), VIEW_STEP_NEW, view->history_index, referrer, NET_REFERRER_UNSAFE_URL, request->opener_origin, NULL);
 	view->opening = 0;
 	wb_buffer_release(&path);
+	if (error == 0)
+		error = view_arrive(view);
 	return error;
 }
 

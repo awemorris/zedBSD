@@ -567,7 +567,7 @@ prelude_set_url(
 
 	/* A frame's URL belongs to its frame (a loaded frame's document keeps it in its own record), a page's to the page's host. */
 	window = bind_window_of(realm);
-	if (window->owned ? window->document->resource_url == NULL : window->host.url_set == NULL)
+	if (!window->owned && window->host.url_set == NULL)
 		return 0;
 
 	/* The href as UTF-8. */
@@ -604,7 +604,11 @@ prelude_set_url(
 	}
 
 	/* The frame's document, or the page's host, takes the new URL. */
-	if (window->owned) {
+	if (window->owned && window->document->resource_url == NULL) {
+		/* A blank document stays one. */
+		status = bind_document_set_blank_url(window->document, wb_buffer_string(&text));
+		window->document->url_epoch++;
+	} else if (window->owned) {
 		url = vm_string_from_utf8(window->document->heap, wb_buffer_string(&text), text.length);
 		if (url == NULL) {
 			status = ENOMEM;
@@ -5209,7 +5213,7 @@ bind_navigation_rules(
 	inherits = bind_csp_url_inherits(url);
 	if (inherits) {
 		wb_buffer_init(&carried);
-		error = bind_csp_carry(source, &carried);
+		error = bind_container_carry_now(source, &carried);
 		if (error == 0) {
 			*rules = strdup(wb_buffer_string(&carried));
 			if (*rules == NULL)
@@ -5569,29 +5573,62 @@ prelude_set_wasm_source(
 	return 0;
 }
 
-/* setNonceReader(function): the function that gives the nonce a script set on an element through its nonce property (a string), or null when it set none. */
+/* nonce(element): the element's nonce, "" when it has none. */
 static int
-prelude_set_nonce_reader(
+prelude_nonce(
 	struct vm_realm *realm,
 	vm_value this_value,
 	const vm_value *args,
 	unsigned count,
 	vm_value *result)
 {
-	struct bind_window *window;
-	vm_value reader;
+	struct dom_node *node;
+	struct vm_string *nonce;
 
 	UNUSED_PARAMETER(this_value);
 
-	/* Only a function can read the slot. */
-	*result = VM_VALUE_UNDEFINED;
-	reader = js_argument(args, count, 0);
-	if (!vm_value_is_callable(reader))
-		return vm_throw_type_error(realm, "setNonceReader: parameter 1 is not a function.");
+	/* The one kept beside the attribute, else the attribute's. */
+	node = bind_node_of(js_argument(args, count, 0));
+	nonce = NULL;
+	if (node != NULL && node->type == DOM_ELEMENT)
+		nonce = dom_element_nonce((struct dom_element *)node);
+	if (nonce == NULL)
+		nonce = vm_atom_from_ascii(realm->heap, "");
+	if (nonce == NULL)
+		return ENOMEM;
 
-	/* Succeeded: the window keeps it (its trace marks it). */
-	window = bind_window_of(realm);
-	window->nonce_reader = vm_value_as_cell(reader);
+	/* Succeeded: the nonce. */
+	*result = vm_value_cell(nonce);
+	return 0;
+}
+
+/* setNonce(element, text): makes text the element's nonce, whatever its nonce attribute says. */
+static int
+prelude_set_nonce(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_node *node;
+	struct vm_string *nonce;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Only an element has one. */
+	*result = VM_VALUE_UNDEFINED;
+	node = bind_node_of(js_argument(args, count, 0));
+	if (node == NULL || node->type != DOM_ELEMENT)
+		return 0;
+	status = vm_to_string(realm, js_argument(args, count, 1), &nonce);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the attribute does not change. */
+	((struct dom_element *)node)->nonce = nonce;
+	dom_node_barrier(node, nonce);
 	return 0;
 }
 
@@ -18889,9 +18926,13 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "setRefreshHook", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
-		status = js_builtin_function(realm, "setNonceReader", 1, prelude_set_nonce_reader, NULL, &function);
+		status = js_builtin_function(realm, "nonce", 1, prelude_nonce, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, vm_object_of(natives), "setNonceReader", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "nonce", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "setNonce", 2, prelude_set_nonce, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "setNonce", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "nodeRect", 1, prelude_node_rect, NULL, &function);
 	if (status == 0)

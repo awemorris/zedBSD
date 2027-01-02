@@ -1878,6 +1878,14 @@ bind_environment_attribute_mutation(
 			element->child_set = 1;
 	}
 
+	/* The document an iframe's source given now makes takes what this one has now, not what it has once the load starts. */
+	if (window != NULL && !window->detached && ns == DOM_NS_NONE && dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_IFRAME) &&
+	    (vm_string_equal_ascii(name, "src") || vm_string_equal_ascii(name, "srcdoc")) && dom_is_connected(&element->node)) {
+		status = bind_frame_source_note(window, element);
+		if (status != 0)
+			return status;
+	}
+
 	/*
 	 * A connected iframe whose src attribute was set without srcdoc notifies
 	 * the host so a javascript: URL queues a task without advancing child_epoch

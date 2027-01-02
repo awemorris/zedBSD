@@ -84,6 +84,7 @@ page_window_fetch_now(
 	struct net_response response;
 	struct net_send send;
 	struct wb_buffer location;
+	struct wb_buffer referrer;
 	int remote;
 	int ruled;
 	int failed;
@@ -125,15 +126,24 @@ page_window_fetch_now(
 		return error;
 	}
 
-	/* Through the loader, waited for, or at once from this thread when no loader is present. */
+	/* The window's document is the request's referrer, and says whose cookies go. */
 	memset(&send, 0, sizeof(send));
 	send.keep_kind = 1;
-	page_window_cookie_send(page, window, &send);
+	wb_buffer_init(&referrer);
+	error = page_referrer_send(page, window, &referrer, &send);
+	if (error != 0) {
+		wb_buffer_release(&referrer);
+		wb_buffer_release(&location);
+		return error;
+	}
+
+	/* Through the loader, waited for, or at once from this thread when no loader is present. */
 	if (ruled) {
 		send.hop_check = bind_csp_hop_refused;
 		send.hop_rules = rules;
 	}
 	error = page_send_response_now(page, wb_buffer_string(&location), kind, &send, &response);
+	wb_buffer_release(&referrer);
 	wb_buffer_release(&location);
 	if (error != 0) {
 		/* A redirect the rules refused leaves the URL it was going to. */

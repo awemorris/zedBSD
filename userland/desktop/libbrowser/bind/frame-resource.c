@@ -21,6 +21,7 @@ static void frame_follow_finish(struct dom_element *element, struct vm_realm *re
 static struct vm_object *frame_kept_window(const struct dom_element *element);
 static void frame_hand_on(struct bind_window *parent, struct dom_element *element, struct vm_realm *previous, int reached, struct vm_realm *realm);
 static int frame_document_base(struct dom_document *document, struct wb_buffer *out);
+static int bind_container_take(struct bind_window *made, const char *carried);
 static int frame_referrer_walk(const struct bind_window *window, struct wb_buffer *out, int *policy);
 static int frame_attribute_policy(const struct dom_element *element, const char *name, int form, struct wb_buffer *text);
 static int frame_document_origin(struct bind_window *parent, unsigned sandbox, struct dom_document *document, const struct bind_origin *initiator, int blocked, struct bind_origin *origin);
@@ -572,8 +573,9 @@ bind_frame_install(
 	struct dom_document *document,
 	const struct bind_origin *initiator,
 	int blocked,
-	const char *policies,
-	const char *base_url,
+	const char *carried,
+	int (*ready)(struct bind_window *made, void *context),
+	void *context,
 	struct bind_window **window)
 {
 	struct vm_cell *roots[5];
@@ -584,8 +586,6 @@ bind_frame_install(
 	struct bind_window *retired;
 	struct bind_host host;
 	struct bind_origin origin;
-	struct wb_buffer base;
-	const struct bind_frame_blank *kept;
 	struct vm_realm *follow_realm;
 	struct vm_object *former;
 	vm_value follow_kept;
@@ -598,9 +598,6 @@ bind_frame_install(
 
 	/* Failed construction never exposes a partially created child owner. */
 	*window = NULL;
-
-	/* A blank document its insertion loaded takes what was kept then, as a context made then would have. */
-	kept = bind_frame_blank_kept(element);
 
 	/* The browsing context takes its name from the element when it is made. */
 	bind_frame_name_start(element);
@@ -617,9 +614,6 @@ bind_frame_install(
 	roots[3] = NULL;
 	roots[4] = NULL;
 	registered = 0;
-
-	/* Keep inherited blank-base text in independent C storage until ownership is copied. */
-	wb_buffer_init(&base);
 
 	/* Register each root slot before allocation; registered counts the holds to unwind. */
 	error = 0;
@@ -855,41 +849,13 @@ bind_frame_install(
 	if (error == 0 && made->host.worker == NULL)
 		error = bind_window_set_worker(made, NULL, NULL);
 
-	/*
-	 * Blank and srcdoc contexts copy the parent's document base URL as it is now (one kept at the insertion: as it
-	 * was then); its later changes do not follow.  A base the caller gives (that of an about: document the new one
-	 * replaces) is taken instead.
-	 */
-	if (error == 0 && base_url != NULL) {
-		made->base_url = vm_string_from_utf8(heap, base_url, strlen(base_url));
-		if (made->base_url == NULL)
-			error = ENOMEM;
-	} else if (error == 0 && kept != NULL) {
-		made->base_url = vm_string_from_utf8(heap, kept->base, strlen(kept->base));
-		if (made->base_url == NULL)
-			error = ENOMEM;
+	/* What the document takes of the one that makes it, where no response gives it its own. */
+	if (error == 0 && carried != NULL)
+		error = bind_container_take(made, carried);
 
-		/* Such a document is under the policies its parent was under then (a parent's policies are only added to). */
-		if (error == 0)
-			error = bind_csp_inherit(made, parent, kept->policies);
-	} else if (error == 0 && (document->resource_url == NULL || vm_string_equal_ascii(document->resource_url, "about:srcdoc"))) {
-		error = frame_document_base(parent->document, &base);
-		if (error == 0) {
-			made->base_url = vm_string_from_utf8(heap, wb_buffer_string(&base), base.length);
-			if (made->base_url == NULL)
-				error = ENOMEM;
-		}
-
-		/* Such a document is under the policies its parent is under. */
-		if (error == 0 && initiator == NULL)
-			error = bind_csp_inherit(made, parent, parent->csp_count);
-	}
-
-	/* Those carried to it, and for a navigated blank document that none were carried to, the parent's. */
-	if (error == 0 && policies != NULL)
-		error = bind_csp_take(made, policies);
-	else if (error == 0 && initiator != NULL)
-		error = bind_csp_inherit(made, parent, parent->csp_count);
+	/* And what its response gives it, before anything can reach it. */
+	if (error == 0 && ready != NULL)
+		error = ready(made, context);
 
 	/* What location.ancestorOrigins of it shows is fixed here, from the parent as it is now. */
 	if (error == 0)
@@ -975,7 +941,6 @@ bind_frame_install(
 
 	/* Unwind only successfully registered temporary roots on every exit. */
 	vm_pin_leave(heap, mark);
-	wb_buffer_release(&base);
 
 	/* Remove each registered slot in reverse order; zero means no temporary owner remains rooted. */
 	while (registered != 0) {
@@ -1139,59 +1104,69 @@ frame_hand_on(
 	element->frame_proxy = NULL;
 }
 
-/*
- * Keeps what the context of an iframe's blank document, made later, takes from the time of the iframe's insertion:
- * the flags of its sandbox attribute, its parent's document base URL and how many policies its parent is under; and
- * the document's own URL.  What it kept before goes.  Returns 0, or ENOMEM (nothing is kept then).
- */
+/* Notes what a frame's document that no response makes takes of the one that holds the frame, as it is now.  Returns 0, or ENOMEM. */
 int
-bind_frame_blank_keep(
-	struct bind_window *parent,
+bind_container_note(
+	struct bind_window *holder,
 	struct dom_element *element,
-	const char *url)
+	const char *url,
+	struct bind_container **out)
 {
-	struct bind_frame_blank *blank;
+	struct bind_container *made;
 	struct wb_buffer base;
 	size_t length;
 	int error;
 
-	/* What an earlier insertion kept is not this one's. */
-	free(element->frame_blank);
-	element->frame_blank = NULL;
-
-	/* The parent's base URL now, as a blank document made now copies it. */
+	/* The holder's base URL now. */
+	*out = NULL;
 	wb_buffer_init(&base);
-	error = frame_document_base(parent->document, &base);
+	error = frame_document_base(holder->document, &base);
 	if (error != 0) {
 		wb_buffer_release(&base);
 		return error;
 	}
 	length = strlen(url);
-	blank = malloc(sizeof(*blank) + base.length + 1U + length + 1U);
-	if (blank == NULL) {
+	made = malloc(sizeof(*made) + base.length + 1U + length + 1U);
+	if (made == NULL) {
 		wb_buffer_release(&base);
 		return ENOMEM;
 	}
-	memcpy(blank->base, wb_buffer_string(&base), base.length);
-	blank->base[base.length] = '\0';
+	memcpy(made->base, wb_buffer_string(&base), base.length + 1U);
 
 	/* The document's own URL after it, with its end. */
-	blank->url = base.length + 1U;
-	memcpy(blank->base + blank->url, url, length + 1U);
+	made->url = base.length + 1U;
+	memcpy(made->base + made->url, url, length + 1U);
 	wb_buffer_release(&base);
 
-	/* The flags the sandbox attribute sets now, and the policies the parent is under now. */
-	blank->sandbox = bind_frame_sandbox_flags(element);
-	blank->policies = parent->csp_count;
-	element->frame_blank = blank;
+	/* The flags the sandbox attribute sets now, the policies the holder is under, and the one its requests are sent under (the default one is noted as such: a later one of the holder is not the document's). */
+	made->sandbox = bind_frame_sandbox_flags(element);
+	made->policies = holder->csp_count;
+	made->referrer_policy = bind_window_referrer_policy(holder);
+	if (made->referrer_policy == NET_REFERRER_DEFAULT)
+		made->referrer_policy = NET_REFERRER_STRICT_ORIGIN_WHEN_CROSS_ORIGIN;
+	*out = made;
+
+	/* Succeeded: the caller owns the note. */
 	return 0;
+}
+
+/* Notes, for the load an iframe's source given now starts, what its document takes.  Returns 0, or ENOMEM. */
+int
+bind_frame_source_note(
+	struct bind_window *holder,
+	struct dom_element *element)
+{
+	/* An earlier source's goes. */
+	free(element->frame_source);
+	element->frame_source = NULL;
+	return bind_container_note(holder, element, "", (struct bind_container **)&element->frame_source);
 }
 
 /*
  * Gives what an iframe's insertion kept for the context of its blank document made now: NULL when nothing is kept,
  * or the context made now is not of that document (a navigation started since, or it has one already).
  */
-const struct bind_frame_blank *
+const struct bind_container *
 bind_frame_blank_kept(
 	const struct dom_element *element)
 {
@@ -1200,12 +1175,99 @@ bind_frame_blank_kept(
 	return element->frame_blank;
 }
 
+/*
+ * Writes what a document no response makes takes of the one it is made from: the first policies of its policies
+ * (bind_csp_carry's lines), "B <base>" and "R <referrer policy>".  base may be NULL, and referrer_policy 0: no line.
+ */
+int
+bind_container_carry(
+	const struct bind_window *from,
+	size_t policies,
+	const char *base,
+	int referrer_policy,
+	struct wb_buffer *out)
+{
+	int error;
+
+	error = bind_csp_carry(from, policies, out);
+	if (error == 0 && base != NULL)
+		error = wb_buffer_printf(out, "B %s\n", base);
+	if (error == 0 && referrer_policy != 0)
+		error = wb_buffer_printf(out, "R %d\n", referrer_policy);
+	return error;
+}
+
+/* Writes what a document made by a navigation a window starts now takes of it.  Returns 0, or ENOMEM. */
+int
+bind_container_carry_now(
+	const struct bind_window *from,
+	struct wb_buffer *out)
+{
+	struct wb_buffer base;
+	int error;
+
+	wb_buffer_init(&base);
+	error = frame_document_base(from->document, &base);
+	if (error == 0)
+		error = bind_container_carry(from, SIZE_MAX, wb_buffer_string(&base), bind_window_referrer_policy(from), out);
+	wb_buffer_release(&base);
+	return error;
+}
+
+/* Gives a window what bind_container_carry wrote: its policies; and, to a blank or srcdoc document, the base URL and the referrer policy. */
+static int
+bind_container_take(
+	struct bind_window *made,
+	const char *carried)
+{
+	struct wb_buffer url;
+	const char *line;
+	const char *stop;
+	int differs;
+	int error;
+
+	error = bind_csp_take(made, carried);
+	if (error != 0)
+		return error;
+
+	/* A document at a URL of its own resolves against that; one at an about: URL (a blank, srcdoc or javascript: one) has none to resolve against. */
+	if (made->document->resource_url != NULL) {
+		wb_buffer_init(&url);
+		error = vm_string_to_utf8(made->document->resource_url, &url);
+		differs = 0;
+		if (error == 0)
+			differs = strncmp(wb_buffer_string(&url), "about:", 6U);
+		wb_buffer_release(&url);
+		if (error != 0)
+			return error;
+		if (differs != 0)
+			return 0;
+	}
+
+	/* The base and the referrer policy, a line each. */
+	for (line = carried; *line != '\0'; line = stop + 1) {
+		stop = strchr(line, '\n');
+		if (stop == NULL)
+			return EINVAL;
+		if (line[0] == 'B' && stop - line > 2) {
+			made->base_url = vm_string_from_utf8(made->realm->heap, line + 2, (size_t)(stop - line - 2));
+			if (made->base_url == NULL)
+				return ENOMEM;
+		} else if (line[0] == 'R') {
+			made->document->referrer_policy = atoi(line + 1);
+		}
+	}
+
+	/* Succeeded: the document has what it takes. */
+	return 0;
+}
+
 /* Gives the sandboxing flags a frame's context made now has from its element: those kept at its insertion, if any, else its sandbox attribute's. */
 unsigned
 bind_frame_sandbox_made(
 	struct dom_element *element)
 {
-	const struct bind_frame_blank *kept;
+	const struct bind_container *kept;
 
 	kept = bind_frame_blank_kept(element);
 	if (kept != NULL)
