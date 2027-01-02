@@ -2647,6 +2647,9 @@ loses the connection and does not end within 10 seconds is stopped. The
 compositor also surfaces Cloud Storage sync progress, pauses, and error alerts in the
 system bar and status panel when a storage account and `cloudsync` exist.
 
+The clock is part of the same pill as the status icons at the right end of a bar
+and opens the same panel; it opens no application.
+
 While any program records, the bar's status says so: an orange microphone while a
 microphone's stream runs, a red dot while the sound being played is recorded,
 each kept one second after the last such stream stopped, and a row of the status
