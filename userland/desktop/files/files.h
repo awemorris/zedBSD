@@ -589,7 +589,8 @@ struct fm_server_place {
  * mounted), fixed one of the two places that head the Favorites (Today and
  * Home), cloud a mounted cloud storage folder and server a server of Remote
  * Files (index + 1 in places.servers), each with its mark and whether it is
- * quiet.
+ * quiet; desktop marks the Favorites' Desktop, whose path is the user's
+ * desktop folder of now.
  */
 struct fm_place {
 	unsigned section;
@@ -603,6 +604,7 @@ struct fm_place {
 	unsigned mark;
 	int quiet;
 	int server;
+	int desktop;
 };
 
 /*
@@ -631,6 +633,9 @@ struct fm_places {
 	/* The servers of Remote Files, which fm_places_init keeps and shows in the Servers section. */
 	struct fm_server_place servers[FM_SERVER_PLACES];
 	int server_count;
+
+	/* The line of the list of favorites that means the Desktop (<home>/Desktop), whatever folder it leads to. */
+	char desktop_line[FM_PATH_MAX];
 };
 
 /*

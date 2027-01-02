@@ -184,6 +184,9 @@ static void test_group5_rename_and_overlays(struct kl_text *text, const char *ro
 static void test_group6_guide_mode(struct kl_text *text, const char *root, const char *folder);
 static void test_group7_settings(struct kl_text *text, const char *root, const char *folder);
 static void test_group8_drop(struct kl_text *text, const char *root, const char *folder);
+static void test_desktop_place(const char *home);
+static void write_text(const char *path, const char *text);
+static int sidebar_line(const char *home, const char *folder);
 
 /*
  * Host appearance stub returning the light appearance for deterministic rendering.
@@ -2461,6 +2464,9 @@ test_group5_rename_and_overlays(
 	check("usual_name_elsewhere", fm_places_usual("/home/u/Work/Documents", "/home/u") == NULL && fm_places_usual("/home/user/Documents", "/home/u") == NULL);
 	check("usual_name_of_another_folder", fm_places_usual("/home/u/Today", "/home/u") == NULL);
 
+	/* The sidebar's Desktop is the folder the user's directories' file names. */
+	test_desktop_place(home);
+
 	/* 5b. Tests Quick Look (0), Get Info (1), and Dialog (2). */
 	for (overlay = 0; overlay < 3; overlay++) {
 		/* Opens the overlay and verifies pressing and dragging the gap does nothing. */
@@ -2849,4 +2855,136 @@ test_group8_drop(
 	env_window_event(&test_main_env, &ev, 1);
 	check("g8_text_not_taken", fm_drop_accepts(&test_main_env.app) == 0);
 	env_release(&test_main_env);
+}
+
+/*
+ * The sidebar's Desktop with XDG_DESKTOP_DIR naming another folder of the
+ * home: it leads there, and the list of favorites still holds <home>/Desktop
+ * in its place.  The user's directories' file and the list are written back
+ * to the default afterwards, for the checks that follow.
+ */
+static void
+test_desktop_place(
+	const char *home)
+{
+	static const char *const usual_names[] = { "Desktop", "Documents", "Downloads", "Pictures", "Music", "Movies" };
+	static struct fm_places places;
+	struct fm_place *place;
+	char dirs_file[FM_PATH_MAX];
+	char sidebar[FM_PATH_MAX];
+	char desktop[FM_PATH_MAX];
+	char work[FM_PATH_MAX];
+	char other[FM_PATH_MAX];
+	FILE *out;
+	int index;
+	int count;
+	int found;
+	int error;
+	size_t name;
+
+	/* The file names a folder of the home, which is there. */
+	snprintf(dirs_file, sizeof(dirs_file), "%s/.config/user-dirs.dirs", home);
+	snprintf(sidebar, sizeof(sidebar), "%s/.config/files/sidebar", home);
+	snprintf(desktop, sizeof(desktop), "%s/Desktop", home);
+	snprintf(work, sizeof(work), "%s/Work", home);
+	snprintf(other, sizeof(other), "%s/Other", home);
+	(void)mkdir(work, 0755);
+	(void)mkdir(other, 0755);
+	write_text(dirs_file, "XDG_DESKTOP_DIR=\"$HOME/Work\"\n");
+
+	/* One Desktop, with its name and icon, leading to that folder. */
+	memset(&places, 0, sizeof(places));
+	fm_places_init(&places, home);
+	count = 0;
+	found = -1;
+	for (index = 0; index < places.count; index++) {
+		if (strcmp(places.items[index].label, "Desktop") != 0)
+			continue;
+		count++;
+		found = index;
+	}
+	check("desktop_place_one", count == 1);
+	if (found < 0)
+		goto restore;
+	place = &places.items[found];
+	check("desktop_place_icon", place->icon == KL_ICON_DESKTOP);
+	check("desktop_place_path", strcmp(place->location.path, work) == 0);
+	check("desktop_place_there", place->missing == 0);
+
+	/* <home>/Desktop is the list's line for it, so it is there already. */
+	error = fm_places_add_favorite(&places, desktop);
+	check("desktop_place_not_added_twice", error == EEXIST);
+
+	/* Another folder is added, and the list keeps <home>/Desktop for the Desktop. */
+	error = fm_places_add_favorite(&places, other);
+	check("desktop_place_other_added", error == 0);
+	check("desktop_place_line_kept", sidebar_line(home, desktop) == 0);
+	check("desktop_place_work_not_written", sidebar_line(home, work) < 0);
+
+	/* The same after a read of the list, and after the Desktop is moved down and up. */
+	fm_places_init(&places, home);
+	check("desktop_place_read_back", strcmp(places.items[found].location.path, work) == 0);
+	error = fm_places_move_favorite(&places, found, found + 1);
+	check("desktop_place_moved_down", error == 0 && sidebar_line(home, desktop) == 1 && sidebar_line(home, work) < 0);
+	fm_places_init(&places, home);
+	check("desktop_place_moved_path", strcmp(places.items[found + 1].location.path, work) == 0);
+	error = fm_places_move_favorite(&places, found + 1, found);
+	check("desktop_place_moved_up", error == 0 && sidebar_line(home, desktop) == 0 && sidebar_line(home, work) < 0);
+
+restore:
+	/* The default again: the file's line, and the list of the usual folders. */
+	write_text(dirs_file, "XDG_DESKTOP_DIR=\"$HOME/Desktop\"\n");
+	out = fopen(sidebar, "w");
+	if (out == NULL)
+		return;
+	for (name = 0U; name < sizeof(usual_names) / sizeof(usual_names[0]); name++)
+		fprintf(out, "%s/%s\n", home, usual_names[name]);
+	fclose(out);
+}
+
+/* Writes a file anew with a text. */
+static void
+write_text(
+	const char *path,
+	const char *text)
+{
+	FILE *out;
+
+	/* A file that cannot be written is a failed check. */
+	out = fopen(path, "w");
+	if (out == NULL) {
+		check("write_text", 0);
+		return;
+	}
+	fputs(text, out);
+	fclose(out);
+}
+
+/* The number of the line of the saved list that is a folder, from 0, or -1. */
+static int
+sidebar_line(
+	const char *home,
+	const char *folder)
+{
+	char path[FM_PATH_MAX];
+	char line[FM_PATH_MAX];
+	FILE *in;
+	int number;
+	int found;
+
+	/* The list under the configuration directory. */
+	snprintf(path, sizeof(path), "%s/.config/files/sidebar", home);
+	in = fopen(path, "r");
+	if (in == NULL)
+		return -1;
+
+	/* The first line that is the folder. */
+	found = -1;
+	for (number = 0; fgets(line, sizeof(line), in) != NULL; number++) {
+		line[strcspn(line, "\n")] = '\0';
+		if (found < 0 && strcmp(line, folder) == 0)
+			found = number;
+	}
+	fclose(in);
+	return found;
 }

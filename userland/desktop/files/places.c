@@ -15,16 +15,22 @@
  * registrations of Remote Files, mounted or not; Locations are the
  * recent files, the trash and the computer's root.  A favorite whose folder does not exist is kept (pale), so the
  * sidebar keeps its shape on a new account; one a server holds is not asked about and is shown as there.
+ * The Desktop among them leads to the user's desktop folder (user-dirs.h),
+ * while the list keeps <home>/Desktop in its place.
  */
 
 #include "files.h"
 #include "mounts.h"
+#include "userland/desktop/user-dirs.h"
 
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+
+/* Where the Desktop is in the table of the usual folders. */
+#define PLACES_DESKTOP		0U
 
 /*
  * One of the usual folders under the home folder.
@@ -35,7 +41,7 @@ struct places_folder {
 	unsigned icon;
 };
 
-/* The usual folders, in the sidebar's order. */
+/* The usual folders, in the sidebar's order; the one at PLACES_DESKTOP is the Desktop. */
 static const struct places_folder places_folders[] = {
     {"Desktop", "Desktop", KL_ICON_DESKTOP},
     {"Documents", "Documents", KL_ICON_DOCUMENTS},
@@ -70,6 +76,7 @@ static int places_server_path(const struct fm_places *places, const char *path);
 static void places_mounts(struct fm_places *places);
 static int places_device_path(const struct fm_places *places, const char *path);
 static int places_file(char *path, size_t size);
+static const char *places_line(const struct fm_places *places, int index);
 static int places_write(struct fm_places *places, int moved, int to, int removed, const char *added);
 
 /*
@@ -97,6 +104,7 @@ fm_places_init(
 		places->server_count = 0;
 	memset(places->items, 0, sizeof(places->items));
 	places->count = 0;
+	places->desktop_line[0] = '\0';
 
 	/*
 	 * Favorites: Today (the dashboard) at the top and the home folder under
@@ -214,6 +222,13 @@ fm_places_add_favorite(
 
 		/* The same path cannot occupy two persisted sidebar positions. */
 		match = strcmp(places->items[index].location.path, path);
+		if (match == 0)
+			return EEXIST;
+
+		/* The Desktop's line in the list is there already, wherever the Desktop leads. */
+		if (places->items[index].desktop == 0)
+			continue;
+		match = strcmp(places->desktop_line, path);
 		if (match == 0)
 			return EEXIST;
 	}
@@ -460,7 +475,11 @@ places_favorites(
 	return;
 }
 
-/* Adds a favorite folder: the usual ones keep their icons, others get a folder's; a missing one of this computer is pale. */
+/*
+ * Adds a favorite folder: the usual ones keep their icons, others get a
+ * folder's; <home>/Desktop leads to the user's desktop folder under the
+ * Desktop's name; a missing one of this computer is pale.
+ */
 static void
 places_add_folder(
 	struct fm_places *places,
@@ -471,40 +490,65 @@ places_add_folder(
 	struct fm_place *place;
 	struct stat status;
 	const char *label;
+	const char *folder;
 	char usual[FM_PATH_MAX];
+	char current[FM_PATH_MAX];
 	unsigned icon;
 	size_t index;
+	int desktop;
 	int served;
 	int error;
 	int match;
 
-	/* The icon of a usual folder, else a folder's. */
+	/* The icon of a usual folder, else a folder's; and whether it is the Desktop. */
 	icon = KL_ICON_FOLDER_LINE;
+	desktop = 0;
 	for (index = 0; index < sizeof(places_folders) / sizeof(places_folders[0]); index++) {
 		/* Skips default-folder comparison if the joined path does not fit. */
 		if (fm_path_join(usual, sizeof(usual), home, places_folders[index].name) != 0)
 			continue;
 		match = strcmp(usual, path);
-		if (match == 0)
-			icon = places_folders[index].icon;
+		if (match != 0)
+			continue;
+		icon = places_folders[index].icon;
+		if (index == PLACES_DESKTOP)
+			desktop = 1;
 	}
 
-	/* The place, named as the folder is. */
+	/* The folder the place leads to: for the Desktop the user's desktop folder, the list keeping the path. */
+	folder = path;
+	if (desktop != 0) {
+		error = fm_path_copy(places->desktop_line, sizeof(places->desktop_line), path);
+		if (error != 0)
+			return;
+
+		/* A desktop folder that cannot be given leaves the path. */
+		error = user_dirs_desktop(home, current, sizeof(current));
+		if (error == 0)
+			folder = current;
+	}
+
+	/* The place, named as the folder is; the Desktop keeps its name whatever folder it leads to. */
 	location.kind = FM_LOCATION_FOLDER;
-	if (fm_path_copy(location.path, sizeof(location.path), path) != 0)
+	if (fm_path_copy(location.path, sizeof(location.path), folder) != 0)
 		return;
-	label = fm_location_name(&location, home);
-	place = places_add(places, FM_SECTION_FAVORITES, icon, label, FM_LOCATION_FOLDER, path);
+	if (desktop != 0) {
+		label = places_folders[PLACES_DESKTOP].label;
+	} else {
+		label = fm_location_name(&location, home);
+	}
+	place = places_add(places, FM_SECTION_FAVORITES, icon, label, FM_LOCATION_FOLDER, folder);
 	if (place == NULL)
 		return;
+	place->desktop = desktop;
 
 	/* A folder a server holds is not asked about, so that a slow one does not hold the window: it is shown as there. */
-	served = fm_mounts_served(path);
+	served = fm_mounts_served(folder);
 	if (served != 0)
 		return;
 
 	/* A missing folder is shown pale. */
-	error = stat(path, &status);
+	error = stat(folder, &status);
 	if (error != 0)
 		place->missing = 1;
 
@@ -794,6 +838,20 @@ places_file(
 	return 0;
 }
 
+/* Gives the line the list of favorites holds for a favorite: its folder, or for the Desktop the line that means it. */
+static const char *
+places_line(
+	const struct fm_places *places,
+	int index)
+{
+	/* The Desktop leads where the user's directories' file says, which the list does not hold. */
+	if (places->items[index].desktop != 0)
+		return places->desktop_line;
+
+	/* Succeeded: any other favorite is its folder. */
+	return places->items[index].location.path;
+}
+
 /* Writes the existing favorite order and checks every write and the final stream close. */
 static int
 places_write(
@@ -804,6 +862,7 @@ places_write(
 	const char *added)
 {
 	char file[FM_PATH_MAX];
+	const char *line;
 	FILE *out;
 	int index;
 	int written;
@@ -835,7 +894,8 @@ places_write(
 
 		/* A move toward an earlier index inserts the folder before its target. */
 		if (index == to && to < moved) {
-			written = fprintf(out, "%s\n", places->items[moved].location.path);
+			line = places_line(places, moved);
+			written = fprintf(out, "%s\n", line);
 			if (written < 0) {
 				error = EIO;
 				goto cleanup;
@@ -843,7 +903,8 @@ places_write(
 		}
 
 		/* Persists the current surviving favorite at its ordinary position. */
-		written = fprintf(out, "%s\n", places->items[index].location.path);
+		line = places_line(places, index);
+		written = fprintf(out, "%s\n", line);
 		if (written < 0) {
 			error = EIO;
 			goto cleanup;
@@ -851,7 +912,8 @@ places_write(
 
 		/* A move toward a later index inserts the folder after its target. */
 		if (index == to && to > moved) {
-			written = fprintf(out, "%s\n", places->items[moved].location.path);
+			line = places_line(places, moved);
+			written = fprintf(out, "%s\n", line);
 			if (written < 0) {
 				error = EIO;
 				goto cleanup;
