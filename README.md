@@ -72,7 +72,7 @@ systems such as x86_64.
     display, and applications work as one system. The desktop also
     runs on Linux and FreeBSD.
 
-- **Native RDP server** — sign in from any RDP client and get a new
+- **Native RDP server** — sign in from an RDP client and get a new
     desktop session of your own, drawn by the GPU and sent as
     low-latency H.264 video.
 
@@ -342,8 +342,8 @@ together.
   to the network, with no screen capture in between.
 
 - **Made for terminal servers.**  Many users can work on one computer
-  at the same time, each on their own desktop, from the RDP clients
-  they already have.
+  at the same time, each on their own desktop, from RDP clients that
+  take H.264.
 
 Turn it on in Settings.  See `man rdpd`.
 
