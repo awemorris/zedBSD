@@ -114,7 +114,9 @@ struct tree_cache_work {
  * Single tracked object (or parent/replacement placeholder) in the cloud tree.
  *
  * It is a record of the tree's arena and stays where it is until it is freed.
- * A record given back reads its number as 0.
+ * A record given back reads its number as 0.  Its links to other objects, and
+ * the next one in each table of chains it is in, are numbers of the arena's;
+ * 0 is none.  It leaves every chain and list before it is given back.
  */
 struct tree_obj {
 	uint64_t node;
@@ -136,6 +138,7 @@ struct tree_obj {
 	uint32_t item_name;
 	uint32_t item_version;
 	uint32_t item_url;
+	uint32_t shown_name;		/* the stored name's own number while they are the same text */
 	uint32_t name_next;		/* the next in the chain of its folder and folded name; 0: the last */
 
 	/* The objects the service has in this one, and the place among its folder's. */
@@ -151,6 +154,7 @@ struct tree_obj {
 	/* Effective overlay state derived from item, non-suppressed edits, and write. */
 	int exists;
 	int removed_locally;
+	int subtree_removed_locally;	/* placement: it or a folder above it was removed here */
 	int has_local_content;
 	int local_name_priority;
 	unsigned eff_kind;
@@ -181,7 +185,6 @@ struct tree_obj {
 	int in_suppressed_list;
 	int in_ring_list;
 	int reachable_from_root;	/* 2: through a folder made here that shows at the top */
-	int subtree_removed_locally;
 	int was_removed;
 	int was_stopped;		/* 1: nothing below shows through it; 2: it has local content */
 	uint64_t visit_gen;
@@ -195,13 +198,15 @@ struct tree_obj {
 	uint32_t shown_prev;
 	uint32_t shown_next;
 	size_t shown_children_count;
-	uint32_t shown_name;		/* the stored name's own number while they are the same text */
 
 	uint32_t *cache;		/* the numbers of the listed children, in the order of their names */
 	size_t cache_count;
-	int cache_dirty;
 	uint64_t changed;
+	int cache_dirty;		/* last, so that the only unused bytes are at the end */
 };
+
+/* The objects are most of the tree's memory: on a 64-bit machine one is 384 bytes at most. */
+typedef char tree_obj_is_small[(sizeof(void *) != 8U || sizeof(struct tree_obj) <= 384U) ? 1 : -1];
 
 /*
  * Complete visible cloud tree state, indexes, and identity mapping tables.
@@ -303,6 +308,10 @@ static void tree_fill_seen(const struct cl_tree *tree, const struct tree_obj *ob
 static void tree_alloc_node(struct cl_tree *tree, struct tree_obj *obj);
 static void tree_try_gc_obj(struct cl_tree *tree, struct tree_obj *obj);
 static int tree_update_after_mutation(struct cl_tree *tree, struct tree_obj **seeds, size_t seed_count);
+#ifdef CL_TREE_TEST_HOOKS
+static int tree_test_object_chains(const struct cl_tree *tree);
+static int tree_test_node_chains(const struct cl_tree *tree);
+#endif
 
 /*
  * Allocates and initializes a new empty cloud tree with root at node 1.
@@ -1536,7 +1545,8 @@ cl_tree_service_inside(
 #ifdef CL_TREE_TEST_HOOKS
 /*
  * For the tests: 0 when every name chain is linked both ways, its heads have
- * none before them, each object is under its own head, and the count is right.
+ * none before them, each object is under its own head, the count is right, and
+ * the identifier and node number chains are whole too.
  */
 int
 cl_tree_test_chains(
@@ -1549,8 +1559,19 @@ cl_tree_test_chains(
 	size_t seen;
 	uint32_t number;
 	uint32_t before;
+	int broken;
 
-	/* Walks every chain, stopping one that goes round. */
+	/* Checks the chains every object is in by its identifier. */
+	broken = tree_test_object_chains(tree);
+	if (broken != 0)
+		return 1;
+
+	/* Checks the chains of the objects that have a node number. */
+	broken = tree_test_node_chains(tree);
+	if (broken != 0)
+		return 1;
+
+	/* Walks every name chain, stopping one that goes round. */
 	seen = 0U;
 	for (idx = 0U; idx < tree->name_cap; idx++) {
 		before = 0U;
@@ -1572,6 +1593,92 @@ cl_tree_test_chains(
 		return 1;
 
 	/* Succeeded: the chains are whole. */
+	return 0;
+}
+
+/* Checks that every object in use is in the chain of its identifier, and nothing else is. */
+static int
+tree_test_object_chains(
+	const struct cl_tree *tree)
+{
+	struct tree_obj *obj;
+	const char *key;
+	size_t idx;
+	size_t seen;
+	size_t used;
+	uint32_t number;
+	uint32_t last;
+
+	/* Walks every chain, stopping one that goes round or meets a record given back. */
+	seen = 0U;
+	for (idx = 0U; idx < tree->object_cap; idx++) {
+		for (number = tree->object_heads[idx]; number != 0U; number = obj->object_next) {
+			obj = tree_at(tree, number);
+			if (obj == NULL || obj->number != number)
+				return 1;
+			key = tree_text(tree, obj->object);
+			if (((size_t)tree_hash_str(key) & (tree->object_cap - 1U)) != idx)
+				return 1;
+			seen++;
+			if (seen > tree->object_count)
+				return 1;
+		}
+	}
+
+	/* Counts the objects in use, which are the ones the chains must hold. */
+	used = 0U;
+	last = cl_arena_last(tree->arena);
+	for (number = 1U; number <= last; number++) {
+		obj = tree_at(tree, number);
+		if (obj->number != 0U)
+			used++;
+	}
+	if (seen != tree->object_count || used != tree->object_count)
+		return 1;
+
+	/* Succeeded: the chains hold every object once. */
+	return 0;
+}
+
+/* Checks that every object with a node number is in the chain of it, and nothing else is. */
+static int
+tree_test_node_chains(
+	const struct cl_tree *tree)
+{
+	struct tree_obj *obj;
+	size_t idx;
+	size_t seen;
+	size_t used;
+	uint32_t number;
+	uint32_t last;
+
+	/* Walks every chain, stopping one that goes round or meets a record given back. */
+	seen = 0U;
+	for (idx = 0U; idx < tree->node_cap; idx++) {
+		for (number = tree->node_heads[idx]; number != 0U; number = obj->node_next) {
+			obj = tree_at(tree, number);
+			if (obj == NULL || obj->number != number || obj->node == 0ULL)
+				return 1;
+			if (((size_t)tree_hash_u64(obj->node) & (tree->node_cap - 1U)) != idx)
+				return 1;
+			seen++;
+			if (seen > tree->node_count)
+				return 1;
+		}
+	}
+
+	/* Counts the objects in use that have a number. */
+	used = 0U;
+	last = cl_arena_last(tree->arena);
+	for (number = 1U; number <= last; number++) {
+		obj = tree_at(tree, number);
+		if (obj->number != 0U && obj->node != 0ULL)
+			used++;
+	}
+	if (seen != tree->node_count || used != tree->node_count)
+		return 1;
+
+	/* Succeeded: the chains hold every numbered object once. */
 	return 0;
 }
 #endif
