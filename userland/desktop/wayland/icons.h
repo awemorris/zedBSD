@@ -65,6 +65,20 @@ enum glass_icon {
 	GLASS_ICON_CLOUD,
 	GLASS_ICON_CLOUD_SYNC,
 	GLASS_ICON_CLOUD_ALERT,
+	/* The system indicator's popup: its tiles, its lists and its devices. */
+	GLASS_ICON_SETTINGS,	/* Settings: two sliders with their knobs. */
+	GLASS_ICON_SUN,	/* Brightness: a sun. */
+	GLASS_ICON_MONITOR,	/* A display on its stand. */
+	GLASS_ICON_MICROPHONE,	/* A microphone. */
+	GLASS_ICON_BELL,	/* Notifications: a bell. */
+	GLASS_ICON_RECORD,	/* Recording: a dot in a ring. */
+	GLASS_ICON_BATTERY,	/* A battery, charged most of the way. */
+	GLASS_ICON_LOCK,	/* A network that asks for a key: a padlock. */
+	GLASS_ICON_HEADPHONES,	/* Headphones. */
+	GLASS_ICON_MOUSE,	/* A mouse. */
+	GLASS_ICON_KEYBOARD,	/* A keyboard. */
+	GLASS_ICON_PHONE,	/* A telephone. */
+	GLASS_ICON_POWER_MODE,	/* The power mode: a dial with its needle. */
 	/*
 	 * The system bar's virtual desktops (ws181-p006, the 2026-10-07 UAT):
 	 * silhouettes of a cat (the left desktop), a bird (the middle one) and
