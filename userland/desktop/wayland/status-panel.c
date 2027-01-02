@@ -106,7 +106,7 @@
  * The one view of the popup.  It starts closed, placed on no output (all
  * zero), and lives as long as the compositor.
  */
-static struct kwl_status_view status_view;
+struct kwl_status_view kwl_status_panel_view;
 
 /* Set when Esc press closed a bar popup so the matching release is dropped. */
 static unsigned status_esc_suppressed;
@@ -129,15 +129,11 @@ static const char *const status_tab_names[KWL_STATUS_TOP_PAGES] = {
 };
 
 static void status_open(struct kwl_server *server, unsigned slot, enum kwl_status_page page, const char *via);
-static void status_close(struct kwl_server *server, const char *via);
-static void status_move(struct kwl_server *server, enum kwl_status_page page, const char *via);
 static void status_start_page(struct kwl_server *server);
 static void status_old_open(struct kwl_server *server, enum kwl_status_page page, unsigned slot);
-static void status_layout(struct kwl_server *server);
 static void status_layout_head(struct kwl_server *server, const struct kwl_status_page_ops *ops);
 static void status_layout_foot(struct kwl_server *server);
 static void status_add_place(enum kwl_status_place_kind kind, unsigned index, const char *name, int32_t x, int32_t y, int32_t width, int32_t height);
-static void status_item_place(const struct kwl_status_area *area, const struct kwl_status_item *item, struct kwl_status_rect *rect);
 static unsigned status_places_key(void);
 static unsigned status_hash_text(unsigned hash, const char *text);
 static unsigned status_hash_value(unsigned hash, int32_t value);
@@ -146,22 +142,13 @@ static void status_log_item(const char *name, const struct kwl_status_rect *rect
 static int status_in_island(unsigned slot, int32_t x, int32_t y);
 static int status_in_box(int32_t x, int32_t y);
 static int status_in_rect(const struct kwl_status_rect *rect, int32_t x, int32_t y);
-static int status_place_at(int32_t x, int32_t y, struct kwl_status_place *place, struct kwl_status_item *item);
-static int status_same_place(const struct kwl_status_place *first, const struct kwl_status_place *second);
 static void status_press(struct kwl_server *server);
 static void status_release(struct kwl_server *server);
 static void status_drag(struct kwl_server *server);
 static void status_slide(struct kwl_server *server, unsigned final);
 static void status_end_slide(struct kwl_server *server);
-static void status_act(struct kwl_server *server, const struct kwl_status_place *place, const struct kwl_status_item *item, int32_t x);
-static void status_fill_place(struct kwl_status_place *place, unsigned pane, const struct kwl_status_item *listed, const struct kwl_status_rect *rect);
-static int status_place_usable(struct kwl_server *server, const struct kwl_status_place *place);
-static int status_pane_on(int32_t x, int32_t y, unsigned *pane);
-static void status_scroll_to(struct kwl_server *server, unsigned pane, int32_t value);
-static void status_go_step(struct kwl_server *server, int step, const char *via);
 static void status_turn(struct kwl_server *server, const struct kwl_status_place *place, const struct kwl_status_item *item, int32_t steps);
 static int status_focus_at(unsigned number, struct kwl_status_place *place, struct kwl_status_item *item);
-static unsigned status_focus_number(void);
 static void status_focus_move(struct kwl_server *server, unsigned back);
 static void status_key(struct kwl_server *server, uint32_t key);
 static void status_key_sideways(struct kwl_server *server, unsigned back);
@@ -186,13 +173,13 @@ kwl_status_panel_place(
 		return;
 
 	/* The pill's left and its bar's top, then its width and the edge to line up with. */
-	kwl_plane_place(&status_view.islands, slot, x, top);
-	status_view.island_width[slot] = width;
-	status_view.island_right[slot] = right;
+	kwl_plane_place(&kwl_status_panel_view.islands, slot, x, top);
+	kwl_status_panel_view.island_width[slot] = width;
+	kwl_status_panel_view.island_right[slot] = right;
 
 	/* An open popup follows what shows in it (a controller that came or went). */
-	if (status_view.open && slot == status_view.output && !status_view.press.active)
-		status_layout(server);
+	if (kwl_status_panel_view.open && slot == kwl_status_panel_view.output && !kwl_status_panel_view.press.active)
+		kwl_status_layout(server);
 }
 
 /*
@@ -206,17 +193,17 @@ kwl_status_panel_draw(
 	struct kwl_list *command)
 {
 	/* Only an open popup, on its output. */
-	if (!status_view.open)
+	if (!kwl_status_panel_view.open)
 		return;
-	if (status_view.output != server->view_output)
+	if (kwl_status_panel_view.output != server->view_output)
 		return;
 
 	/* The places as they are now, but not under a held press. */
-	if (!status_view.press.active)
-		status_layout(server);
+	if (!kwl_status_panel_view.press.active)
+		kwl_status_layout(server);
 
 	/* The popup, from its ground up. */
-	kwl_status_frame_draw(server, command, &status_view);
+	kwl_status_frame_draw(server, command, &kwl_status_panel_view);
 }
 
 /*
@@ -237,7 +224,7 @@ kwl_status_panel_button(
 	int alt;
 
 	/* With the popup closed, only a left press on a pill. */
-	if (!status_view.open) {
+	if (!kwl_status_panel_view.open) {
 		/* A release, or another button, goes on. */
 		if (state == 0U || button != KWL_BUTTON_LEFT)
 			return 0;
@@ -281,18 +268,18 @@ kwl_status_panel_button(
 	/* A press on a pill, on any output's bar, closes it. */
 	inside = status_in_island(server->pointer_output, server->pointer_x, server->pointer_y);
 	if (inside) {
-		status_close(server, "island");
+		kwl_status_close(server, "island");
 		return 1;
 	}
 
 	/* The places as they are now, but not under a held press. */
-	if (!status_view.press.active)
-		status_layout(server);
+	if (!kwl_status_panel_view.press.active)
+		kwl_status_layout(server);
 
 	/* A press outside the popup closes it and goes no further. */
 	inside = status_in_box(server->pointer_x, server->pointer_y);
 	if (!inside) {
-		status_close(server, "outside");
+		kwl_status_close(server, "outside");
 		return 1;
 	}
 
@@ -314,11 +301,11 @@ kwl_status_panel_motion(
 	struct kwl_server *server)
 {
 	/* A closed popup does not follow the pointer. */
-	if (!status_view.open)
+	if (!kwl_status_panel_view.open)
 		return 0;
 
 	/* A slider follows the pointer, and only the popup is drawn again. */
-	if (status_view.press.active && status_view.press.sliding) {
+	if (kwl_status_panel_view.press.active && kwl_status_panel_view.press.sliding) {
 		status_slide(server, 0U);
 		kwl_status_panel_damage(server);
 	}
@@ -346,11 +333,11 @@ kwl_status_panel_key(
 	int has;
 
 	/* A closed popup takes no key. */
-	if (!status_view.open)
+	if (!kwl_status_panel_view.open)
 		return 0;
 
 	/* The page's own keys come first, their presses and releases. */
-	ops = kwl_status_panel_page_ops(server, status_view.page);
+	ops = kwl_status_panel_page_ops(server, kwl_status_panel_view.page);
 	if (ops->key != NULL) {
 		taken = ops->key(server, key, state);
 		if (taken)
@@ -362,7 +349,7 @@ kwl_status_panel_key(
 		has = kwl_status_panel_has(KWL_STATUS_NOTIFICATIONS);
 		if (!has) {
 			if (state != 0U)
-				status_close(server, "key");
+				kwl_status_close(server, "key");
 			return 0;
 		}
 	}
@@ -404,28 +391,28 @@ kwl_status_panel_axis(
 	UNUSED_PARAMETER(horizontal);
 
 	/* Only an open popup, with the pointer on its output. */
-	if (!status_view.open)
+	if (!kwl_status_panel_view.open)
 		return 0;
-	if (server->pointer_output != status_view.output)
+	if (server->pointer_output != kwl_status_panel_view.output)
 		return 0;
 
 	/* The places as they are now, but not under a held press. */
-	if (!status_view.press.active)
-		status_layout(server);
+	if (!kwl_status_panel_view.press.active)
+		kwl_status_layout(server);
 
 	/* The pane under the pointer, else the first. */
-	status_pane_on(server->pointer_x, server->pointer_y, &pane);
+	kwl_status_pane_on(server->pointer_x, server->pointer_y, &pane);
 
 	/* A wheel: a notch turns what takes it, else scrolls. */
 	if (source != STATUS_AXIS_FINGER) {
 		if (vertical == 0)
 			return 1;
-		found = status_place_at(server->pointer_x, server->pointer_y, &place, &item);
+		found = kwl_status_place_at(server->pointer_x, server->pointer_y, &place, &item);
 		if (found && (place.kind == KWL_STATUS_PLACE_HEAD_SLIDER || (item.flags & KWL_STATUS_ITEM_WHEEL) != 0U)) {
 			status_turn(server, &place, &item, -vertical);
 			return 1;
 		}
-		status_scroll_to(server, pane, status_view.scroll[pane] + vertical * STATUS_WHEEL_SCROLL);
+		kwl_status_scroll_to(server, pane, kwl_status_panel_view.scroll[pane] + vertical * STATUS_WHEEL_SCROLL);
 		return 1;
 	}
 
@@ -438,22 +425,22 @@ kwl_status_panel_axis(
 		down = -down;
 	if (across > down) {
 		now = kwl_milliseconds();
-		step = kwl_status_pad_step(&status_view.pad, horizontal_fixed, now);
+		step = kwl_status_pad_step(&kwl_status_panel_view.pad, horizontal_fixed, now);
 		if (step == 0)
 			return 1;
-		status_go_step(server, step, "pad");
+		kwl_status_go_step(server, step, "pad");
 
 		/* The gesture that turned a page turns no other, on the new page too. */
-		status_view.pad.spent = 1U;
-		status_view.pad.last_ms = now;
+		kwl_status_panel_view.pad.spent = 1U;
+		kwl_status_panel_view.pad.last_ms = now;
 		return 1;
 	}
 
 	/* Down or up by the distance, the parts of a unit kept for the next move. */
-	status_view.rest[pane] += vertical_fixed;
-	units = status_view.rest[pane] / 256;
-	status_view.rest[pane] -= units * 256;
-	status_scroll_to(server, pane, status_view.scroll[pane] + units);
+	kwl_status_panel_view.rest[pane] += vertical_fixed;
+	units = kwl_status_panel_view.rest[pane] / 256;
+	kwl_status_panel_view.rest[pane] -= units * 256;
+	kwl_status_scroll_to(server, pane, kwl_status_panel_view.scroll[pane] + units);
 
 	/* Succeeded: the move was the popup's. */
 	return 1;
@@ -472,9 +459,9 @@ kwl_status_panel_box(
 
 	(void)server;
 	memset(box, 0, sizeof(*box));
-	if (!status_view.open)
+	if (!kwl_status_panel_view.open)
 		return 0;
-	popup = &status_view.frame.box;
+	popup = &kwl_status_panel_view.frame.box;
 	kwl_overlay_box_add_shadowed(box, popup->x, popup->y, (uint32_t)popup->width, (uint32_t)popup->height, 6, 40);
 
 	/* Succeeded: the popup's place. */
@@ -490,7 +477,7 @@ kwl_status_panel_is_open(
 	void)
 {
 	/* Open or not. */
-	return (int)status_view.open;
+	return (int)kwl_status_panel_view.open;
 }
 
 /*
@@ -501,9 +488,9 @@ kwl_status_panel_dismiss(
 	struct kwl_server *server,
 	const char *via)
 {
-	if (!status_view.open)
+	if (!kwl_status_panel_view.open)
 		return;
-	status_close(server, via);
+	kwl_status_close(server, via);
 }
 
 /*
@@ -513,9 +500,9 @@ unsigned
 kwl_status_panel_open_output(
 	void)
 {
-	if (!status_view.open)
+	if (!kwl_status_panel_view.open)
 		return KWL_PLANE_SLOTS;
-	return status_view.output;
+	return kwl_status_panel_view.output;
 }
 
 /* Opens the popup on the controls on the named output slot. */
@@ -547,18 +534,18 @@ kwl_status_panel_open_page(
 		return;
 
 	/* An open popup moves there. */
-	if (status_view.open) {
-		status_move(server, page, via);
+	if (kwl_status_panel_view.open) {
+		kwl_status_move(server, page, via);
 		return;
 	}
 
 	/* Under the pill of that bar, else of the anchor's; without either there is nowhere to open. */
 	placed = 0;
 	if (slot < KWL_PLANE_SLOTS)
-		placed = kwl_plane_placed(&status_view.islands, slot, &left, &top);
+		placed = kwl_plane_placed(&kwl_status_panel_view.islands, slot, &left, &top);
 	if (!placed) {
 		slot = KWL_PLANE_ANCHOR;
-		placed = kwl_plane_placed(&status_view.islands, slot, &left, &top);
+		placed = kwl_plane_placed(&kwl_status_panel_view.islands, slot, &left, &top);
 	}
 	if (!placed)
 		return;
@@ -586,19 +573,19 @@ kwl_status_panel_toggle(
 	const char *via)
 {
 	/* Closed: open it there. */
-	if (!status_view.open) {
+	if (!kwl_status_panel_view.open) {
 		kwl_status_panel_open_page(server, server->pointer_output, page, via);
 		return;
 	}
 
 	/* The controls' call, or the shown page's, closes. */
-	if (page == KWL_STATUS_CONTROLS || page == status_view.page) {
-		status_close(server, via);
+	if (page == KWL_STATUS_CONTROLS || page == kwl_status_panel_view.page) {
+		kwl_status_close(server, via);
 		return;
 	}
 
 	/* Another page: move to it. */
-	status_move(server, page, via);
+	kwl_status_move(server, page, via);
 }
 
 /*
@@ -609,7 +596,7 @@ kwl_status_panel_go(
 	struct kwl_server *server,
 	enum kwl_status_page page)
 {
-	status_move(server, page, "item");
+	kwl_status_move(server, page, "item");
 }
 
 /*
@@ -620,9 +607,9 @@ kwl_status_panel_showing(
 	enum kwl_status_page page)
 {
 	/* Open, on that page. */
-	if (!status_view.open)
+	if (!kwl_status_panel_view.open)
 		return 0;
-	if (status_view.page != page)
+	if (kwl_status_panel_view.page != page)
 		return 0;
 
 	/* Succeeded: it shows. */
@@ -678,11 +665,11 @@ kwl_status_panel_damage(
 	const struct kwl_status_rect *popup;
 
 	/* Nothing to draw while closed. */
-	if (!status_view.open)
+	if (!kwl_status_panel_view.open)
 		return;
 
 	/* The popup and what its shadow covers. */
-	popup = &status_view.frame.box;
+	popup = &kwl_status_panel_view.frame.box;
 	kwl_damage_rect(server, popup->x - STATUS_DAMAGE_SIDE, popup->y - STATUS_DAMAGE_ABOVE, popup->x + popup->width + STATUS_DAMAGE_SIDE, popup->y + popup->height + STATUS_DAMAGE_BELOW);
 }
 
@@ -718,24 +705,24 @@ kwl_status_panel_reveal(
 	int32_t value;
 
 	/* Only a pane the open popup has. */
-	if (!status_view.open)
+	if (!kwl_status_panel_view.open)
 		return;
-	if (pane >= status_view.frame.pane_count)
+	if (pane >= kwl_status_panel_view.frame.pane_count)
 		return;
-	kwl_status_area_of(&status_view.frame, status_view.scroll, pane, &area);
+	kwl_status_area_of(&kwl_status_panel_view.frame, kwl_status_panel_view.scroll, pane, &area);
 	seen = area.height;
 
 	/* Stacked panes scroll as one, by the first's scroll, in the view's height. */
-	if (status_view.frame.stacked) {
-		y += status_view.frame.panes[pane].y - status_view.frame.view.y;
-		height += 2 * (int32_t)status_view.frame.inset;
-		seen = status_view.frame.view.height;
+	if (kwl_status_panel_view.frame.stacked) {
+		y += kwl_status_panel_view.frame.panes[pane].y - kwl_status_panel_view.frame.view.y;
+		height += 2 * (int32_t)kwl_status_panel_view.frame.inset;
+		seen = kwl_status_panel_view.frame.view.height;
 		pane = 0U;
 	}
 
 	/* The nearest scroll that shows it. */
-	value = kwl_status_scroll_reveal(status_view.scroll[pane], status_view.frame.limits[pane], seen, y, height);
-	status_scroll_to(server, pane, value);
+	value = kwl_status_scroll_reveal(kwl_status_panel_view.scroll[pane], kwl_status_panel_view.frame.limits[pane], seen, y, height);
+	kwl_status_scroll_to(server, pane, value);
 }
 
 /*
@@ -757,8 +744,8 @@ kwl_status_panel_settings(
 
 	/* The page of Settings named by a lower page, before the popup closes. */
 	word = NULL;
-	if (status_view.open && status_view.page >= KWL_STATUS_TOP_PAGES) {
-		ops = kwl_status_panel_page_ops(server, status_view.page);
+	if (kwl_status_panel_view.open && kwl_status_panel_view.page >= KWL_STATUS_TOP_PAGES) {
+		ops = kwl_status_panel_page_ops(server, kwl_status_panel_view.page);
 		word = ops->settings;
 	}
 	kwl_status_panel_dismiss(server, "settings");
@@ -933,7 +920,7 @@ kwl_bar_popups_bar_press(
 		return 0;
 	if (server->pointer_output >= KWL_PLANE_SLOTS)
 		return 0;
-	placed = kwl_plane_placed(&status_view.islands, server->pointer_output, &left, &top);
+	placed = kwl_plane_placed(&kwl_status_panel_view.islands, server->pointer_output, &left, &top);
 	if (!placed)
 		return 0;
 	if (server->pointer_y < top || server->pointer_y >= top + KWL_GLASS_BAR)
@@ -992,28 +979,30 @@ status_open(
 	kwl_bar_popups_dismiss(server, KWL_BAR_POPUP_STATUS, "other");
 
 	/* A popup already open closes first, so that its page is told. */
-	if (status_view.open)
-		status_close(server, "other");
+	if (kwl_status_panel_view.open)
+		kwl_status_close(server, "other");
 
 	/* Open on that output and page. */
-	status_view.open = 1U;
-	status_view.output = slot;
-	status_view.page = page;
-	status_view.from = KWL_STATUS_PAGES;
+	kwl_status_panel_view.open = 1U;
+	kwl_status_panel_view.output = slot;
+	kwl_status_panel_view.page = page;
+	kwl_status_panel_view.from = KWL_STATUS_PAGES;
 	status_start_page(server);
 	server->dirty = 1;
 
 	/* Where it opened and whether its sound's controls act (none without a sound device), for the tests. */
 	kwl_volume_panel_state(&value, &muted, &sound);
-	ops = kwl_status_panel_page_ops(server, status_view.page);
-	popup = &status_view.frame.box;
+	ops = kwl_status_panel_page_ops(server, kwl_status_panel_view.page);
+	popup = &kwl_status_panel_view.frame.box;
 	printf("KWL STATUS panel open output=%u x=%d y=%d width=%d height=%d sound=%d page=%s via=%s\n", slot, popup->x, popup->y, popup->width, popup->height, sound, ops->word, via);
 	status_log_places();
 }
 
-/* Closes the popup, a dragged slider ending with its value and the page told. */
-static void
-status_close(
+/*
+ * Closes the popup, a dragged slider ending with its value and the page told.
+ */
+void
+kwl_status_close(
 	struct kwl_server *server,
 	const char *via)
 {
@@ -1023,13 +1012,13 @@ status_close(
 	status_end_slide(server);
 
 	/* The page goes. */
-	ops = kwl_status_panel_page_ops(server, status_view.page);
+	ops = kwl_status_panel_page_ops(server, kwl_status_panel_view.page);
 	if (ops->closed != NULL)
 		ops->closed(server);
 
 	/* Closed, nothing held. */
-	status_view.open = 0U;
-	status_view.press.active = 0U;
+	kwl_status_panel_view.open = 0U;
+	kwl_status_panel_view.press.active = 0U;
 	server->dirty = 1;
 	printf("KWL STATUS panel close via=%s\n", via);
 }
@@ -1039,8 +1028,8 @@ status_close(
  * remembers it for the back button; a page not there yet closes the popup
  * and opens its own.
  */
-static void
-status_move(
+void
+kwl_status_move(
 	struct kwl_server *server,
 	enum kwl_status_page page,
 	const char *via)
@@ -1051,48 +1040,48 @@ status_move(
 	int differs;
 
 	/* Only an open popup moves, to a page there is a name for, other than its own. */
-	if (!status_view.open)
+	if (!kwl_status_panel_view.open)
 		return;
 	if (page >= KWL_STATUS_PAGES)
 		return;
-	if (page == status_view.page)
+	if (page == kwl_status_panel_view.page)
 		return;
 
 	/* A page not there yet: its own popup instead. */
 	if (status_pages[page] == NULL) {
-		slot = status_view.output;
-		status_close(server, "item");
+		slot = kwl_status_panel_view.output;
+		kwl_status_close(server, "item");
 		status_old_open(server, page, slot);
 		return;
 	}
 
 	/* The old page goes, a dragged slider ending first. */
 	status_end_slide(server);
-	ops = kwl_status_panel_page_ops(server, status_view.page);
+	ops = kwl_status_panel_page_ops(server, kwl_status_panel_view.page);
 	if (ops->closed != NULL)
 		ops->closed(server);
 
 	/* Where the back button leads: the top page left, or none on a top page. */
 	if (page < KWL_STATUS_TOP_PAGES) {
-		status_view.from = KWL_STATUS_PAGES;
-	} else if (status_view.page < KWL_STATUS_TOP_PAGES) {
-		status_view.from = status_view.page;
+		kwl_status_panel_view.from = KWL_STATUS_PAGES;
+	} else if (kwl_status_panel_view.page < KWL_STATUS_TOP_PAGES) {
+		kwl_status_panel_view.from = kwl_status_panel_view.page;
 	}
 
 	/* The new page comes. */
-	previous = status_view.frame.box;
-	status_view.page = page;
+	previous = kwl_status_panel_view.frame.box;
+	kwl_status_panel_view.page = page;
 	status_start_page(server);
 
 	/* The popup alone is drawn again, unless its place or size changed. */
-	differs = memcmp(&previous, &status_view.frame.box, sizeof(previous));
+	differs = memcmp(&previous, &kwl_status_panel_view.frame.box, sizeof(previous));
 	if (differs != 0) {
 		server->dirty = 1;
 	} else {
 		kwl_status_panel_damage(server);
 	}
 
-	ops = kwl_status_panel_page_ops(server, status_view.page);
+	ops = kwl_status_panel_page_ops(server, kwl_status_panel_view.page);
 	printf("KWL STATUS page name=%s via=%s\n", ops->word, via);
 	status_log_places();
 }
@@ -1105,20 +1094,20 @@ status_start_page(
 	const struct kwl_status_page_ops *ops;
 
 	/* From its start. */
-	status_view.scroll[0] = 0;
-	status_view.scroll[1] = 0;
-	status_view.rest[0] = 0;
-	status_view.rest[1] = 0;
-	status_view.focused = 0U;
-	memset(&status_view.pad, 0, sizeof(status_view.pad));
-	memset(&status_view.press, 0, sizeof(status_view.press));
-	status_view.layout_key = 0U;
+	kwl_status_panel_view.scroll[0] = 0;
+	kwl_status_panel_view.scroll[1] = 0;
+	kwl_status_panel_view.rest[0] = 0;
+	kwl_status_panel_view.rest[1] = 0;
+	kwl_status_panel_view.focused = 0U;
+	memset(&kwl_status_panel_view.pad, 0, sizeof(kwl_status_panel_view.pad));
+	memset(&kwl_status_panel_view.press, 0, sizeof(kwl_status_panel_view.press));
+	kwl_status_panel_view.layout_key = 0U;
 
 	/* The page hears it is here, and its places are listed. */
-	ops = kwl_status_panel_page_ops(server, status_view.page);
+	ops = kwl_status_panel_page_ops(server, kwl_status_panel_view.page);
 	if (ops->opened != NULL)
 		ops->opened(server);
-	status_layout(server);
+	kwl_status_layout(server);
 }
 
 /* Opens the popup a page not yet in this one has of its own, on an output. */
@@ -1159,8 +1148,8 @@ status_old_open(
  * the clock pill's, then the head's and the foot's places.  Places that
  * moved are logged again.
  */
-static void
-status_layout(
+void
+kwl_status_layout(
 	struct kwl_server *server)
 {
 	const struct kwl_status_page_ops *ops;
@@ -1178,13 +1167,13 @@ status_layout(
 	int placed;
 
 	/* The output, and the bar on it (without its pill yet, the output's top). */
-	(void)kwl_output_rect(server, status_view.output, &output);
-	placed = kwl_plane_placed(&status_view.islands, status_view.output, &island_x, &top);
+	(void)kwl_output_rect(server, kwl_status_panel_view.output, &output);
+	placed = kwl_plane_placed(&kwl_status_panel_view.islands, kwl_status_panel_view.output, &island_x, &top);
 	if (!placed)
 		top = output.y;
 
 	/* What the popup's place is worked out from. */
-	ops = kwl_status_panel_page_ops(server, status_view.page);
+	ops = kwl_status_panel_page_ops(server, kwl_status_panel_view.page);
 	memset(&shape, 0, sizeof(shape));
 	shape.output.x = output.x;
 	shape.output.y = output.y;
@@ -1192,8 +1181,8 @@ status_layout(
 	shape.output.height = (int32_t)output.height;
 	shape.top = top + KWL_GLASS_BAR;
 	if (placed)
-		shape.right = status_view.island_right[status_view.output];
-	if (status_view.page < KWL_STATUS_TOP_PAGES)
+		shape.right = kwl_status_panel_view.island_right[kwl_status_panel_view.output];
+	if (kwl_status_panel_view.page < KWL_STATUS_TOP_PAGES)
 		shape.top_page = 1U;
 	recording = kwl_recording_bar_state();
 	if (recording != 0U)
@@ -1207,38 +1196,38 @@ status_layout(
 	if (ops->split != KWL_STATUS_ONE)
 		panes = 2U;
 	for (pane = 0U; pane < 2U; pane++) {
-		status_view.lists[pane].count = 0U;
-		status_view.lists[pane].height = 0;
+		kwl_status_panel_view.lists[pane].count = 0U;
+		kwl_status_panel_view.lists[pane].height = 0;
 		if (pane >= panes || ops->layout == NULL)
 			continue;
 		contents = kwl_status_contents_width(width, shape.split, shape.cards, pane);
-		ops->layout(server, pane, contents, &status_view.lists[pane]);
-		shape.heights[pane] = status_view.lists[pane].height;
+		ops->layout(server, pane, contents, &kwl_status_panel_view.lists[pane]);
+		shape.heights[pane] = kwl_status_panel_view.lists[pane].height;
 	}
 
 	/* Where everything stands, the scroll kept within what there is. */
-	kwl_status_place(&status_view.frame, &shape);
+	kwl_status_place(&kwl_status_panel_view.frame, &shape);
 	for (pane = 0U; pane < 2U; pane++)
-		status_view.scroll[pane] = kwl_status_scroll_clamp(status_view.scroll[pane], status_view.frame.limits[pane]);
+		kwl_status_panel_view.scroll[pane] = kwl_status_scroll_clamp(kwl_status_panel_view.scroll[pane], kwl_status_panel_view.frame.limits[pane]);
 
 	/* The head's places on a lower page, the foot's on a top one. */
-	status_view.place_count = 0U;
+	kwl_status_panel_view.place_count = 0U;
 	status_layout_head(server, ops);
 	status_layout_foot(server);
 
 	/* The focus goes with a place that went. */
-	if (status_view.focused) {
-		number = status_focus_number();
+	if (kwl_status_panel_view.focused) {
+		number = kwl_status_focus_number();
 		if (number == 0U)
-			status_view.focused = 0U;
+			kwl_status_panel_view.focused = 0U;
 	}
 
 	/* Places that moved are logged again (the opening logs them itself). */
 	key = status_places_key();
-	if (key != status_view.layout_key) {
-		if (status_view.layout_key != 0U)
+	if (key != kwl_status_panel_view.layout_key) {
+		if (kwl_status_panel_view.layout_key != 0U)
 			status_log_places();
-		status_view.layout_key = key;
+		kwl_status_panel_view.layout_key = key;
 	}
 }
 
@@ -1262,8 +1251,8 @@ status_layout_head(
 	int32_t x;
 
 	/* Only a lower page has a head. */
-	memset(&status_view.head, 0, sizeof(status_view.head));
-	head = &status_view.frame.head;
+	memset(&kwl_status_panel_view.head, 0, sizeof(kwl_status_panel_view.head));
+	head = &kwl_status_panel_view.frame.head;
 	if (head->height == 0)
 		return;
 
@@ -1274,18 +1263,18 @@ status_layout_head(
 
 	/* The page's control, as it is now. */
 	if (ops->head != NULL)
-		ops->head(server, &status_view.head);
+		ops->head(server, &kwl_status_panel_view.head);
 	right = settings_x - KWL_STATUS_HEAD_CONTROL_GAP;
 
 	/* Each kind of control ends left of Settings. */
-	switch (status_view.head.kind) {
+	switch (kwl_status_panel_view.head.kind) {
 	case KWL_STATUS_HEAD_SWITCH:
 		status_add_place(KWL_STATUS_PLACE_HEAD, 0U, "head", right - STATUS_SWITCH_WIDTH, head->y + (head->height - STATUS_SWITCH_HEIGHT) / 2, STATUS_SWITCH_WIDTH, STATUS_SWITCH_HEIGHT);
 		break;
 	case KWL_STATUS_HEAD_WORD:
-		if (status_view.head.word == NULL)
+		if (kwl_status_panel_view.head.word == NULL)
 			break;
-		width = glass_text_width(server, SIZE_BAR, status_view.head.word) + KWL_STATUS_WORD_PADDING;
+		width = glass_text_width(server, SIZE_BAR, kwl_status_panel_view.head.word) + KWL_STATUS_WORD_PADDING;
 		status_add_place(KWL_STATUS_PLACE_HEAD, 0U, "head", right - width, head->y + (head->height - STATUS_WORD_HEIGHT) / 2, width, STATUS_WORD_HEIGHT);
 		break;
 	case KWL_STATUS_HEAD_SLIDER:
@@ -1337,7 +1326,7 @@ status_layout_foot(
 	unsigned page;
 
 	/* Only a top page has a foot. */
-	foot = &status_view.frame.foot;
+	foot = &kwl_status_panel_view.frame.foot;
 	if (foot->height == 0)
 		return;
 
@@ -1348,7 +1337,7 @@ status_layout_foot(
 	/* Settings, narrower on a narrow popup. */
 	settings_width = STATUS_FOOT_SETTINGS_WIDTH;
 	gap = STATUS_TAB_GAP;
-	if (status_view.frame.box.width < KWL_STATUS_NARROW) {
+	if (kwl_status_panel_view.frame.box.width < KWL_STATUS_NARROW) {
 		settings_width = STATUS_FOOT_SETTINGS_NARROW;
 		gap = STATUS_TAB_GAP_NARROW;
 	}
@@ -1381,7 +1370,7 @@ status_layout_foot(
 			words += widths[page];
 		}
 	}
-	status_view.tab_gap = gap;
+	kwl_status_panel_view.tab_gap = gap;
 
 	/* The titles in the middle. */
 	x = left + (room - words - 2 * gap) / 2;
@@ -1405,11 +1394,11 @@ status_add_place(
 	struct kwl_status_place *place;
 
 	/* No room. */
-	if (status_view.place_count >= KWL_STATUS_PLACES)
+	if (kwl_status_panel_view.place_count >= KWL_STATUS_PLACES)
 		return;
 
 	/* What it is, and where. */
-	place = &status_view.places[status_view.place_count++];
+	place = &kwl_status_panel_view.places[kwl_status_panel_view.place_count++];
 	memset(place, 0, sizeof(*place));
 	place->kind = kind;
 	place->index = index;
@@ -1420,9 +1409,11 @@ status_add_place(
 	place->rect.height = height;
 }
 
-/* Gives a pane's item's place on the plane. */
-static void
-status_item_place(
+/*
+ * Gives a pane's item's place on the plane.
+ */
+void
+kwl_status_item_place(
 	const struct kwl_status_area *area,
 	const struct kwl_status_item *item,
 	struct kwl_status_rect *rect)
@@ -1447,26 +1438,26 @@ status_places_key(
 	unsigned pane;
 
 	/* The page and the popup. */
-	hash = status_hash_value(2166136261U, (int32_t)status_view.page);
-	hash = status_hash_value(hash, status_view.frame.box.x);
-	hash = status_hash_value(hash, status_view.frame.box.y);
-	hash = status_hash_value(hash, status_view.frame.box.width);
-	hash = status_hash_value(hash, status_view.frame.box.height);
+	hash = status_hash_value(2166136261U, (int32_t)kwl_status_panel_view.page);
+	hash = status_hash_value(hash, kwl_status_panel_view.frame.box.x);
+	hash = status_hash_value(hash, kwl_status_panel_view.frame.box.y);
+	hash = status_hash_value(hash, kwl_status_panel_view.frame.box.width);
+	hash = status_hash_value(hash, kwl_status_panel_view.frame.box.height);
 
 	/* The head's and the foot's places. */
-	for (index = 0U; index < status_view.place_count; index++) {
-		hash = status_hash_text(hash, status_view.places[index].name);
-		hash = status_hash_value(hash, status_view.places[index].rect.x);
-		hash = status_hash_value(hash, status_view.places[index].rect.y);
-		hash = status_hash_value(hash, status_view.places[index].rect.width);
+	for (index = 0U; index < kwl_status_panel_view.place_count; index++) {
+		hash = status_hash_text(hash, kwl_status_panel_view.places[index].name);
+		hash = status_hash_value(hash, kwl_status_panel_view.places[index].rect.x);
+		hash = status_hash_value(hash, kwl_status_panel_view.places[index].rect.y);
+		hash = status_hash_value(hash, kwl_status_panel_view.places[index].rect.width);
 	}
 
 	/* The panes' places. */
-	for (pane = 0U; pane < status_view.frame.pane_count; pane++) {
-		kwl_status_area_of(&status_view.frame, status_view.scroll, pane, &area);
-		for (index = 0U; index < status_view.lists[pane].count; index++) {
-			item = &status_view.lists[pane].items[index];
-			status_item_place(&area, item, &rect);
+	for (pane = 0U; pane < kwl_status_panel_view.frame.pane_count; pane++) {
+		kwl_status_area_of(&kwl_status_panel_view.frame, kwl_status_panel_view.scroll, pane, &area);
+		for (index = 0U; index < kwl_status_panel_view.lists[pane].count; index++) {
+			item = &kwl_status_panel_view.lists[pane].items[index];
+			kwl_status_item_place(&area, item, &rect);
 			hash = status_hash_text(hash, item->name);
 			hash = status_hash_value(hash, rect.x);
 			hash = status_hash_value(hash, rect.y);
@@ -1519,11 +1510,11 @@ status_log_places(
 	unsigned pane;
 
 	/* The panes' places that are seen. */
-	for (pane = 0U; pane < status_view.frame.pane_count; pane++) {
-		kwl_status_area_of(&status_view.frame, status_view.scroll, pane, &area);
-		for (index = 0U; index < status_view.lists[pane].count; index++) {
-			item = &status_view.lists[pane].items[index];
-			status_item_place(&area, item, &rect);
+	for (pane = 0U; pane < kwl_status_panel_view.frame.pane_count; pane++) {
+		kwl_status_area_of(&kwl_status_panel_view.frame, kwl_status_panel_view.scroll, pane, &area);
+		for (index = 0U; index < kwl_status_panel_view.lists[pane].count; index++) {
+			item = &kwl_status_panel_view.lists[pane].items[index];
+			kwl_status_item_place(&area, item, &rect);
 			if (rect.y + rect.height <= area.top)
 				continue;
 			if (rect.y >= area.top + area.height)
@@ -1533,8 +1524,8 @@ status_log_places(
 	}
 
 	/* The head's or the foot's. */
-	for (index = 0U; index < status_view.place_count; index++)
-		status_log_item(status_view.places[index].name, &status_view.places[index].rect);
+	for (index = 0U; index < kwl_status_panel_view.place_count; index++)
+		status_log_item(kwl_status_panel_view.places[index].name, &kwl_status_panel_view.places[index].rect);
 }
 
 /* Logs one place. */
@@ -1560,12 +1551,12 @@ status_in_island(
 	/* The pill as last drawn on that output's bar. */
 	if (slot >= KWL_PLANE_SLOTS)
 		return 0;
-	placed = kwl_plane_placed(&status_view.islands, slot, &left, &top);
+	placed = kwl_plane_placed(&kwl_status_panel_view.islands, slot, &left, &top);
 	if (!placed)
 		return 0;
 
 	/* Within its width and the bar's height. */
-	if (x < left || x >= left + status_view.island_width[slot])
+	if (x < left || x >= left + kwl_status_panel_view.island_width[slot])
 		return 0;
 	if (y < top || y >= top + KWL_GLASS_BAR)
 		return 0;
@@ -1583,7 +1574,7 @@ status_in_box(
 	int inside;
 
 	/* Within the popup's rectangle. */
-	inside = status_in_rect(&status_view.frame.box, x, y);
+	inside = status_in_rect(&kwl_status_panel_view.frame.box, x, y);
 
 	/* Succeeded: on the popup or not. */
 	return inside;
@@ -1613,8 +1604,8 @@ status_in_rect(
  * panes' seen ones, a later item winning over an earlier one; fills the
  * place, and the item for a pane's.  Returns 1 when there is one.
  */
-static int
-status_place_at(
+int
+kwl_status_place_at(
 	int32_t x,
 	int32_t y,
 	struct kwl_status_place *place,
@@ -1629,26 +1620,26 @@ status_place_at(
 
 	/* The head's or the foot's. */
 	memset(item, 0, sizeof(*item));
-	for (index = 0U; index < status_view.place_count; index++) {
-		inside = status_in_rect(&status_view.places[index].rect, x, y);
+	for (index = 0U; index < kwl_status_panel_view.place_count; index++) {
+		inside = status_in_rect(&kwl_status_panel_view.places[index].rect, x, y);
 		if (inside) {
-			*place = status_view.places[index];
+			*place = kwl_status_panel_view.places[index];
 			return 1;
 		}
 	}
 
 	/* Each pane's, only where it is seen. */
-	for (pane = 0U; pane < status_view.frame.pane_count; pane++) {
-		kwl_status_area_of(&status_view.frame, status_view.scroll, pane, &area);
+	for (pane = 0U; pane < kwl_status_panel_view.frame.pane_count; pane++) {
+		kwl_status_area_of(&kwl_status_panel_view.frame, kwl_status_panel_view.scroll, pane, &area);
 		if (y < area.top || y >= area.top + area.height)
 			continue;
-		for (index = status_view.lists[pane].count; index > 0U; index--) {
-			listed = &status_view.lists[pane].items[index - 1U];
-			status_item_place(&area, listed, &rect);
+		for (index = kwl_status_panel_view.lists[pane].count; index > 0U; index--) {
+			listed = &kwl_status_panel_view.lists[pane].items[index - 1U];
+			kwl_status_item_place(&area, listed, &rect);
 			inside = status_in_rect(&rect, x, y);
 			if (!inside)
 				continue;
-			status_fill_place(place, pane, listed, &rect);
+			kwl_status_fill_place(place, pane, listed, &rect);
 			*item = *listed;
 			return 1;
 		}
@@ -1658,9 +1649,11 @@ status_place_at(
 	return 0;
 }
 
-/* Tells whether two places are the same one. */
-static int
-status_same_place(
+/*
+ * Tells whether two places are the same one.
+ */
+int
+kwl_status_same_place(
 	const struct kwl_status_place *first,
 	const struct kwl_status_place *second)
 {
@@ -1696,38 +1689,38 @@ status_press(
 
 	/* A press whose release never came ends first. */
 	status_end_slide(server);
-	status_view.press.active = 0U;
-	status_layout(server);
+	kwl_status_panel_view.press.active = 0U;
+	kwl_status_layout(server);
 
 	/* The pointer is used: the keyboard's focus goes. */
-	if (status_view.focused) {
-		status_view.focused = 0U;
+	if (kwl_status_panel_view.focused) {
+		kwl_status_panel_view.focused = 0U;
 		kwl_status_panel_damage(server);
 	}
 
 	/* Held, where it began, with the pane a drag would scroll. */
-	memset(&status_view.press, 0, sizeof(status_view.press));
-	status_view.press.active = 1U;
-	status_view.press.x = server->pointer_x;
-	status_view.press.y = server->pointer_y;
-	status_view.press.drag = KWL_STATUS_DRAG_PRESS;
-	status_view.press.scrolls = (unsigned)status_pane_on(server->pointer_x, server->pointer_y, &status_view.press.pane);
-	status_view.press.scroll = status_view.scroll[status_view.press.pane];
+	memset(&kwl_status_panel_view.press, 0, sizeof(kwl_status_panel_view.press));
+	kwl_status_panel_view.press.active = 1U;
+	kwl_status_panel_view.press.x = server->pointer_x;
+	kwl_status_panel_view.press.y = server->pointer_y;
+	kwl_status_panel_view.press.drag = KWL_STATUS_DRAG_PRESS;
+	kwl_status_panel_view.press.scrolls = (unsigned)kwl_status_pane_on(server->pointer_x, server->pointer_y, &kwl_status_panel_view.press.pane);
+	kwl_status_panel_view.press.scroll = kwl_status_panel_view.scroll[kwl_status_panel_view.press.pane];
 
 	/* Only a place that can be used is pressed. */
-	found = status_place_at(server->pointer_x, server->pointer_y, &place, &item);
+	found = kwl_status_place_at(server->pointer_x, server->pointer_y, &place, &item);
 	if (!found)
 		return;
-	usable = status_place_usable(server, &place);
+	usable = kwl_status_place_usable(server, &place);
 	if (!usable)
 		return;
-	status_view.press.on_place = 1U;
-	status_view.press.place = place;
-	status_view.press.item = item;
+	kwl_status_panel_view.press.on_place = 1U;
+	kwl_status_panel_view.press.place = place;
+	kwl_status_panel_view.press.item = item;
 
 	/* A slider follows from the press. */
 	if (place.kind == KWL_STATUS_PLACE_HEAD_SLIDER || (item.flags & KWL_STATUS_ITEM_SLIDER) != 0U) {
-		status_view.press.sliding = 1U;
+		kwl_status_panel_view.press.sliding = 1U;
 		printf("KWL STATUS act name=%s\n", place.name);
 		status_slide(server, 0U);
 		kwl_status_panel_damage(server);
@@ -1749,38 +1742,38 @@ status_release(
 	int step;
 
 	/* Nothing held. */
-	if (!status_view.press.active)
+	if (!kwl_status_panel_view.press.active)
 		return;
 
 	/* A dragged slider ends where the pointer is. */
-	if (status_view.press.sliding) {
+	if (kwl_status_panel_view.press.sliding) {
 		status_end_slide(server);
-		status_view.press.active = 0U;
+		kwl_status_panel_view.press.active = 0U;
 		kwl_status_panel_damage(server);
 		return;
 	}
 
 	/* The way to the release counts too. */
 	status_drag(server);
-	status_view.press.active = 0U;
+	kwl_status_panel_view.press.active = 0U;
 
 	/* A swipe turns the page; a scroll is done already. */
-	if (status_view.press.drag == KWL_STATUS_DRAG_SWIPE) {
-		step = kwl_status_swipe_step(server->pointer_x - status_view.press.x);
+	if (kwl_status_panel_view.press.drag == KWL_STATUS_DRAG_SWIPE) {
+		step = kwl_status_swipe_step(server->pointer_x - kwl_status_panel_view.press.x);
 		if (step != 0)
-			status_go_step(server, step, "swipe");
+			kwl_status_go_step(server, step, "swipe");
 		return;
 	}
-	if (status_view.press.drag != KWL_STATUS_DRAG_PRESS || !status_view.press.on_place)
+	if (kwl_status_panel_view.press.drag != KWL_STATUS_DRAG_PRESS || !kwl_status_panel_view.press.on_place)
 		return;
 
 	/* Only let go on the same place does it act. */
-	found = status_place_at(server->pointer_x, server->pointer_y, &place, &item);
+	found = kwl_status_place_at(server->pointer_x, server->pointer_y, &place, &item);
 	if (!found)
 		return;
-	same = status_same_place(&status_view.press.place, &place);
+	same = kwl_status_same_place(&kwl_status_panel_view.press.place, &place);
 	if (same)
-		status_act(server, &place, &item, server->pointer_x - place.rect.x);
+		kwl_status_act(server, &place, &item, server->pointer_x - place.rect.x);
 }
 
 /*
@@ -1796,19 +1789,19 @@ status_drag(
 	int32_t dy;
 
 	/* Only a held press that is not a slider's. */
-	if (!status_view.press.active || status_view.press.sliding)
+	if (!kwl_status_panel_view.press.active || kwl_status_panel_view.press.sliding)
 		return;
 
 	/* What it is now, decided once. */
-	dx = server->pointer_x - status_view.press.x;
-	dy = server->pointer_y - status_view.press.y;
-	if (status_view.press.drag == KWL_STATUS_DRAG_PRESS)
-		status_view.press.drag = kwl_status_drag_kind(dx, dy);
+	dx = server->pointer_x - kwl_status_panel_view.press.x;
+	dy = server->pointer_y - kwl_status_panel_view.press.y;
+	if (kwl_status_panel_view.press.drag == KWL_STATUS_DRAG_PRESS)
+		kwl_status_panel_view.press.drag = kwl_status_drag_kind(dx, dy);
 
 	/* A scroll follows the finger: the contents go where it goes. */
-	if (status_view.press.drag != KWL_STATUS_DRAG_SCROLL || !status_view.press.scrolls)
+	if (kwl_status_panel_view.press.drag != KWL_STATUS_DRAG_SCROLL || !kwl_status_panel_view.press.scrolls)
 		return;
-	status_scroll_to(server, status_view.press.pane, status_view.press.scroll - dy);
+	kwl_status_scroll_to(server, kwl_status_panel_view.press.pane, kwl_status_panel_view.press.scroll - dy);
 }
 
 /* Moves the held slider to the pointer: the head's sets its value, a pane's tells its page. */
@@ -1822,8 +1815,8 @@ status_slide(
 	unsigned value;
 
 	/* The slider held. */
-	place = &status_view.press.place;
-	ops = kwl_status_panel_page_ops(server, status_view.page);
+	place = &kwl_status_panel_view.press.place;
+	ops = kwl_status_panel_page_ops(server, kwl_status_panel_view.page);
 
 	/* The head's slider gives the value under the pointer. */
 	if (place->kind == KWL_STATUS_PLACE_HEAD_SLIDER) {
@@ -1835,7 +1828,7 @@ status_slide(
 
 	/* A pane's slider follows the pointer from its own left. */
 	if (ops->slide != NULL)
-		ops->slide(server, &status_view.press.item, server->pointer_x - place->rect.x, final);
+		ops->slide(server, &kwl_status_panel_view.press.item, server->pointer_x - place->rect.x, final);
 }
 
 /* Ends a slider's drag, if one is held, with the value under the pointer. */
@@ -1844,17 +1837,21 @@ status_end_slide(
 	struct kwl_server *server)
 {
 	/* Only a held slider. */
-	if (!status_view.press.active || !status_view.press.sliding)
+	if (!kwl_status_panel_view.press.active || !kwl_status_panel_view.press.sliding)
 		return;
 
 	/* Its last value. */
 	status_slide(server, 1U);
-	status_view.press.sliding = 0U;
+	kwl_status_panel_view.press.sliding = 0U;
 }
 
-/* Does what a place let go on (x from its left) does: a page's item its page's work, a title or back or the battery their page, Settings, or the head's control. */
-static void
-status_act(
+/*
+ * Does what a place let go on (x from its left) does: a page's item its
+ * page's work, a title or back or the battery their page, Settings, or the
+ * head's control.
+ */
+void
+kwl_status_act(
 	struct kwl_server *server,
 	const struct kwl_status_place *place,
 	const struct kwl_status_item *item,
@@ -1865,7 +1862,7 @@ status_act(
 
 	/* The press is logged by the place's name. */
 	printf("KWL STATUS act name=%s\n", place->name);
-	ops = kwl_status_panel_page_ops(server, status_view.page);
+	ops = kwl_status_panel_page_ops(server, kwl_status_panel_view.page);
 
 	/* Each kind of place. */
 	switch (place->kind) {
@@ -1874,20 +1871,20 @@ status_act(
 			ops->act(server, item, x);
 		break;
 	case KWL_STATUS_PLACE_TAB:
-		status_move(server, (enum kwl_status_page)place->index, "tab");
+		kwl_status_move(server, (enum kwl_status_page)place->index, "tab");
 		break;
 	case KWL_STATUS_PLACE_BATTERY:
-		status_move(server, KWL_STATUS_POWER, "item");
+		kwl_status_move(server, KWL_STATUS_POWER, "item");
 		break;
 	case KWL_STATUS_PLACE_SETTINGS:
 		kwl_status_panel_settings(server);
 		break;
 	case KWL_STATUS_PLACE_BACK:
 		/* The top page it came from, else the controls. */
-		back = status_view.from;
+		back = kwl_status_panel_view.from;
 		if (back >= KWL_STATUS_TOP_PAGES)
 			back = KWL_STATUS_CONTROLS;
-		status_move(server, back, "back");
+		kwl_status_move(server, back, "back");
 		break;
 	case KWL_STATUS_PLACE_HEAD:
 		if (ops->head_act != NULL)
@@ -1898,9 +1895,11 @@ status_act(
 	}
 }
 
-/* Makes a pane's item's place of the popup, as it is on the plane. */
-static void
-status_fill_place(
+/*
+ * Makes a pane's item's place of the popup, as it is on the plane.
+ */
+void
+kwl_status_fill_place(
 	struct kwl_status_place *place,
 	unsigned pane,
 	const struct kwl_status_item *listed,
@@ -1916,9 +1915,12 @@ status_fill_place(
 	place->rect = *rect;
 }
 
-/* Tells whether a place can be used: a head's control only while its page says so. */
-static int
-status_place_usable(
+/*
+ * Tells whether a place can be used: a head's control only while its page
+ * says so.
+ */
+int
+kwl_status_place_usable(
 	struct kwl_server *server,
 	const struct kwl_status_place *place)
 {
@@ -1931,7 +1933,7 @@ status_place_usable(
 
 	/* As the page says now. */
 	memset(&head, 0, sizeof(head));
-	ops = kwl_status_panel_page_ops(server, status_view.page);
+	ops = kwl_status_panel_page_ops(server, kwl_status_panel_view.page);
 	if (ops->head != NULL)
 		ops->head(server, &head);
 
@@ -1939,9 +1941,12 @@ status_place_usable(
 	return (int)head.usable;
 }
 
-/* Gives the pane under a point (a stacked page's view is its first); returns 1 when there is one, else the first is given. */
-static int
-status_pane_on(
+/*
+ * Gives the pane under a point (a stacked page's view is its first); returns
+ * 1 when there is one, else the first is given.
+ */
+int
+kwl_status_pane_on(
 	int32_t x,
 	int32_t y,
 	unsigned *pane)
@@ -1951,14 +1956,14 @@ status_pane_on(
 
 	/* Stacked panes scroll as one. */
 	*pane = 0U;
-	if (status_view.frame.stacked) {
-		inside = status_in_rect(&status_view.frame.view, x, y);
+	if (kwl_status_panel_view.frame.stacked) {
+		inside = status_in_rect(&kwl_status_panel_view.frame.view, x, y);
 		return inside;
 	}
 
 	/* Each pane's card. */
-	for (index = 0U; index < status_view.frame.pane_count; index++) {
-		inside = status_in_rect(&status_view.frame.panes[index], x, y);
+	for (index = 0U; index < kwl_status_panel_view.frame.pane_count; index++) {
+		inside = status_in_rect(&kwl_status_panel_view.frame.panes[index], x, y);
 		if (inside) {
 			*pane = index;
 			return 1;
@@ -1969,20 +1974,23 @@ status_pane_on(
 	return 0;
 }
 
-/* Scrolls a pane to a value kept within it, drawing the popup again when it moved. */
-static void
-status_scroll_to(
+/*
+ * Scrolls a pane to a value kept within it, drawing the popup again when it
+ * moved.
+ */
+void
+kwl_status_scroll_to(
 	struct kwl_server *server,
 	unsigned pane,
 	int32_t value)
 {
 	/* Within what there is. */
-	value = kwl_status_scroll_clamp(value, status_view.frame.limits[pane]);
-	if (value == status_view.scroll[pane])
+	value = kwl_status_scroll_clamp(value, kwl_status_panel_view.frame.limits[pane]);
+	if (value == kwl_status_panel_view.scroll[pane])
 		return;
 
 	/* Moved. */
-	status_view.scroll[pane] = value;
+	kwl_status_panel_view.scroll[pane] = value;
 	kwl_status_panel_damage(server);
 }
 
@@ -1990,8 +1998,8 @@ status_scroll_to(
  * Turns the page by a step: a top page to the one beside it, none past the
  * ends; a page under them only back, to where it came from.
  */
-static void
-status_go_step(
+void
+kwl_status_go_step(
 	struct kwl_server *server,
 	int step,
 	const char *via)
@@ -1999,17 +2007,17 @@ status_go_step(
 	int target;
 
 	/* A lower page goes back, when it was reached from a top one. */
-	if (status_view.page >= KWL_STATUS_TOP_PAGES) {
-		if (step < 0 && status_view.from < KWL_STATUS_TOP_PAGES)
-			status_move(server, status_view.from, via);
+	if (kwl_status_panel_view.page >= KWL_STATUS_TOP_PAGES) {
+		if (step < 0 && kwl_status_panel_view.from < KWL_STATUS_TOP_PAGES)
+			kwl_status_move(server, kwl_status_panel_view.from, via);
 		return;
 	}
 
 	/* The top page beside, if there is one. */
-	target = (int)status_view.page + step;
+	target = (int)kwl_status_panel_view.page + step;
 	if (target < 0 || target >= (int)KWL_STATUS_TOP_PAGES)
 		return;
-	status_move(server, (enum kwl_status_page)target, via);
+	kwl_status_move(server, (enum kwl_status_page)target, via);
 }
 
 /*
@@ -2029,7 +2037,7 @@ status_turn(
 	int usable;
 
 	/* The page shown. */
-	ops = kwl_status_panel_page_ops(server, status_view.page);
+	ops = kwl_status_panel_page_ops(server, kwl_status_panel_view.page);
 
 	/* A pane's place is the page's. */
 	if (place->kind != KWL_STATUS_PLACE_HEAD_SLIDER) {
@@ -2040,7 +2048,7 @@ status_turn(
 	}
 
 	/* The head's slider from where it is now, only while it can be used. */
-	usable = status_place_usable(server, place);
+	usable = kwl_status_place_usable(server, place);
 	if (!usable || ops->head == NULL || ops->head_slide == NULL)
 		return;
 	memset(&head, 0, sizeof(head));
@@ -2084,27 +2092,27 @@ status_focus_at(
 	memset(item, 0, sizeof(*item));
 
 	/* The panes' places, in their lists' order. */
-	for (pane = 0U; pane < status_view.frame.pane_count; pane++) {
-		list = &status_view.lists[pane];
+	for (pane = 0U; pane < kwl_status_panel_view.frame.pane_count; pane++) {
+		list = &kwl_status_panel_view.lists[pane];
 		if (number > list->count) {
 			number -= list->count;
 			continue;
 		}
 		*item = list->items[number - 1U];
-		kwl_status_area_of(&status_view.frame, status_view.scroll, pane, &area);
-		status_item_place(&area, item, &rect);
-		status_fill_place(place, pane, item, &rect);
+		kwl_status_area_of(&kwl_status_panel_view.frame, kwl_status_panel_view.scroll, pane, &area);
+		kwl_status_item_place(&area, item, &rect);
+		kwl_status_fill_place(place, pane, item, &rect);
 		return 1;
 	}
 
 	/* The head's or the foot's, kind by kind. */
 	for (kind = 0U; kind < sizeof(kinds) / sizeof(kinds[0]); kind++) {
-		for (index = 0U; index < status_view.place_count; index++) {
-			if (status_view.places[index].kind != kinds[kind])
+		for (index = 0U; index < kwl_status_panel_view.place_count; index++) {
+			if (kwl_status_panel_view.places[index].kind != kinds[kind])
 				continue;
 			number--;
 			if (number == 0U) {
-				*place = status_view.places[index];
+				*place = kwl_status_panel_view.places[index];
 				return 1;
 			}
 		}
@@ -2114,9 +2122,12 @@ status_focus_at(
 	return 0;
 }
 
-/* Gives the number of the place in focus in the keyboard's order, or 0 without one. */
-static unsigned
-status_focus_number(
+/*
+ * Gives the number of the place in focus in the keyboard's order, or 0
+ * without one.
+ */
+unsigned
+kwl_status_focus_number(
 	void)
 {
 	struct kwl_status_place place;
@@ -2126,7 +2137,7 @@ status_focus_number(
 	int same;
 
 	/* Without a focus there is no number. */
-	if (!status_view.focused)
+	if (!kwl_status_panel_view.focused)
 		return 0U;
 
 	/* The place that is the same one, wherever it is now. */
@@ -2134,7 +2145,7 @@ status_focus_number(
 		found = status_focus_at(number, &place, &item);
 		if (!found)
 			return 0U;
-		same = status_same_place(&status_view.focus, &place);
+		same = kwl_status_same_place(&kwl_status_panel_view.focus, &place);
 		if (same)
 			return number;
 	}
@@ -2154,21 +2165,21 @@ status_focus_move(
 	unsigned pane;
 
 	/* How many places there are, and the one next to the focus. */
-	count = status_view.place_count;
-	for (pane = 0U; pane < status_view.frame.pane_count; pane++)
-		count += status_view.lists[pane].count;
-	current = status_focus_number();
+	count = kwl_status_panel_view.place_count;
+	for (pane = 0U; pane < kwl_status_panel_view.frame.pane_count; pane++)
+		count += kwl_status_panel_view.lists[pane].count;
+	current = kwl_status_focus_number();
 	next = kwl_status_focus_step(count, current, back);
 	kwl_status_panel_damage(server);
 	if (next == 0U) {
-		status_view.focused = 0U;
+		kwl_status_panel_view.focused = 0U;
 		return;
 	}
 
 	/* There. */
 	status_focus_at(next, &place, &item);
-	status_view.focus = place;
-	status_view.focused = 1U;
+	kwl_status_panel_view.focus = place;
+	kwl_status_panel_view.focused = 1U;
 	if (place.kind == KWL_STATUS_PLACE_ITEM)
 		kwl_status_panel_reveal(server, place.pane, item.rect.y, item.rect.height);
 }
@@ -2180,17 +2191,17 @@ status_key(
 	uint32_t key)
 {
 	/* The places as they are now, but not under a held press. */
-	if (!status_view.press.active)
-		status_layout(server);
+	if (!kwl_status_panel_view.press.active)
+		kwl_status_layout(server);
 
 	/* Each key the popup knows; the others do nothing. */
 	switch (key) {
 	case STATUS_KEY_ESC:
 		/* A page under a top one goes back, any other closes; the release is taken either way. */
-		if (status_view.page >= KWL_STATUS_TOP_PAGES && status_view.from < KWL_STATUS_TOP_PAGES) {
-			status_move(server, status_view.from, "key");
+		if (kwl_status_panel_view.page >= KWL_STATUS_TOP_PAGES && kwl_status_panel_view.from < KWL_STATUS_TOP_PAGES) {
+			kwl_status_move(server, kwl_status_panel_view.from, "key");
 		} else {
-			status_close(server, "key");
+			kwl_status_close(server, "key");
 		}
 		kwl_bar_popups_esc_suppress();
 		break;
@@ -2245,15 +2256,15 @@ status_key_sideways(
 		step = -1;
 
 	/* A slider in focus. */
-	current = status_focus_number();
+	current = kwl_status_focus_number();
 	if (current != 0U) {
 		status_focus_at(current, &place, &item);
 		if (place.kind == KWL_STATUS_PLACE_HEAD_SLIDER || (item.flags & KWL_STATUS_ITEM_SLIDER) != 0U) {
 			status_turn(server, &place, &item, step);
 			return;
 		}
-	} else if (status_view.page < KWL_STATUS_TOP_PAGES) {
-		status_go_step(server, step, "key");
+	} else if (kwl_status_panel_view.page < KWL_STATUS_TOP_PAGES) {
+		kwl_status_go_step(server, step, "key");
 		return;
 	}
 
@@ -2282,19 +2293,19 @@ status_key_page(
 	step = 1;
 	if (back != 0U)
 		step = -1;
-	if (status_view.page < KWL_STATUS_TOP_PAGES) {
-		status_go_step(server, step, "key");
+	if (kwl_status_panel_view.page < KWL_STATUS_TOP_PAGES) {
+		kwl_status_go_step(server, step, "key");
 		return;
 	}
 
 	/* The first pane that can scroll. */
-	for (pane = 0U; pane + 1U < status_view.frame.pane_count; pane++) {
-		if (status_view.frame.limits[pane] > 0)
+	for (pane = 0U; pane + 1U < kwl_status_panel_view.frame.pane_count; pane++) {
+		if (kwl_status_panel_view.frame.limits[pane] > 0)
 			break;
 	}
 
 	/* The focus's pane instead, when it is in one. */
-	current = status_focus_number();
+	current = kwl_status_focus_number();
 	if (current != 0U) {
 		status_focus_at(current, &place, &item);
 		if (place.kind == KWL_STATUS_PLACE_ITEM)
@@ -2302,13 +2313,13 @@ status_key_page(
 	}
 
 	/* By the height seen; stacked panes are one. */
-	kwl_status_area_of(&status_view.frame, status_view.scroll, pane, &area);
+	kwl_status_area_of(&kwl_status_panel_view.frame, kwl_status_panel_view.scroll, pane, &area);
 	seen = area.height;
-	if (status_view.frame.stacked) {
+	if (kwl_status_panel_view.frame.stacked) {
 		pane = 0U;
-		seen = status_view.frame.view.height;
+		seen = kwl_status_panel_view.frame.view.height;
 	}
-	status_scroll_to(server, pane, status_view.scroll[pane] + step * seen);
+	kwl_status_scroll_to(server, pane, kwl_status_panel_view.scroll[pane] + step * seen);
 }
 
 /*
@@ -2326,7 +2337,7 @@ status_key_press(
 	int usable;
 
 	/* Only with a focus. */
-	current = status_focus_number();
+	current = kwl_status_focus_number();
 	if (current == 0U)
 		return;
 	status_focus_at(current, &place, &item);
@@ -2338,7 +2349,7 @@ status_key_press(
 		return;
 
 	/* A control that cannot be used does nothing. */
-	usable = status_place_usable(server, &place);
+	usable = kwl_status_place_usable(server, &place);
 	if (usable)
-		status_act(server, &place, &item, place.rect.width / 2);
+		kwl_status_act(server, &place, &item, place.rect.width / 2);
 }

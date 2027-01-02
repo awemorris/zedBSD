@@ -111,6 +111,24 @@ struct kwl_status_view {
 /* status-panel.c: a page's functions as it shows now (the second page is the notifications alone without cloud storage). */
 const struct kwl_status_page_ops *kwl_status_panel_page_ops(struct kwl_server *server, enum kwl_status_page page);
 
+/* status-panel.c: the one view of the popup. */
+extern struct kwl_status_view kwl_status_panel_view;
+
+/* status-panel.c: what the ways in ask of the frame. */
+void kwl_status_layout(struct kwl_server *server);
+int kwl_status_place_at(int32_t x, int32_t y, struct kwl_status_place *place, struct kwl_status_item *item);
+void kwl_status_move(struct kwl_server *server, enum kwl_status_page page, const char *via);
+void kwl_status_close(struct kwl_server *server, const char *via);
+int kwl_status_place_usable(struct kwl_server *server, const struct kwl_status_place *place);
+void kwl_status_item_place(const struct kwl_status_area *area, const struct kwl_status_item *item, struct kwl_status_rect *rect);
+void kwl_status_fill_place(struct kwl_status_place *place, unsigned pane, const struct kwl_status_item *listed, const struct kwl_status_rect *rect);
+int kwl_status_same_place(const struct kwl_status_place *first, const struct kwl_status_place *second);
+void kwl_status_act(struct kwl_server *server, const struct kwl_status_place *place, const struct kwl_status_item *item, int32_t x);
+int kwl_status_pane_on(int32_t x, int32_t y, unsigned *pane);
+void kwl_status_scroll_to(struct kwl_server *server, unsigned pane, int32_t value);
+void kwl_status_go_step(struct kwl_server *server, int step, const char *via);
+unsigned kwl_status_focus_number(void);
+
 /* status-frame.c: draws the open popup as its view lays it out. */
 void kwl_status_frame_draw(struct kwl_server *server, struct kwl_list *command, const struct kwl_status_view *view);
 
