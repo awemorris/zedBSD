@@ -26,6 +26,7 @@
  */
 
 #include "apps/libkeiland/linux/chrome-private.h"
+#include "apps/libkeiland/linux/menu-popup.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -288,6 +289,13 @@ keiui_chrome_take(
 	chrome = window->chrome;
 	if (chrome == NULL)
 		return 0;
+
+	/* The press that closed a menu, and its release, are not the program's. */
+	if (chrome->menus != NULL) {
+		taken = keiui_menus_take(chrome->menus, event);
+		if (taken)
+			return 1;
+	}
 
 	/* Each kind the field has to do with. */
 	switch (event->kind) {

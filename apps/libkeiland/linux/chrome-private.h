@@ -268,6 +268,10 @@ struct keiui_chrome {
 	int edit_drawn;
 	unsigned edit_changes;
 
+	/* The window's context menus, made at the first one (menu-popup.c), and its place for a menu (menu-window.c); NULL without. */
+	struct keiui_menus *menus;
+	struct kl_window_menu *window_menu;
+
 	/* The next record of the process's bars (chrome.c's list). */
 	struct keiui_chrome *next;
 };
@@ -277,6 +281,12 @@ uint32_t keiui_chrome_top(const struct kl_window *window);
 
 /* Finds the bar of the window a toplevel is, when the toplevel is a window of this library's with one; NULL otherwise (chrome.c). */
 struct keiui_chrome *keiui_chrome_find(struct xdg_toplevel *toplevel);
+
+/* Finds the bar of the window whose own surface this is; NULL otherwise (chrome.c). */
+struct keiui_chrome *keiui_chrome_find_surface(const struct wl_surface *surface);
+
+/* Reports the scale (120ths) pixels are drawn at for a surface of the window shown through a viewport; 100 % without one (chrome.c). */
+unsigned keiui_chrome_scale(const struct keiui_chrome *chrome, const struct wp_viewport *viewport);
 
 /* Takes every control away and shows the menu mode again (chrome.c). */
 void keiui_chrome_controls_clear(struct keiui_chrome *chrome);
