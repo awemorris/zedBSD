@@ -8,11 +8,13 @@
 /*
  * Video Player's window (videoplayer.h): a libkeiland application with one
  * window, its menu (File: Open, Close, Quit; Playback: Play or Pause, Stop,
- * Back and Forward 10 s; View: Full Screen) and, over the bottom of the
- * picture, a bar of controls -- play or pause, the time, and the position to
- * drag -- shown while paused and for a few seconds after the pointer moves.
- * The picture is fitted to the window (black bands around it) by libswscale
- * straight into the frame.
+ * Back and Forward 10 s; View: Full Screen) and a bar of controls -- play or
+ * pause, the time, and the position to drag.  In a window the bar stands
+ * along the bottom edge, always there, and the picture has the rest of the
+ * window; in full screen it lies over the bottom of the picture, shown while
+ * paused and for a few seconds after the pointer moves.  The picture is
+ * fitted to its room (black bands around it) by libswscale straight into the
+ * frame.
  *
  * Keys: Space plays or pauses, Left and Right go 10 s back and forward,
  * F the full screen, Esc leaves it, Ctrl+O opens, Ctrl+W closes, Ctrl+Q
@@ -41,17 +43,29 @@
 /* The name the desktop knows the application by. */
 #define VP_APPLICATION		"videoplayer"
 
-/* The fonts, the window's size until the compositor gives one, and the longest wait while nothing moves (ms). */
+/* The bar of controls' height (units). */
+#define VP_BAR_HEIGHT		56
+
+/*
+ * The fonts, the window's size until the compositor gives one (a 16:9
+ * picture with the bar below it), and the longest wait while nothing moves
+ * (ms).
+ */
 #define VP_FONT			KEILAND_DATADIR "/fonts/keiland.ttf"
 #define VP_FALLBACK_FONT	KEILAND_DATADIR "/fonts/keiland-fallback.ttf"
 #define VP_WIDTH		960U
-#define VP_HEIGHT		600U
+#define VP_HEIGHT		(540U + (unsigned)VP_BAR_HEIGHT)
 #define VP_IDLE_MS		1000
 
-/* The bar of controls: its height, how long it stays after the pointer moves (us), how often it updates while playing (us), and its widgets' ids. */
-#define VP_BAR_HEIGHT		56
+/*
+ * The bar of controls in full screen: how long it stays after the pointer
+ * moves (us) and how often it updates while playing (us).  In a window it
+ * stays, and updates just often enough for the seconds of the time not to
+ * skip (us).
+ */
 #define VP_BAR_US		3000000U
 #define VP_BAR_STEP_US		250000U
+#define VP_BAR_DOCK_STEP_US	500000U
 
 /*
  * Every frame takes a refresh of the screen, so one without a new picture
@@ -276,8 +290,12 @@ static void vp_log_clock(struct vp_player *player, double clock, int played_out,
 static void vp_draw_picture(struct vp_player *player);
 static int vp_fit(struct vp_player *player, struct app_frame *picture, int *x, int *y, int *width, int *height);
 static void vp_draw_gpu(struct vp_player *player, uint64_t now_us, int overlay_dirty);
+static int vp_bar_docked(struct vp_player *player);
+static uint64_t vp_bar_step(struct vp_player *player);
+static uint32_t vp_bar_top(struct vp_player *player);
+static uint32_t vp_stage_height(struct vp_player *player);
 static int vp_bar_visible(struct vp_player *player, uint64_t now_us);
-static int vp_frame_due(int dirty, int playing, int bar, int overlay_shown, uint64_t overlay_us, uint64_t now_us);
+static int vp_frame_due(int dirty, int playing, int bar, int overlay_shown, uint64_t overlay_us, uint64_t now_us, uint64_t step_us);
 static int vp_frame_rides(int playing, double ahead, uint64_t ride_us, uint64_t now_us);
 static void vp_retire_picture(struct vp_player *player);
 static void vp_reap(struct vp_player *player, int all);
@@ -1114,6 +1132,7 @@ vp_draw(
 	uint64_t started_us;
 	uint64_t drawn_us;
 	uint64_t after_ms;
+	uint64_t step_us;
 	double clock;
 	double due;
 	double time;
@@ -1207,7 +1226,8 @@ vp_draw(
 
 	/* Draw only when something changed, the playing bar's time moved, or the bar just hid. */
 	bar = vp_bar_visible(player, now_us);
-	frame_due = vp_frame_due(player->dirty, playing, bar, player->bar_shown, player->overlay_us, now_us);
+	step_us = vp_bar_step(player);
+	frame_due = vp_frame_due(player->dirty, playing, bar, player->bar_shown, player->overlay_us, now_us, step_us);
 	if (!frame_due) {
 		player->ride_us = 0U;
 		return;
@@ -1257,7 +1277,7 @@ vp_draw(
 	vp_draw_bar(player, now_us);
 	(void)kl_ui_end(player->ui, now_us);
 
-	/* Record when the bar was last drawn so the next step waits VP_BAR_STEP_US. */
+	/* Record when the bar was last drawn so the next step of the bar is counted from it. */
 	if (bar)
 		player->overlay_us = now_us;
 
@@ -1447,7 +1467,7 @@ vp_log_clock(
 	player->present.wait_us = 0U;
 }
 
-/* Draws the picture fitted to the window, black around it (or black alone). */
+/* Draws the picture fitted to its room, black around it (or black alone). */
 static void
 vp_draw_picture(
 	struct vp_player *player)
@@ -1463,6 +1483,8 @@ vp_draw_picture(
 	int text_width;
 	int width;
 	int height;
+	int room;
+	int docked;
 	int x;
 	int y;
 	int status;
@@ -1475,7 +1497,7 @@ vp_draw_picture(
 	kl_canvas_fill(&player->canvas, &whole, KL_RGB(0x000000));
 	picture = player->picture;
 
-	/* Without a picture, what the window has to say, in the middle: the notice, or how to open a file while none is open. */
+	/* Without a picture, what the window has to say, in the middle of the picture's room: the notice, or how to open a file while none is open. */
 	if (picture == NULL) {
 		kl_mutex_lock(&player->media.lock);
 
@@ -1488,14 +1510,22 @@ vp_draw_picture(
 			message = kl_tr("Open a video with Ctrl+O, or from Files");
 		if (message[0] == '\0')
 			return;
+
+		/* The room is the window above a bar that stands, else the whole window. */
+		room = (int)player->logical_height;
+		docked = vp_bar_docked(player);
+		if (docked)
+			room -= VP_BAR_HEIGHT;
+
+		/* The words, across the middle of that room. */
 		kl_text_metrics(&player->text, 16U, &line);
 		text_width = kl_text_width(&player->text, message, strlen(message), 16U, 0);
-		(void)kl_text_draw(&player->text, &player->canvas, ((int)player->logical_width - text_width) / 2, (int)player->logical_height / 2 + line.ascent / 2,
+		(void)kl_text_draw(&player->text, &player->canvas, ((int)player->logical_width - text_width) / 2, room / 2 + line.ascent / 2,
 		    message, strlen(message), 16U, 0, KL_RGB(0xe0e0e0));
 		return;
 	}
 
-	/* The picture fitted to the window; too small to show, nothing. */
+	/* The picture fitted to its room; too small to show, nothing. */
 	fitted = vp_fit(player, picture, &x, &y, &width, &height);
 	if (!fitted)
 		return;
@@ -1509,8 +1539,9 @@ vp_draw_picture(
 }
 
 /*
- * Fits a picture to the window by its shape (and its samples' aspect):
- * its rectangle in window pixels.  Returns 0 when it is too small to show.
+ * Fits a picture to its room (the window above a bar that stands, else the
+ * whole window) by its shape (and its samples' aspect): its rectangle in
+ * window pixels.  Returns 0 when it is too small to show.
  */
 static int
 vp_fit(
@@ -1526,6 +1557,7 @@ vp_fit(
 	int picture_height;
 	int sar_num;
 	int sar_den;
+	int room;
 
 	/* The picture's shape. */
 	app_frame_size(picture, &picture_width, &picture_height);
@@ -1534,11 +1566,12 @@ vp_fit(
 	app_frame_aspect(picture, &sar_num, &sar_den);
 	aspect = (double)picture_width * sar_num / ((double)picture_height * sar_den);
 
-	/* As wide as the window, unless that is too tall. */
+	/* As wide as the window, unless that is too tall for the room. */
+	room = (int)vp_stage_height(player);
 	*width = (int)player->width;
 	*height = (int)((double)*width / aspect);
-	if (*height > (int)player->height) {
-		*height = (int)player->height;
+	if (*height > room) {
+		*height = room;
 		*width = (int)((double)*height * aspect);
 	}
 
@@ -1546,9 +1579,9 @@ vp_fit(
 	if (*width < 2 || *height < 2)
 		return 0;
 
-	/* Succeeded: in the middle of the window. */
+	/* Succeeded: in the middle of the room. */
 	*x = ((int)player->width - *width) / 2;
-	*y = ((int)player->height - *height) / 2;
+	*y = (room - *height) / 2;
 	return 1;
 }
 
@@ -1557,8 +1590,11 @@ vp_fit(
  * as a quad (converted and scaled by the GPU), and the overlay over it --
  * the bar, a notice, or a picture the CPU scaled -- drawn by the CPU only
  * when it changed: on input or a change of state (overlay_dirty), for each
- * picture the CPU scales, and four times a second while the bar shows (its
- * time and position move).  An overlay with nothing in it is not drawn.
+ * picture the CPU scales, and at the bar's step while the bar shows (its
+ * time and position move): twice a second where it stands in a window, four
+ * times a second in full screen.  Over a picture the GPU holds only the
+ * bar's rows of the overlay are cleared, drawn and shown.  An overlay with
+ * nothing in it is not drawn.
  */
 static void
 vp_draw_gpu(
@@ -1573,6 +1609,8 @@ vp_draw_gpu(
 	uint64_t drawn_us;
 	uint64_t shown_us;
 	uint64_t after_ms;
+	uint64_t step_us;
+	uint32_t overlay_top;
 	VkResult result;
 	int gpu;
 	int bar;
@@ -1611,19 +1649,25 @@ vp_draw_gpu(
 		overlay = 1;
 
 	/* Drawn again when it changed, for a picture the CPU scales, for a newly shown overlay, and while the bar moves. */
+	step_us = vp_bar_step(player);
 	changed = 0;
 	if (overlay) {
 		if (overlay_dirty || !gpu || !player->overlay_shown)
 			changed = 1;
-		if (bar && now_us >= player->overlay_us && now_us - player->overlay_us >= VP_BAR_STEP_US)
+		if (bar && now_us >= player->overlay_us && now_us - player->overlay_us >= step_us)
 			changed = 1;
 	}
 
-	/* The overlay: clear around the bar over a picture the GPU holds, else the picture or the notice on black. */
+	/* Over a picture the GPU holds the overlay is only the bar's rows; else it is the whole window. */
+	overlay_top = 0U;
+	if (gpu)
+		overlay_top = vp_bar_top(player);
+
+	/* The overlay: the bar's rows cleared over a picture the GPU holds, else the picture or the notice on black. */
 	if (changed) {
 		kl_ui_begin(player->ui, now_us);
 		if (gpu) {
-			memset(player->pixels, 0, (size_t)player->width * player->height * sizeof(player->pixels[0]));
+			memset(player->pixels + (size_t)overlay_top * player->width, 0, (size_t)player->width * (player->height - overlay_top) * sizeof(player->pixels[0]));
 		} else {
 			vp_draw_picture(player);
 		}
@@ -1641,7 +1685,7 @@ vp_draw_gpu(
 	/* The frame, waited for: the picture shown before may be freed after it. */
 	drawn_us = kl_clock_us();
 	submitted = player->present.serial;
-	result = vp_present_frame(&player->present, player->pixels, (size_t)player->width, overlay, changed, shown);
+	result = vp_present_frame(&player->present, player->pixels, (size_t)player->width, overlay, changed, overlay_top, shown);
 
 	/* A frame that reached the GPU with the picture keeps the picture until it is done, even if its present failed. */
 	if (shown != NULL && player->present.serial != submitted) {
@@ -1745,13 +1789,112 @@ vp_reap(
 	player->retired_count = kept;
 }
 
-/* Tells whether the bar of controls shows: while paused or ended, and for a while after the pointer moved. */
+/* Tells whether the bar of controls stands along the window's bottom edge, clear of the picture: in a window, not in full screen. */
+static int
+vp_bar_docked(
+	struct vp_player *player)
+{
+	int full;
+
+	/* In full screen it lies over the picture. */
+	full = kl_window_fullscreen(player->window);
+	if (full)
+		return 0;
+
+	/* Succeeded: it stands below the picture. */
+	return 1;
+}
+
+/* Gives how often the bar is drawn again while playing (us). */
+static uint64_t
+vp_bar_step(
+	struct vp_player *player)
+{
+	int docked;
+
+	/* A bar that stands moves no more often than its time needs. */
+	docked = vp_bar_docked(player);
+	if (docked)
+		return VP_BAR_DOCK_STEP_US;
+
+	/* Succeeded: over the picture in full screen. */
+	return VP_BAR_STEP_US;
+}
+
+/* Gives the first row of the overlay's band for the bar, in window pixels: rounded down so that none of the bar's rows is above it (0 in a window lower than the bar). */
+static uint32_t
+vp_bar_top(
+	struct vp_player *player)
+{
+	uint64_t pixels;
+	int units;
+
+	/* A window no higher than the bar is all bar. */
+	units = (int)player->logical_height - VP_BAR_HEIGHT;
+	if (units <= 0)
+		return 0U;
+
+	/* At 100 % the units are the pixels. */
+	if (player->scale == 0U || player->scale == KL_SCALE_BASE)
+		return (uint32_t)units;
+
+	/* The reverse of vp_units. */
+	pixels = (uint64_t)(uint32_t)units * player->scale / KL_SCALE_BASE;
+
+	/* Succeeded: the row. */
+	return (uint32_t)pixels;
+}
+
+/*
+ * Gives the height of the picture's room in window pixels: above a bar that
+ * stands, else the whole window.  Above a bar it ends on the very row where
+ * kl_canvas_fill starts the bar (rounded to the nearest pixel), so that no
+ * row is left between the two.
+ */
+static uint32_t
+vp_stage_height(
+	struct vp_player *player)
+{
+	float factor;
+	float row;
+	int units;
+	int docked;
+
+	/* A bar over the picture takes no room from it. */
+	docked = vp_bar_docked(player);
+	if (!docked)
+		return player->height;
+
+	/* A window no higher than the bar has no room left. */
+	units = (int)player->logical_height - VP_BAR_HEIGHT;
+	if (units <= 0)
+		return 0U;
+
+	/* At 100 % the units are the pixels. */
+	if (player->scale == 0U || player->scale == KL_SCALE_BASE)
+		return (uint32_t)units;
+
+	/* The bar's first row, turned into pixels as the canvas turns its rectangle. */
+	factor = (float)player->scale / (float)KL_SCALE_BASE;
+	row = floorf((float)units * factor + 0.5f);
+
+	/* Succeeded: down to the bar. */
+	return (uint32_t)row;
+}
+
+/* Tells whether the bar of controls shows: always in a window; in full screen while paused or ended, and for a while after the pointer moved. */
 static int
 vp_bar_visible(
 	struct vp_player *player,
 	uint64_t now_us)
 {
 	unsigned state;
+	int docked;
+
+	/* A bar that stands never hides. */
+	docked = vp_bar_docked(player);
+	if (docked)
+		return 1;
 
 	/* The media's state. */
 	kl_mutex_lock(&player->media.lock);
@@ -1776,7 +1919,8 @@ vp_frame_due(
 	int bar,
 	int overlay_shown,
 	uint64_t overlay_us,
-	uint64_t now_us)
+	uint64_t now_us,
+	uint64_t step_us)
 {
 	/* Something changed: input, a new picture, or the playback state. */
 	if (dirty)
@@ -1789,7 +1933,7 @@ vp_frame_due(
 			return 0;
 
 		/* Enough time has passed since the bar was last drawn for its time to move. */
-		if (now_us >= overlay_us && now_us - overlay_us >= VP_BAR_STEP_US)
+		if (now_us >= overlay_us && now_us - overlay_us >= step_us)
 			return 1;
 
 		/* Wait for the next step of the bar. */
@@ -1910,10 +2054,13 @@ vp_draw_bar(
 	struct vp_player *player,
 	uint64_t now_us)
 {
+	const struct kl_theme *theme;
 	struct kl_text_line line;
 	struct kl_rect bar;
+	struct kl_rect edge;
 	struct kl_rect button;
 	struct kl_rect slider;
+	kl_color ink;
 	char now_text[32];
 	char length_text[32];
 	char times[80];
@@ -1921,11 +2068,18 @@ vp_draw_bar(
 	double clock;
 	double duration;
 	unsigned state;
+	int visible;
+	int docked;
 	int pressed;
 	int changed;
 	int width;
 
-	/* Shown while paused or ended, and for a while after the pointer moved. */
+	/* Nothing to draw while the bar does not show. */
+	visible = vp_bar_visible(player, now_us);
+	if (!visible)
+		return;
+
+	/* What is open, for the button's word and the times. */
 	kl_mutex_lock(&player->media.lock);
 
 	state = player->media.state;
@@ -1933,16 +2087,27 @@ vp_draw_bar(
 
 	kl_mutex_unlock(&player->media.lock);
 
-	/* Hidden while playing once its time is over. */
-	if (state == VP_PLAYING && now_us > player->bar_until)
-		return;
-
-	/* The bar, dark over the picture. */
+	/* The bar's place: along the window's bottom edge. */
 	bar.x = 0;
 	bar.y = (int)player->logical_height - VP_BAR_HEIGHT;
 	bar.width = (int)player->logical_width;
 	bar.height = VP_BAR_HEIGHT;
-	kl_canvas_fill(&player->canvas, &bar, KL_RGBA(0x000000, 160));
+
+	/* A bar that stands is part of the window, in the appearance's colours; one over the picture is dark glass with white words. */
+	theme = player->style.theme;
+	docked = vp_bar_docked(player);
+	if (docked) {
+		kl_canvas_fill(&player->canvas, &bar, theme->ground_bottom);
+
+		/* A line along its top sets it off from the picture. */
+		edge = bar;
+		edge.height = 1;
+		kl_canvas_fill(&player->canvas, &edge, theme->panel_edge);
+		ink = theme->text;
+	} else {
+		kl_canvas_fill(&player->canvas, &bar, KL_RGBA(0x000000, 160));
+		ink = KL_RGB(0xffffff);
+	}
 
 	/* Play or pause, or a file to open while none is. */
 	button.x = 12;
@@ -1972,7 +2137,7 @@ vp_draw_bar(
 	kl_text_metrics(&player->text, 14U, &line);
 	width = kl_text_width(&player->text, times, strlen(times), 14U, 0);
 	(void)kl_text_draw(&player->text, &player->canvas, (int)player->logical_width - width - 16, bar.y + (VP_BAR_HEIGHT + line.ascent - line.descent) / 2,
-	    times, strlen(times), 14U, 0, KL_RGB(0xffffff));
+	    times, strlen(times), 14U, 0, ink);
 
 	/* The position: it follows the clock, and a drag seeks (not more often than VP_SEEK_US). */
 	slider.x = button.x + button.width + 16;
@@ -2078,8 +2243,9 @@ vp_bar_time(
 
 /*
  * Tells whether a button event is the second press of a double click on
- * the picture (not on the bar while it shows): soon after the first and
- * near it.  Remembers a first press.  Returns 1 for the second.
+ * the picture (not on the bar while it shows: always in a window): soon
+ * after the first and near it.  Remembers a first press.  Returns 1 for the
+ * second.
  */
 static int
 vp_double_click(
@@ -2087,18 +2253,24 @@ vp_double_click(
 	const struct kl_window_event *event,
 	uint64_t now)
 {
+	double y;
 	int32_t dx;
 	int32_t dy;
+	int visible;
 	int on_bar;
 
 	/* Only the left button's press. */
 	if (event->code != KL_BUTTON_LEFT || !event->pressed)
 		return 0;
 
-	/* Not on the bar while it shows (its controls take the press). */
+	/* Not on the bar while it shows (its controls take the press); the place in units, as the bar's is. */
+	y = vp_units(player->scale, event->y);
+	visible = vp_bar_visible(player, now);
 	on_bar = 0;
-	if (event->y >= (int32_t)player->height - VP_BAR_HEIGHT && now <= player->bar_until)
+	if (visible && y >= (double)((int)player->logical_height - VP_BAR_HEIGHT))
 		on_bar = 1;
+
+	/* A press there begins no double click. */
 	if (on_bar) {
 		player->click_us = 0U;
 		return 0;

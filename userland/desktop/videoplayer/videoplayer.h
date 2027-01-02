@@ -108,7 +108,9 @@ struct vp_present_quad {
 /*
  * The player's presenter (present.c): its Vulkan device, the swapchain of
  * the window, the overlay drawn by the CPU (bar, notices, pictures the CPU
- * scaled) and its image, the pipelines of the picture and the overlay, and
+ * scaled) and its image (overlay_valid_top is the first of its rows, down to
+ * the bottom, that hold what was last drawn; the image's height for none),
+ * the pipelines of the picture and the overlay, and
  * the decoder images imported (of the decoding context identity).  Each
  * frame on the GPU has a slot (command buffer, fence, acquire semaphore,
  * and the serial of the frame in it, 0 for none); serial is the newest
@@ -160,6 +162,7 @@ struct vp_present {
 	size_t overlay_pitch;
 	int overlay_ready;
 	int overlay_written;
+	uint32_t overlay_valid_top;
 	int imports_supported;
 	uint64_t identity;
 	struct vp_present_import imports[VP_PRESENT_IMPORTS];
@@ -266,7 +269,7 @@ struct app_frame *vp_media_take(struct vp_media *media, double clock, double *ti
 /* The presenter (present.c). */
 VkResult vp_present_open(struct vp_present *present, struct kl_window *window);
 VkResult vp_present_resize(struct vp_present *present, uint32_t width, uint32_t height);
-VkResult vp_present_frame(struct vp_present *present, const uint32_t *pixels, size_t stride, int overlay_shown, int overlay_changed, const struct vp_present_quad *quad);
+VkResult vp_present_frame(struct vp_present *present, const uint32_t *pixels, size_t stride, int overlay_shown, int overlay_changed, uint32_t overlay_top, const struct vp_present_quad *quad);
 uint64_t vp_present_done(const struct vp_present *present);
 VkResult vp_present_idle(struct vp_present *present);
 void vp_present_close(struct vp_present *present);
