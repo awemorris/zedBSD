@@ -33,6 +33,9 @@
 #define KEIUI_CHROME_LABEL	128
 #define KEIUI_CHROME_TEXT_MOST	8191U
 
+/* The most keys taken for the field whose release is taken too. */
+#define KEIUI_CHROME_TAKEN	8
+
 /*
  * One control of a window's title bar, as the program declared it through
  * kl_titlebar_*: its id, role and priority, what it says and whether it
@@ -52,6 +55,18 @@ struct chrome_control {
 	char placeholder[KEIUI_CHROME_LABEL];
 	struct kl_rect place;
 	int shown;
+};
+
+/*
+ * What kl_ui_window_text keeps on the window about the field its widgets
+ * have, kept apart for the bar's field so that the program's is not lost.
+ */
+struct chrome_field_text {
+	int valid;
+	uint32_t id;
+	uint32_t index;
+	int secret;
+	int told;
 };
 
 /*
@@ -143,6 +158,39 @@ struct keiui_chrome {
 	int updating;
 	uint32_t click_serial;
 
+	/*
+	 * The box being edited (chrome-edit.c): whether one is, its control's
+	 * ID, the field that holds the text typed and its widget ID (a new one
+	 * for each editing, so that no input and no undo step of the last one
+	 * reaches it), and what kl_ui_window_text keeps for it.
+	 */
+	int editing;
+	uint32_t edit_id;
+	uint32_t edit_widget;
+	uint32_t edit_count;
+	struct kl_field field;
+	struct chrome_field_text field_text;
+
+	/*
+	 * Whether Enter or Esc waits for the field (no further input goes to
+	 * it), whether the bar is asking the text input itself (it is held for
+	 * the program otherwise), and whether the window lost the keyboard and
+	 * has not had it back.
+	 */
+	int edit_closing;
+	int edit_own_text;
+	int edit_focus_lost;
+
+	/* The keys pressed that the field took, whose releases it takes too, also after the editing ended. */
+	uint32_t taken[KEIUI_CHROME_TAKEN];
+	unsigned taken_count;
+
+	/* What the frame being drawn saw: the box pressed to be edited (0: none), whether it drew the field, what the field reported and whether its text changed. */
+	uint32_t box_clicked;
+	int edit_drawn;
+	unsigned edit_changes;
+	int edit_typed;
+
 	/* The next record of the process's bars (chrome.c's list). */
 	struct keiui_chrome *next;
 };
@@ -161,6 +209,33 @@ void keiui_titlebar_forget(struct kl_titlebar *titlebar);
 
 /* Tells the program that a control was clicked, with the serial of the press (titlebar.c). */
 void keiui_titlebar_activate(struct kl_titlebar *titlebar, uint32_t id, struct wl_seat *seat, uint32_t serial);
+
+/* Tells the program that the text of the box being edited changed (titlebar.c). */
+void keiui_titlebar_text_changed(struct kl_titlebar *titlebar, uint32_t id, const char *text);
+
+/* Tells the program that the editing of a box ended, with its text and how (KL_TEXT_*) (titlebar.c). */
+void keiui_titlebar_text_done(struct kl_titlebar *titlebar, uint32_t id, const char *text, unsigned how);
+
+/* Starts editing a box with its whole text selected, or selects it all again when it is edited already (chrome-edit.c). */
+void keiui_chrome_edit_begin(struct keiui_chrome *chrome, uint32_t id);
+
+/* Ends the editing and tells the program how (KL_TEXT_*) (chrome-edit.c). */
+void keiui_chrome_edit_end(struct keiui_chrome *chrome, unsigned how);
+
+/* Ends the editing without telling the program, whose box goes (chrome-edit.c). */
+void keiui_chrome_edit_drop(struct keiui_chrome *chrome);
+
+/* Reports whether a point of the bar is on the box being edited (chrome-edit.c). */
+int keiui_chrome_edit_at(const struct keiui_chrome *chrome, double x, double y);
+
+/* Draws the field of the box being edited into the frame and takes its input (chrome-edit.c). */
+void keiui_chrome_edit_field(struct keiui_chrome *chrome, const struct kl_style *style, const struct chrome_control *control);
+
+/* Carries out what the frame just drawn saw: the text input, what the program hears, and a box pressed (chrome-edit.c). */
+void keiui_chrome_edit_drawn(struct keiui_chrome *chrome);
+
+/* Ends the editing when the window lost the keyboard or the bar is gone; before a draw (chrome-edit.c). */
+void keiui_chrome_edit_update(struct keiui_chrome *chrome);
 
 /* Draws the bar, or takes it down, when what it shows changed (chrome.c). */
 void keiui_chrome_draw(struct keiui_chrome *chrome);

@@ -61,7 +61,7 @@ int keiui_chrome_take(struct kl_window *window, const struct kl_window_event *ev
 /* Draws the bar again when what it shows changed; before each wait for events. */
 void keiui_chrome_update(struct kl_window *window);
 
-/* Reports whether the bar holds the text input, so that the program's requests are not sent. */
+/* Reports whether the bar holds the text input, so that the program's requests are kept (window->text_kept) and not sent. */
 int keiui_chrome_held(struct kl_window *window);
 
 #endif

@@ -110,6 +110,24 @@ struct keiui_xkb;
 struct kl_window;
 
 /*
+ * What the program asks of a window's text input while the library's title
+ * bar of a plain compositor has it (chrome.h): on or off, the caret's
+ * rectangle, and what is around the caret.  text-input.c keeps it in place
+ * of sending it, and the bar asks for it again when it gives the text input
+ * back.
+ */
+struct keiui_text_request {
+	int wanted;
+	int32_t cursor[4];
+	int context_set;
+	char surrounding[KL_TEXT_SURROUNDING_MAX];
+	uint32_t surrounding_cursor;
+	uint32_t surrounding_anchor;
+	uint32_t hint;
+	uint32_t purpose;
+};
+
+/*
  * One tool of a pen tablet (tablet.c): its window and object, its kind
  * (KL_TABLET_*) and whether it reports pressure; whether it is over the
  * window, touching, in a contact told to the application, lifting and
@@ -797,6 +815,9 @@ struct kl_window {
 	int text_preedit_shown;
 	uint32_t text_before;
 	uint32_t text_after;
+
+	/* What the program asked of the text input while the library's title bar had it (chrome.h). */
+	struct keiui_text_request text_kept;
 
 	/*
 	 * The whole texts of the composed-text inputs whose own text was cut

@@ -9,9 +9,9 @@
  * The title bar's controls (kl_titlebar_*, <keiland/keiland_titlebar.h>) on
  * a plain Wayland compositor of Linux, which draws no controls of its own:
  * they are kept in the window's bar (chrome-private.h), which draws them
- * (chrome.c).  Only the window's thread calls these.  The menu and the
- * controls modes are shown; tabs and a sheet are not (ENOTSUP), and editing
- * a box is not either.  Changes are made in transactions, like the
+ * (chrome.c) and edits a box in place (chrome-edit.c).  Only the window's
+ * thread calls these.  The menu and the controls modes are shown; tabs and a
+ * sheet are not (ENOTSUP).  Changes are made in transactions, like the
  * compositor's titlebar protocol, and the bar is drawn again after a commit
  * that changed something.  A call for a window that has closed is refused
  * with ENOENT.
@@ -290,6 +290,10 @@ kl_titlebar_remove_control(
 	if (control == NULL)
 		return ENOENT;
 
+	/* An editing of it ends without a word: the box goes. */
+	if (chrome->editing && chrome->edit_id == id)
+		keiui_chrome_edit_drop(chrome);
+
 	/* Its text goes, and the ones after it close up. */
 	free(control->text);
 	index = (size_t)(control - chrome->controls);
@@ -532,8 +536,9 @@ kl_titlebar_set_breadcrumb(
 }
 
 /*
- * Refuses to give a box the keyboard: the bar does not edit one (ENOTSUP),
- * after the checks of the control.
+ * Gives a box the keyboard: its editing starts with its whole text selected,
+ * or selects it all again.  ENOTSUP while no bar shows the controls (full
+ * screen, or the menu mode).
  */
 int
 kl_titlebar_focus_control(
@@ -543,6 +548,7 @@ kl_titlebar_focus_control(
 {
 	struct keiui_chrome *chrome;
 	struct chrome_control *control;
+	uint32_t top;
 	int error;
 
 	/* The bar of a window still open. */
@@ -559,8 +565,14 @@ kl_titlebar_focus_control(
 	if (mode > KL_FOCUS_EDIT)
 		return EINVAL;
 
-	/* Not editable here. */
-	return ENOTSUP;
+	/* A box the window shows. */
+	top = keiui_chrome_top(chrome->window);
+	if (top == 0U || chrome->controls_mode != KL_TITLEBAR_CONTROLS)
+		return ENOTSUP;
+
+	/* Succeeded: the field takes the keyboard. */
+	keiui_chrome_edit_begin(chrome, id);
+	return 0;
 }
 
 /*
@@ -588,6 +600,41 @@ keiui_titlebar_activate(
 		return;
 
 	titlebar->listener->control_activated(titlebar->data, titlebar, id, 0U, seat, serial);
+}
+
+/*
+ * Tells the program's listener that the text of the box being edited
+ * changed.
+ */
+void
+keiui_titlebar_text_changed(
+	struct kl_titlebar *titlebar,
+	uint32_t id,
+	const char *text)
+{
+	/* A program that hears of no text. */
+	if (titlebar->listener == NULL || titlebar->listener->text_changed == NULL)
+		return;
+
+	titlebar->listener->text_changed(titlebar->data, titlebar, id, text);
+}
+
+/*
+ * Tells the program's listener that the editing of a box ended, with its
+ * text and how (KL_TEXT_*).
+ */
+void
+keiui_titlebar_text_done(
+	struct kl_titlebar *titlebar,
+	uint32_t id,
+	const char *text,
+	unsigned how)
+{
+	/* A program that hears of no end. */
+	if (titlebar->listener == NULL || titlebar->listener->text_done == NULL)
+		return;
+
+	titlebar->listener->text_done(titlebar->data, titlebar, id, text, how);
 }
 
 /* Finds the bar of a title bar whose window is still open; 0 or an errno value. */

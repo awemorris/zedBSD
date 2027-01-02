@@ -16,6 +16,8 @@
  * the compositor's window menu.  A compositor that frames the window has its
  * own title bar, so the bare bar does none of that then.  Coordinates are the
  * bar's logical units, which are the window geometry's from its top left.
+ * A press anywhere but on the box being edited ends its editing, a press on
+ * another surface of the program's (the page) included.
  */
 
 #include "apps/libkeiland/linux/chrome-private.h"
@@ -233,10 +235,15 @@ chrome_pointer_button(
 	UNUSED_PARAMETER(pointer);
 	UNUSED_PARAMETER(time);
 
-	/* Only over the bar. */
+	/* Elsewhere only a press counts: it leaves a box being edited. */
 	chrome = data;
-	if (chrome->over == NULL)
+	if (chrome->over == NULL) {
+		if (state == WL_POINTER_BUTTON_STATE_PRESSED) {
+			keiui_chrome_edit_end(chrome, KL_TEXT_LEFT);
+			keiui_chrome_draw(chrome);
+		}
 		return;
+	}
 
 	/* A press, or the release of the left one. */
 	if (state == WL_POINTER_BUTTON_STATE_PRESSED) {
@@ -353,9 +360,15 @@ chrome_pointer_press(
 	uint32_t button)
 {
 	int on_widget;
+	int on_field;
 
 	/* The window's last input. */
 	chrome->window->serial = serial;
+
+	/* A press off the box being edited leaves it. */
+	on_field = keiui_chrome_edit_at(chrome, chrome->pointer_x, chrome->pointer_y);
+	if (!on_field)
+		keiui_chrome_edit_end(chrome, KL_TEXT_LEFT);
 
 	/* A press on the bare bar. */
 	on_widget = chrome_pointer_on_widget(chrome);
