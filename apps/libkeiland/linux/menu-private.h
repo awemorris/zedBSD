@@ -9,7 +9,8 @@
  * The menus of the layer for a plain Wayland compositor: what one menu's
  * tree holds (menu-model.c), where its rows are and how the selection moves
  * among them (menu-rows.c), what the shortcuts are (menu-keys.c), and what
- * the layer's other files of the menus read of them.
+ * the layer's other files of the menus read of them.  The popups that show a
+ * menu are menu-popup.h's.
  */
 
 #ifndef KEIUI_MENU_PRIVATE_H
@@ -25,6 +26,8 @@
 #define MENU_GUTTER	30	/* The space left of a label, for the check or radio mark. */
 #define MENU_LEAST	200	/* The narrowest popup. */
 #define MENU_MOST	480	/* The widest popup. */
+#define MENU_MARGIN	16	/* The room round a popup's content for its shadow. */
+#define MENU_LEVELS	8	/* The most popups open at once, a menu and its submenus. */
 
 /*
  * How the width of a UTF-8 text is measured, in logical units.  The layer
@@ -66,6 +69,9 @@ struct kl_menu {
 };
 
 const struct menu_item *keiui_menu_find(const struct kl_menu *menu, uint32_t id);
+
+/* Closes the popups of a menu that is being destroyed, and forgets it where a window holds it (menu-popup.c). */
+void keiui_menus_forget(const struct kl_menu *menu);
 
 /*
  * The rows of one popup, which are the shown children of one parent.  A

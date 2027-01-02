@@ -20,10 +20,13 @@
  * from its top left.  A press anywhere but on the box being edited ends its
  * editing, a press on another surface of the program's (the page) included; a
  * press on a strip leaves it.  A finger on the bar presses through here too
- * (chrome-touch.c).
+ * (chrome-touch.c).  The pointer's events over the popups of a menu, and a
+ * press that closes it, are the menu's first (menu-input.c); the wheel is only
+ * the menu's.
  */
 
 #include "apps/libkeiland/linux/chrome-private.h"
+#include "apps/libkeiland/linux/menu-popup.h"
 
 #include "userland/desktop/libwayland/cursor-shape-v1-client-protocol.h"
 
@@ -89,6 +92,8 @@ keiui_chrome_pointer_drop(
 	(void)kl_ui_pointer_leave(chrome->ui);
 	chrome->over = NULL;
 	chrome->dirty = 1;
+	if (chrome->menus != NULL)
+		chrome->menus->over = -1;
 
 	/* The cursor shape's device goes before the pointer it names. */
 	if (chrome->cursor_device != NULL) {
@@ -250,11 +255,28 @@ chrome_pointer_enter(
 	unsigned edges;
 	int strip;
 	int lit;
+	int menu;
 
 	UNUSED_PARAMETER(pointer);
 
-	/* Another surface of the program's. */
+	/* A popup of the menu has the arrow, and the bar is not under the pointer. */
 	chrome = data;
+	if (chrome->menus != NULL && surface != NULL) {
+		menu = keiui_menus_enter(chrome->menus, surface, wl_fixed_to_double(x), wl_fixed_to_double(y));
+
+		/* The program was told the menu closed, and may have taken the window. */
+		if (menu == 2)
+			return;
+
+		if (menu) {
+			chrome->over = NULL;
+			chrome->enter_serial = serial;
+			chrome_pointer_cursor(chrome, WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_DEFAULT);
+			return;
+		}
+	}
+
+	/* Another surface of the program's. */
 	strip = keiui_chrome_edge_owns(chrome, surface);
 	if (surface == NULL || (surface != chrome->surface && !strip)) {
 		chrome->over = NULL;
@@ -299,12 +321,20 @@ chrome_pointer_leave(
 {
 	struct keiui_chrome *chrome;
 	int lit;
+	int menu;
 
 	UNUSED_PARAMETER(pointer);
 	UNUSED_PARAMETER(serial);
 
-	/* Only leaving the bar matters. */
+	/* A popup of the menu left. */
 	chrome = data;
+	if (chrome->menus != NULL && surface != NULL) {
+		menu = keiui_menus_leave(chrome->menus, surface);
+		if (menu)
+			return;
+	}
+
+	/* Only leaving the bar matters. */
 	if (surface == NULL || surface != chrome->over)
 		return;
 
@@ -333,12 +363,20 @@ chrome_pointer_motion(
 	unsigned edges;
 	uint32_t shape;
 	int lit;
+	int menu;
 
 	UNUSED_PARAMETER(pointer);
 	UNUSED_PARAMETER(time);
 
-	/* Only over the layer's surfaces. */
+	/* Over a popup of the menu. */
 	chrome = data;
+	if (chrome->menus != NULL) {
+		menu = keiui_menus_motion(chrome->menus, wl_fixed_to_double(x), wl_fixed_to_double(y));
+		if (menu)
+			return;
+	}
+
+	/* Only over the layer's surfaces. */
 	if (chrome->over == NULL)
 		return;
 
@@ -376,12 +414,28 @@ chrome_pointer_button(
 	uint32_t state)
 {
 	struct keiui_chrome *chrome;
+	int pressed;
+	int on_page;
+	int menu;
 
 	UNUSED_PARAMETER(pointer);
 	UNUSED_PARAMETER(time);
 
-	/* Elsewhere only a press counts: it leaves a box being edited. */
+	/* An open menu has its buttons and the press that closes it. */
 	chrome = data;
+	if (chrome->menus != NULL) {
+		pressed = 0;
+		if (state == WL_POINTER_BUTTON_STATE_PRESSED)
+			pressed = 1;
+		on_page = 0;
+		if (chrome->over == NULL)
+			on_page = 1;
+		menu = keiui_menus_button(chrome->menus, serial, button, pressed, on_page);
+		if (menu)
+			return;
+	}
+
+	/* Elsewhere only a press counts: it leaves a box being edited. */
 	if (chrome->over == NULL) {
 		if (state == WL_POINTER_BUTTON_STATE_PRESSED) {
 			keiui_chrome_edit_end(chrome, KL_TEXT_LEFT);
@@ -407,7 +461,7 @@ chrome_pointer_button(
 	keiui_chrome_draw(chrome);
 }
 
-/* The wheel over the bar does nothing. */
+/* The wheel scrolls a popup of the menu; over the bar it does nothing. */
 static void
 chrome_pointer_axis(
 	void *data,
@@ -416,33 +470,48 @@ chrome_pointer_axis(
 	uint32_t axis,
 	wl_fixed_t value)
 {
-	UNUSED_PARAMETER(data);
+	struct keiui_chrome *chrome;
+
 	UNUSED_PARAMETER(pointer);
 	UNUSED_PARAMETER(time);
-	UNUSED_PARAMETER(axis);
-	UNUSED_PARAMETER(value);
+
+	/* Only the menu scrolls. */
+	chrome = data;
+	if (chrome->menus != NULL)
+		keiui_menus_axis(chrome->menus, axis, wl_fixed_to_double(value));
 }
 
-/* The end of a pointer's events needs nothing: each one is taken as it comes. */
+/* The end of a group of the pointer's events, whose scrolling source goes with it. */
 static void
 chrome_pointer_frame(
 	void *data,
 	struct wl_pointer *pointer)
 {
-	UNUSED_PARAMETER(data);
+	struct keiui_chrome *chrome;
+
 	UNUSED_PARAMETER(pointer);
+
+	/* Only the menu scrolls. */
+	chrome = data;
+	if (chrome->menus != NULL)
+		keiui_menus_frame(chrome->menus);
 }
 
-/* The wheel's source does not matter to the bar. */
+/* What the group's scrolling comes from, which the menu scales by. */
 static void
 chrome_pointer_axis_source(
 	void *data,
 	struct wl_pointer *pointer,
 	uint32_t source)
 {
-	UNUSED_PARAMETER(data);
+	struct keiui_chrome *chrome;
+
 	UNUSED_PARAMETER(pointer);
-	UNUSED_PARAMETER(source);
+
+	/* Only the menu scrolls. */
+	chrome = data;
+	if (chrome->menus != NULL)
+		keiui_menus_axis_source(chrome->menus, source);
 }
 
 /* So does the wheel's end. */
