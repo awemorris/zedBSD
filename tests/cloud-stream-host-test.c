@@ -816,7 +816,7 @@ test_content(void)
 	CHECK(count_files(store, 0) == files);
 	for (at = 0; at < 3; at++) {
 		after = files_answer(&stage, sections[at]);
-		CHECK(before[at] != NULL && after != NULL && strstr(after, "zq-big") == NULL);
+		CHECK(before[at] != NULL && after != NULL && strcmp(before[at], after) == 0);
 		free(before[at]);
 		free(after);
 	}
