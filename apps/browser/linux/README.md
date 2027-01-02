@@ -4,9 +4,10 @@
 
 A build of libkeiland and the Browser App that runs on a plain Wayland
 compositor of Linux, so that the browser can be tried on a development machine.
-It is a tool for testing and development, not a product: there is no install
-step and no package.  The host's compiler builds everything into one
-directory.
+The Makefile's build (below, "Building") is a tool for testing and development:
+it has no install step and no package, and the host's compiler builds
+everything into one directory.  To install the browser as Mikuscape, use the
+CMake build ("Installing").
 
 ## Requirements
 
@@ -47,6 +48,41 @@ Targets:
 
 The program embeds the absolute path of the output directory for its libraries,
 fonts and pages, so the directory must not be moved after the build.
+
+## Installing
+
+The CMake build (`CMakeLists.txt` of this directory) builds the same sources
+into Mikuscape and installs it.  It needs CMake 3.20 or later, GNU make (which
+prints the source lists for it), a C compiler and the Vulkan headers
+(`libvulkan-dev` on Debian).  It downloads nothing.  From the repository root:
+
+    cmake -S apps/browser/linux -B <build> -DCMAKE_INSTALL_PREFIX=<prefix>
+    cmake --build <build> -j4
+    cmake --install <build>
+    <prefix>/bin/mikuscape https://example.com/
+
+Options of the configure step:
+
+| option | meaning |
+| --- | --- |
+| `-DCMAKE_INSTALL_PREFIX=<dir>` | where it is installed (default `/usr/local`) |
+| `-DCMAKE_BUILD_TYPE=<type>` | `RelWithDebInfo` (default, `-O2 -g`) or `Release` (`-O2`) |
+| `-DMIKUSCAPE_VULKAN_INCLUDE=<dir>` | the directory holding `vulkan/vulkan_core.h` (default: the system's headers) |
+| `-DMIKUSCAPE_COMMIT=<commit>` | the commit About shows (default: git's, or `unknown`) |
+| `-DMIKUSCAPE_WERROR=OFF` | do not make warnings errors (default `ON`) |
+
+The prefix is chosen when the build is configured: the paths of the libraries,
+the fonts and the pages are compiled into the program.  The installed tree
+cannot be moved, and `cmake --install --prefix <another directory>` stops
+without installing anything; configure again instead.  `DESTDIR` works, for
+building a package.
+
+It installs `bin/mikuscape`, its libraries in `<libdir>/mikuscape`, the PDF
+helper in `libexec/mikuscape` and the fonts, licenses and pages in
+`share/mikuscape`.
+
+A distribution without `/etc/ssl/cert.pem` (Debian is one) needs
+`--ca-file=/etc/ssl/certs/ca-certificates.crt` to open an `https` page.
 
 ## Running
 
