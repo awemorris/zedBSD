@@ -37,9 +37,11 @@
 #define OP_FILES	(OL_OP_KIND_BASE + 0U)
 #define OP_MARKS	(OL_OP_KIND_BASE + 1U)
 #define OP_TRASH	(OL_OP_KIND_BASE + 3U)
+#define OP_RENAME	(OL_OP_KIND_BASE + 4U)
 #define OP_DOWNLOAD	(OL_OP_KIND_BASE + 6U)
 #define OP_FREE		(OL_OP_KIND_BASE + 7U)
 #define OP_AGAIN	(OL_OP_KIND_BASE + 8U)
+#define OP_DROP		(OL_OP_KIND_BASE + 9U)
 
 #define ACCOUNT_LINE	ID_A "\t1\t4\t0\talice@example.com\talice\tTOK_SECRET_1\t3600\n"
 #define OP_LIMIT_MS	200
@@ -95,6 +97,7 @@ static void test_midway(void);
 static void test_paused(void);
 static void test_offline(void);
 static void test_two(void);
+static void test_downloading(void);
 
 /* Runs the daemon when told so, else the whole test. */
 int
@@ -161,6 +164,8 @@ main(
 		test_offline();
 	if (wanted(only, "two"))
 		test_two();
+	if (wanted(only, "downloading"))
+		test_downloading();
 
 	if (failures != 0) {
 		printf("cloud-control-test: FAIL (%d)\n", failures);
@@ -1573,5 +1578,74 @@ test_two(void)
 	expect_cat(&stage.child, stage.place.mount, "zq-sub/zq-c.txt", "charlie");
 	cut_service(graph_ctrl, 0);
 	cut_service(google_ctrl, 0);
+	finish(&stage);
+}
+
+/*
+ * Files being downloaded are rows after the changes on their way, the earliest
+ * asked first; the page goes on by their keys and they take no operation.
+ */
+static void
+test_downloading(void)
+{
+	struct stage stage;
+	struct mj_value *answer;
+	struct mj_value *row;
+	struct mj_value *can;
+	char keys[3][64];
+	char request[256];
+	unsigned long long number;
+	unsigned long long before;
+	int i;
+
+	printf("== test_downloading\n");
+	begin_many(&stage, 3U);
+	plan("{\"method\":\"GET\",\"path\":\"^/dl/M\",\"count\":null,\"do\":{\"delay_ms\":20000}},"
+	     "{\"method\":\"POST\",\"path\":\"zq-d\",\"count\":null,\"do\":{\"delay_ms\":20000}}");
+	CHECK(path_op(&stage, OP_DOWNLOAD, "zq-many", NULL) == 0);
+	write_file(&stage, "zq-d.txt", "send");
+
+	/* The change first, then the three downloads by the order asked. */
+	answer = wait_files(&stage, "moving", 4);
+	CHECK(text_of(row_at(answer, 0), "key")[0] == 'q' || text_of(row_at(answer, 0), "key")[0] == 'w');
+	CHECK(strcmp(text_of(row_at(answer, 0), "name"), "zq-d.txt") == 0);
+	CHECK(number_of(row_at(answer, 0), "up") == 1);
+	before = 0ULL;
+	for (i = 0; i < 3; i++) {
+		row = row_at(answer, i + 1);
+		(void)snprintf(keys[i], sizeof(keys[i]), "%s", text_of(row, "key"));
+		number = 0ULL;
+		CHECK(sscanf(keys[i], "d:%llu", &number) == 1);
+		CHECK(number > before);
+		before = number;
+		CHECK(strncmp(text_of(row, "name"), "zq-m000", 7U) == 0);
+		CHECK(strcmp(text_of(row, "place"), "zq-many") == 0);
+		CHECK(number_of(row, "up") == 0);
+		CHECK(number_of(row, "size") == 5);
+		CHECK(number_of(row, "total") == 5);
+		CHECK(number_of(row, "done") == 0);
+		CHECK(number_of(row, "dir") == 0);
+		can = row != NULL ? ol_json_array(row, "can") : NULL;
+		CHECK(can != NULL && can->child == NULL);
+	}
+	mj_free(answer);
+
+	/* The page after the second download holds the third alone. */
+	answer = files(&stage, "moving", keys[1]);
+	CHECK(row_count(answer) == 1);
+	CHECK(strcmp(text_of(row_at(answer, 0), "key"), keys[2]) == 0);
+	mj_free(answer);
+
+	/* No operation takes a download's key. */
+	CHECK(again(&stage, keys[0]) == EINVAL);
+	(void)snprintf(request, sizeof(request), "{\"account\":\"" ID_A "\",\"key\":\"%s\"}", keys[0]);
+	CHECK(control(stage.watch, OP_DROP, request, NULL) == EINVAL);
+	(void)snprintf(request, sizeof(request), "{\"account\":\"" ID_A "\",\"key\":\"%s\",\"name\":\"zq-n.txt\"}", keys[0]);
+	CHECK(control(stage.watch, OP_RENAME, request, NULL) == EINVAL);
+
+	/* The failed list has none of them. */
+	answer = files(&stage, "failed", NULL);
+	CHECK(row_count(answer) == 0);
+	mj_free(answer);
 	finish(&stage);
 }
