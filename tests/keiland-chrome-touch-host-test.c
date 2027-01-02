@@ -186,6 +186,15 @@ test_drag(void)
 	up(1);
 	check("once, and with no click", moved_count == 1U && released_count == 0U);
 
+	/* A move whose finger's lift the compositor keeps does not hold off the next finger. */
+	setup();
+	down((struct wl_surface *)&fake_bar, 1, 400.0, 20.0);
+	motion(1, 450.0, 20.0);
+	check("a move ends the following of its finger", moved_count == 1U && !chrome.finger_down);
+	down((struct wl_surface *)&fake_bar, 2, 20.0, 20.0);
+	up(2);
+	check("the next finger clicks", pressed_count == 1U && released_count == 1U);
+
 	/* A window framed by the compositor is not moved from the bar. */
 	setup();
 	chrome.server = 1;

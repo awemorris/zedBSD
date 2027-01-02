@@ -164,6 +164,7 @@ chrome_touch_motion(
 {
 	struct keiui_chrome *chrome;
 	int lit;
+	int waiting;
 
 	UNUSED_PARAMETER(touch);
 	UNUSED_PARAMETER(time);
@@ -180,7 +181,12 @@ chrome_touch_motion(
 	if (lit)
 		chrome->dirty = 1;
 
+	waiting = chrome->bare_held;
 	keiui_chrome_drag(chrome, chrome->finger_x, chrome->finger_y, CHROME_TOUCH_DISTANCE_SQUARED);
+
+	/* Once the window moves the finger is the compositor's, and its lift may never be told. */
+	if (waiting && !chrome->bare_held)
+		chrome_touch_forget(chrome);
 	keiui_chrome_draw(chrome);
 }
 
