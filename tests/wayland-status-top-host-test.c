@@ -1014,7 +1014,7 @@ case_controls_full(
 	check(item_is(7U, "sound-more", 44, 116, 524, 44), "the rest of the upper line");
 	check(item_is(8U, "volume", 14, 170, 540, 28), "the track");
 	item = item_of("volume");
-	check(item != NULL && item->flags == KWL_STATUS_ITEM_SLIDER, "the track is a slider");
+	check(item != NULL && item->flags == (KWL_STATUS_ITEM_SLIDER | KWL_STATUS_ITEM_WHEEL), "the track is a slider whose wheel is the page's");
 	item = item_of("wifi");
 	check(item != NULL && item->radius == KWL_STATUS_CARD_RADIUS, "a tile's corners are the card's");
 	check(test_list.height == 210, "106 + 10 + 94 high");

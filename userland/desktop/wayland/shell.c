@@ -468,7 +468,6 @@ static void draw_status(struct kwl_server *server, struct kwl_list *command, con
 static void draw_home_status(struct kwl_server *server, struct kwl_list *command, const struct shell_bar *bar, float opacity);
 static int home_bar_passes(struct kwl_server *server);
 static unsigned bar_battery_plugged(const struct kwl_server *server);
-static void draw_battery(struct kwl_server *server, struct kwl_list *command, int32_t x, int32_t middle, int percent, unsigned plugged, const float *ink);
 static void draw_dock_hint(struct kwl_server *server, struct kwl_list *command);
 static void draw_place_hint(struct kwl_server *server, struct kwl_list *command, int32_t x, int32_t y, int32_t width, int32_t height);
 static float animation_progress(struct kwl_server *server);
@@ -5835,7 +5834,7 @@ kwl_shell_status_icons(
 {
 	/* The battery, when the machine has one (ws132-p003). */
 	if ((flags & KWL_STATUS_ICON_BATTERY) != 0U && server->power.percent >= 0)
-		draw_battery(server, command, battery_x, top + KWL_GLASS_BAR_MIDDLE, server->power.percent, bar_battery_plugged(server), ink);
+		glass_draw_battery(server, command, battery_x, top + KWL_GLASS_BAR_MIDDLE, server->power.percent, bar_battery_plugged(server), ink);
 
 	/* The network: Wi-Fi's fan or the wired tree, which opens its menu (network.c). */
 	if ((flags & KWL_STATUS_ICON_NETWORK) != 0U)
@@ -5970,13 +5969,13 @@ kwl_shell_battery_plugged(
 }
 
 /*
- * Draws a bar's battery at x about the bar's middle: an outline, its charge
+ * Draws a battery at x about a middle line (the bar's, or the status popup's): an outline, its charge
  * (the inside filled in proportion to percent, at least a sliver while
  * above zero), its terminal, and a "+" right of it while plugged in or
  * charging.
  */
-static void
-draw_battery(
+void
+glass_draw_battery(
 	struct kwl_server *server,
 	struct kwl_list *command,
 	int32_t x,

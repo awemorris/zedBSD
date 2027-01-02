@@ -29,6 +29,7 @@
 #include "keymap.h"
 #include "ime.h"
 #include "record.h"
+#include "status-page.h"
 #include "typed-character.h"
 #include "userland/desktop/typed-log.h"
 #include <fcntl.h>
@@ -71,6 +72,7 @@
 
 /* The L key and the Super modifier's bit (ws035-p102: Super+L locks). */
 #define SEAT_KEY_L			38U
+#define SEAT_KEY_A			30U
 #define SEAT_KEY_S			31U
 #define SEAT_KEY_R			19U
 #define SEAT_MODIFIER_SUPER		0x40U
@@ -107,6 +109,8 @@ static int keyboard_keymap(struct kwl_object *keyboard);
 static uint32_t pointer_button(struct kwl_object *target, uint32_t time, uint32_t button, uint32_t state, unsigned complete);
 static void interactive_clear(struct kwl_server *server);
 static void seat_key_pressed(struct kwl_server *server, uint32_t state);
+static void seat_super_tapped(struct kwl_server *server, uint32_t key);
+static void seat_status_toggle(struct kwl_server *server);
 
 /*
  * Reserves the next nonzero event serial shared by configure and input events.
@@ -1088,6 +1092,11 @@ seat_axis(
 	if (server->dnd_active)
 		return;
 
+	/* The system indicator's popup, while open, takes the wheel and a touch pad's fingers (status-input.c). */
+	taken = kwl_status_panel_axis(server, vertical, horizontal, vertical_fixed, horizontal_fixed, source);
+	if (taken)
+		return;
+
 	/* App Home, while it shows, turns its pages with the wheel. */
 	taken = kwl_home_axis(server, vertical, horizontal);
 	if (taken)
@@ -1357,30 +1366,26 @@ kwl_seat_key(
 	confirmed = kwl_keyboard_key_typed(server, key, state);
 
 	/*
-	 * The Windows key pressed alone opens or closes App Home (ws142-p002),
-	 * not on the lock or the login screen; every key is followed (so Super+L
-	 * is no tap).
+	 * The Windows key pressed alone opens or closes App Home, the right one
+	 * the system indicator's popup, not on the lock or the login screen;
+	 * every key is followed (so Super+L is no tap).
 	 */
 	others = server->modifiers & (SEAT_MODIFIER_SHIFT | SEAT_MODIFIER_CONTROL | SEAT_MODIFIER_ALT);
 	tapped = kwl_super_tap_key(&server->super_tap, key, state, others, kwl_milliseconds());
 	if (tapped &&
 	    server->glass &&
 	    !server->locked &&
-	    !server->greeter) {
-		printf("KWL SUPER home\n");
-		kwl_home_toggle(server, "super");
-	}
+	    !server->greeter)
+		seat_super_tapped(server, key);
 
-	/* The plain look's tap opens and closes Home too, once its bar is up (Home brings the bar over a fullscreen window). */
+	/* The plain look's tap does the same, once its bar is up (Home brings the bar over a fullscreen window). */
 	if (tapped &&
 	    !server->glass &&
 	    !server->locked &&
 	    !server->greeter &&
 	    kwl_plain_bar_top(server) != 0 &&
-	    server->plain_bar.ready) {
-		printf("KWL SUPER home\n");
-		kwl_home_toggle(server, "super");
-	}
+	    server->plain_bar.ready)
+		seat_super_tapped(server, key);
 
 	/*
 	 * The Windows key itself is the desktop's and reaches no client (the
@@ -1419,6 +1424,25 @@ kwl_seat_key(
 		if (!shortcut)
 			(void)kwl_greeter_key(server, key, state);
 		return;
+	}
+
+	/* Super+A opens or closes the system indicator's popup, for a keyboard without a right Super; its repeats and its release are taken. */
+	{
+		static int status_key_eaten;
+		if (key == SEAT_KEY_A && state != 1U && status_key_eaten) {
+			if (state == 0U)
+				status_key_eaten = 0;
+			return;
+		}
+		if (key == SEAT_KEY_A && state == 1U && (server->modifiers & SEAT_MODIFIER_SUPER) != 0U) {
+			status_key_eaten = 1;
+			seat_status_toggle(server);
+			return;
+		}
+
+		/* As for S below: a press that goes on keeps its release. */
+		if (key == SEAT_KEY_A && state == 1U)
+			status_key_eaten = 0;
 	}
 
 	/* Shift+Super+S captures a full-screen screenshot. */
@@ -1569,6 +1593,51 @@ seat_key_pressed(
 	/* Only a press, and only with a window to count it for. */
 	if (state == 1U && server->focus != NULL)
 		kwl_key_ask_pressed(server->focus);
+}
+
+/* Does what a Super pressed alone does: the right one the popup, the left one App Home. */
+static void
+seat_super_tapped(
+	struct kwl_server *server,
+	uint32_t key)
+{
+	/* The right Super is the system indicator's. */
+	if (key == KWL_SUPER_TAP_RIGHT) {
+		printf("KWL SUPER status\n");
+		seat_status_toggle(server);
+		return;
+	}
+
+	/* The left one App Home's. */
+	printf("KWL SUPER home\n");
+	kwl_home_toggle(server, "super");
+}
+
+/*
+ * Opens or closes the system indicator's popup for a key: App Home goes
+ * first.  Nothing happens under the cover of a recording's area, and no popup
+ * opens while a window is dragged.
+ */
+static void
+seat_status_toggle(
+	struct kwl_server *server)
+{
+	int covers;
+	int open;
+
+	/* The cover of a recording's area holds the screen (record-panel.c). */
+	covers = kwl_record_panel_covers();
+	if (covers)
+		return;
+
+	/* A window being moved keeps a closed popup closed. */
+	open = kwl_status_panel_is_open();
+	if (!open && server->drag != NULL)
+		return;
+
+	/* The popup comes on its controls, or goes. */
+	kwl_home_dismiss(server, "status");
+	kwl_status_panel_toggle(server, KWL_STATUS_CONTROLS, "key");
 }
 
 /*

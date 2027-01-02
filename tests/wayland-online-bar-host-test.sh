@@ -38,6 +38,11 @@ $CC $CFLAGS \
 	"$WAYLAND/online-bar.c" \
 	"$WAYLAND/cloud-words.c" \
 	"$WAYLAND/status-panel.c" \
+	"$WAYLAND/status-frame.c" \
+	"$WAYLAND/status-input.c" \
+	"$WAYLAND/status-draw.c" \
+	"$WAYLAND/status-rules.c" \
+	"$WAYLAND/status-top.c" \
 	"$WAYLAND/online-daemons.c" \
 	"$WAYLAND/icons.c" \
 	"$BACKEND/online-zedbsd.c" \

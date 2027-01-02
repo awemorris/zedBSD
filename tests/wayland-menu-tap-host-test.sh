@@ -35,6 +35,12 @@ for name in network bluetooth-bar cloud-bar cloud-words volume power-menu; do
 	OBJECTS="$OBJECTS $WORK/$name.o"
 done
 
+# The status panel's drawing, rules and top pages, which call the fakes by their own names.
+for name in status-frame status-input status-draw status-rules status-top; do
+	$CC $FLAGS -c "userland/desktop/wayland/$name.c" -o "$WORK/$name.o"
+	OBJECTS="$OBJECTS $WORK/$name.o"
+done
+
 # The rest of the compositor that input.c and menu-shell.c call is not reached by the check.
 $CC $FLAGS \
     -no-pie -Wl,--unresolved-symbols=ignore-all \

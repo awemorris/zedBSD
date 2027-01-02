@@ -2633,9 +2633,10 @@ and lifting it chooses nothing (`pad_drag_taken`, `input.c`). A mouse's button,
 or the pad itself, pressed over an open menu and let go on a row chooses that
 row.
 
-The status panel, the menus its rows open, the arrangement menu and a client's
-popup with a grab are kept open in the same way after the tap that opened them
-(`kwl_bar_popups_open`, `status-panel.c`). In one that was open before the tap, a tap drag holds the button as elsewhere, so the panel's volume slider
+The system indicator's popup, the popups it opens, the arrangement menu and a
+client's popup with a grab are kept open in the same way after the tap that
+opened them
+(`kwl_bar_popups_open`, `status-panel.c`). In one that was open before the tap, a tap drag holds the button as elsewhere, so the popup's volume slider
 follows it. A press or a tap outside closes them, and one on what opened them
 does too.
 
@@ -2661,25 +2662,66 @@ starts.
 believed by that connection and not by an `app_id` it could claim; a daemon that
 loses the connection and does not end within 10 seconds is stopped. The
 compositor also surfaces Cloud Storage sync progress, pauses, and error alerts in the
-system bar and status panel when a storage account and `cloudsync` exist.
+system indicator and its popup when a storage account and `cloudsync` exist.
 
 The clock is part of the same pill as the status icons at the right end of a bar
-and opens the same panel; it opens no application.
+and opens the same popup; it opens no application.
 
-While any program records, the bar's status says so: an orange microphone while a
+While any program records, the system indicator says so: an orange microphone while a
 microphone's stream runs, a red dot while the sound being played is recorded,
-each kept one second after the last such stream stopped, and a row of the status
-panel says the same in words. The counts come from audiod, which tells no
+each kept one second after the last such stream stopped, and a line above every
+page of its popup says the same in words. The counts come from audiod, which tells no
 identity, so the mark does not say who records. The mark is a notice only: it
 stops nothing and grants nothing. Where the sound service does not count its
 recordings (the Linux and FreeBSD ports, an older audiod) there is no mark, and
 there is none where there is no bar (the lock and login screens, a full-screen
 window).
 
-**Cloud Storage popup.** The Cloud Storage row of the status panel opens the
-popup (`cloud-bar.c`), the second level of the cloud controls, in the glass
-look and the plain one; a press on the cloud icon opens the status panel, as on
-every icon there. It shows the accounts (and a
+### The system indicator
+
+**The system indicator.** The pill at the right end of the system bar belongs to
+the compositor: the recording marks, the input method's language, removable
+media, Cloud Storage, Bluetooth, the network, the sound and the battery. A press
+anywhere on it, the clock included, opens one popup, and a second press closes it;
+no icon has a popup of its own there. The popup is 600 wide (the screen's width
+less 16 where that is narrower) and is divided into pages, so that it is never
+tall:
+
+| Page | What it has |
+| --- | --- |
+| Controls | Tiles for the network, Bluetooth and Cloud Storage; the volume |
+| Cloud and Notifications | How far the sync has come, the newest notifications (without cloud storage, the notifications alone) |
+| More | The input language, screen recording, the power mode on a machine with a battery |
+
+- A tile's "›" opens the popup its subject has of its own (the network,
+  Bluetooth, Cloud Storage, the power mode; the sound's "›" the volume's), and
+  the rest of the tile acts. The foot has a button that opens Settings.
+- The line at the bottom names the three pages. A finger that draws the popup
+  aside, or two fingers on a touch pad, go to the page beside. A page longer
+  than the popup scrolls within it, by a finger, the wheel or a touch pad.
+- Left and Right change the slider that has the focus, move the focus when
+  something else has it, and turn the pages without one; Tab, Up and Down move
+  the focus; PageUp and PageDown turn the pages; Enter and Space press; Esc
+  closes it. While it is open it takes every key. What cannot be undone is
+  never done by Enter. The focus's ring shows only once a key is used.
+- A press acts where it was let go, and only on the thing it began on: a list
+  that changed in between gives the press to nobody, for its rows are known by
+  what they name and not by their place.
+- **Right Super** alone opens and closes it, as the left one does App Home.
+  **Super+A** does the same on a keyboard without a right Super key.
+- It is there in the plain look too, laid out by the same rules
+  (`status-rules.c`).
+
+The frame (`status-panel.c`, with `status-input.c` for the wheel, the touch pad
+and the keys, and `status-frame.c` for the drawing) owns the place, the pages,
+the scrolling, the focus and the keys. A page (`struct kwl_status_page_ops`,
+`status-page.h`) only says what its panes hold and what a press of an item does;
+the three pages are in `status-top.c`.
+
+**Cloud Storage popup.** The "›" of the Cloud Storage tile, and the cloud pane
+of the second page, open the popup (`cloud-bar.c`), the second level of the
+cloud controls, in the glass look and the plain one; a press on the cloud icon opens
+the system indicator's popup, as on every icon there. It shows the accounts (and a
 button to sign in or to Settings when one needs it), the files that could not
 be synced with the reason, the files being synced and the recent ones, and the
 way to the cloud page of Settings. A failed file's page (with "Back") starts it
@@ -2689,7 +2731,8 @@ asks first, says what is lost, and is never done by Enter.
 - How far the work has come is counted by `cloudsync`, which tells it at most
   once a second in the `work` of each account of its STATUS: a list of the
   service under way, and the files being sent and fetched. No screen works it
-  out again, so the status panel, the popup and the Cloud page of Settings say
+  out again, so the system indicator's popup, the Cloud Storage popup and the
+  Cloud page of Settings say
   the same numbers. The whole of a list under way is the count of the items of
   the last list that was finished; without one no percent is said. The percent
   of the files is of bytes and does not go back while there is work. A check
@@ -2755,7 +2798,7 @@ but the copy in `/tmp` was, the notification still says "Screenshot not
 saved", and adds where the copy is. The notification is posted after the
 picture was taken, so it is not in the picture it speaks of. Like every
 notification, it does not cover a full-screen window; it is then only in the
-log of notifications, which **Super+N** opens, and the Notifications row of the panel under the status pill.
+log of notifications, which **Super+N** opens, as do the notifications in the system indicator's popup.
 
 There is no screenshot in these cases:
 
@@ -2786,12 +2829,12 @@ not saved" notification that starts with the display's name, such as
 
 ## Screen recording
 
-**Shift+Super+R**, or the *Screen Recording* row of the panel under the status
-pill, opens a panel that asks what to record: the screen, one window or an
+**Shift+Super+R**, or *Screen Recording* on the last page of the system
+indicator's popup, opens a panel that asks what to record: the screen, one window or an
 area, the system's sound (on at first), the microphone (off at first) and, for a picture
 whose longer side is over 1920, its full resolution. *Start* counts three
-seconds and records. The same key, the bar's recording mark or the status
-panel's *Stop Recording* ends it. Recording needs a hardware H.264 encoder; a
+seconds and records. The same key, the bar's recording mark or the popup's
+*Screen Recording* tile ends it. Recording needs a hardware H.264 encoder; a
 machine without one says that recording is not available.
 
 For an *Area* the display that has the bar is darkened except the rectangle

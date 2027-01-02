@@ -10,6 +10,8 @@ A user does not start \fBwayland\fR by hand. \fBsessiond\fR starts it twice: as 
 .PP
 \fBShift+Super+R\fR records the screen: a panel asks whether to record the system's sound and the microphone, three seconds are counted, and \fBkeiland\-recorder\fR(8) writes \fB~/Videos/recording\-\fR\fIdate\fR\fB\-\fR\fItime\fR\fB.mp4\fR. The same key ends it, as do the lock, a sleep, a change of the display, a lost GPU and a disk with less than 300 MB free.
 .PP
+The right \fBSuper\fR key pressed alone, or \fBSuper+A\fR, opens and closes the system indicator's popup at the top right of the screen; the left \fBSuper\fR key pressed alone opens and closes App Home. While the popup is open it takes the keys and the wheel: \fBEsc\fR goes back from a page under a top one and else closes it, \fBTab\fR and the up and down arrows move the focus, the left and right arrows turn a slider in focus, or without a focus the top pages, \fBPageUp\fR and \fBPageDown\fR turn the top pages and scroll a page under them, and \fBEnter\fR or \fBSpace\fR presses what has the focus (what cannot be undone needs \fBSpace\fR).
+.PP
 There are three roles, decided from the options: a user's desktop (the default, and with \fB\-\-session\fR), the login screen (\fB\-\-greeter\fR), and a finite test run (\fB\-\-testing\fR, with \fB\-\-timeout\fR and \fB\-\-max\-frames\fR).
 .SH OPTIONS
 .TP

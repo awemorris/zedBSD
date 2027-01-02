@@ -22,6 +22,9 @@
 #include "record.h"
 #include "glass.h"
 #include "icons.h"
+#include "compose.h"
+#include "notify.h"
+#include "status-rules.h"
 
 #include "userland/desktop/paths.h"
 #include "userland/desktop/libonline/control.h"
@@ -84,17 +87,20 @@ static unsigned drawn_icon_count;
 
 static char drawn_cloud_state[160];
 static float drawn_cloud_state_color[4];
-static unsigned drawn_rows_count;
-static int32_t cur_row_x;
-static int32_t cur_row_y;
-static int32_t drawn_cloud_row_x;
-static int32_t drawn_cloud_row_y;
-static int32_t drawn_cloud_switch_x;
-static int32_t drawn_cloud_switch_y;
+static unsigned drawn_tiles_count;
+static int32_t cur_tile_x;
+static int32_t cur_tile_y;
+static int32_t cur_tile_width;
+static int32_t drawn_cloud_tile_x;
+static int32_t drawn_cloud_tile_y;
+static int32_t drawn_cloud_tile_width;
 static unsigned saw_cloud_title;
-static int last_bt_y = -1;
-static int last_cloud_y = -1;
+static int32_t bt_tile_x = -1;
 static unsigned expect_next_state_text;
+/* Where the foot's second and third titles were drawn. */
+static int32_t tab_news_x;
+static int32_t tab_more_x;
+static int32_t tab_baseline;
 
 /* The Japanese catalog as read, and whether kl_tr answers from it. */
 static char catalog_text[256 * 1024];
@@ -108,16 +114,17 @@ static int32_t stub_char_width;
 
 /* What the fake recording mark shows (KWL_RECORDING_* bits), and where the panel drew each recording's row. */
 static unsigned stub_recording;
-static int32_t mic_row_x;
-static int32_t mic_row_y;
-static int32_t recorded_row_y;
+static char drawn_band[256];
+static unsigned drawn_microphones;
+static unsigned drawn_dots;
 
 /* The screen recording, played: where it is, its row, and the presses it got. */
 static unsigned stub_record_phase;
 static unsigned stub_record_toggles;
-static int32_t record_row_x;
-static int32_t record_row_y;
-static const char *record_row_text;
+static int32_t record_tile_x;
+static int32_t record_tile_y;
+static unsigned expect_record_words;
+static char record_row_text[64];
 
 static struct {
 	pthread_mutex_t lock;
@@ -144,6 +151,8 @@ static void check_words(const char *english, const char *english_brief, const ch
 static unsigned bar_icon(struct kwl_server *server);
 static void test_work(struct kwl_server *server);
 static void draw_panel_and_probe(struct kwl_server *server);
+static void draw_and_probe(struct kwl_server *server);
+static int click(struct kwl_server *server, int32_t x, int32_t y);
 
 /*
  * Stubs for compositor/glass helpers linked by online-bar.c, online-daemons.c,
@@ -314,16 +323,11 @@ void glass_draw_solid(struct kwl_server *server, struct kwl_list *command, float
 	(void)command;
 	(void)radius;
 	(void)color;
-	if ((int32_t)width == 328 &&
-	    ((int32_t)height == 56 || (int32_t)height == 96 || (int32_t)height == 44)) {
-		drawn_rows_count++;
-		cur_row_x = (int32_t)x;
-		cur_row_y = (int32_t)y;
-	} else if ((int32_t)width == 52 && (int32_t)height == 32) {
-		if (saw_cloud_title != 0U && drawn_cloud_switch_y == 0) {
-			drawn_cloud_switch_x = (int32_t)x;
-			drawn_cloud_switch_y = (int32_t)y;
-		}
+	if ((int32_t)height == KWL_STATUS_TILE_HEIGHT) {
+		drawn_tiles_count++;
+		cur_tile_x = (int32_t)x;
+		cur_tile_y = (int32_t)y;
+		cur_tile_width = (int32_t)width;
 	}
 }
 
@@ -334,35 +338,43 @@ void glass_draw_text(struct kwl_server *server, struct kwl_list *command, enum g
 {
 	(void)server;
 	(void)command;
-	(void)x;
 	(void)limit;
 	if (text == NULL)
 		return;
 	if (size == SIZE_TITLE) {
-		if (strcmp(text, "The microphone is in use") == 0) {
-			mic_row_x = cur_row_x;
-			mic_row_y = cur_row_y;
-		}
-		if (strcmp(text, "The sound of this device is being recorded") == 0)
-			recorded_row_y = cur_row_y;
-		if (strcmp(text, "Screen Recording") == 0 || strcmp(text, "Stop Recording") == 0 ||
-		    strcmp(text, "Saving the recording\xe2\x80\xa6") == 0) {
-			record_row_x = cur_row_x;
-			record_row_y = cur_row_y;
-			record_row_text = text;
+		if (strcmp(text, "Screen Recording") == 0) {
+			record_tile_x = cur_tile_x;
+			record_tile_y = cur_tile_y;
+			expect_record_words = 1U;
 		}
 		if (strcmp(text, "Bluetooth") == 0)
-			last_bt_y = baseline;
-		if (strcmp(text, "Cloud Storage") == 0) {
-			last_cloud_y = baseline;
-			drawn_cloud_row_x = cur_row_x;
-			drawn_cloud_row_y = cur_row_y;
+			bt_tile_x = cur_tile_x;
+		if (strcmp(text, "Cloud") == 0) {
+			drawn_cloud_tile_x = cur_tile_x;
+			drawn_cloud_tile_y = cur_tile_y;
+			drawn_cloud_tile_width = cur_tile_width;
 			saw_cloud_title = 1U;
 			expect_next_state_text = 1U;
 		} else {
 			expect_next_state_text = 0U;
 		}
-	} else if (size == SIZE_BAR && expect_next_state_text != 0U) {
+		return;
+	}
+	if (size != SIZE_BAR)
+		return;
+	if (strstr(text, "microphone") != NULL || strstr(text, "is being recorded") != NULL)
+		(void)snprintf(drawn_band, sizeof(drawn_band), "%s", text);
+	if (strcmp(text, "Cloud and Notifications") == 0) {
+		tab_news_x = x;
+		tab_baseline = baseline;
+	}
+	if (strcmp(text, "More") == 0)
+		tab_more_x = x;
+	if (expect_record_words != 0U) {
+		expect_record_words = 0U;
+		(void)snprintf(record_row_text, sizeof(record_row_text), "%s", text);
+	}
+	if (expect_next_state_text != 0U) {
 		expect_next_state_text = 0U;
 		(void)snprintf(drawn_cloud_state, sizeof(drawn_cloud_state), "%s", text);
 		if (color != NULL)
@@ -404,6 +416,25 @@ int kwl_plane_placed(const struct kwl_plane_places *places, unsigned slot, int32
 		*top = places->top[slot];
 	return 1;
 }
+
+/* The rest of what the popup's pages and drawing ask for. */
+static struct kwl_notify_model stub_model;
+struct kwl_notify_model *kwl_notify_model(void) { return &stub_model; }
+size_t kwl_notify_log(const struct kwl_notify_model *model, const struct kwl_notification **log, size_t capacity) { (void)model; (void)log; (void)capacity; return 0U; }
+int32_t glass_glyph_advance(struct kwl_server *server, enum glass_size size, unsigned index) { (void)server; (void)size; (void)index; return 8; }
+void glass_draw_glyph(struct kwl_server *server, struct kwl_list *command, enum glass_size size, unsigned index, int32_t x, int32_t baseline, const float *color) { (void)server; (void)command; (void)size; (void)index; (void)x; (void)baseline; (void)color; }
+void glass_draw_battery(struct kwl_server *server, struct kwl_list *command, int32_t x, int32_t middle, int percent, unsigned plugged, const float *ink) { (void)server; (void)command; (void)x; (void)middle; (void)percent; (void)plugged; (void)ink; }
+unsigned kwl_shell_battery_plugged(const struct kwl_server *server) { (void)server; return 0U; }
+void kwl_hover_probe(struct kwl_server *server, int32_t x, int32_t y, int32_t width, int32_t height) { (void)server; (void)x; (void)y; (void)width; (void)height; }
+void kwl_record_draw_dot(struct kwl_server *server, struct kwl_list *command, float centre, float middle) { (void)server; (void)command; (void)centre; (void)middle; drawn_dots++; }
+void kwl_record_draw_microphone(struct kwl_server *server, struct kwl_list *command, float centre, float middle) { (void)server; (void)command; (void)centre; (void)middle; drawn_microphones++; }
+void kwl_network_tile_words(char *text, size_t size) { (void)text; (void)size; }
+int kwl_volume_output_name(char *text, size_t size) { (void)snprintf(text, size, "Speaker"); return 0; }
+const char *kwl_power_menu_strategy_label(void) { return "Balanced"; }
+void kwl_damage_rect(struct kwl_server *server, int32_t left, int32_t top, int32_t right, int32_t bottom) { (void)server; (void)left; (void)top; (void)right; (void)bottom; }
+void kwl_batch_flush(struct kwl_server *server, struct kwl_list *command) { (void)server; (void)command; }
+int32_t kwl_compose_pass_pixel(const struct kwl_server *server, int32_t plane) { (void)server; return plane; }
+void kwl_list_set_scissor(struct kwl_list *list, uint32_t first, uint32_t count, const VkRect2D *scissors) { (void)list; (void)first; (void)count; (void)scissors; }
 
 /* Fake cloud control server thread. */
 static void
@@ -866,26 +897,49 @@ test_work(struct kwl_server *server)
 }
 
 static void
-draw_panel_and_probe(struct kwl_server *server)
+draw_and_probe(struct kwl_server *server)
 {
 	struct kwl_list cmd;
 
 	memset(&cmd, 0, sizeof(cmd));
-	drawn_rows_count = 0U;
-	cur_row_x = 0;
-	cur_row_y = 0;
-	drawn_cloud_row_x = 0;
-	drawn_cloud_row_y = 0;
-	drawn_cloud_switch_x = 0;
-	drawn_cloud_switch_y = 0;
+	drawn_tiles_count = 0U;
+	cur_tile_x = 0;
+	cur_tile_y = 0;
+	drawn_cloud_tile_x = 0;
+	drawn_cloud_tile_y = 0;
+	drawn_cloud_tile_width = 0;
 	saw_cloud_title = 0U;
-	last_bt_y = -1;
-	last_cloud_y = -1;
+	bt_tile_x = -1;
 	drawn_cloud_state[0] = '\0';
 	memset(drawn_cloud_state_color, 0, sizeof(drawn_cloud_state_color));
+	drawn_band[0] = '\0';
+	drawn_microphones = 0U;
+	drawn_dots = 0U;
+	record_row_text[0] = '\0';
+	expect_record_words = 0U;
+	expect_next_state_text = 0U;
+	kwl_status_panel_draw(server, &cmd);
+}
+
+static void
+draw_panel_and_probe(struct kwl_server *server)
+{
 	kwl_status_panel_place(server, KWL_PLANE_ANCHOR, 1400, 0, 200, 1800);
 	kwl_status_panel_open(server, KWL_PLANE_ANCHOR);
-	kwl_status_panel_draw(server, &cmd);
+	draw_and_probe(server);
+}
+
+/* A left press and release at a point; the press's answer. */
+static int
+click(struct kwl_server *server, int32_t x, int32_t y)
+{
+	int taken;
+
+	server->pointer_x = x;
+	server->pointer_y = y;
+	taken = kwl_status_panel_button(server, KWL_BUTTON_LEFT, 1U);
+	(void)kwl_status_panel_button(server, KWL_BUTTON_LEFT, 0U);
+	return taken;
 }
 
 int
@@ -894,6 +948,7 @@ main(int argc, char **argv)
 	static const float ink[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
 	struct kwl_server server;
 	struct kwl_list cmd;
+	static struct kwl_compose stub_compose;
 	struct kl_backend_online_account acct[2];
 	struct ol_status_account status_acc;
 	char prog_path[256];
@@ -915,6 +970,9 @@ main(int argc, char **argv)
 	memset(&server, 0, sizeof(server));
 	memset(&cmd, 0, sizeof(cmd));
 	server.power.percent = 80;
+	stub_compose.scissor_now.extent.width = 1920U;
+	stub_compose.scissor_now.extent.height = 1080U;
+	server.compose = &stub_compose;
 	server.view_output = KWL_PLANE_ANCHOR;
 	server.pointer_output = KWL_PLANE_ANCHOR;
 
@@ -927,7 +985,7 @@ main(int argc, char **argv)
 
 	srv_start();
 
-	/* 1. Missing cloudsync executable: hidden, 6 panel rows, and no watcher connection. */
+	/* 1. Missing cloudsync executable: hidden, two tiles on the controls, and no watcher connection. */
 	kwl_online_bar_set_program(prog_path);
 	memset(acct, 0, sizeof(acct));
 	acct[0].uses = KL_ONLINE_USE_STORAGE;
@@ -940,8 +998,8 @@ main(int argc, char **argv)
 	(void)pthread_mutex_unlock(&srv.lock);
 	check(connected == 0U, "missing cloudsync opens no status watcher");
 	draw_panel_and_probe(&server);
-	check(drawn_rows_count == 8U, "missing cloudsync panel has 8 rows");
-	check(saw_cloud_title == 0U, "missing cloudsync panel omits Cloud Storage");
+	check(drawn_tiles_count == 2U, "missing cloudsync popup has the network's and Bluetooth's tiles");
+	check(saw_cloud_title == 0U, "missing cloudsync popup omits the cloud");
 	kwl_status_panel_dismiss(&server, "test");
 
 	/* 2. Create executable cloudsync, test held-only / mail-only / locked / greeter. */
@@ -993,7 +1051,7 @@ main(int argc, char **argv)
 	check(drawn_icon == GLASS_ICON_CLOUD, "stopped daemon draws cloud icon");
 	check(drawn_icon_color[3] < 0.5f, "stopped daemon icon is pale");
 
-	/* 4. A press on the cloud icon, on the status pill, opens the status panel (Cloud Storage after Bluetooth), not the cloud popup. */
+	/* 4. A press on the cloud icon, on the status pill, opens the status popup (the cloud's tile after Bluetooth's), not the cloud popup. */
 	server.pointer_output = KWL_PLANE_ANCHOR;
 	server.pointer_x = 125;
 	server.pointer_y = 10;
@@ -1001,22 +1059,12 @@ main(int argc, char **argv)
 	check(kwl_status_panel_button(&server, KWL_BUTTON_LEFT, 1U) == 1, "left click on the cloud icon handled");
 	check(kwl_status_panel_is_open() == 1 && stub_cloud_opens == 0U, "left click on the cloud icon opens the panel only");
 	kwl_status_panel_dismiss(&server, "test");
-	drawn_rows_count = 0U;
-	cur_row_x = 0;
-	cur_row_y = 0;
-	drawn_cloud_row_x = 0;
-	drawn_cloud_row_y = 0;
-	drawn_cloud_switch_x = 0;
-	drawn_cloud_switch_y = 0;
-	saw_cloud_title = 0U;
-	last_bt_y = -1;
-	last_cloud_y = -1;
 	kwl_status_panel_open(&server, KWL_PLANE_ANCHOR);
-	kwl_status_panel_draw(&server, &cmd);
-	check(drawn_rows_count == 9U, "status panel draws 9 rows");
-	check(saw_cloud_title == 1U, "status panel draws Cloud Storage");
-	check(last_bt_y >= 0 && last_cloud_y > last_bt_y, "Cloud Storage sits after Bluetooth");
-	check(strcmp(drawn_cloud_state, "Sync is not running") == 0, "panel renders stopped text");
+	draw_and_probe(&server);
+	check(drawn_tiles_count == 3U, "status popup draws three tiles");
+	check(saw_cloud_title == 1U, "status popup draws the cloud");
+	check(bt_tile_x >= 0 && drawn_cloud_tile_x > bt_tile_x, "the cloud sits after Bluetooth");
+	check(strcmp(drawn_cloud_state, "Sync is not running") == 0, "popup renders stopped text");
 	kwl_status_panel_dismiss(&server, "test");
 
 	/* 5. Start server: Up to date, then busy hysteresis (2s start / 1s linger). */
@@ -1046,7 +1094,18 @@ main(int argc, char **argv)
 	srv_set_status(&status_acc, 1U);
 	wait_tick_until(&server, GLASS_ICON_CLOUD_ALERT, "Sign in again", 1);
 	draw_panel_and_probe(&server);
-	check(strcmp(drawn_cloud_state, "Sign in again") == 0, "sign_in text in panel");
+	check(strcmp(drawn_cloud_state, "Sign in again") == 0, "sign_in text in popup");
+	check(drawn_icon == GLASS_ICON_CLOUD_ALERT, "sign_in shows the alert cloud on its tile");
+	check(click(&server, tab_news_x + 2, tab_baseline - 8) == 1, "the news title is pressed");
+	{
+		struct kwl_list news;
+
+		memset(&news, 0, sizeof(news));
+		drawn_cloud_state[0] = '\0';
+		expect_next_state_text = 0U;
+		kwl_status_panel_draw(&server, &news);
+	}
+	check(strcmp(drawn_cloud_state, "Sign in again") == 0, "sign_in text on the news page");
 	check(drawn_cloud_state_color[0] > 0.6f && drawn_cloud_state_color[1] < 0.2f, "sign_in draws red warning color");
 	kwl_status_panel_dismiss(&server, "test");
 
@@ -1066,9 +1125,7 @@ main(int argc, char **argv)
 
 	/* 7. Switch PAUSE/RESUME + daemon restart keeps OFF + error rollback. */
 	draw_panel_and_probe(&server);
-	server.pointer_x = drawn_cloud_switch_x + 10;
-	server.pointer_y = drawn_cloud_switch_y + 10;
-	check(kwl_status_panel_button(&server, KWL_BUTTON_LEFT, 1U) == 1, "click switch toggles off");
+	check(click(&server, drawn_cloud_tile_x + 20, drawn_cloud_tile_y + 60) == 1, "click the cloud's tile toggles off");
 	kwl_online_bar_panel_state(&usable, &on, &alert, text, sizeof(text));
 	check(on == 0U && strcmp(text, "Off") == 0 && alert == 0U, "optimistic OFF state");
 	kwl_online_bar_draw_icon(&server, &cmd, 120, 0, ink);
@@ -1096,14 +1153,13 @@ main(int argc, char **argv)
 	kwl_online_bar_panel_state(&usable, &on, &alert, text, sizeof(text));
 	check(on == 0U, "paused OFF persists across daemon restart");
 
-	/* Row body click opens the cloud popup and closes panel. */
+	/* The tile's corner opens the cloud popup and closes the status popup. */
 	stub_spawn_calls = 0U;
 	stub_spawn_cmd[0] = '\0';
 	stub_cloud_opens = 0U;
-	server.pointer_x = drawn_cloud_row_x + 20;
-	server.pointer_y = drawn_cloud_row_y + 20;
-	check(kwl_status_panel_button(&server, KWL_BUTTON_LEFT, 1U) == 1, "click row body closes panel and opens the cloud popup");
-	check(kwl_status_panel_is_open() == 0, "row body click closed panel");
+	draw_and_probe(&server);
+	check(click(&server, drawn_cloud_tile_x + drawn_cloud_tile_width - 20, drawn_cloud_tile_y + 20) == 1, "click the tile's corner");
+	check(kwl_status_panel_is_open() == 0, "the corner closed the popup");
 	check(stub_cloud_opens == 1U && stub_cloud_slot == KWL_PLANE_ANCHOR && stub_spawn_calls == 0U, "opened the cloud popup");
 
 	/* RESUME fails with EACCES -> switch rolls back to OFF. */
@@ -1111,9 +1167,7 @@ main(int argc, char **argv)
 	srv.pause_reply_error = EACCES;
 	(void)pthread_mutex_unlock(&srv.lock);
 	draw_panel_and_probe(&server);
-	server.pointer_x = drawn_cloud_switch_x + 10;
-	server.pointer_y = drawn_cloud_switch_y + 10;
-	check(kwl_status_panel_button(&server, KWL_BUTTON_LEFT, 1U) == 1, "click switch tries ON");
+	check(click(&server, drawn_cloud_tile_x + 20, drawn_cloud_tile_y + 60) == 1, "click the tile tries ON");
 	kwl_online_bar_panel_state(&usable, &on, &alert, text, sizeof(text));
 	check(on == 1U, "optimistically switches ON before reply");
 	{
@@ -1133,43 +1187,36 @@ main(int argc, char **argv)
 	check(on == 0U, "failed RESUME rolled switch back to OFF");
 	kwl_status_panel_dismiss(&server, "test");
 
-	/* 8. Recording: two rows of 44 at the top (the microphone's first), which a press does nothing on. */
+	/* 8. Recording: one band at the top, which a press does nothing on; both are said in one line. */
 	stub_recording = KWL_RECORDING_MICROPHONE | KWL_RECORDING_SOUND;
-	drawn_rows_count = 0U;
-	mic_row_y = -1;
-	recorded_row_y = -1;
 	draw_panel_and_probe(&server);
-	check(drawn_rows_count == 11U, "recording panel draws 11 rows");
-	check(mic_row_y >= 0 && recorded_row_y == mic_row_y + 44 + 8, "the sound's row follows the microphone's");
-	server.pointer_x = mic_row_x + 20;
-	server.pointer_y = mic_row_y + 20;
+	check(strcmp(drawn_band, "The microphone is in use \xc2\xb7 The sound of this device is being recorded") == 0, "both recordings in one line");
+	check(drawn_microphones == 1U && drawn_dots == 0U, "with the microphone's picture");
 	stub_spawn_calls = 0U;
 	stub_cloud_opens = 0U;
-	check(kwl_status_panel_button(&server, KWL_BUTTON_LEFT, 1U) == 1, "a press on the microphone's row is the panel's");
-	check(kwl_status_panel_is_open() == 1, "a press on the microphone's row keeps the panel");
-	check(stub_spawn_calls == 0U && stub_cloud_opens == 0U, "a press on the microphone's row does nothing");
+	/* The band is inside the popup's padding: x 1200 + 16, y 50 + 16. */
+	check(click(&server, 1300, 75) == 1, "a press on the band is the popup's");
+	check(kwl_status_panel_is_open() == 1, "a press on the band keeps the popup");
+	check(stub_spawn_calls == 0U && stub_cloud_opens == 0U, "a press on the band does nothing");
 	kwl_status_panel_dismiss(&server, "test");
 
-	/* The sound alone: one row, at the top. */
+	/* The sound alone, with the red dot. */
 	stub_recording = KWL_RECORDING_SOUND;
-	drawn_rows_count = 0U;
-	mic_row_y = -1;
-	recorded_row_y = -1;
 	draw_panel_and_probe(&server);
-	check(drawn_rows_count == 10U && mic_row_y == -1 && recorded_row_y >= 0, "the sound alone has its row only");
+	check(strcmp(drawn_band, "The sound of this device is being recorded") == 0 && drawn_dots == 1U && drawn_microphones == 0U, "the sound alone has its line and dot");
 	kwl_status_panel_dismiss(&server, "test");
 	stub_recording = 0U;
 
-	/* 9. The screen recording's row: it opens or stops through the recording, but not while a file is saved. */
+	/* 9. The screen recording's tile (the third page): it starts or stops through the recording, but not while a file is saved. */
 	{
 		static const struct {
 			unsigned phase;
 			const char *text;
 			unsigned toggles;
 		} cases[] = {
-			{ KWL_RECORD_IDLE, "Screen Recording", 1U },
-			{ KWL_RECORD_COUNTING, "Stop Recording", 1U },
-			{ KWL_RECORD_RUNNING, "Stop Recording", 1U },
+			{ KWL_RECORD_IDLE, "Press to start", 1U },
+			{ KWL_RECORD_COUNTING, "Press to stop", 1U },
+			{ KWL_RECORD_RUNNING, "Press to stop", 1U },
 			{ KWL_RECORD_SAVING, "Saving the recording\xe2\x80\xa6", 0U },
 		};
 		unsigned index;
@@ -1177,12 +1224,11 @@ main(int argc, char **argv)
 		for (index = 0U; index < sizeof(cases) / sizeof(cases[0]); index++) {
 			stub_record_phase = cases[index].phase;
 			stub_record_toggles = 0U;
-			record_row_text = NULL;
 			draw_panel_and_probe(&server);
-			check(record_row_text != NULL && strcmp(record_row_text, cases[index].text) == 0, "the recording's row says what a press does");
-			server.pointer_x = record_row_x + 20;
-			server.pointer_y = record_row_y + 20;
-			check(kwl_status_panel_button(&server, KWL_BUTTON_LEFT, 1U) == 1, "the press is the panel's");
+			check(click(&server, tab_more_x + 2, tab_baseline - 8) == 1, "the third title is pressed");
+			draw_and_probe(&server);
+			check(strcmp(record_row_text, cases[index].text) == 0, "the recording's tile says what a press does");
+			check(click(&server, record_tile_x + 20, record_tile_y + 60) == 1, "the press is the popup's");
 			check(stub_record_toggles == cases[index].toggles, "the recording is asked only when it can act");
 			check(kwl_status_panel_is_open() == (cases[index].toggles == 0U), "the panel closes when it acts");
 			kwl_status_panel_dismiss(&server, "test");
