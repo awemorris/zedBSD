@@ -22,7 +22,9 @@
  *
  * The window's text input is lent to the field for the time: the program's
  * requests are kept (window->text_kept, text-input.c) and asked for again at
- * the end.  The field's text may be secret and goes into no line.
+ * the end.  An open context menu borrows it in the same way (menu-popup.c),
+ * and closes before a box is edited.  The field's text may be secret and goes
+ * into no line.
  */
 
 #include "apps/libkeiland/linux/chrome-private.h"
@@ -70,6 +72,10 @@ keiui_chrome_edit_begin(
 	struct kl_window *window;
 	const char *text;
 
+	/* A menu open over the window closes first: it has the text input the field is to borrow. */
+	if (chrome->menu_text)
+		keiui_menus_finish(chrome->menus);
+
 	/* A box being edited is left first. */
 	window = chrome->window;
 	if (chrome->editing)
@@ -100,18 +106,8 @@ keiui_chrome_edit_begin(
 	chrome->field->scroll = 0;
 	chrome->field->pressed = 0;
 
-	/* What the program asks of the text input now, which is given back at the end. */
-	window->text_kept.wanted = window->text_wanted;
-	memcpy(window->text_kept.cursor, window->text_cursor, sizeof(window->text_cursor));
-	window->text_kept.context_set = window->text_context_set;
-	memcpy(window->text_kept.surrounding, window->text_surrounding, sizeof(window->text_surrounding));
-	window->text_kept.surrounding_cursor = window->text_surrounding_cursor;
-	window->text_kept.surrounding_anchor = window->text_surrounding_anchor;
-	window->text_kept.hint = window->text_hint;
-	window->text_kept.purpose = window->text_purpose;
-
 	/* Off, so that a composing of the program's field ends before the bar's begins. */
-	kl_window_text_input(window, 0);
+	keiui_chrome_text_lend(chrome);
 
 	/* The editing, with widget ids of its own. */
 	chrome->editing = 1;
@@ -334,15 +330,23 @@ keiui_chrome_take(
 }
 
 /*
- * Reports whether the bar's field has the text input, so that the program's
- * requests are kept and not sent.
+ * Reports whether the bar's field or an open context menu has the text input,
+ * so that the program's requests are kept and not sent.
  */
 int
 keiui_chrome_held(
 	struct kl_window *window)
 {
-	/* No bar, or no box edited. */
-	if (window->chrome == NULL || !window->chrome->editing)
+	/* No bar, no one to hold it. */
+	if (window->chrome == NULL)
+		return 0;
+
+	/* An open menu has it. */
+	if (window->chrome->menu_text)
+		return 1;
+
+	/* No box edited. */
+	if (!window->chrome->editing)
 		return 0;
 
 	/* The bar's own requests go out. */
@@ -351,6 +355,58 @@ keiui_chrome_held(
 
 	/* The field has it. */
 	return 1;
+}
+
+/*
+ * Keeps what the program asks of the text input now, which is given back by
+ * keiui_chrome_text_return, and turns it off.  The caller then says that the
+ * text input is held (an editing, or a menu's), so that the program's later
+ * requests are kept as well.
+ */
+void
+keiui_chrome_text_lend(
+	struct keiui_chrome *chrome)
+{
+	struct kl_window *window;
+
+	/* The requests as they are. */
+	window = chrome->window;
+	window->text_kept.wanted = window->text_wanted;
+	memcpy(window->text_kept.cursor, window->text_cursor, sizeof(window->text_cursor));
+	window->text_kept.context_set = window->text_context_set;
+	memcpy(window->text_kept.surrounding, window->text_surrounding, sizeof(window->text_surrounding));
+	window->text_kept.surrounding_cursor = window->text_surrounding_cursor;
+	window->text_kept.surrounding_anchor = window->text_surrounding_anchor;
+	window->text_kept.hint = window->text_hint;
+	window->text_kept.purpose = window->text_purpose;
+
+	/* Off. */
+	kl_window_text_input(window, 0);
+}
+
+/*
+ * Gives the program its text input back, as it last asked for it; the caller
+ * says first that the text input is held no more.
+ */
+void
+keiui_chrome_text_return(
+	struct keiui_chrome *chrome)
+{
+	struct kl_window *window;
+	const char *text;
+
+	/* Off for what held it, then the program's caret, text and on or off. */
+	window = chrome->window;
+	kl_window_text_input(window, 0);
+	kl_window_text_cursor(window, window->text_kept.cursor[0], window->text_kept.cursor[1], window->text_kept.cursor[2], window->text_kept.cursor[3]);
+	text = NULL;
+	if (window->text_kept.context_set)
+		text = window->text_kept.surrounding;
+
+	/* A commit taken by what held it owes the program no answer. */
+	window->text_reply_owed = 0;
+	kl_window_text_context(window, text, window->text_kept.surrounding_cursor, window->text_kept.surrounding_anchor, window->text_kept.hint, window->text_kept.purpose);
+	kl_window_text_input(window, window->text_kept.wanted);
 }
 
 /* Finds the box of an ID; NULL when there is none. */
@@ -376,9 +432,7 @@ static void
 edit_leave(
 	struct keiui_chrome *chrome)
 {
-	struct kl_window *window;
 	struct kl_window_event empty;
-	const char *text;
 
 	/* A composed text is dropped, not committed into the field that goes. */
 	memset(&empty, 0, sizeof(empty));
@@ -394,18 +448,8 @@ edit_leave(
 	chrome->edit_focus_lost = 0;
 	chrome->dirty = 1;
 
-	/* Off for the field, then the program's caret, text and on or off. */
-	window = chrome->window;
-	kl_window_text_input(window, 0);
-	kl_window_text_cursor(window, window->text_kept.cursor[0], window->text_kept.cursor[1], window->text_kept.cursor[2], window->text_kept.cursor[3]);
-	text = NULL;
-	if (window->text_kept.context_set)
-		text = window->text_kept.surrounding;
-
-	/* A commit taken by the field owes the program no answer. */
-	window->text_reply_owed = 0;
-	kl_window_text_context(window, text, window->text_kept.surrounding_cursor, window->text_kept.surrounding_anchor, window->text_kept.hint, window->text_kept.purpose);
-	kl_window_text_input(window, window->text_kept.wanted);
+	/* The program's again. */
+	keiui_chrome_text_return(chrome);
 }
 
 /* Carries out what the drawn field reported: its text input, its new text, and its end. */

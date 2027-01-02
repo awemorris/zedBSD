@@ -268,6 +268,9 @@ menus_retire(
 	closing->surface = surface;
 	closing->next = menus->closing;
 	menus->closing = closing;
+
+	/* Until the answer is taken at an update, the keyboard's moves are the menu's. */
+	menus->settling++;
 }
 
 /* A configure of a popup is complete: it is acknowledged and the popup drawn. */
@@ -335,8 +338,8 @@ menus_popup_configure(
 	if (height > 0)
 		popup->height = height;
 
-	/* The scroll stays within a height the compositor made smaller. */
-	popup->scroll = keiui_menu_scroll(popup->menus->menu, popup->parent, 0U, popup->scroll, popup->full, popup->height);
+	/* The scroll stays within a height the compositor made smaller, with a row selected by a key in sight. */
+	popup->scroll = keiui_menu_scroll(popup->menus->menu, popup->parent, popup->selected, popup->scroll, popup->full, popup->height);
 }
 
 /* The compositor dismissed the menu: a press on another program, or it was refused. */
@@ -377,8 +380,11 @@ menus_closed(
 
 	UNUSED_PARAMETER(serial);
 
-	/* Off the list it waits on. */
+	/* Taken at the next update. */
 	closing = data;
+	closing->menus->settled++;
+
+	/* Off the list it waits on. */
 	for (link = &closing->menus->closing; *link != NULL; link = &(*link)->next) {
 		if (*link == closing) {
 			*link = closing->next;

@@ -21,7 +21,8 @@
  * editing, a press on another surface of the program's (the page) included; a
  * press on a strip leaves it.  A finger on the bar presses through here too
  * (chrome-touch.c).  The pointer's events over the popups of a menu, and a
- * press that closes it, are the menu's first (menu-input.c).
+ * press that closes it, are the menu's first (menu-input.c); the wheel is only
+ * the menu's.
  */
 
 #include "apps/libkeiland/linux/chrome-private.h"
@@ -460,7 +461,7 @@ chrome_pointer_button(
 	keiui_chrome_draw(chrome);
 }
 
-/* The wheel over the bar does nothing. */
+/* The wheel scrolls a popup of the menu; over the bar it does nothing. */
 static void
 chrome_pointer_axis(
 	void *data,
@@ -469,33 +470,48 @@ chrome_pointer_axis(
 	uint32_t axis,
 	wl_fixed_t value)
 {
-	UNUSED_PARAMETER(data);
+	struct keiui_chrome *chrome;
+
 	UNUSED_PARAMETER(pointer);
 	UNUSED_PARAMETER(time);
-	UNUSED_PARAMETER(axis);
-	UNUSED_PARAMETER(value);
+
+	/* Only the menu scrolls. */
+	chrome = data;
+	if (chrome->menus != NULL)
+		keiui_menus_axis(chrome->menus, axis, wl_fixed_to_double(value));
 }
 
-/* The end of a pointer's events needs nothing: each one is taken as it comes. */
+/* The end of a group of the pointer's events, whose scrolling source goes with it. */
 static void
 chrome_pointer_frame(
 	void *data,
 	struct wl_pointer *pointer)
 {
-	UNUSED_PARAMETER(data);
+	struct keiui_chrome *chrome;
+
 	UNUSED_PARAMETER(pointer);
+
+	/* Only the menu scrolls. */
+	chrome = data;
+	if (chrome->menus != NULL)
+		keiui_menus_frame(chrome->menus);
 }
 
-/* The wheel's source does not matter to the bar. */
+/* What the group's scrolling comes from, which the menu scales by. */
 static void
 chrome_pointer_axis_source(
 	void *data,
 	struct wl_pointer *pointer,
 	uint32_t source)
 {
-	UNUSED_PARAMETER(data);
+	struct keiui_chrome *chrome;
+
 	UNUSED_PARAMETER(pointer);
-	UNUSED_PARAMETER(source);
+
+	/* Only the menu scrolls. */
+	chrome = data;
+	if (chrome->menus != NULL)
+		keiui_menus_axis_source(chrome->menus, source);
 }
 
 /* So does the wheel's end. */

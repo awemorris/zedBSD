@@ -29,7 +29,9 @@ FLAGS="-std=gnu17 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror \
     -fsanitize=address,undefined -fno-sanitize-recover=all \
     -I. -Iapps/keiland/include"
 
-if ! $CC $FLAGS -Wl,--wrap=calloc -Wl,--wrap=realloc \
+# menu-keys.c also has the keys of open popups, which this test does not link:
+# their sections are dropped.
+if ! $CC $FLAGS -ffunction-sections -fdata-sections -Wl,--gc-sections -Wl,--wrap=calloc -Wl,--wrap=realloc \
     "tests/$name.c" apps/libkeiland/linux/menu-model.c apps/libkeiland/linux/menu-rows.c apps/libkeiland/linux/menu-keys.c \
     -o "$WORK/test"; then
 	echo "$name: FAIL (build)"

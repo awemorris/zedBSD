@@ -9,11 +9,12 @@
  * The popups that show a context menu of the layer for a plain Wayland
  * compositor: one xdg_popup of shared memory for each level of the menu, the
  * records of them, and what the files that open a menu (menu-popup.c), make
- * its surfaces (menu-surface.c), draw them (menu-paint.c) and drive them with
- * the pointer (menu-input.c) share.  A
+ * its surfaces (menu-surface.c), draw them (menu-paint.c), drive them with the
+ * pointer (menu-input.c) and with the keys (menu-keys.c) share.  A
  * window's menu state is made at its first context menu and lives as long as
  * its title bar's record (chrome-private.h), which hands it the pointer's
- * events.  Only the window's thread touches it.
+ * events; while a menu is open it takes the program's inputs (menu-keys.c)
+ * and holds the window's text input.  Only the window's thread touches it.
  */
 
 #ifndef KEIUI_MENU_POPUP_H
@@ -27,6 +28,9 @@
 
 /* The buffers a popup is drawn into, one while the compositor reads the other. */
 #define MENU_BUFFERS	2
+
+/* The bytes of the bits of the keys a menu took, and so the key codes it remembers (all that the keyboard's own keys have). */
+#define MENU_TAKEN	32
 
 /*
  * One level of a context menu that is open: the popup that shows the items of
@@ -129,14 +133,36 @@ struct keiui_menus {
 
 	struct menu_closing *closing;
 
+	/*
+	 * The keyboard while a menu is open and until it is settled: the keys
+	 * taken (a bit for each code, whose releases are taken too), the closed
+	 * popups whose sync is waited for and those answered since the last
+	 * update, and whether the last focus taken was lost (the window is told
+	 * so once the popups are settled).
+	 */
+	uint8_t taken[MENU_TAKEN];
+	unsigned settling;
+	unsigned settled;
+	unsigned lost;
+
+	/* The wheel over the popups: whether the frame's source sends pixels (a touch pad's fingers), and the part of a pixel not scrolled yet. */
+	unsigned axis_pixels;
+	double wheel_rest;
+
 	/* The next menu state of the process (menu-popup.c's list). */
 	struct keiui_menus *next;
 };
 
-/* The menu state of a window (menu-popup.c): made, given back, its popups drawn again where needed (1: the program was told the menu closed, and the menus may be gone), and whether a surface is one of its popups'. */
+/*
+ * The menu state of a window (menu-popup.c): made, given back, brought up to
+ * date at each dispatch and its popups drawn again where needed (1: the
+ * program was told the menu closed, and the menus may be gone), and whether a
+ * surface is one of its popups'.
+ */
 struct keiui_menus *keiui_menus_create(struct keiui_chrome *chrome);
 void keiui_menus_destroy(struct keiui_menus *menus);
 int keiui_menus_update(struct keiui_menus *menus);
+int keiui_menus_draw(struct keiui_menus *menus);
 int keiui_menus_owns(const struct keiui_menus *menus, const struct wl_surface *surface);
 
 /* Closes the popups from a level on, opens a submenu, closes every popup and hands the context menu over, and closes with the program told (menu-popup.c). */
@@ -161,13 +187,22 @@ void keiui_menu_paint(struct menu_popup *popup);
  * is the menu's; enter reports 2 when the menu is its own and the program was
  * told that it closed, so that nothing of the title bar may be touched after.
  * The button is told whether the pointer is on the program's
- * page rather than on the bar or a strip; take drops the press and release of
- * a press that closed the menu.
+ * page rather than on the bar or a strip; the wheel scrolls the popup under
+ * the pointer.  Choose is what a release or a key on a row does.
  */
 int keiui_menus_enter(struct keiui_menus *menus, const struct wl_surface *surface, double x, double y);
 int keiui_menus_leave(struct keiui_menus *menus, const struct wl_surface *surface);
 int keiui_menus_motion(struct keiui_menus *menus, double x, double y);
 int keiui_menus_button(struct keiui_menus *menus, uint32_t serial, uint32_t button, int pressed, int on_page);
+void keiui_menus_axis(struct keiui_menus *menus, uint32_t axis, double value);
+void keiui_menus_axis_source(struct keiui_menus *menus, uint32_t source);
+void keiui_menus_frame(struct keiui_menus *menus);
+void keiui_menus_choose(struct keiui_menus *menus, unsigned level, uint32_t id);
+
+/*
+ * The program's inputs on their way out of its queue (menu-keys.c): 1 when
+ * the input is the menu's, its keys carried out, and not the program's.
+ */
 int keiui_menus_take(struct keiui_menus *menus, const struct kl_window_event *event);
 
 /* Forgets a menu where a window's place for a menu holds it, and parts a window's place from a window that goes (menu-window.c). */

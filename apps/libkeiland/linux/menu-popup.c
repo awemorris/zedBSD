@@ -9,7 +9,10 @@
  * The context menus of the layer for a plain Wayland compositor: the service
  * and kl_menu_popup, and what one window's menu shows.  Each level of a menu
  * is a popup (its surface and roles are menu-surface.c's), drawn by
- * menu-paint.c and driven by menu-input.c.  Under Keiland's compositor, or
+ * menu-paint.c and driven by menu-input.c.  While a menu is open the window's
+ * text input is off, so that a letter chooses a row and composes nothing; and
+ * the keyboard moving to the popups and back is not told to the program, only
+ * a focus lost for good, once the popups are gone.  Under Keiland's compositor, or
  * without shared memory, a window has no title bar record and no context menu.
  */
 
@@ -140,6 +143,10 @@ kl_menu_popup(
 	}
 	menus = chrome->menus;
 
+	/* A box of the bar being edited is left first: the menu borrows the text input it has. */
+	if (chrome->editing)
+		keiui_chrome_edit_end(chrome, KL_TEXT_LEFT);
+
 	/* A context menu still open is closed, and the program told. */
 	keiui_menus_finish(menus);
 	(void)keiui_menus_detach(menus);
@@ -189,6 +196,10 @@ kl_menu_popup(
 		errno = error;
 		return NULL;
 	}
+
+	/* The text input is off while the menu is open, and what the program asks of it meanwhile is kept. */
+	keiui_chrome_text_lend(chrome);
+	chrome->menu_text = 1;
 
 	/* Succeeded: the menu shows once the compositor configures it. */
 	return context;
@@ -276,13 +287,52 @@ keiui_menus_destroy(
 }
 
 /*
+ * Brings a window's menus up to date, at the start of a dispatch: the closed
+ * popups the compositor has answered for are settled, the popups are drawn
+ * again where needed, and a window whose keyboard left while a menu had it,
+ * and did not come back, is told so.  Returns 1 when a change of the menu
+ * closed it and the program was told: it may have taken the menus away in
+ * that, so the caller touches nothing of them after; 0 otherwise.
+ */
+int
+keiui_menus_update(
+	struct keiui_menus *menus)
+{
+	struct kl_window_event *event;
+	int told;
+
+	/*
+	 * Counted here and not as the answers come: a focus queued in the same
+	 * dispatch as an answer is still to be taken with its popup settling.
+	 */
+	menus->settling -= menus->settled;
+	menus->settled = 0U;
+
+	/* The popups as the menu is now. */
+	told = keiui_menus_draw(menus);
+	if (told)
+		return 1;
+
+	/* Nothing of the keyboard is held back any more, so a loss taken meanwhile is told. */
+	if (menus->depth == 0U && menus->settling == 0U && menus->lost != 0U) {
+		menus->lost = 0U;
+		event = keiui_window_push(menus->chrome->window, KL_WINDOW_FOCUS);
+		if (event != NULL)
+			event->pressed = 0;
+	}
+
+	/* Succeeded: the menus are up to date. */
+	return 0;
+}
+
+/*
  * Lays the popups out again after a change of the menu, and draws the ones
  * that are to be drawn.  Returns 1 when the change closed the menu and the
  * program was told: it may have taken the menus away in that, so the caller
  * touches nothing of them after; 0 otherwise.
  */
 int
-keiui_menus_update(
+keiui_menus_draw(
 	struct keiui_menus *menus)
 {
 	unsigned level;
@@ -356,6 +406,12 @@ keiui_menus_close(
 		if (menus->over == (int)menus->depth)
 			menus->over = -1;
 		keiui_menu_surface_close(menus, popup);
+	}
+
+	/* With the last popup gone, the text input is the program's again. */
+	if (menus->depth == 0U && menus->chrome->menu_text) {
+		menus->chrome->menu_text = 0;
+		keiui_chrome_text_return(menus->chrome);
 	}
 
 	(void)wl_display_flush(menus->chrome->window->display);

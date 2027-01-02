@@ -11,8 +11,10 @@
  * title bar's pointer (chrome-pointer.c), which hears every surface of the
  * program.  A row under a pointer that moved is selected, a submenu's row
  * opens it; letting go over a row chooses it, unless it is the release of the
- * press that opened the menu.  A press outside the popups closes the menu,
- * and the program sees neither that press nor its release.
+ * press that opened the menu; the wheel scrolls a popup taller than the
+ * screen.  A press outside the popups closes the menu, and the program sees
+ * neither that press nor its release.  The keys, and what the program's queue
+ * keeps from it while a menu is open, are menu-keys.c's.
  */
 
 #include "apps/libkeiland/linux/menu-popup.h"
@@ -23,9 +25,12 @@
 /* How long after the opening a release without a move chooses nothing, in microseconds. */
 #define INPUT_OPENING_US	400000U
 
+/* How many pixels one unit of a wheel scrolls, and the most one event does. */
+#define INPUT_WHEEL_SCALE	3.0
+#define INPUT_WHEEL_MOST	90.0
+
 static uint32_t input_row_at(const struct keiui_menus *menus, const struct menu_popup *popup);
 static void input_hover(struct keiui_menus *menus);
-static void input_choose(struct keiui_menus *menus, unsigned level, uint32_t id);
 static int input_apart(double x, double y, double other_x, double other_y);
 
 /*
@@ -78,11 +83,13 @@ keiui_menus_enter(
 	apart = input_apart(across, down, menus->seen_x, menus->seen_y);
 	if (!apart)
 		return 1;
+	menus->seen_x = across;
+	menus->seen_y = down;
 	apart = input_apart(across, down, menus->open_x, menus->open_y);
 	if (apart)
 		menus->moved = 1;
 	input_hover(menus);
-	told = keiui_menus_update(menus);
+	told = keiui_menus_draw(menus);
 	if (told)
 		return 2;
 
@@ -141,8 +148,12 @@ keiui_menus_motion(
 	if (apart)
 		menus->moved = 1;
 
+	/* Where the pointer is now, so that a popup that appears under it later selects nothing. */
+	menus->seen_x = across;
+	menus->seen_y = down;
+
 	input_hover(menus);
-	(void)keiui_menus_update(menus);
+	(void)keiui_menus_draw(menus);
 
 	/* The menu's. */
 	return 1;
@@ -206,42 +217,143 @@ keiui_menus_button(
 	popup = &menus->popups[level];
 	id = input_row_at(menus, popup);
 	if (id != 0U)
-		input_choose(menus, level, id);
+		keiui_menus_choose(menus, level, id);
 
 	/* The menu's; it may be gone now. */
 	return 1;
 }
 
 /*
- * Takes an input the program is about to get when it is the press or the
- * release of a press that closed a menu; 1 when taken.
+ * Chooses the row of an item: a submenu opens; another item closes the menu,
+ * tells its action and then that the menu closed, after which nothing here is
+ * touched.  A program that destroys the context menu while it hears the action
+ * hears no end of it.
  */
-int
-keiui_menus_take(
+void
+keiui_menus_choose(
 	struct keiui_menus *menus,
-	const struct kl_window_event *event)
+	unsigned level,
+	uint32_t id)
 {
-	/* Only a button of the press waited for. */
-	if (menus->swallow == 0U || event->kind != KL_WINDOW_BUTTON || event->code != menus->swallow_button)
-		return 0;
+	const struct menu_item *item;
+	const struct kl_context_menu_listener *listener;
+	struct kl_context_menu *context;
+	void *data;
+	uint32_t action;
+	uint32_t serial;
+	int selectable;
+	int destroyed;
 
-	/* The press itself, told by its serial. */
-	if (menus->swallow == 1U) {
-		if (!event->pressed || event->serial != menus->swallow_serial)
-			return 0;
-		menus->swallow = 2U;
-		return 1;
+	/* Only an item that can be chosen. */
+	item = keiui_menu_find(menus->menu, id);
+	selectable = keiui_menu_selectable(item);
+	if (!selectable)
+		return;
+
+	/* A submenu's row only opens it. */
+	if (item->type == KL_MENU_ITEM_SUBMENU) {
+		keiui_menus_open_child(menus, level, id);
+		return;
 	}
 
-	/* Then its release; another press first means that it was lost, and that press is the program's. */
-	if (event->pressed) {
-		menus->swallow = 0U;
-		return 0;
-	}
-	menus->swallow = 0U;
+	/* What the program hears, taken before the menu goes. */
+	action = item->action;
+	serial = menus->chrome->window->serial;
+	context = keiui_menus_detach(menus);
+	if (context == NULL)
+		return;
+	listener = context->listener;
+	data = context->data;
 
-	/* Taken. */
-	return 1;
+	/* The choice, watched for a program that destroys the menu as it hears it. */
+	destroyed = 0;
+	context->destroyed = &destroyed;
+	if (listener->activated != NULL)
+		listener->activated(data, context, id, action, serial);
+	if (destroyed)
+		return;
+	context->destroyed = NULL;
+
+	/* The end. */
+	if (listener->done != NULL)
+		listener->done(data, context);
+}
+
+/*
+ * The wheel or a touch pad over a popup: it is scrolled, and the row now
+ * under the pointer selected.  Only the vertical axis scrolls, and nothing
+ * does with the pointer on no popup.
+ */
+void
+keiui_menus_axis(
+	struct keiui_menus *menus,
+	uint32_t axis,
+	double value)
+{
+	struct menu_popup *popup;
+	double amount;
+	double total;
+	int step;
+	int scroll;
+
+	/* Only down or up over a popup. */
+	if (menus->over < 0 || axis != WL_POINTER_AXIS_VERTICAL_SCROLL)
+		return;
+
+	/* A wheel's units are small; a touch pad sends pixels. */
+	amount = value;
+	if (menus->axis_pixels == 0U)
+		amount *= INPUT_WHEEL_SCALE;
+
+	/* A compositor that sends a great many units for a notch scrolls a few rows. */
+	if (amount > INPUT_WHEEL_MOST)
+		amount = INPUT_WHEEL_MOST;
+	if (amount < -INPUT_WHEEL_MOST)
+		amount = -INPUT_WHEEL_MOST;
+
+	/* The whole pixels, the rest kept for a touch pad's small moves. */
+	total = menus->wheel_rest + amount;
+	step = (int)total;
+	menus->wheel_rest = total - (double)step;
+
+	/* Within the popup's content. */
+	popup = &menus->popups[menus->over];
+	scroll = keiui_menu_scroll(menus->menu, popup->parent, 0U, popup->scroll + step, popup->full, popup->height);
+	if (scroll == popup->scroll)
+		return;
+	popup->scroll = scroll;
+	popup->dirty = 1U;
+
+	/* Another row may be under the pointer. */
+	input_hover(menus);
+	(void)keiui_menus_draw(menus);
+}
+
+/*
+ * What the scrolling of the pointer's group of events comes from (a
+ * wl_pointer axis source).
+ */
+void
+keiui_menus_axis_source(
+	struct keiui_menus *menus,
+	uint32_t source)
+{
+	/* A finger or a continuous source sends pixels; a wheel does not. */
+	menus->axis_pixels = 0U;
+	if (source == WL_POINTER_AXIS_SOURCE_FINGER || source == WL_POINTER_AXIS_SOURCE_CONTINUOUS)
+		menus->axis_pixels = 1U;
+}
+
+/*
+ * The pointer's group of events ends: the next one's scrolling is a wheel's
+ * until told otherwise.
+ */
+void
+keiui_menus_frame(
+	struct keiui_menus *menus)
+{
+	/* A wheel, until the source says. */
+	menus->axis_pixels = 0U;
 }
 
 /* Reports the row of a popup under the pointer; 0 in its spaces and outside it. */
@@ -315,62 +427,6 @@ input_hover(
 	} else {
 		keiui_menus_close(menus, level + 1U);
 	}
-}
-
-/*
- * Chooses the row of an item: a submenu opens; another item closes the menu,
- * tells its action and then that the menu closed, after which nothing here is
- * touched.  A program that destroys the context menu while it hears the action
- * hears no end of it.
- */
-static void
-input_choose(
-	struct keiui_menus *menus,
-	unsigned level,
-	uint32_t id)
-{
-	const struct menu_item *item;
-	const struct kl_context_menu_listener *listener;
-	struct kl_context_menu *context;
-	void *data;
-	uint32_t action;
-	uint32_t serial;
-	int selectable;
-	int destroyed;
-
-	/* Only an item that can be chosen. */
-	item = keiui_menu_find(menus->menu, id);
-	selectable = keiui_menu_selectable(item);
-	if (!selectable)
-		return;
-
-	/* A submenu's row only opens it. */
-	if (item->type == KL_MENU_ITEM_SUBMENU) {
-		keiui_menus_open_child(menus, level, id);
-		return;
-	}
-
-	/* What the program hears, taken before the menu goes. */
-	action = item->action;
-	serial = menus->chrome->window->serial;
-	context = keiui_menus_detach(menus);
-	if (context == NULL)
-		return;
-	listener = context->listener;
-	data = context->data;
-
-	/* The choice, watched for a program that destroys the menu as it hears it. */
-	destroyed = 0;
-	context->destroyed = &destroyed;
-	if (listener->activated != NULL)
-		listener->activated(data, context, id, action, serial);
-	if (destroyed)
-		return;
-	context->destroyed = NULL;
-
-	/* The end. */
-	if (listener->done != NULL)
-		listener->done(data, context);
 }
 
 /* Reports whether two places are farther apart than a still hand moves. */
