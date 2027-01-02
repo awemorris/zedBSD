@@ -57,6 +57,8 @@
 #define CLOUD_BUTTON		32
 #define CLOUD_WIDE_BUTTON	44
 #define CLOUD_LINE		18
+#define CLOUD_BAR_ROOM		10
+#define CLOUD_NOTE_ROOM		20
 #define CLOUD_RADIUS		12.0f
 
 /* The switch, as the status panel draws it. */
@@ -118,6 +120,13 @@ enum cloud_element_kind {
 	CLOUD_BADGE,
 	CLOUD_PROGRESS,
 	CLOUD_FIELD
+};
+
+/* What stands under an account's state: nothing, the bar of a list, or the note of a first list. */
+enum cloud_extra {
+	CLOUD_EXTRA_NONE,
+	CLOUD_EXTRA_BAR,
+	CLOUD_EXTRA_NOTE
 };
 
 /* The colours a drawn thing takes. */
@@ -259,9 +268,12 @@ static void cloud_build(struct kwl_server *server, const struct cloud_limits *li
 static void cloud_build_list(struct kwl_server *server, const struct cloud_limits *limits);
 static void cloud_build_title(void);
 static void cloud_build_account(struct kwl_server *server, const struct kl_backend_online_account *account);
+static void cloud_build_account_extra(const struct kl_backend_online_account_info *info, unsigned extra, int32_t y, int32_t x, int32_t width);
 static void cloud_build_failed(struct kwl_server *server, unsigned limit);
 static void cloud_build_failed_row(struct kwl_server *server, const struct kl_backend_online_file *file);
 static void cloud_build_moving(struct kwl_server *server, unsigned limit);
+static unsigned cloud_build_moving_way(struct kwl_server *server, unsigned way, unsigned room);
+static void cloud_build_moving_row(struct kwl_server *server, const struct kl_backend_online_file *file);
 static void cloud_build_recent(struct kwl_server *server, unsigned limit);
 static void cloud_build_detail(struct kwl_server *server, const struct kl_backend_online_file *file, unsigned detail_lines);
 static void cloud_build_actions(const struct kl_backend_online_file *file, unsigned sent);
@@ -288,7 +300,10 @@ static const struct cloud_failure *cloud_failure_of(const char *account, const c
 static unsigned cloud_is_sent(const char *account, const char *key);
 static const char *cloud_service_name(const struct kl_backend_online_account *account);
 static void cloud_account_problem(const struct kl_backend_online_account *account, const struct kl_backend_online_account_info *info, char *text, size_t room, const char **button);
-static void cloud_account_state(const struct kl_backend_online_account_info *info, char *text, size_t room);
+static unsigned cloud_account_offline(const struct kl_backend_online_account_info *info);
+static unsigned cloud_account_unanswered(const struct kl_backend_online_account_info *info);
+static unsigned cloud_account_state(const struct kl_backend_online_account_info *info, char *text, size_t room);
+static void cloud_account_rest(const struct kl_backend_online_account_info *info, char *text, size_t room);
 static const struct kl_backend_online_account_info *cloud_info_of(const char *id);
 static void cloud_bytes(int64_t bytes, char *text, size_t room);
 static void cloud_clock(int64_t seconds, const char *format, char *text, size_t room);
@@ -1071,6 +1086,7 @@ cloud_build_account(
 	const char *letter;
 	char state[160];
 	unsigned tone;
+	unsigned extra;
 	int32_t y;
 	int32_t left;
 	int32_t width;
@@ -1106,15 +1122,46 @@ cloud_build_account(
 
 	/* Its state: a problem, or else what it does or when it last synced. */
 	tone = CLOUD_RED;
+	extra = CLOUD_EXTRA_NONE;
 	if (state[0] == '\0') {
 		tone = CLOUD_SOFT;
-		cloud_account_state(info, state, sizeof(state));
+		extra = cloud_account_state(info, state, sizeof(state));
 	}
 	cloud_text(left + 36, y + 45, 20, width, SIZE_BAR, tone, state);
 
 	if (button != NULL)
 		(void)cloud_button(server, right, y, CLOUD_ACCOUNT, button, CLOUD_STYLE_PLAIN, KWL_CLOUD_SIGN_IN, account->id, "");
 	cloud_view.cursor += CLOUD_ACCOUNT;
+
+	/* The bar or the note under the state, which makes the account's row taller. */
+	cloud_build_account_extra(info, extra, y + CLOUD_ACCOUNT - 2, left + 36, width);
+}
+
+/* Builds what stands under an account's state (an enum cloud_extra) at y, and makes room for it. */
+static void
+cloud_build_account_extra(
+	const struct kl_backend_online_account_info *info,
+	unsigned extra,
+	int32_t y,
+	int32_t x,
+	int32_t width)
+{
+	struct cloud_element *element;
+
+	/* The thin bar of a list whose whole is known, filled to its percent. */
+	if (extra == CLOUD_EXTRA_BAR) {
+		element = cloud_add(CLOUD_PROGRESS, x, y, width, 5);
+		if (element != NULL)
+			element->fraction = (float)info->work.list_percent / 100.0f;
+		cloud_view.cursor += CLOUD_BAR_ROOM;
+		return;
+	}
+
+	/* The note of a first list: what is not there yet has not been deleted. */
+	if (extra == CLOUD_EXTRA_NOTE) {
+		cloud_text(x, y, CLOUD_LINE, width, SIZE_BAR, CLOUD_SOFT, kl_tr("Some files do not appear until this finishes."));
+		cloud_view.cursor += CLOUD_NOTE_ROOM;
+	}
 }
 
 /* Builds the files that could not be synced: the heading with "try all", the rows and how many more. */
@@ -1238,78 +1285,141 @@ cloud_build_failed_row(
 	cloud_view.cursor += CLOUD_ROW;
 }
 
-/* Builds the files being synced: name, direction and bytes, and a bar or what it waits behind. */
+/* Builds the files being synced: those sent, then those fetched, each under its heading, and how many more. */
 static void
 cloud_build_moving(
 	struct kwl_server *server,
 	unsigned limit)
 {
+	const struct kl_backend_online_work *work;
+	unsigned total;
+	unsigned shown;
+
+	/* Nothing listed and nothing counted: no part for them. */
+	total = cloud_section_total(KL_BACKEND_ONLINE_SECTION_MOVING);
+	work = &cloud_view.status.work;
+	if (total == 0U && work->up_all <= 0 && work->down_all <= 0)
+		return;
+
+	/* The two ways, sharing the rows that fit. */
+	cloud_rule();
+	shown = cloud_build_moving_way(server, KWL_CLOUD_WAY_UP, limit);
+	shown += cloud_build_moving_way(server, KWL_CLOUD_WAY_DOWN, limit - shown);
+
+	/* The rows left out are counted once, at the end. */
+	if (total > shown)
+		cloud_more_row(total - shown);
+}
+
+/*
+ * Builds one way's heading and at most room of its files' rows (way is
+ * KWL_CLOUD_WAY_UP or KWL_CLOUD_WAY_DOWN).  A way with no count and no file
+ * has no heading.  Returns the rows built.
+ */
+static unsigned
+cloud_build_moving_way(
+	struct kwl_server *server,
+	unsigned way,
+	unsigned room)
+{
+	const struct kl_backend_online_work *work;
 	const struct kl_backend_online_file *file;
+	char heading[160];
+	unsigned up;
+	unsigned found;
+	unsigned shown;
+	unsigned index;
+	int64_t all;
+
+	/* What the daemon counts for this way. */
+	work = &cloud_view.status.work;
+	up = 1U;
+	all = work->up_all;
+	if (way == KWL_CLOUD_WAY_DOWN) {
+		up = 0U;
+		all = work->down_all;
+	}
+
+	/* The files of the daemon's list that go this way. */
+	found = 0U;
+	for (index = 0U;; index++) {
+		file = cloud_section_item(KL_BACKEND_ONLINE_SECTION_MOVING, index);
+		if (file == NULL)
+			break;
+		if (file->up == up)
+			found++;
+	}
+
+	if (all <= 0 && found == 0U)
+		return 0U;
+
+	/* The heading says how far the way is, in the row's words of the status panel. */
+	kwl_cloud_way_words(work, way, 0U, heading, sizeof(heading));
+	cloud_text(cloud_view.menu_x + CLOUD_PADDING, cloud_view.menu_y + cloud_view.cursor, CLOUD_HEADER, CLOUD_WIDTH - 2 * CLOUD_PADDING, SIZE_BAR, CLOUD_SOFT, heading);
+	cloud_view.cursor += CLOUD_HEADER;
+
+	/* The rows that fit. */
+	shown = 0U;
+	for (index = 0U; shown < room; index++) {
+		file = cloud_section_item(KL_BACKEND_ONLINE_SECTION_MOVING, index);
+		if (file == NULL)
+			break;
+		if (file->up != up)
+			continue;
+		cloud_build_moving_row(server, file);
+		shown++;
+	}
+
+	/* Succeeded: the rows of this way. */
+	return shown;
+}
+
+/* Builds one file being synced: name, direction and bytes, and a bar or what it waits behind. */
+static void
+cloud_build_moving_row(
+	struct kwl_server *server,
+	const struct kl_backend_online_file *file)
+{
 	struct cloud_element *element;
-	char heading[96];
-	char number[16];
 	char name[192];
 	char done[32];
 	char all[32];
 	char amount[96];
 	char behind[224];
 	const char *arrow;
-	unsigned total;
-	unsigned shown;
-	unsigned index;
 	int32_t y;
 	int32_t left;
 	int32_t right;
 	int32_t width;
 
-	total = cloud_section_total(KL_BACKEND_ONLINE_SECTION_MOVING);
-	if (total == 0U)
-		return;
-
-	cloud_rule();
+	y = cloud_view.menu_y + cloud_view.cursor;
 	left = cloud_view.menu_x + CLOUD_PADDING;
 	right = cloud_view.menu_x + CLOUD_WIDTH - CLOUD_PADDING;
-	(void)snprintf(number, sizeof(number), "%u", total);
-	(void)kl_tr_format(heading, sizeof(heading), kl_tr("Syncing: {1}"), number, (const char *)NULL);
-	cloud_text(left, cloud_view.menu_y + cloud_view.cursor, CLOUD_HEADER, 260, SIZE_BAR, CLOUD_SOFT, heading);
-	cloud_view.cursor += CLOUD_HEADER;
 
-	shown = 0U;
-	for (index = 0; index < limit; index++) {
-		file = cloud_section_item(KL_BACKEND_ONLINE_SECTION_MOVING, index);
-		if (file == NULL)
-			break;
-		y = cloud_view.menu_y + cloud_view.cursor;
+	/* The bytes at the right, with the direction. */
+	arrow = "\xe2\x86\x93";
+	if (file->up != 0U)
+		arrow = "\xe2\x86\x91";
+	cloud_bytes(file->done, done, sizeof(done));
+	cloud_bytes(file->total, all, sizeof(all));
+	(void)snprintf(amount, sizeof(amount), "%s %s / %s", arrow, done, all);
+	width = glass_text_width(server, SIZE_BAR, amount);
+	cloud_text(right - width, y + 4, 20, width + 2, SIZE_BAR, CLOUD_SOFT, amount);
 
-		/* The bytes at the right, with the direction. */
-		arrow = "\xe2\x86\x93";
-		if (file->up != 0U)
-			arrow = "\xe2\x86\x91";
-		cloud_bytes(file->done, done, sizeof(done));
-		cloud_bytes(file->total, all, sizeof(all));
-		(void)snprintf(amount, sizeof(amount), "%s %s / %s", arrow, done, all);
-		width = glass_text_width(server, SIZE_BAR, amount);
-		cloud_text(right - width, y + 4, 20, width + 2, SIZE_BAR, CLOUD_SOFT, amount);
+	cloud_file_name(file, name, sizeof(name));
+	cloud_text_middle(server, left, y + 4, 20, right - width - 10 - left, SIZE_BAR, CLOUD_DARK, name);
 
-		cloud_file_name(file, name, sizeof(name));
-		cloud_text_middle(server, left, y + 4, 20, right - width - 10 - left, SIZE_BAR, CLOUD_DARK, name);
-
-		/* A change waiting behind another says so instead of a bar. */
-		if (file->behind[0] != '\0') {
-			(void)kl_tr_format(behind, sizeof(behind), kl_tr("Waiting for {1} first"), file->behind, (const char *)NULL);
-			cloud_text(left, y + 22, 18, right - left, SIZE_BAR, CLOUD_SOFT, behind);
-		} else {
-			element = cloud_add(CLOUD_PROGRESS, left, y + 30, right - left, 5);
-			if (element != NULL && file->total > 0)
-				element->fraction = (float)((double)file->done / (double)file->total);
-		}
-
-		cloud_view.cursor += CLOUD_MOVING;
-		shown++;
+	/* A change waiting behind another says so instead of a bar. */
+	if (file->behind[0] != '\0') {
+		(void)kl_tr_format(behind, sizeof(behind), kl_tr("Waiting for {1} first"), file->behind, (const char *)NULL);
+		cloud_text(left, y + 22, 18, right - left, SIZE_BAR, CLOUD_SOFT, behind);
+	} else {
+		element = cloud_add(CLOUD_PROGRESS, left, y + 30, right - left, 5);
+		if (element != NULL && file->total > 0)
+			element->fraction = (float)((double)file->done / (double)file->total);
 	}
 
-	if (total > shown)
-		cloud_more_row(total - shown);
+	cloud_view.cursor += CLOUD_MOVING;
 }
 
 /* Builds the files synced lately; a restored file's row opens its folder. */
@@ -2091,6 +2201,8 @@ cloud_account_problem(
 {
 	const struct ol_word *word;
 	const char *phase;
+	unsigned offline;
+	unsigned unanswered;
 
 	text[0] = '\0';
 	*button = NULL;
@@ -2115,21 +2227,192 @@ cloud_account_problem(
 		word = ol_word_find("full");
 	if (strcmp(phase, "broken") == 0)
 		word = ol_word_find("damaged");
+	/*
+	 * Being offline, and a list or a first round that waits for the
+	 * service's answer, are no warnings: the account's state says them.
+	 */
+	if (word == NULL && info != NULL) {
+		offline = cloud_account_offline(info);
+		unanswered = cloud_account_unanswered(info);
+		if (offline != 0U)
+			return;
+		if (unanswered != 0U && (info->work.listing != 0U || info->last == 0))
+			return;
+	}
+
 	if (info != NULL && info->error[0] != '\0')
 		word = ol_word_find(info->error);
 	if (word != NULL) {
 		(void)snprintf(text, room, "%s", kl_tr(word->reason));
 		*button = kl_tr("Settings");
-		return;
 	}
-
-	if (strcmp(phase, "offline") == 0)
-		(void)snprintf(text, room, "%s", kl_tr("Offline"));
 }
 
-/* Says what an account without a problem does now, or when it last synced; never empty. */
-static void
+/* Tells whether an account is without a connection (1) or not (0). */
+static unsigned
+cloud_account_offline(
+	const struct kl_backend_online_account_info *info)
+{
+	int compared;
+
+	/* The phase says so while nothing runs. */
+	compared = strcmp(info->phase, "offline");
+	if (compared == 0)
+		return 1U;
+
+	/* A round that met it for one part of the account leaves only the word. */
+	compared = strcmp(info->error, "offline");
+	if (compared == 0)
+		return 1U;
+
+	/* Succeeded: it has its connection. */
+	return 0U;
+}
+
+/* Tells whether an account waits for an answer of the service that did not come (1) or not (0). */
+static unsigned
+cloud_account_unanswered(
+	const struct kl_backend_online_account_info *info)
+{
+	int compared;
+
+	/* Only a waiting account waits; another keeps the word of a trouble it met. */
+	compared = strcmp(info->phase, "waiting");
+	if (compared != 0)
+		return 0U;
+
+	compared = strcmp(info->error, "service");
+	if (compared != 0)
+		return 0U;
+
+	/* Succeeded: it waits for the answer. */
+	return 1U;
+}
+
+/*
+ * Says what an account without a warning does now, or when it last synced,
+ * in the first of these that holds; never empty.  Returns what stands under
+ * the words (an enum cloud_extra).
+ */
+static unsigned
 cloud_account_state(
+	const struct kl_backend_online_account_info *info,
+	char *text,
+	size_t room)
+{
+	char number[32];
+	unsigned waiting;
+	unsigned held;
+	unsigned stopped;
+	unsigned offline;
+	unsigned unanswered;
+	unsigned shown_busy;
+	int compared;
+
+	/* The daemon has not taken the account up. */
+	if (info == NULL) {
+		(void)snprintf(text, room, "%s", kl_tr("Getting ready"));
+		return CLOUD_EXTRA_NONE;
+	}
+
+	/* The daemon still reads its own record of an account that never finished a round. */
+	waiting = 0U;
+	compared = strcmp(info->phase, "waiting");
+	if (compared == 0)
+		waiting = 1U;
+	if (waiting != 0U && info->last == 0 && info->paused == 0 && info->error[0] == '\0' && info->work.listing == 0U) {
+		(void)snprintf(text, room, "%s", kl_tr("Getting ready"));
+		return CLOUD_EXTRA_NONE;
+	}
+
+	/* The account is being removed from the daemon. */
+	held = 0U;
+	compared = strcmp(info->phase, "held");
+	if (compared == 0)
+		held = 1U;
+	compared = strcmp(info->phase, "keeping");
+	if (compared == 0)
+		held = 1U;
+	if (held != 0U) {
+		(void)snprintf(text, room, "%s", kl_tr("Getting ready to remove"));
+		return CLOUD_EXTRA_NONE;
+	}
+
+	/* The count of a list that stopped before it was through. */
+	kwl_cloud_number(info->work.list_done, number, sizeof(number));
+
+	/* Stopped by the user: what waits to be sent, else a list left unfinished. */
+	stopped = 0U;
+	compared = strcmp(info->phase, "paused");
+	if (info->paused != 0 || compared == 0)
+		stopped = 1U;
+	if (stopped != 0U) {
+		if (info->pending > 0U) {
+			(void)snprintf(number, sizeof(number), "%u", info->pending);
+			(void)kl_tr_format(text, room, kl_tr("Off - {1} changes waiting"), number, (const char *)NULL);
+		} else if (info->work.listing != 0U) {
+			(void)kl_tr_format(text, room, kl_tr("Off - the list is not complete ({1} items)"), number, (const char *)NULL);
+		} else {
+			(void)snprintf(text, room, "%s", kl_tr("Off"));
+		}
+
+		return CLOUD_EXTRA_NONE;
+	}
+
+	/* Nothing moves without a connection. */
+	offline = cloud_account_offline(info);
+	if (offline != 0U) {
+		if (info->work.listing != 0U) {
+			(void)kl_tr_format(text, room, kl_tr("Offline - the list is not complete ({1} items)"), number, (const char *)NULL);
+		} else {
+			(void)snprintf(text, room, "%s", kl_tr("Offline"));
+		}
+
+		return CLOUD_EXTRA_NONE;
+	}
+
+	/* The service gave no answer: a list waits for it, or a first round tries again. */
+	unanswered = cloud_account_unanswered(info);
+	if (unanswered != 0U && info->work.listing != 0U) {
+		(void)kl_tr_format(text, room, kl_tr("Waiting for the service ({1} items so far)"), number, (const char *)NULL);
+		return CLOUD_EXTRA_NONE;
+	}
+	if (unanswered != 0U && info->last == 0) {
+		(void)snprintf(text, room, "%s", kl_tr("Trying again"));
+		return CLOUD_EXTRA_NONE;
+	}
+
+	/* A list under way: its bar when the whole is known, else the note on a first list. */
+	if (info->work.listing != 0U) {
+		kwl_cloud_list_words(&info->work, 0U, text, room);
+		if (info->work.list_percent >= 0)
+			return CLOUD_EXTRA_BAR;
+		if (info->work.first != 0U)
+			return CLOUD_EXTRA_NOTE;
+		return CLOUD_EXTRA_NONE;
+	}
+
+	/*
+	 * Files or changes under way (the headings below count them), or a
+	 * check that has gone on long enough to be shown.  The daemon counts the
+	 * refused changes among the pending ones; those do not wait to be sent.
+	 */
+	shown_busy = kwl_online_bar_shown_busy();
+	compared = strcmp(info->phase, "syncing");
+	if (info->work.up_all > 0 || info->work.down_all > 0 || info->pending > info->blocked ||
+	    (compared == 0 && shown_busy != 0U)) {
+		(void)snprintf(text, room, "%s", kl_tr("Syncing..."));
+		return CLOUD_EXTRA_NONE;
+	}
+
+	/* Nothing under way. */
+	cloud_account_rest(info, text, room);
+	return CLOUD_EXTRA_NONE;
+}
+
+/* Says what is left of an account at rest: the changes the service refused, else when it last synced. */
+static void
+cloud_account_rest(
 	const struct kl_backend_online_account_info *info,
 	char *text,
 	size_t room)
@@ -2137,39 +2420,7 @@ cloud_account_state(
 	char number[16];
 	char today[16];
 	char when[16];
-	uint32_t waiting;
 	int same;
-
-	/* The daemon has not taken the account up, or still reads its own record of it. */
-	if (info == NULL || (info->last == 0 && strcmp(info->phase, "waiting") == 0 && info->paused == 0 && info->pending == 0U)) {
-		(void)snprintf(text, room, "%s", kl_tr("Getting ready"));
-		return;
-	}
-
-	/* The account is being removed from the daemon. */
-	if (strcmp(info->phase, "held") == 0 || strcmp(info->phase, "keeping") == 0) {
-		(void)snprintf(text, room, "%s", kl_tr("Getting ready to remove"));
-		return;
-	}
-
-	/* The daemon counts the stopped changes among the pending ones; these do not wait to be sent. */
-	waiting = 0U;
-	if (info->pending > info->blocked)
-		waiting = info->pending - info->blocked;
-
-	/* Stopped, with what waits for it, or under way. */
-	(void)snprintf(number, sizeof(number), "%u", info->pending);
-	if (info->paused != 0 || strcmp(info->phase, "paused") == 0) {
-		(void)snprintf(text, room, "%s", kl_tr("Off"));
-		if (info->pending > 0U)
-			(void)kl_tr_format(text, room, kl_tr("Off - {1} changes waiting"), number, (const char *)NULL);
-		return;
-	}
-	if (waiting > 0U) {
-		(void)snprintf(number, sizeof(number), "%u", waiting);
-		(void)kl_tr_format(text, room, kl_tr("Syncing {1} items"), number, (const char *)NULL);
-		return;
-	}
 
 	/* Only changes that the service refused are left. */
 	if (info->blocked > 0U) {
@@ -2177,12 +2428,8 @@ cloud_account_state(
 		(void)kl_tr_format(text, room, kl_tr("{1} items could not be synced"), number, (const char *)NULL);
 		return;
 	}
-	if (strcmp(info->phase, "syncing") == 0) {
-		(void)snprintf(text, room, "%s", kl_tr("Syncing..."));
-		return;
-	}
 
-	/* At rest: a sync of today by its time, another day's by its date, as Settings says it. */
+	/* A sync of today by its time, another day's by its date, as Settings says it. */
 	(void)snprintf(text, room, "%s", kl_tr("Up to date"));
 	cloud_clock(info->last, "%Y-%m-%d", when, sizeof(when));
 	if (when[0] == '\0')

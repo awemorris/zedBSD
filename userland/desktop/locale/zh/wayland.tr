@@ -193,7 +193,7 @@ msg	No progress for 5 minutes.	5 分钟没有进展。
 msg	Sync will try again automatically. You can also start over.	同步将自动重试。您也可以重新开始。
 # userland/desktop/locale/wayland.keys:104
 msg	Failed repeatedly.	多次失败。
-# userland/desktop/locale/wayland.keys:105, userland/desktop/wayland/cloud-bar.c:2021
+# userland/desktop/locale/wayland.keys:105, userland/desktop/wayland/cloud-bar.c:2131
 msg	This item is still in use.	此项目仍在使用中。
 # userland/desktop/locale/wayland.keys:106
 msg	Close the application using it to sync.	要同步，请关闭正在使用它的应用。
@@ -201,7 +201,7 @@ msg	Close the application using it to sync.	要同步，请关闭正在使用它
 msg	Another person has this open.	其他人正在打开此项。
 # userland/desktop/locale/wayland.keys:108
 msg	Sync will continue automatically once it is closed.	关闭后同步将自动继续。
-# userland/desktop/locale/wayland.keys:109, userland/desktop/wayland/cloud-bar.c:2025
+# userland/desktop/locale/wayland.keys:109, userland/desktop/wayland/cloud-bar.c:2135
 msg	This computer is out of storage.	此计算机存储空间不足。
 # userland/desktop/locale/wayland.keys:110
 msg	Free up some space on this computer.	请释放此计算机的空间。
@@ -301,14 +301,6 @@ msg	Use four to six digits.	请使用 4 到 6 位数字。
 msg	The two do not match. Choose again.	两次输入不一致，请重新设置。
 # userland/desktop/locale/wayland.keys:159
 msg	Use at least 8 characters.	请至少使用 8 个字符。
-# userland/desktop/locale/wayland.keys:161
-msg	Waiting for the service ({1} items so far)	正在等待服务响应（已获取 {1} 项）
-# userland/desktop/locale/wayland.keys:162
-msg	Offline - the list is not complete ({1} items)	离线 - 列表不完整（{1} 项）
-# userland/desktop/locale/wayland.keys:163
-msg	Off - the list is not complete ({1} items)	关闭 - 列表不完整（{1} 项）
-# userland/desktop/locale/wayland.keys:164
-msg	Some files do not appear until this finishes.	完成之前，部分文件不会显示。
 # userland/desktop/wayland/accounts.c:226
 msg	Sign in to {1} again	请重新登录 {1}
 # userland/desktop/wayland/accounts.c:239, userland/desktop/wayland/accounts.c:256
@@ -321,7 +313,7 @@ msg	Administrator permission	管理员权限
 msg	Asked by {1}	由 {1} 请求
 # userland/desktop/wayland/admin-ask.c:2022
 msg	Allow	允许
-# userland/desktop/wayland/admin-ask.c:2032, userland/desktop/wayland/bluetooth-ask.c:646, userland/desktop/wayland/cloud-bar.c:1535
+# userland/desktop/wayland/admin-ask.c:2032, userland/desktop/wayland/bluetooth-ask.c:646, userland/desktop/wayland/cloud-bar.c:1645
 msg	Cancel	取消
 # userland/desktop/wayland/bluetooth-ask.c:402
 msg	Pair with this device?	要与此设备配对吗？
@@ -335,7 +327,7 @@ msg	Closes in {1} s	{1} 秒后关闭
 msg	Pair	配对
 # userland/desktop/wayland/bluetooth-bar.c:334
 msg	On	开启
-# userland/desktop/wayland/bluetooth-bar.c:491, userland/desktop/wayland/bluetooth-bar.c:755, userland/desktop/wayland/cloud-bar.c:2019
+# userland/desktop/wayland/bluetooth-bar.c:491, userland/desktop/wayland/bluetooth-bar.c:755, userland/desktop/wayland/cloud-bar.c:2129
 msg	The request failed.	请求失败。
 # userland/desktop/wayland/bluetooth-bar.c:617
 msg	No paired devices	无已配对设备
@@ -359,97 +351,103 @@ msg	Bluetooth is not available	蓝牙不可用
 msg	Disconnect	断开连接
 # userland/desktop/wayland/bluetooth-bar.c:974
 msg	Connect	连接
-# userland/desktop/wayland/cloud-bar.c:999, userland/desktop/wayland/cloud-bar.c:2023, userland/desktop/wayland/online-bar.c:600
+# userland/desktop/wayland/cloud-bar.c:1014, userland/desktop/wayland/cloud-bar.c:2133, userland/desktop/wayland/online-bar.c:600
 msg	Sync is not running	同步未运行
-# userland/desktop/wayland/cloud-bar.c:1000
+# userland/desktop/wayland/cloud-bar.c:1015
 msg	Start	启动
-# userland/desktop/wayland/cloud-bar.c:1013, userland/desktop/wayland/cloud-bar.c:1423
+# userland/desktop/wayland/cloud-bar.c:1028, userland/desktop/wayland/cloud-bar.c:1533
 msg	Moved to "{1}"	已移到“{1}”
-# userland/desktop/wayland/cloud-bar.c:1015, userland/desktop/wayland/cloud-bar.c:1426
+# userland/desktop/wayland/cloud-bar.c:1030, userland/desktop/wayland/cloud-bar.c:1536
 msg	Open	打开
-# userland/desktop/wayland/cloud-bar.c:1029
+# userland/desktop/wayland/cloud-bar.c:1044
 msg	Cloud settings...	云设置…
-# userland/desktop/wayland/cloud-bar.c:1047
+# userland/desktop/wayland/cloud-bar.c:1062
 msg	Cloud Storage Sync	云存储同步
-# userland/desktop/wayland/cloud-bar.c:1148
+# userland/desktop/wayland/cloud-bar.c:1162
+msg	Some files do not appear until this finishes.	完成之前，部分文件不会显示。
+# userland/desktop/wayland/cloud-bar.c:1195
 msg	Files that could not be synced: {1}	无法同步的文件：{1}
-# userland/desktop/wayland/cloud-bar.c:1150, userland/desktop/wayland/cloud-bar.c:1151
+# userland/desktop/wayland/cloud-bar.c:1197, userland/desktop/wayland/cloud-bar.c:1198
 msg	Try all again	全部重试
-# userland/desktop/wayland/cloud-bar.c:1212
+# userland/desktop/wayland/cloud-bar.c:1259
 msg	Rename	重命名
-# userland/desktop/wayland/cloud-bar.c:1215
+# userland/desktop/wayland/cloud-bar.c:1262
 msg	Try Again	重试
-# userland/desktop/wayland/cloud-bar.c:1273
-msg	Syncing: {1}	正在同步：{1}
-# userland/desktop/wayland/cloud-bar.c:1299
+# userland/desktop/wayland/cloud-bar.c:1414
 msg	Waiting for {1} first	正在先等待 {1}
-# userland/desktop/wayland/cloud-bar.c:1342
+# userland/desktop/wayland/cloud-bar.c:1452
 msg	Recently synced files	最近同步的文件
-# userland/desktop/wayland/cloud-bar.c:1363
+# userland/desktop/wayland/cloud-bar.c:1473
 msg	Removed	已删除
-# userland/desktop/wayland/cloud-bar.c:1365
+# userland/desktop/wayland/cloud-bar.c:1475
 msg	Restored file	已还原的文件
-# userland/desktop/wayland/cloud-bar.c:1411
+# userland/desktop/wayland/cloud-bar.c:1521
 msg	Back	返回
-# userland/desktop/wayland/cloud-bar.c:1454
+# userland/desktop/wayland/cloud-bar.c:1564
 msg	{1} items	{1} 项
-# userland/desktop/wayland/cloud-bar.c:1459
+# userland/desktop/wayland/cloud-bar.c:1569
 msg	Retrying automatically.	正在自动重试。
-# userland/desktop/wayland/cloud-bar.c:1493
+# userland/desktop/wayland/cloud-bar.c:1603
 msg	Start Over	重新开始
-# userland/desktop/wayland/cloud-bar.c:1500
+# userland/desktop/wayland/cloud-bar.c:1610
 msg	Rename...	重命名…
-# userland/desktop/wayland/cloud-bar.c:1502
+# userland/desktop/wayland/cloud-bar.c:1612
 msg	Move to a local folder	移到本地文件夹
-# userland/desktop/wayland/cloud-bar.c:1508
+# userland/desktop/wayland/cloud-bar.c:1618
 msg	Discard Changes...	放弃更改…
-# userland/desktop/wayland/cloud-bar.c:1534
+# userland/desktop/wayland/cloud-bar.c:1644
 msg	Change	更改
-# userland/desktop/wayland/cloud-bar.c:1552
+# userland/desktop/wayland/cloud-bar.c:1662
 msg	Discard the changes to "{1}"?	要放弃对“{1}”的更改吗？
-# userland/desktop/wayland/cloud-bar.c:1558
+# userland/desktop/wayland/cloud-bar.c:1668
 msg	It goes back to the version of {1}. Your changes on this computer are lost.	将恢复为 {1} 的版本。此计算机上的更改将丢失。
-# userland/desktop/wayland/cloud-bar.c:1560
+# userland/desktop/wayland/cloud-bar.c:1670
 msg	This file is not kept anywhere.	此文件不会保留在任何地方。
-# userland/desktop/wayland/cloud-bar.c:1567
+# userland/desktop/wayland/cloud-bar.c:1677
 msg	Discard	放弃
-# userland/desktop/wayland/cloud-bar.c:1617
+# userland/desktop/wayland/cloud-bar.c:1727
 msg	Details	详情
-# userland/desktop/wayland/cloud-bar.c:1618, userland/desktop/wayland/cloud-bar.c:1619
+# userland/desktop/wayland/cloud-bar.c:1728, userland/desktop/wayland/cloud-bar.c:1729
 msg	Copy	复制
-# userland/desktop/wayland/cloud-bar.c:1958
+# userland/desktop/wayland/cloud-bar.c:2068
 msg	{1} more	另外 {1} 项
-# userland/desktop/wayland/cloud-bar.c:1985
+# userland/desktop/wayland/cloud-bar.c:2095
 msg	A file with no known name {1}	名称未知的文件 {1}
-# userland/desktop/wayland/cloud-bar.c:2027
+# userland/desktop/wayland/cloud-bar.c:2137
 msg	This name is already used.	此名称已被使用。
-# userland/desktop/wayland/cloud-bar.c:2078
+# userland/desktop/wayland/cloud-bar.c:2188
 msg	Google Drive	Google 云端硬盘
-# userland/desktop/wayland/cloud-bar.c:2102, userland/desktop/wayland/online-bar.c:630
+# userland/desktop/wayland/cloud-bar.c:2214, userland/desktop/wayland/online-bar.c:630
 msg	Sign in again	请重新登录
-# userland/desktop/wayland/cloud-bar.c:2103
+# userland/desktop/wayland/cloud-bar.c:2215
 msg	Sign in	登录
-# userland/desktop/wayland/cloud-bar.c:2122, userland/desktop/wayland/status-panel.c:1232
+# userland/desktop/wayland/cloud-bar.c:2247, userland/desktop/wayland/status-panel.c:1232
 msg	Settings	设置
-# userland/desktop/wayland/cloud-bar.c:2127, userland/desktop/wayland/online-bar.c:642
-msg	Offline	离线
-# userland/desktop/wayland/cloud-bar.c:2145, userland/desktop/wayland/online-bar.c:574
+# userland/desktop/wayland/cloud-bar.c:2314, userland/desktop/wayland/cloud-bar.c:2324, userland/desktop/wayland/online-bar.c:574
 msg	Getting ready	正在准备
-# userland/desktop/wayland/cloud-bar.c:2151
+# userland/desktop/wayland/cloud-bar.c:2337
 msg	Getting ready to remove	正在准备移除
-# userland/desktop/wayland/cloud-bar.c:2163, userland/desktop/wayland/online-bar.c:610
-msg	Off	关闭
-# userland/desktop/wayland/cloud-bar.c:2165, userland/desktop/wayland/online-bar.c:608
+# userland/desktop/wayland/cloud-bar.c:2352, userland/desktop/wayland/online-bar.c:608
 msg	Off - {1} changes waiting	关闭 - {1} 项更改等待同步
-# userland/desktop/wayland/cloud-bar.c:2170
-msg	Syncing {1} items	正在同步 {1} 个项目
-# userland/desktop/wayland/cloud-bar.c:2177, userland/desktop/wayland/online-bar.c:621
-msg	{1} items could not be synced	{1} 个项目无法同步
-# userland/desktop/wayland/cloud-bar.c:2181, userland/desktop/wayland/cloud-words.c:111, userland/desktop/wayland/online-bar.c:677
+# userland/desktop/wayland/cloud-bar.c:2354
+msg	Off - the list is not complete ({1} items)	关闭 - 列表不完整（{1} 项）
+# userland/desktop/wayland/cloud-bar.c:2356, userland/desktop/wayland/online-bar.c:610
+msg	Off	关闭
+# userland/desktop/wayland/cloud-bar.c:2366
+msg	Offline - the list is not complete ({1} items)	离线 - 列表不完整（{1} 项）
+# userland/desktop/wayland/cloud-bar.c:2368, userland/desktop/wayland/online-bar.c:642
+msg	Offline	离线
+# userland/desktop/wayland/cloud-bar.c:2377
+msg	Waiting for the service ({1} items so far)	正在等待服务响应（已获取 {1} 项）
+# userland/desktop/wayland/cloud-bar.c:2381, userland/desktop/wayland/online-bar.c:568
+msg	Trying again	正在重试
+# userland/desktop/wayland/cloud-bar.c:2404, userland/desktop/wayland/cloud-words.c:111, userland/desktop/wayland/online-bar.c:677
 msg	Syncing...	正在同步...
-# userland/desktop/wayland/cloud-bar.c:2186, userland/desktop/wayland/online-bar.c:578
+# userland/desktop/wayland/cloud-bar.c:2428, userland/desktop/wayland/online-bar.c:621
+msg	{1} items could not be synced	{1} 个项目无法同步
+# userland/desktop/wayland/cloud-bar.c:2433, userland/desktop/wayland/online-bar.c:578
 msg	Up to date	已是最新
-# userland/desktop/wayland/cloud-bar.c:2194
+# userland/desktop/wayland/cloud-bar.c:2441
 msg	Up to date · Last synced {1}	已是最新 · 上次同步 {1}
 # userland/desktop/wayland/cloud-words.c:90
 msg	Uploading {1} of {2} ({3}%)	正在上传 {1} / {2}（{3}%）
@@ -785,8 +783,6 @@ msg	The disk of this computer failed, and nothing can be saved. Restart the comp
 msg	The disk failed, and nothing can be saved in {1}. Eject it and connect it again, or restart the computer.	磁盘发生故障，无法在 {1} 中保存任何内容。请将其弹出后重新连接，或重新启动计算机。
 # userland/desktop/wayland/notify-system.c:329
 msg	Files cannot be saved	无法保存文件
-# userland/desktop/wayland/online-bar.c:568
-msg	Trying again	正在重试
 # userland/desktop/wayland/online-bar.c:632
 msg	The cloud storage is full	云存储空间已满
 # userland/desktop/wayland/online-bar.c:634
@@ -977,3 +973,7 @@ msg	No sound output	无音频输出
 msg	Sound Settings...	声音设置...
 # userland/desktop/wayland/volume.c:1700
 msg	Output	输出
+
+# Not asked for by the source any more (kept for a text that comes back):
+# msg	Syncing: {1}	正在同步：{1}
+# msg	Syncing {1} items	正在同步 {1} 个项目
