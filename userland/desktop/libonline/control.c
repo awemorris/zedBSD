@@ -714,7 +714,8 @@ ol_work_equal(
 	if (left->down_files != right->down_files ||
 	    left->down_all != right->down_all ||
 	    left->down_percent != right->down_percent ||
-	    left->percent != right->percent)
+	    left->percent != right->percent ||
+	    left->no_room != right->no_room)
 		return 0;
 
 	/* Succeeded: nothing differs. */
@@ -2345,6 +2346,10 @@ control_work_from_json(
 			work->first = 1;
 	}
 
+	error = ol_json_integer(object, "no_room", &number);
+	if (error == 0 && number == 1)
+		work->no_room = 1;
+
 	/* The changes being sent and the files being fetched. */
 	control_batch_from_json(object, "up", &work->up_files, &work->up_all, &work->up_percent);
 	control_batch_from_json(object, "down", &work->down_files, &work->down_all, &work->down_percent);
@@ -2368,7 +2373,7 @@ control_work_to_json(
 	int error;
 
 	/* An account without work says nothing of it. */
-	if (work->listing == 0 && work->up_all <= 0 && work->down_all <= 0)
+	if (work->listing == 0 && work->up_all <= 0 && work->down_all <= 0 && work->no_room == 0)
 		return 0;
 
 	/* The object hangs on the account, which frees it from here on. */
@@ -2389,6 +2394,12 @@ control_work_to_json(
 		if (error != 0)
 			return error;
 		error = ol_json_set_integer(object, "first", work->first != 0 ? 1 : 0);
+		if (error != 0)
+			return error;
+	}
+
+	if (work->no_room != 0) {
+		error = ol_json_set_integer(object, "no_room", 1);
 		if (error != 0)
 			return error;
 	}

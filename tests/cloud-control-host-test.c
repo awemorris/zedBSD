@@ -20,12 +20,15 @@
 
 #include "tests/cloud-daemon-driver.h"
 
+#include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -76,6 +79,22 @@ static void test_again(void);
 static void check_progress(struct stage *stage);
 static void test_quick(void);
 static void test_ending(void);
+static void begin_many(struct stage *stage, unsigned count);
+static unsigned filled_copies(const struct stage *stage);
+static unsigned wait_filled(struct stage *stage, unsigned want, int timeout_ms, long base_fds, long *most_fds, int64_t *worst);
+static long daemon_fds(pid_t pid);
+static long long cache_blocks(const struct stage *stage);
+static int64_t status_took(struct stage *stage);
+static int status_has(struct stage *stage, const char *text);
+static int wait_status(struct stage *stage, const char *text, int wanted_there);
+static void test_many(int folder);
+static void test_room(void);
+static unsigned asked_of_service(void);
+static void note_copies(const struct stage *stage, char (*names)[32], unsigned *count, unsigned room);
+static void test_midway(void);
+static void test_paused(void);
+static void test_offline(void);
+static void test_two(void);
 
 /* Runs the daemon when told so, else the whole test. */
 int
@@ -83,6 +102,7 @@ main(
 	int argc,
 	char **argv)
 {
+	struct rlimit limit;
 	const char *only;
 	int differs;
 
@@ -106,6 +126,11 @@ main(
 	(void)signal(SIGPIPE, SIG_IGN);
 	(void)setvbuf(stdout, NULL, _IOLBF, 0);
 
+	/* The daemon starts with the usual limit of open files, so that a queue that keeps a file open each is seen. */
+	limit.rlim_cur = 1024U;
+	limit.rlim_max = 1024U;
+	CHECK(setrlimit(RLIMIT_NOFILE, &limit) == 0);
+
 	/* One scenario alone when CLOUD_RUN_ONLY names it. */
 	only = getenv("CLOUD_RUN_ONLY");
 	if (wanted(only, "rows"))
@@ -122,6 +147,20 @@ main(
 		test_quick();
 	if (wanted(only, "ending"))
 		test_ending();
+	if (wanted(only, "many")) {
+		test_many(0);
+		test_many(1);
+	}
+	if (wanted(only, "room"))
+		test_room();
+	if (wanted(only, "midway"))
+		test_midway();
+	if (wanted(only, "paused"))
+		test_paused();
+	if (wanted(only, "offline"))
+		test_offline();
+	if (wanted(only, "two"))
+		test_two();
 
 	if (failures != 0) {
 		printf("cloud-control-test: FAIL (%d)\n", failures);
@@ -974,5 +1013,565 @@ test_ending(void)
 			(void)kill(stage.child.pid, SIGTERM);
 		(void)ol_watch_send(stage.watch, 0U, OP_FILES, "{\"section\":\"failed\"}", NULL);
 	}
+	finish(&stage);
+}
+
+/*
+ * A daemon with a folder "zq-many" of count small files (zq-m0000.txt holding
+ * "m0000" and so on), all of them in the tree; none of them is downloaded.
+ */
+static void
+begin_many(
+	struct stage *stage,
+	unsigned count)
+{
+	char body[512];
+	char last[64];
+	int64_t deadline;
+	unsigned i;
+	int error;
+
+	seed_graph();
+	ctrl_post(graph_ctrl, "/change", "{\"op\":\"put\",\"id\":\"DM\",\"parent\":\"R1\",\"name\":\"zq-many\",\"kind\":\"folder\"}");
+	for (i = 0U; i < count; i++) {
+		(void)snprintf(body, sizeof(body), "{\"op\":\"put\",\"id\":\"M%04u\",\"parent\":\"DM\",\"name\":\"zq-m%04u.txt\",\"content\":\"m%04u\"}", i, i, i);
+		ctrl_post(graph_ctrl, "/change", body);
+	}
+	make_place(&stage->place, "OneDrive", ACCOUNT_LINE);
+	stage->accountd = start_accountd(&stage->place);
+	start_daemon(&stage->child, &stage->place, NULL);
+	stage->watch = open_watch(&stage->place);
+	wait_mounted(&stage->child, stage->place.mount);
+
+	/* The last one listed: a look does not download. */
+	(void)snprintf(last, sizeof(last), "zq-many/zq-m%04u.txt", count - 1U);
+	deadline = mono_ms() + 60000;
+	for (;;) {
+		error = command(&stage->child, NULL, 0U, "node\t%s\t%s", stage->place.mount, last);
+		if (error == 0 || mono_ms() >= deadline)
+			break;
+		sleep_ms(50);
+	}
+	CHECK(error == 0);
+}
+
+/* How many of the store's copies hold one of the small files whole. */
+static unsigned
+filled_copies(
+	const struct stage *stage)
+{
+	struct dirent *entry;
+	struct stat status;
+	char directory[700];
+	char path[1000];
+	char bytes[8];
+	DIR *list;
+	ssize_t got;
+	unsigned count;
+	int descriptor;
+
+	(void)snprintf(directory, sizeof(directory), "%s/.local/share/keiland/cloud/" ID_A "/cache", stage->place.home);
+	list = opendir(directory);
+	if (list == NULL)
+		return 0U;
+	count = 0U;
+	while ((entry = readdir(list)) != NULL) {
+		(void)snprintf(path, sizeof(path), "%s/%s", directory, entry->d_name);
+		if (stat(path, &status) != 0 || !S_ISREG(status.st_mode) || status.st_size != 5)
+			continue;
+		descriptor = open(path, O_RDONLY | O_CLOEXEC);
+		if (descriptor < 0)
+			continue;
+		got = read(descriptor, bytes, sizeof(bytes));
+		(void)close(descriptor);
+		if (got == 5 && bytes[0] == 'm')
+			count++;
+	}
+	(void)closedir(list);
+	return count;
+}
+
+/* Until want small files are whole (or the time is over), watching the daemon meanwhile. */
+static unsigned
+wait_filled(
+	struct stage *stage,
+	unsigned want,
+	int timeout_ms,
+	long base_fds,
+	long *most_fds,
+	int64_t *worst)
+{
+	int64_t deadline;
+	int64_t taken;
+	unsigned count;
+	long open_now;
+
+	deadline = mono_ms() + timeout_ms;
+	for (;;) {
+		open_now = daemon_fds(stage->child.pid);
+		if (most_fds != NULL && open_now - base_fds > *most_fds)
+			*most_fds = open_now - base_fds;
+		taken = status_took(stage);
+		if (worst != NULL && taken > *worst)
+			*worst = taken;
+		count = filled_copies(stage);
+		if (count >= want || mono_ms() >= deadline)
+			break;
+		sleep_ms(100);
+	}
+	return count;
+}
+
+/* The disk blocks the store's copies take. */
+static long long
+cache_blocks(
+	const struct stage *stage)
+{
+	struct dirent *entry;
+	struct stat status;
+	char directory[700];
+	char path[1000];
+	DIR *list;
+	long long blocks;
+
+	(void)snprintf(directory, sizeof(directory), "%s/.local/share/keiland/cloud/" ID_A "/cache", stage->place.home);
+	list = opendir(directory);
+	if (list == NULL)
+		return 0LL;
+	blocks = 0LL;
+	while ((entry = readdir(list)) != NULL) {
+		(void)snprintf(path, sizeof(path), "%s/%s", directory, entry->d_name);
+		if (stat(path, &status) == 0 && S_ISREG(status.st_mode))
+			blocks += (long long)status.st_blocks;
+	}
+	(void)closedir(list);
+	return blocks;
+}
+
+/* How many files the daemon has open. */
+static long
+daemon_fds(
+	pid_t pid)
+{
+	struct dirent *entry;
+	char path[64];
+	DIR *list;
+	long count;
+
+	(void)snprintf(path, sizeof(path), "/proc/%ld/fd", (long)pid);
+	list = opendir(path);
+	CHECK(list != NULL);
+	if (list == NULL)
+		return 0L;
+	count = 0L;
+	while ((entry = readdir(list)) != NULL) {
+		if (entry->d_name[0] != '.')
+			count++;
+	}
+	(void)closedir(list);
+	return count;
+}
+
+/* How long a STATUS takes. */
+static int64_t
+status_took(
+	struct stage *stage)
+{
+	int64_t start;
+
+	start = mono_ms();
+	CHECK(control(stage->watch, OL_OP_STATUS, "{}", NULL) == 0);
+	return mono_ms() - start;
+}
+
+/* 1 when the STATUS answer holds text. */
+static int
+status_has(
+	struct stage *stage,
+	const char *text)
+{
+	char *answer;
+	int has;
+
+	answer = NULL;
+	CHECK(control(stage->watch, OL_OP_STATUS, "{}", &answer) == 0);
+	has = answer != NULL && strstr(answer, text) != NULL;
+	free(answer);
+	return has;
+}
+
+/* Waits until the STATUS does (wanted_there 1) or does not hold text. */
+static int
+wait_status(
+	struct stage *stage,
+	const char *text,
+	int wanted_there)
+{
+	int64_t deadline;
+
+	deadline = mono_ms() + 10000;
+	while (status_has(stage, text) != wanted_there && mono_ms() < deadline)
+		sleep_ms(100);
+	return status_has(stage, text) == wanted_there;
+}
+
+/*
+ * 1200 small files asked for one by one, and then as one folder: all come, no
+ * more than the limit of open files is kept open (20 more than before), and
+ * STATUS is answered within 200 ms meanwhile.
+ */
+static void
+test_many(
+	int folder)
+{
+	struct stage stage;
+	char name[64];
+	int64_t worst;
+	long base;
+	long most;
+	unsigned i;
+
+	printf("== test_many %s\n", folder != 0 ? "folder" : "one by one");
+	begin_many(&stage, 1200U);
+	sleep_ms(500);
+	base = daemon_fds(stage.child.pid);
+	most = 0L;
+	worst = 0;
+	if (folder != 0) {
+		CHECK(path_op(&stage, OP_DOWNLOAD, "zq-many", NULL) == 0);
+	} else {
+		for (i = 0U; i < 1200U; i++) {
+			(void)snprintf(name, sizeof(name), "zq-many/zq-m%04u.txt", i);
+			CHECK(path_op(&stage, OP_DOWNLOAD, name, NULL) == 0);
+			if (i % 50U == 0U) {
+				int64_t taken;
+				long open_now;
+
+				taken = status_took(&stage);
+				if (taken > worst)
+					worst = taken;
+				open_now = daemon_fds(stage.child.pid) - base;
+				if (open_now > most)
+					most = open_now;
+			}
+		}
+	}
+	CHECK(wait_filled(&stage, 1200U, 180000, base, &most, &worst) == 1200U);
+	printf("most files open over the start: %ld, slowest STATUS: %lld ms\n", most, (long long)worst);
+	CHECK(most <= 20L);
+	CHECK(worst < OP_LIMIT_MS);
+
+	/* Nothing failed, and the first and last are read with the service away. */
+	mj_free(wait_files(&stage, "failed", 0));
+	cut_service(graph_ctrl, 1);
+	expect_cat(&stage.child, stage.place.mount, "zq-many/zq-m0000.txt", "m0000");
+	expect_cat(&stage.child, stage.place.mount, "zq-many/zq-m1199.txt", "m1199");
+	cut_service(graph_ctrl, 0);
+	finish(&stage);
+}
+
+/*
+ * A folder that does not fit is refused before anything begins; one that runs
+ * short on the way stops, shows the disk, and STATUS says so until the next
+ * download or a freeing.
+ */
+static void
+test_room(void)
+{
+	struct stage stage;
+	struct mj_value *answer;
+	struct mj_value *count;
+	int64_t deadline;
+	int64_t total;
+	int64_t before;
+	long long blocks;
+	unsigned filled;
+	int i;
+
+	printf("== test_room\n");
+	begin_many(&stage, 30U);
+
+	/* Nothing begins when the whole does not fit. */
+	CHECK(command(&stage.child, NULL, 0U, "low\t%s\t1", stage.place.mount) == 0);
+	CHECK(path_op(&stage, OP_DOWNLOAD, "zq-many", NULL) == ENOSPC);
+	sleep_ms(500);
+	CHECK(filled_copies(&stage) == 0U);
+	CHECK(!status_has(&stage, "no_room"));
+	CHECK(command(&stage.child, NULL, 0U, "low\t%s\t0", stage.place.mount) == 0);
+
+	/* The disk runs short once the folder is queued: paused, so that none has begun. */
+	CHECK(control(stage.watch, OL_OP_PAUSE, "{}", NULL) == 0);
+	CHECK(wait_phase(stage.watch, ID_A, "paused", 5000) == 1);
+	sleep_ms(500);
+	CHECK(path_op(&stage, OP_DOWNLOAD, "zq-many", NULL) == 0);
+	CHECK(command(&stage.child, NULL, 0U, "low\t%s\t1", stage.place.mount) == 0);
+	blocks = cache_blocks(&stage);
+	CHECK(control(stage.watch, OL_OP_RESUME, "{}", NULL) == 0);
+	deadline = mono_ms() + 20000;
+	total = 0;
+	do {
+		sleep_ms(1000);
+		before = total;
+		answer = files(&stage, "failed", NULL);
+		total = number_of(answer, "total");
+		mj_free(answer);
+	} while ((total == 0 || total != before) && mono_ms() < deadline);
+
+	/* The files that had begun (8 at most) show the disk; the others were taken back. */
+	CHECK(total >= 1 && total <= 8);
+	answer = files(&stage, "failed", NULL);
+	for (i = 0; i < row_count(answer); i++)
+		CHECK(strcmp(text_of(row_at(answer, i), "word"), "disk") == 0);
+	mj_free(answer);
+	CHECK(wait_status(&stage, "\"no_room\": 1", 1));
+
+	/* Nothing was written into the space that stays free. */
+	CHECK(cache_blocks(&stage) == blocks);
+
+	/* With room again, nothing more comes of it. */
+	CHECK(command(&stage.child, NULL, 0U, "low\t%s\t0", stage.place.mount) == 0);
+	filled = filled_copies(&stage);
+	CHECK(filled == 0U);
+	sleep_ms(1500);
+	CHECK(filled_copies(&stage) == filled);
+
+	/* A freeing of one takes the word away. */
+	expect_cat(&stage.child, stage.place.mount, "zq-b.txt", "beta");
+	sleep_ms(1000);
+	CHECK(status_has(&stage, "\"no_room\": 1"));
+	CHECK(path_op(&stage, OP_FREE, "zq-b.txt", &count) == 0);
+	CHECK(number_of(count, "count") == 1);
+	mj_free(count);
+	CHECK(wait_status(&stage, "no_room", 0));
+
+	/* Short again, and then a download that begins takes it away. */
+	CHECK(command(&stage.child, NULL, 0U, "low\t%s\t1", stage.place.mount) == 0);
+	CHECK(control(stage.watch, OL_OP_PAUSE, "{}", NULL) == 0);
+	CHECK(wait_phase(stage.watch, ID_A, "paused", 5000) == 1);
+	sleep_ms(500);
+	CHECK(command(&stage.child, NULL, 0U, "low\t%s\t0", stage.place.mount) == 0);
+	CHECK(path_op(&stage, OP_DOWNLOAD, "zq-many", NULL) == 0);
+	CHECK(command(&stage.child, NULL, 0U, "low\t%s\t1", stage.place.mount) == 0);
+	CHECK(control(stage.watch, OL_OP_RESUME, "{}", NULL) == 0);
+	CHECK(wait_status(&stage, "\"no_room\": 1", 1));
+	CHECK(command(&stage.child, NULL, 0U, "low\t%s\t0", stage.place.mount) == 0);
+	CHECK(path_op(&stage, OP_DOWNLOAD, "zq-many", NULL) == 0);
+	CHECK(wait_status(&stage, "no_room", 0));
+	CHECK(wait_filled(&stage, 30U, 30000, 0L, NULL, NULL) == 30U);
+	finish(&stage);
+}
+
+/* How many of the small files the fake OneDrive was asked for. */
+static unsigned
+asked_of_service(void)
+{
+	const char *at;
+	char *answer;
+	unsigned count;
+
+	answer = ctrl_http(graph_ctrl, "GET", "/stats", NULL);
+	CHECK(answer != NULL);
+	if (answer == NULL)
+		return 0U;
+	count = 0U;
+	for (at = strstr(answer, "\"GET /dl/M"); at != NULL; at = strstr(at + 1, "\"GET /dl/M"))
+		count++;
+	free(answer);
+	return count;
+}
+
+/*
+ * Adds the names of the store's whole small copies not seen before: a copy
+ * that is freed again later stays counted.
+ */
+static void
+note_copies(
+	const struct stage *stage,
+	char (*names)[32],
+	unsigned *count,
+	unsigned room)
+{
+	struct dirent *entry;
+	struct stat status;
+	char directory[700];
+	char path[1000];
+	DIR *list;
+	unsigned i;
+
+	(void)snprintf(directory, sizeof(directory), "%s/.local/share/keiland/cloud/" ID_A "/cache", stage->place.home);
+	list = opendir(directory);
+	if (list == NULL)
+		return;
+	while ((entry = readdir(list)) != NULL) {
+		(void)snprintf(path, sizeof(path), "%s/%s", directory, entry->d_name);
+		if (stat(path, &status) != 0 || !S_ISREG(status.st_mode) || status.st_size != 5 || status.st_blocks == 0)
+			continue;
+		for (i = 0U; i < *count && strcmp(names[i], entry->d_name) != 0; i++)
+			;
+		if (i == *count && *count < room) {
+			(void)snprintf(names[i], 32U, "%.31s", entry->d_name);
+			(*count)++;
+		}
+	}
+	(void)closedir(list);
+}
+
+/*
+ * The disk runs short while a folder is coming: nothing more is asked of the
+ * service or written, the queue empties, the disk shows, and a file a program
+ * holds open is still read.
+ */
+static void
+test_midway(void)
+{
+	struct stage stage;
+	struct mj_value *answer;
+	char text[64];
+	char names[64][32];
+	unsigned asked;
+	unsigned count;
+	unsigned before;
+	int64_t total;
+	int error;
+	int i;
+
+	printf("== test_midway\n");
+	begin_many(&stage, 30U);
+	expect_cat(&stage.child, stage.place.mount, "zq-b.txt", "beta");
+	CHECK(command(&stage.child, NULL, 0U, "hold\t%s\tzq-b.txt", stage.place.mount) == 0);
+
+	/* Each file takes a second, so that most still wait when the disk runs short. */
+	plan("{\"method\":\"GET\",\"path\":\"^/dl/M\",\"count\":null,\"do\":{\"delay_ms\":1000}}");
+	CHECK(path_op(&stage, OP_DOWNLOAD, "zq-many", NULL) == 0);
+	CHECK(wait_filled(&stage, 3U, 30000, 0L, NULL, NULL) >= 3U);
+	CHECK(command(&stage.child, NULL, 0U, "low\t%s\t1", stage.place.mount) == 0);
+	asked = asked_of_service();
+	count = 0U;
+	note_copies(&stage, names, &count, 64U);
+	before = count;
+
+	/* The held file is read while the fetches stop; every copy that appears is noted. */
+	expect_cat(&stage.child, stage.place.mount, "zq-b.txt", "beta");
+	for (i = 0; i < 40; i++) {
+		note_copies(&stage, names, &count, 64U);
+		sleep_ms(100);
+	}
+	CHECK(wait_status(&stage, "\"no_room\": 1", 1));
+
+	/* At most the two under way finish; nothing else is asked for or written. */
+	CHECK(asked_of_service() <= asked + 2U);
+	CHECK(count <= before + 2U);
+	answer = files(&stage, "failed", NULL);
+	total = number_of(answer, "total");
+	CHECK(total >= 1 && total <= 8);
+	for (i = 0; i < row_count(answer); i++)
+		CHECK(strcmp(text_of(row_at(answer, i), "word"), "disk") == 0);
+	mj_free(answer);
+	expect_cat(&stage.child, stage.place.mount, "zq-b.txt", "beta");
+
+	/* What a read that has to fetch answers meanwhile, for the record. */
+	memset(text, 0, sizeof(text));
+	error = command(&stage.child, text, sizeof(text), "cat\t%s\tzq-a.txt", stage.place.mount);
+	printf("a read that has to fetch while short: error %d\n", error);
+
+	/* With room again nothing more comes: the queue is empty. */
+	CHECK(command(&stage.child, NULL, 0U, "low\t%s\t0", stage.place.mount) == 0);
+	asked = asked_of_service();
+	sleep_ms(3000);
+	CHECK(asked_of_service() == asked);
+	CHECK(command(&stage.child, NULL, 0U, "drop\t%s", stage.place.mount) == 0);
+	finish(&stage);
+}
+
+/* A file or a folder asked of a paused account waits, and comes after the resume. */
+static void
+test_paused(void)
+{
+	struct stage stage;
+
+	printf("== test_paused\n");
+	begin_many(&stage, 30U);
+
+	/* One file, asked at once after the pause. */
+	CHECK(control(stage.watch, OL_OP_PAUSE, "{}", NULL) == 0);
+	CHECK(wait_phase(stage.watch, ID_A, "paused", 5000) == 1);
+	CHECK(path_op(&stage, OP_DOWNLOAD, "zq-many/zq-m0007.txt", NULL) == 0);
+	sleep_ms(1500);
+	CHECK(filled_copies(&stage) == 0U);
+	CHECK(control(stage.watch, OL_OP_RESUME, "{}", NULL) == 0);
+	CHECK(wait_filled(&stage, 1U, 30000, 0L, NULL, NULL) == 1U);
+
+	/* The folder. */
+	CHECK(control(stage.watch, OL_OP_PAUSE, "{}", NULL) == 0);
+	CHECK(wait_phase(stage.watch, ID_A, "paused", 5000) == 1);
+	sleep_ms(500);
+	CHECK(path_op(&stage, OP_DOWNLOAD, "zq-many", NULL) == 0);
+	sleep_ms(1500);
+	CHECK(filled_copies(&stage) == 1U);
+	CHECK(control(stage.watch, OL_OP_RESUME, "{}", NULL) == 0);
+	CHECK(wait_filled(&stage, 30U, 30000, 0L, NULL, NULL) == 30U);
+	finish(&stage);
+}
+
+/* A folder asked for without a network waits in the queue and comes once it is back. */
+static void
+test_offline(void)
+{
+	struct stage stage;
+	int i;
+
+	printf("== test_offline\n");
+	begin_many(&stage, 30U);
+	cut_service(graph_ctrl, 1);
+	CHECK(path_op(&stage, OP_DOWNLOAD, "zq-many", NULL) == 0);
+
+	/* A look for the network ends the session's wait, so that the fetches give up and are told offline. */
+	for (i = 0; i < 8; i++) {
+		sleep_ms(300);
+		(void)control(stage.watch, OL_OP_SYNC, "{}", NULL);
+	}
+	CHECK(filled_copies(&stage) == 0U);
+	mj_free(wait_files(&stage, "failed", 0));
+	cut_service(graph_ctrl, 0);
+	(void)control(stage.watch, OL_OP_SYNC, "{}", NULL);
+	CHECK(wait_filled(&stage, 30U, 90000, 0L, NULL, NULL) == 30U);
+	finish(&stage);
+}
+
+/* With two accounts, a path alone reaches the folder of either. */
+static void
+test_two(void)
+{
+	struct stage stage;
+	char google[300];
+	char request[600];
+	int64_t deadline;
+
+	printf("== test_two\n");
+	seed_graph();
+	seed_google();
+	make_place(&stage.place, "OneDrive",
+		   ID_A "\t1\t4\t0\talice@example.com\talice\tTOK_SECRET_1\t3600\n"
+		   ID_B "\t3\t4\t0\tbob@example.com\tbob\tTOK_SECRET_2\t3600\n");
+	(void)snprintf(google, sizeof(google), "%s/Cloud/Google Drive", stage.place.home);
+	stage.accountd = start_accountd(&stage.place);
+	start_daemon(&stage.child, &stage.place, NULL);
+	stage.watch = open_watch(&stage.place);
+	wait_mounted(&stage.child, stage.place.mount);
+	wait_mounted(&stage.child, google);
+	deadline = mono_ms() + 30000;
+	while (command(&stage.child, NULL, 0U, "node\t%s\tzq-sub/zq-c.txt", google) != 0 && mono_ms() < deadline)
+		sleep_ms(100);
+
+	(void)snprintf(request, sizeof(request), "{\"path\":\"%s/zq-sub\"}", google);
+	CHECK(control(stage.watch, OP_DOWNLOAD, request, NULL) == 0);
+	CHECK(path_op(&stage, OP_DOWNLOAD, "zq-sub", NULL) == 0);
+	sleep_ms(2000);
+	cut_service(graph_ctrl, 1);
+	cut_service(google_ctrl, 1);
+	expect_cat(&stage.child, google, "zq-sub/zq-c.txt", "charlie");
+	expect_cat(&stage.child, stage.place.mount, "zq-sub/zq-c.txt", "charlie");
+	cut_service(graph_ctrl, 0);
+	cut_service(google_ctrl, 0);
 	finish(&stage);
 }

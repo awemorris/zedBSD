@@ -66,6 +66,7 @@ struct mj_value;
  * how many of them went, down_all and down_files the same of the files asked
  * for; all is 0 without any.  The percents are of bytes, never go back while
  * there is work and stay below 100; -1 is unknown.  percent is of both.
+ * no_room is 1 when a fetch asked for stopped for want of room.
  */
 struct ol_work {
 	int listing;
@@ -79,6 +80,7 @@ struct ol_work {
 	int64_t down_all;
 	int down_percent;
 	int percent;
+	int no_room;
 };
 
 /*

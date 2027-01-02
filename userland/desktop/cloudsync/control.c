@@ -63,6 +63,12 @@
 #define CONTROL_FETCH_TRIES	3U
 #define CONTROL_DEPTH_MAX	256U
 
+/* The tests run the daemon's clock faster (see libonline's daemon.c). */
+#ifndef OL_DAEMON_TIME_DIV
+#define OL_DAEMON_TIME_DIV	1LL
+#endif
+#define CONTROL_REST_MS		(30000LL / OL_DAEMON_TIME_DIV)	/* the files asked for wait this long without a network */
+
 /* The order of the rows: the changes, the writes, the downloads. */
 enum control_section {
 	CONTROL_Q = 0,
@@ -170,6 +176,21 @@ struct control_set {
 	size_t room;
 };
 
+/* A file a DOWNLOAD asks for, as the tree told of it. */
+struct control_want {
+	uint64_t node;
+	uint64_t size;
+	char *object;
+	char *version;
+};
+
+/* The files of a DOWNLOAD. */
+struct control_wants {
+	struct control_want *items;
+	size_t count;
+	size_t room;
+};
+
 /* A request about one path. */
 struct control_path {
 	const char *path;
@@ -177,7 +198,7 @@ struct control_path {
 	int found;
 	struct mj_value *moving;	/* MARKS */
 	struct mj_value *failed;	/* MARKS */
-	struct control_set files;	/* DOWNLOAD */
+	struct control_wants wants;	/* DOWNLOAD */
 	uint64_t count;			/* FREE */
 };
 
@@ -207,6 +228,7 @@ struct control_fetch {
 	char *object;
 	unsigned tries;
 	int queued;			/* another try waits for the sending thread */
+	int asked;			/* from the queue: put back there without a network */
 };
 
 static int control_files(struct mj_value *json, struct mj_value **answer);
@@ -270,8 +292,15 @@ static int control_local(struct cl_run_view *view, unsigned kind, const char *ob
 static int control_refused(struct mj_value *array, const char *path, int refusal);
 static int control_download(struct mj_value *json, struct mj_value **answer);
 static int control_download_each(void *context, struct cl_run_view *view);
-static int control_files_below(struct cl_account *account, const char *object, struct control_set *files, unsigned depth);
-static int control_fetch_start(struct cl_run_view *view, const char *object);
+static int control_download_begin(struct cl_run_view *view, struct control_wants *wants, int folder);
+static int control_want_present(struct cl_run_view *view, const struct control_want *want);
+static int control_want_add(struct control_wants *wants, const struct cl_seen *seen);
+static void control_wants_free(struct control_wants *wants);
+static int control_files_below(struct cl_account *account, const char *object, struct control_wants *wants, unsigned depth);
+static int control_fetch_start(struct cl_fetch *fetcher, const char *account, const char *object, int asked);
+static int control_begin(void *context, struct cl_fetch *fetch, const char *object);
+static int control_no_room_each(void *context, struct cl_run_view *view);
+static int control_requeue_each(void *context, struct cl_run_view *view);
 static void control_fetched(void *context, int error);
 static int control_fetched_each(void *context, struct cl_run_view *view);
 static void control_refetch(void *context, struct cl_run_view *view, struct cl_line *line);
@@ -319,9 +348,6 @@ cl_control(
 	case CL_OP_TRASH:
 		error = control_trash(json, answer);
 		return error;
-	case CL_OP_DOWNLOAD:
-		error = control_download(json, answer);
-		return error;
 	case CL_OP_FREE:
 		error = control_free(json, answer);
 		return error;
@@ -360,8 +386,8 @@ cl_control(
 }
 
 /*
- * Answers MOVE_LOCAL on the daemon's thread for commands, one at a time in the
- * order they came: {"account","key"} ->
+ * Answers DOWNLOAD and MOVE_LOCAL on the daemon's thread for commands, one at
+ * a time in the order they came.  MOVE_LOCAL: {"account","key"} ->
  * {"error":0,"path":the folder moved to,"count":the files moved}.
  */
 int
@@ -375,9 +401,12 @@ cl_control_command(
 	if (answer == NULL)
 		return EINVAL;
 	*answer = NULL;
-	if (op != CL_OP_MOVE_LOCAL)
-		return ENOTSUP;
-	error = control_move(json, answer);
+	if (op == CL_OP_DOWNLOAD)
+		error = control_download(json, answer);
+	else if (op == CL_OP_MOVE_LOCAL)
+		error = control_move(json, answer);
+	else
+		error = ENOTSUP;
 	return error;
 }
 
@@ -2403,7 +2432,7 @@ control_refused(
 	return 0;
 }
 
-/* DOWNLOAD: {"path"}: 0 once the fetching has begun. */
+/* DOWNLOAD: {"path"}: 0 once the fetching has begun or waits its turn. */
 static int
 control_download(
 	struct mj_value *json,
@@ -2418,7 +2447,7 @@ control_download(
 	if (request.path == NULL)
 		return EINVAL;
 	(void)cl_run_each(control_download_each, &request);
-	control_set_free(&request.files);
+	control_wants_free(&request.wants);
 	if (request.found == 0)
 		return EINVAL;
 	if (request.error != 0)
@@ -2446,11 +2475,9 @@ control_download_each(
 	struct control_path *request;
 	struct cl_seen seen;
 	char object[1025];
-	size_t at;
-	size_t started;
 	int under;
 	int differs;
-	int first;
+	int folder;
 	int error;
 
 	request = context;
@@ -2460,6 +2487,7 @@ control_download_each(
 	request->found = 1;
 
 	/* The file, or every file in the folder. */
+	folder = 0;
 	cl_account_lock(view->account);
 	error = control_resolve(view, request->path, &seen, object, sizeof(object));
 	differs = strcmp(view->path, request->path);
@@ -2467,29 +2495,168 @@ control_download_each(
 		error = EINVAL;
 	if (error == 0 && (seen.kind == CL_DOCUMENT || seen.kind == CL_SHORTCUT))
 		error = EPERM;
-	if (error == 0 && seen.kind == CL_FOLDER)
-		error = control_files_below(view->account, object, &request->files, 0U);
-	else if (error == 0)
-		error = control_set_add(&request->files, object);
+	if (error == 0 && seen.kind == CL_FOLDER) {
+		folder = 1;
+		error = control_files_below(view->account, object, &request->wants, 0U);
+	} else if (error == 0) {
+		error = control_want_add(&request->wants, &seen);
+	}
 	cl_account_unlock(view->account);
-	if (error != 0) {
-		request->error = error;
-		return 1;
+
+	/* Asked for outside the lock. */
+	if (error == 0)
+		error = control_download_begin(view, &request->wants, folder);
+	request->error = error;
+	return 1;
+}
+
+/*
+ * Starts the fetching of the files not here whole yet, or queues them: nothing
+ * when they cannot all fit.  One file asked alone, with few being fetched,
+ * starts at once, so that an error to start it is told.
+ */
+static int
+control_download_begin(
+	struct cl_run_view *view,
+	struct control_wants *wants,
+	int folder)
+{
+	struct control_want moved;
+	struct cl_fetch_ask *asks;
+	uint64_t total;
+	uint64_t room;
+	size_t count;
+	size_t jobs;
+	size_t at;
+	int leaving;
+	int present;
+	int error;
+
+	/* Those to fetch move to the front; an account being taken away ends the look. */
+	count = 0U;
+	total = 0ULL;
+	for (at = 0U; at < wants->count; at++) {
+		if (at % 64U == 0U) {
+			leaving = cl_run_leaving(view);
+			if (leaving != 0)
+				return EBUSY;
+		}
+		present = control_want_present(view, &wants->items[at]);
+		if (present != 0)
+			continue;
+		moved = wants->items[count];
+		wants->items[count] = wants->items[at];
+		wants->items[at] = moved;
+		total = wants->items[count].size > UINT64_MAX - total ? UINT64_MAX : total + wants->items[count].size;
+		count++;
 	}
 
-	/* Each asked for outside the lock; one that cannot start does not stop the others. */
-	first = 0;
-	started = 0U;
-	for (at = 0; at < request->files.count; at++) {
-		error = control_fetch_start(view, request->files.items[at]);
-		if (error == 0)
-			started++;
-		else if (first == 0)
-			first = error;
+	/* Nothing begins when they cannot all fit. */
+	error = cl_store_room(view->store, &room);
+	if (error != 0)
+		return error;
+	if (total > room)
+		return ENOSPC;
+	cl_run_no_room(view, 0);
+	if (count == 0U)
+		return 0;
+
+	/* A paused account keeps them waiting from now on, not from the keeper's next look. */
+	if (view->paused != 0)
+		cl_fetch_hold(view->fetch, 1);
+	(void)pthread_mutex_lock(&view->mount->lock);
+
+	jobs = cl_fetch_jobs_locked(view->mount);
+
+	(void)pthread_mutex_unlock(&view->mount->lock);
+	if (folder == 0 && view->paused == 0 && jobs < CL_FETCH_ASKED_JOBS) {
+		error = control_fetch_start(view->fetch, view->id, wants->items[0].object, 0);
+		return error;
 	}
-	if (started == 0U)
-		request->error = first;
-	return 1;
+
+	/* The others wait their turn. */
+	asks = malloc(count * sizeof(*asks));
+	if (asks == NULL)
+		return ENOMEM;
+	for (at = 0U; at < count; at++) {
+		asks[at].node = wants->items[at].node;
+		asks[at].size = wants->items[at].size;
+	}
+	error = cl_fetch_ask(view->fetch, asks, count, control_begin, view->id);
+	free(asks);
+	return error;
+}
+
+/* 1 when the store holds the whole of the version the tree told of. */
+static int
+control_want_present(
+	struct cl_run_view *view,
+	const struct control_want *want)
+{
+	struct cl_copy copy;
+	const char *version;
+	int differs;
+	int present;
+	int error;
+
+	memset(&copy, 0, sizeof(copy));
+	error = cl_store_copy(view->store, want->object, &copy);
+	if (error != 0)
+		return 0;
+	version = copy.version != NULL ? copy.version : "";
+	differs = strcmp(version, want->version);
+	present = copy.ranges.whole != 0U && copy.size == want->size && differs == 0;
+	cl_copy_clear(&copy);
+	return present;
+}
+
+/* Adds a file of a DOWNLOAD, copying what the tree told; the account is locked. */
+static int
+control_want_add(
+	struct control_wants *wants,
+	const struct cl_seen *seen)
+{
+	struct control_want *grown;
+	struct control_want *want;
+	size_t room;
+
+	/* Room for one more. */
+	if (wants->count == wants->room) {
+		room = wants->room == 0U ? 64U : wants->room * 2U;
+		grown = realloc(wants->items, room * sizeof(*grown));
+		if (grown == NULL)
+			return ENOMEM;
+		wants->items = grown;
+		wants->room = room;
+	}
+
+	/* Counted before the copies are checked, so that a failed one is freed too. */
+	want = &wants->items[wants->count];
+	want->node = seen->node;
+	want->size = seen->size;
+	want->object = strdup(seen->object);
+	want->version = strdup(seen->version != NULL ? seen->version : "");
+	wants->count++;
+	if (want->object == NULL || want->version == NULL)
+		return ENOMEM;
+
+	/* Succeeded: added. */
+	return 0;
+}
+
+/* Frees the files of a DOWNLOAD. */
+static void
+control_wants_free(
+	struct control_wants *wants)
+{
+	size_t at;
+
+	for (at = 0U; at < wants->count; at++) {
+		free(wants->items[at].object);
+		free(wants->items[at].version);
+	}
+	free(wants->items);
+	memset(wants, 0, sizeof(*wants));
 }
 
 /* Collects the files inside a folder.  The account is locked. */
@@ -2497,7 +2664,7 @@ static int
 control_files_below(
 	struct cl_account *account,
 	const char *object,
-	struct control_set *files,
+	struct control_wants *wants,
 	unsigned depth)
 {
 	struct cl_seen child;
@@ -2519,9 +2686,9 @@ control_files_below(
 		(void)snprintf(inside, sizeof(inside), "%s", child.object);
 		error = 0;
 		if (child.kind == CL_FOLDER)
-			error = control_files_below(account, inside, files, depth + 1U);
+			error = control_files_below(account, inside, wants, depth + 1U);
 		else if (child.kind == CL_FILE)
-			error = control_set_add(files, inside);
+			error = control_want_add(wants, &child);
 		if (error != 0)
 			return error;
 	}
@@ -2533,8 +2700,10 @@ control_files_below(
 /* Asks the fetch threads for a whole file, to be tried CONTROL_FETCH_TRIES times. */
 static int
 control_fetch_start(
-	struct cl_run_view *view,
-	const char *object)
+	struct cl_fetch *fetcher,
+	const char *account,
+	const char *object,
+	int asked)
 {
 	struct control_fetch *fetch;
 	int error;
@@ -2542,14 +2711,15 @@ control_fetch_start(
 	fetch = calloc(1U, sizeof(*fetch));
 	if (fetch == NULL)
 		return ENOMEM;
-	(void)snprintf(fetch->account, sizeof(fetch->account), "%s", view->id);
+	(void)snprintf(fetch->account, sizeof(fetch->account), "%s", account);
 	fetch->object = strdup(object);
 	fetch->tries = 1U;
+	fetch->asked = asked;
 	if (fetch->object == NULL) {
 		control_fetch_free(fetch);
 		return ENOMEM;
 	}
-	error = cl_fetch_whole(view->fetch, object, control_fetched, fetch);
+	error = cl_fetch_whole(fetcher, object, control_fetched, fetch);
 	if (error != 0) {
 		control_fetch_free(fetch);
 		return error;
@@ -2559,9 +2729,23 @@ control_fetch_start(
 	return 0;
 }
 
+/* The next file of the queue (cl_fetch_ask) begins; context is the account id. */
+static int
+control_begin(
+	void *context,
+	struct cl_fetch *fetch,
+	const char *object)
+{
+	int error;
+
+	error = control_fetch_start(fetch, context, object, 1);
+	return error;
+}
+
 /*
  * A download ended, on a thread of fetch.  One that failed is tried again, so
- * that a file that cannot be had shows among the failed rows.
+ * that a file that cannot be had shows among the failed rows; without room
+ * nothing more is tried, and one from the queue waits there for the network.
  */
 static void
 control_fetched(
@@ -2571,7 +2755,11 @@ control_fetched(
 	struct control_fetch *fetch;
 
 	fetch = context;
-	if (error == 0 || error == ECANCELED || error == ENETUNREACH || fetch->tries >= CONTROL_FETCH_TRIES) {
+	if (error == ENOSPC)
+		(void)cl_run_each(control_no_room_each, fetch);
+	if (error == ENETUNREACH && fetch->asked != 0)
+		(void)cl_run_each(control_requeue_each, fetch);
+	if (error == 0 || error == ENOSPC || error == ECANCELED || error == ENETUNREACH || fetch->tries >= CONTROL_FETCH_TRIES) {
 		control_fetch_free(fetch);
 		return;
 	}
@@ -2579,6 +2767,64 @@ control_fetched(
 	(void)cl_run_each(control_fetched_each, fetch);
 	if (fetch->queued == 0)
 		control_fetch_free(fetch);
+}
+
+/* The account of a download that found no room: the files waiting are let go. */
+static int
+control_no_room_each(
+	void *context,
+	struct cl_run_view *view)
+{
+	struct control_fetch *fetch;
+	struct cl_seen seen;
+	unsigned at;
+	int differs;
+	int error;
+
+	fetch = context;
+	differs = strcmp(fetch->account, view->id);
+	if (differs != 0)
+		return 0;
+	cl_fetch_unask(view->fetch, NULL, 0U);
+	cl_run_no_room(view, 1);
+
+	/* It is not tried again, so it is counted as one that shows among the failed rows. */
+	cl_account_lock(view->account);
+	error = cl_tree_get(view->account->tree, fetch->object, &seen);
+	for (at = 1U; error == 0 && at < CL_ACCOUNT_FETCH_FAIL_THRESHOLD; at++)
+		cl_account_record_fetch_fail(view->account, seen.node, "disk");
+	cl_account_unlock(view->account);
+	return 1;
+}
+
+/* The account of a download that found no network: the file waits in the queue again. */
+static int
+control_requeue_each(
+	void *context,
+	struct cl_run_view *view)
+{
+	struct control_fetch *fetch;
+	struct cl_fetch_ask ask;
+	struct cl_seen seen;
+	int differs;
+	int error;
+
+	fetch = context;
+	differs = strcmp(fetch->account, view->id);
+	if (differs != 0)
+		return 0;
+	cl_account_lock(view->account);
+	error = cl_tree_get(view->account->tree, fetch->object, &seen);
+	if (error == 0) {
+		ask.node = seen.node;
+		ask.size = seen.size;
+	}
+	cl_account_unlock(view->account);
+	if (error != 0)
+		return 1;
+	cl_fetch_rest(view->fetch, CONTROL_REST_MS);
+	(void)cl_fetch_ask(view->fetch, &ask, 1U, control_begin, view->id);
+	return 1;
 }
 
 /* The account of the download: another try queued on its sending thread. */
@@ -2710,6 +2956,8 @@ control_free_each(
 	}
 	cl_account_unlock(view->account);
 	(void)pthread_mutex_unlock(&view->mount->choosing);
+	if (request->count > 0U)
+		cl_run_no_room(view, 0);
 	request->error = error;
 	return 1;
 }
@@ -2984,7 +3232,7 @@ control_again_fetch(
 		(void)snprintf(object, sizeof(object), "%s", seen.object);
 	cl_account_unlock(view->account);
 	if (error == 0)
-		error = control_fetch_start(view, object);
+		error = control_fetch_start(view->fetch, view->id, object, 0);
 	return error;
 }
 

@@ -73,12 +73,12 @@ struct ol_daemon_kind {
 	int (*begin)(struct ol_worker *worker);				/* the thread's start: 0, or errno (phase broken) */
 	void (*round)(struct ol_worker *worker, unsigned why, struct ol_outcome *outcome);
 	void (*end)(struct ol_worker *worker);
-	int (*command)(struct ol_worker *worker, unsigned op, struct mj_value *json, struct mj_value **answer);	/* on a thread of the account's own for these, one at a time in their order; begin, round, hold and end may run meanwhile, so the kind keeps what it uses from going, but nothing runs after the last end */
+	int (*command)(struct ol_worker *worker, unsigned op, struct mj_value *json, struct mj_value **answer);	/* on a thread of the account's own for these, one at a time in their order; begin, round, hold and end may run meanwhile, so the kind keeps what it uses from going, but nothing runs after the last end; one that names no account goes to any account running */
 	int64_t front_ms, back_ms, battery_ms;
 	const char *background;			/* a settings key: 1 keeps the daemon although no account needs it; NULL: none */
 	const char *program;			/* started when a notification is pressed and notified is NULL */
 	struct ol_extra *(*extra)(size_t *count);	/* accounts accountd does not know (IMAP by hand), one malloc'd block; the daemon frees the block and each settings; NULL: none */
-	int (*urgent)(struct ol_worker *worker, unsigned op, struct mj_value *json, struct mj_value **answer);	/* a kind's op, on the main thread and at once; ENOTSUP: goes to command */
+	int (*urgent)(struct ol_worker *worker, unsigned op, struct mj_value *json, struct mj_value **answer);	/* a kind's op, on the main thread and at once; ENOTSUP: goes to command (naming no account: NULL worker) */
 	int64_t (*tick)(struct ol_daemon *daemon, struct kl_system *system, int64_t now);	/* on the main thread, no account needed; returns when to be called next */
 	void (*notified)(struct ol_daemon *daemon, const struct kl_notify_event *event);	/* on the main thread */
 	int (*unsent)(struct ol_worker *worker, struct ol_unsent *unsent);	/* gathered without network */

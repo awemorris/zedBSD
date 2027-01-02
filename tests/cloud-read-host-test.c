@@ -38,6 +38,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -133,6 +134,21 @@ static void test_whole(const char *base);
 static long memory_line(const char *name);
 static void test_one_gibibyte(const char *base);
 static void run_alone(const char *base, const char *group);
+struct asking;
+static void asking_start(void);
+static unsigned asking_begun(void);
+static unsigned asking_done(void);
+static unsigned asking_failed(void);
+static int asking_begin(void *context, struct cl_fetch *fetch, const char *object);
+static void asking_ended(void *context, int error);
+static void put_small(struct cl_model *model, unsigned count, char (*ids)[128]);
+static void asks_of(struct env *env, char (*ids)[128], unsigned count, struct cl_fetch_ask *asks);
+static int until_done(unsigned want);
+static long open_files(void);
+static void test_asked_many(const char *base);
+static void test_asked_queue(const char *base);
+static void test_asked_beside_program(const char *base);
+static void test_asked_closed(const char *base);
 
 /* The monotonic clock in milliseconds, ahead by what the tests added. */
 static int64_t
@@ -1900,6 +1916,387 @@ test_release_and_open_cross(
 	cl_model_destroy(&model);
 }
 
+/* What the fetcher did with the files asked for (cl_fetch_ask). */
+static struct asking {
+	pthread_mutex_t lock;
+	unsigned begun;			/* calls of begin */
+	unsigned done;			/* ends told */
+	unsigned failed;		/* ... with an error */
+	int refuse;			/* begin answers ENOSPC once */
+} asking = { PTHREAD_MUTEX_INITIALIZER, 0U, 0U, 0U, 0 };
+
+/* Starts counting again. */
+static void
+asking_start(void)
+{
+	(void)pthread_mutex_lock(&asking.lock);
+	asking.begun = 0U;
+	asking.done = 0U;
+	asking.failed = 0U;
+	asking.refuse = 0;
+	(void)pthread_mutex_unlock(&asking.lock);
+}
+
+/* How many times begin was called. */
+static unsigned
+asking_begun(void)
+{
+	unsigned begun;
+
+	(void)pthread_mutex_lock(&asking.lock);
+	begun = asking.begun;
+	(void)pthread_mutex_unlock(&asking.lock);
+	return begun;
+}
+
+/* How many fetches ended. */
+static unsigned
+asking_done(void)
+{
+	unsigned done;
+
+	(void)pthread_mutex_lock(&asking.lock);
+	done = asking.done;
+	(void)pthread_mutex_unlock(&asking.lock);
+	return done;
+}
+
+/* How many of them failed. */
+static unsigned
+asking_failed(void)
+{
+	unsigned failed;
+
+	(void)pthread_mutex_lock(&asking.lock);
+	failed = asking.failed;
+	(void)pthread_mutex_unlock(&asking.lock);
+	return failed;
+}
+
+/* The begin of cl_fetch_ask, as the control gives it: the file is asked for whole. */
+static int
+asking_begin(
+	void *context,
+	struct cl_fetch *fetch,
+	const char *object)
+{
+	int refuse;
+	int error;
+
+	CHECK(strcmp((const char *)context, "acct") == 0);
+	(void)pthread_mutex_lock(&asking.lock);
+	asking.begun++;
+	refuse = asking.refuse;
+	asking.refuse = 0;
+	(void)pthread_mutex_unlock(&asking.lock);
+	if (refuse != 0)
+		return ENOSPC;
+	error = cl_fetch_whole(fetch, object, asking_ended, NULL);
+
+	/* One that did not start, as when the fetcher closes meanwhile, is told no end. */
+	if (error != 0) {
+		(void)pthread_mutex_lock(&asking.lock);
+		asking.begun--;
+		(void)pthread_mutex_unlock(&asking.lock);
+	}
+	return error;
+}
+
+/* The end of one of them. */
+static void
+asking_ended(
+	void *context,
+	int error)
+{
+	(void)context;
+	(void)pthread_mutex_lock(&asking.lock);
+	asking.done++;
+	if (error != 0)
+		asking.failed++;
+	(void)pthread_mutex_unlock(&asking.lock);
+}
+
+/* Small files of 5 bytes at the top of the service. */
+static void
+put_small(
+	struct cl_model *model,
+	unsigned count,
+	char (*ids)[128])
+{
+	char name[32];
+	unsigned i;
+
+	for (i = 0U; i < count; i++) {
+		(void)snprintf(name, sizeof(name), "s%03u.bin", i);
+		CHECK(cl_model_put_file(model, model->root_id, name, "small", 5U, 1000, ids[i]) == 0);
+	}
+}
+
+/* The nodes of the files, as cl_fetch_ask takes them. */
+static void
+asks_of(
+	struct env *env,
+	char (*ids)[128],
+	unsigned count,
+	struct cl_fetch_ask *asks)
+{
+	struct cl_seen seen;
+	unsigned i;
+
+	cl_account_lock(env->account);
+	for (i = 0U; i < count; i++) {
+		CHECK(cl_tree_get(env->account->tree, ids[i], &seen) == 0);
+		asks[i].node = seen.node;
+		asks[i].size = seen.size;
+	}
+	cl_account_unlock(env->account);
+}
+
+/* Waits until want fetches ended; 0 when they did not in time. */
+static int
+until_done(
+	unsigned want)
+{
+	unsigned waited;
+
+	for (waited = 0U; waited < 3000U; waited++) {
+		if (asking_done() >= want)
+			return 1;
+		(void)usleep(10000U);
+	}
+	return 0;
+}
+
+/* How many files this process has open (the reading of the list itself counted too). */
+static long
+open_files(void)
+{
+	struct dirent *entry;
+	DIR *list;
+	long count;
+
+	list = opendir("/proc/self/fd");
+	CHECK(list != NULL);
+	count = 0L;
+	while ((entry = readdir(list)) != NULL) {
+		if (entry->d_name[0] != '.')
+			count++;
+	}
+	(void)closedir(list);
+	return count;
+}
+
+/*
+ * 200 files asked at once all come, with only a few open at a time: the
+ * process may hold 40 more files than it did.
+ */
+static void
+test_asked_many(
+	const char *base)
+{
+	struct cl_model model;
+	struct env env;
+	struct cl_fetch_ask asks[200];
+	static char ids[200][128];
+	struct rlimit before;
+	struct rlimit tight;
+	long start;
+	long most;
+	unsigned waited;
+	unsigned i;
+
+	cl_model_init(&model, 'q', 0, 0, 0U);
+	put_small(&model, 200U, ids);
+	env_open(&env, base, "asked_many", &model);
+	env_round(&env);
+	asks_of(&env, ids, 200U, asks);
+	asking_start();
+
+	start = open_files();
+	CHECK(getrlimit(RLIMIT_NOFILE, &before) == 0);
+	tight = before;
+	tight.rlim_cur = (rlim_t)start + 40U;
+	CHECK(setrlimit(RLIMIT_NOFILE, &tight) == 0);
+	CHECK(cl_fetch_ask(env.fetch, asks, 200U, asking_begin, "acct") == 0);
+	most = 0L;
+	/* Every file is written and recorded; a busy disk takes a while over 200. */
+	for (waited = 0U; waited < 60000U && asking_done() < 200U; waited++) {
+		if (open_files() - start > most)
+			most = open_files() - start;
+		(void)usleep(1000U);
+	}
+	CHECK(setrlimit(RLIMIT_NOFILE, &before) == 0);
+	printf("cloud-read: asked_many, most files open over the start: %ld\n", most);
+	CHECK(asking_done() == 200U);
+	CHECK(asking_failed() == 0U);
+	CHECK(most <= 20L);
+	for (i = 0U; i < 200U; i++)
+		expect_whole_copy(&env, ids[i]);
+
+	env_close(&env);
+	cl_model_destroy(&model);
+}
+
+/* The queue: held, resting, refused by begin, asked twice, taken back. */
+static void
+test_asked_queue(
+	const char *base)
+{
+	struct cl_model model;
+	struct env env;
+	struct cl_fetch_ask asks[10];
+	struct cl_fetch_ask none;
+	static char ids[10][128];
+
+	cl_model_init(&model, 'q', 0, 0, 0U);
+	put_small(&model, 10U, ids);
+	env_open(&env, base, "asked_queue", &model);
+	env_round(&env);
+	asks_of(&env, ids, 10U, asks);
+	asking_start();
+
+	/* Held: nothing begins; a file asked twice is there once. */
+	cl_fetch_hold(env.fetch, 1);
+	CHECK(cl_fetch_ask(env.fetch, asks, 2U, asking_begin, "acct") == 0);
+	CHECK(cl_fetch_ask(env.fetch, asks, 1U, asking_begin, "acct") == 0);
+	(void)usleep(300000U);
+	CHECK(asking_begun() == 0U);
+	cl_fetch_hold(env.fetch, 0);
+	CHECK(until_done(2U));
+	(void)usleep(100000U);
+	CHECK(asking_begun() == 2U);
+
+	/* A rest of a minute: nothing begins until it is over. */
+	cl_fetch_rest(env.fetch, 60000);
+	CHECK(cl_fetch_ask(env.fetch, asks + 2, 1U, asking_begin, "acct") == 0);
+	(void)usleep(300000U);
+	CHECK(asking_begun() == 2U);
+	test_advance(60001);
+	CHECK(until_done(3U));
+
+	/* begin cannot start one for want of room: it waits half a minute, then goes. */
+	(void)pthread_mutex_lock(&asking.lock);
+	asking.refuse = 1;
+	(void)pthread_mutex_unlock(&asking.lock);
+	CHECK(cl_fetch_ask(env.fetch, asks + 3, 1U, asking_begin, "acct") == 0);
+	(void)usleep(300000U);
+	CHECK(asking_begun() == 4U && asking_done() == 3U);
+	test_advance(30001);
+	CHECK(until_done(4U));
+	CHECK(asking_begun() == 5U);
+
+	/* One of three taken back, then all. */
+	cl_fetch_hold(env.fetch, 1);
+	CHECK(cl_fetch_ask(env.fetch, asks + 4, 3U, asking_begin, "acct") == 0);
+	cl_fetch_unask(env.fetch, &asks[5].node, 1U);
+	cl_fetch_hold(env.fetch, 0);
+	CHECK(until_done(6U));
+	(void)usleep(100000U);
+	CHECK(asking_done() == 6U);
+	expect_whole_copy(&env, ids[4]);
+	expect_whole_copy(&env, ids[6]);
+	expect_no_copy(&env, ids[5]);
+	cl_fetch_hold(env.fetch, 1);
+	CHECK(cl_fetch_ask(env.fetch, asks + 7, 2U, asking_begin, "acct") == 0);
+	cl_fetch_unask(env.fetch, NULL, 0U);
+	cl_fetch_hold(env.fetch, 0);
+	(void)usleep(300000U);
+	CHECK(asking_done() == 6U);
+	expect_no_copy(&env, ids[7]);
+	expect_no_copy(&env, ids[8]);
+
+	/* A node that is gone is dropped. */
+	none.node = 999999999ULL;
+	none.size = 5U;
+	CHECK(cl_fetch_ask(env.fetch, &none, 1U, asking_begin, "acct") == 0);
+	CHECK(cl_fetch_ask(env.fetch, asks + 9, 1U, asking_begin, "acct") == 0);
+	CHECK(until_done(7U));
+	CHECK(asking_failed() == 0U);
+	CHECK(asking_begun() == 8U);
+
+	env_close(&env);
+	cl_model_destroy(&model);
+}
+
+/* A program's read is answered while the files asked for still wait. */
+static void
+test_asked_beside_program(
+	const char *base)
+{
+	struct cl_model model;
+	struct env env;
+	struct fake_file *file;
+	struct cl_fetch_ask asks[20];
+	static char ids[20][128];
+	struct cl_model_fault fault;
+	unsigned char *big;
+	char big_id[128];
+
+	cl_model_init(&model, 'q', 0, 0, 0U);
+	put_small(&model, 20U, ids);
+	big = pattern(2U * MEBIBYTE, 3U);
+	put_big(&model, "p.bin", big, 2U * MEBIBYTE, big_id);
+	env_open(&env, base, "asked_program", &model);
+	env_round(&env);
+	asks_of(&env, ids, 20U, asks);
+	asking_start();
+
+	memset(&fault, 0, sizeof(fault));
+	fault.active = 1;
+	fault.op_filter = 8;
+	fault.kind = CL_MODEL_FAULT_NONE;
+	fault.outcome_kind = OL_DONE;
+	fault.delay_ms = 200;
+	fault.sticky = 1;
+	cl_model_add_fault(&model, &fault);
+	CHECK(cl_fetch_ask(env.fetch, asks, 20U, asking_begin, "acct") == 0);
+	(void)usleep(100000U);
+	CHECK(fake_open(env.session, "p.bin", 0U, &file) == 0);
+	CHECK(read_range(file, 0ULL, MEBIBYTE, big) == 0);
+	CHECK(asking_done() < 20U);
+	fake_close(file);
+	CHECK(until_done(20U));
+	cl_model_clear_faults(&model);
+
+	env_close(&env);
+	free(big);
+	cl_model_destroy(&model);
+}
+
+/* Closing with most of the queue waiting ends what began, and drops the rest. */
+static void
+test_asked_closed(
+	const char *base)
+{
+	struct cl_model model;
+	struct env env;
+	struct cl_fetch_ask asks[100];
+	static char ids[100][128];
+	struct cl_model_fault fault;
+
+	cl_model_init(&model, 'q', 0, 0, 0U);
+	put_small(&model, 100U, ids);
+	env_open(&env, base, "asked_closed", &model);
+	env_round(&env);
+	asks_of(&env, ids, 100U, asks);
+	asking_start();
+
+	memset(&fault, 0, sizeof(fault));
+	fault.active = 1;
+	fault.op_filter = 8;
+	fault.kind = CL_MODEL_FAULT_NONE;
+	fault.outcome_kind = OL_DONE;
+	fault.delay_ms = 300;
+	fault.sticky = 1;
+	cl_model_add_fault(&model, &fault);
+	CHECK(cl_fetch_ask(env.fetch, asks, 100U, asking_begin, "acct") == 0);
+	(void)usleep(100000U);
+	env_close(&env);
+	CHECK(asking_begun() < 100U);
+	CHECK(asking_done() == asking_begun());
+	cl_model_destroy(&model);
+}
+
 int
 main(
 	int argc,
@@ -1947,6 +2344,14 @@ main(
 	printf("cloud-read: read_ahead ok\n");
 	test_whole(base);
 	printf("cloud-read: whole ok\n");
+	test_asked_many(base);
+	printf("cloud-read: asked_many ok\n");
+	test_asked_queue(base);
+	printf("cloud-read: asked_queue ok\n");
+	test_asked_beside_program(base);
+	printf("cloud-read: asked_beside_program ok\n");
+	test_asked_closed(base);
+	printf("cloud-read: asked_closed ok\n");
 	run_alone(base, "gibibyte");
 	printf("cloud-read: one_gibibyte ok\n");
 	printf("cloud-read: PASS\n");

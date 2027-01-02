@@ -88,5 +88,6 @@ int cl_store_strays(struct cl_store *store, size_t *at, uint64_t *file, uint64_t
 int cl_store_open_stray(struct cl_store *store, uint64_t file, int *descriptor);
 int cl_store_rescue(struct cl_store *store, struct ol_cancel *cancel, unsigned *moved);
 int cl_store_make_room(struct cl_store *store, uint64_t bytes, uint64_t *freed);
+int cl_store_room(struct cl_store *store, uint64_t *bytes);	/* what a download may take: free and unused copies above what stays free; 0 when short */
 
 #endif
