@@ -371,18 +371,6 @@ click(int32_t x, int32_t y)
 	(void)button_at(x, y, KWL_BUTTON_LEFT, 0U);
 }
 
-/* Clicks the middle of an item logged since a mark; 0 when there is none. */
-static int
-click_item(long mark, const char *name)
-{
-	struct kwl_status_rect rect;
-
-	if (!item_at(mark, name, &rect))
-		return 0;
-	click(rect.x + rect.width / 2, rect.y + rect.height / 2);
-	return 1;
-}
-
 /* Closes everything and forgets what the stubs saw; opens on the anchor at the page. */
 static long
 reopen(enum kwl_status_page page)
@@ -722,7 +710,7 @@ test_pages(void)
 	{
 		struct kwl_client client;
 		struct kwl_object window;
-		struct kwl_role role;
+		struct kwl_object role;
 
 		memset(&client, 0, sizeof(client));
 		memset(&window, 0, sizeof(window));
@@ -844,6 +832,7 @@ test_lower(void)
 	check(drawn("Fake") && drawn("Settings"), "the head is drawn");
 
 	/* Every way of closing calls closed once. */
+	kwl_status_panel_dismiss(&server, "test");
 	stub_closed = 0U;
 	(void)reopen(KWL_STATUS_WIFI);
 	click(100, 900);
