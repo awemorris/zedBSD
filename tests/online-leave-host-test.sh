@@ -183,7 +183,11 @@ EOF
 
 RUN=$(mktemp -d "$OUT/r.XXXXXX")
 mkdir -p "$ROOT/build/tmp"
-HOMES=$(mktemp -d "$ROOT/build/tmp/l.XXX")
+# The control socket's path must fit a socket's name however long the tree's
+# is, so the test runs beside the homes and names them through the current
+# directory.
+cd "$ROOT/build/tmp"
+HOMES=/proc/self/cwd/$(mktemp -d l.XXX)
 mkdir -p "$RUN/certs"
 online_fake_certs "$RUN/certs"
 
