@@ -739,8 +739,6 @@ top_draw_tile(
 
 	/* What cannot be used has faint words on the same card. */
 	alpha = 1.0f;
-
-	/* Faint words say that a press cannot switch it. */
 	if (tile->usable == 0U || tile->faint != 0U)
 		alpha = 0.45f;
 
