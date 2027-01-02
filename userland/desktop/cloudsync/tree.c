@@ -162,13 +162,13 @@ struct tree_obj {
 	const char *eff_name;
 	const char *eff_version;
 	const char *eff_url;
-	struct tree_obj *eff_parent_obj;
+	uint32_t eff_parent;		/* the folder it lies in once the changes are laid over; 0: none */
 	struct tree_obj *replaces_obj;
 
 	/* Intrusive effective-parent children list for subtree walks. */
-	struct tree_obj *eff_children_head;
-	struct tree_obj *eff_prev;
-	struct tree_obj *eff_next;
+	uint32_t eff_children_head;
+	uint32_t eff_prev;
+	uint32_t eff_next;
 
 	/* Intrusive replacement-target tracking list. */
 	struct tree_obj *repl_head;
@@ -281,8 +281,8 @@ static void tree_free_write(struct tree_write *write_rec);
 static void tree_free_obj(struct cl_tree *tree, struct tree_obj *obj);
 static int tree_edit_cmp(const void *a, const void *b);
 static int tree_stage_input(struct cl_tree *tree, const struct cl_item *item, const struct cl_change *changes, size_t count, const struct cl_write *write, struct tree_stage *stage);
-static void tree_eff_attach(struct tree_obj *parent, struct tree_obj *child);
-static void tree_eff_detach(struct tree_obj *child);
+static void tree_eff_attach(struct cl_tree *tree, struct tree_obj *parent, struct tree_obj *child);
+static void tree_eff_detach(struct cl_tree *tree, struct tree_obj *child);
 static void tree_repl_attach(struct tree_obj *target, struct tree_obj *replacer);
 static void tree_repl_detach(struct tree_obj *replacer);
 static void tree_shown_attach(struct tree_obj *parent, struct tree_obj *child);
@@ -861,11 +861,11 @@ cl_tree_became(
 	}
 
 	/* Moves all effective-parent children from obj_from to obj_to. */
-	child = obj_from->eff_children_head;
+	child = tree_at(tree, obj_from->eff_children_head);
 	while (child != NULL) {
-		next = child->eff_next;
-		tree_eff_detach(child);
-		tree_eff_attach(obj_to, child);
+		next = tree_at(tree, child->eff_next);
+		tree_eff_detach(tree, child);
+		tree_eff_attach(tree, obj_to, child);
 		child = next;
 	}
 
@@ -902,7 +902,7 @@ cl_tree_became(
 		tree_svc_detach(tree, obj_from);
 		tree->service_item_count--;
 	}
-	tree_eff_detach(obj_from);
+	tree_eff_detach(tree, obj_from);
 	tree_repl_detach(obj_from);
 	tree_object_unlink(tree, obj_from);
 	tree_free_obj(tree, obj_from);
@@ -912,7 +912,7 @@ cl_tree_became(
 	error = tree_update_after_mutation(tree, seeds, 1U);
 	if (error != 0)
 		return error;
-	for (child = obj_to->eff_children_head; child != NULL; child = child->eff_next) {
+	for (child = tree_at(tree, obj_to->eff_children_head); child != NULL; child = tree_at(tree, child->eff_next)) {
 		error = tree_propagate_subtree(tree, child);
 		if (error != 0)
 			return error;
@@ -1296,7 +1296,7 @@ cl_tree_again_end(
 		obj->eff_name = NULL;
 		obj->eff_version = NULL;
 		obj->eff_url = NULL;
-		tree_eff_detach(obj);
+		tree_eff_detach(tree, obj);
 		tree_repl_detach(obj);
 		tree_node_set(tree, obj, 0ULL);
 		error = tree_push_work(&seeds, &seed_count, &seed_cap, obj);
@@ -2540,41 +2540,66 @@ tree_stage_input(
 /* Links child into parent's intrusive effective-children list. */
 static void
 tree_eff_attach(
+	struct cl_tree *tree,
 	struct tree_obj *parent,
 	struct tree_obj *child)
 {
-	if (child->eff_parent_obj == parent)
+	struct tree_obj *first;
+	uint32_t number;
+
+	/* A child already there stays where it is in the list; no folder is number 0. */
+	number = 0U;
+	if (parent != NULL)
+		number = parent->number;
+	if (child->eff_parent == number)
 		return;
-	tree_eff_detach(child);
-	child->eff_parent_obj = parent;
+
+	/* Leaves the old folder's list and takes the new folder. */
+	tree_eff_detach(tree, child);
+	child->eff_parent = number;
 	if (parent == NULL)
 		return;
-	child->eff_prev = NULL;
+
+	/* Puts the child at the head of the folder's list. */
+	child->eff_prev = 0U;
 	child->eff_next = parent->eff_children_head;
-	if (parent->eff_children_head != NULL)
-		parent->eff_children_head->eff_prev = child;
-	parent->eff_children_head = child;
+	if (parent->eff_children_head != 0U) {
+		first = tree_at(tree, parent->eff_children_head);
+		first->eff_prev = child->number;
+	}
+	parent->eff_children_head = child->number;
 }
 
 /* Unlinks child from its current effective-parent list. */
 static void
 tree_eff_detach(
+	struct cl_tree *tree,
 	struct tree_obj *child)
 {
 	struct tree_obj *parent;
+	struct tree_obj *other;
 
-	parent = child->eff_parent_obj;
+	/* An object with no folder is in no list. */
+	parent = tree_at(tree, child->eff_parent);
 	if (parent == NULL)
 		return;
-	if (child->eff_prev != NULL)
-		child->eff_prev->eff_next = child->eff_next;
-	else
+
+	/* Joins its neighbours, or gives the folder the next one as its first. */
+	if (child->eff_prev != 0U) {
+		other = tree_at(tree, child->eff_prev);
+		other->eff_next = child->eff_next;
+	} else {
 		parent->eff_children_head = child->eff_next;
-	if (child->eff_next != NULL)
-		child->eff_next->eff_prev = child->eff_prev;
-	child->eff_prev = NULL;
-	child->eff_next = NULL;
-	child->eff_parent_obj = NULL;
+	}
+	if (child->eff_next != 0U) {
+		other = tree_at(tree, child->eff_next);
+		other->eff_prev = child->eff_prev;
+	}
+	child->eff_prev = 0U;
+	child->eff_next = 0U;
+
+	/* The folder is left. */
+	child->eff_parent = 0U;
 }
 
 /* Links replacer into target's intrusive replacement list. */
@@ -2693,7 +2718,7 @@ tree_compute_overlay(
 	size_t prev_repl_count_old;
 	size_t prev_repl_count_new;
 
-	prev_eff_parent = obj->eff_parent_obj;
+	prev_eff_parent = tree_at(tree, obj->eff_parent);
 	prev_repl = obj->replaces_obj;
 	if (old_eff_parent_out != NULL)
 		*old_eff_parent_out = prev_eff_parent;
@@ -2828,8 +2853,8 @@ tree_compute_overlay(
 
 	/* Updates parent and replacement linkage while tracking whether replacement visibility toggled. */
 	if (eff_parent != prev_eff_parent) {
-		tree_eff_detach(obj);
-		tree_eff_attach(eff_parent, obj);
+		tree_eff_detach(tree, obj);
+		tree_eff_attach(tree, eff_parent, obj);
 	}
 	prev_repl_count_old = prev_repl != NULL ? prev_repl->replaced_by_count : 0U;
 	prev_repl_count_new = eff_replaces != NULL ? eff_replaces->replaced_by_count : 0U;
@@ -2974,7 +2999,7 @@ tree_resolve_cycles_from(
 				free(path);
 				return error;
 			}
-			cur = cur->eff_parent_obj;
+			cur = tree_at(tree, cur->eff_parent);
 		}
 		if (found_move == 0)
 			break;
@@ -3077,7 +3102,7 @@ tree_recompute_placement(
 	tree->visit_gen++;
 	gen = tree->visit_gen;
 	if (obj->exists != 0 && obj->replaced_by_count == 0U) {
-		cur = obj->eff_parent_obj;
+		cur = tree_at(tree, obj->eff_parent);
 		while (cur != NULL) {
 			if (cur == tree->root) {
 				reached_root = 1;
@@ -3096,16 +3121,16 @@ tree_recompute_placement(
 				break;
 			if (cur->has_local_content != 0)
 				under_local = 1;
-			cur = cur->eff_parent_obj;
+			cur = tree_at(tree, cur->eff_parent);
 		}
 		if (reached_root == 0 && hit_removed == 0 && under_local != 0)
 			reached_root = 2;
 		if (reached_root != 0)
-			new_shown_parent = obj->eff_parent_obj;
+			new_shown_parent = tree_at(tree, obj->eff_parent);
 		else if (hit_removed == 0 && obj->has_local_content != 0)
 			new_shown_parent = tree->root;
 	} else if (obj->removed_locally == 0) {
-		cur = obj->eff_parent_obj;
+		cur = tree_at(tree, obj->eff_parent);
 		while (cur != NULL && cur != tree->root) {
 			if (cur->visit_gen == gen)
 				break;
@@ -3114,7 +3139,7 @@ tree_recompute_placement(
 				hit_removed = 1;
 				break;
 			}
-			cur = cur->eff_parent_obj;
+			cur = tree_at(tree, cur->eff_parent);
 		}
 	}
 
@@ -3188,7 +3213,7 @@ tree_propagate_subtree(
 		    cur->subtree_removed_locally != old_rem ||
 		    cur->was_removed != old_self_rem ||
 		    cur->was_stopped != old_stopped) {
-			for (child = cur->eff_children_head; child != NULL; child = child->eff_next) {
+			for (child = tree_at(tree, cur->eff_children_head); child != NULL; child = tree_at(tree, child->eff_next)) {
 				if (child->bfs_gen != bfs_gen) {
 					child->bfs_gen = bfs_gen;
 					error = tree_push_work(&queue, &tail, &cap, child);
@@ -3307,7 +3332,7 @@ tree_update_after_mutation(
 		obj->was_stopped = new_stopped;
 		if (obj->shown_parent != NULL && obj->node == 0ULL && obj != tree->root)
 			tree_alloc_node(tree, obj);
-		if (obj->eff_children_head != NULL &&
+		if (obj->eff_children_head != 0U &&
 		    (obj->reachable_from_root != old_reach ||
 		     obj->subtree_removed_locally != old_rem ||
 		     obj->was_removed != old_self_rem ||
@@ -3315,7 +3340,7 @@ tree_update_after_mutation(
 		     obj->in_service_ring != 0)) {
 			struct tree_obj *child;
 
-			for (child = obj->eff_children_head; child != NULL; child = child->eff_next) {
+			for (child = tree_at(tree, obj->eff_children_head); child != NULL; child = tree_at(tree, child->eff_next)) {
 				error = tree_propagate_subtree(tree, child);
 				if (error != 0) {
 					free(work);
@@ -3630,7 +3655,7 @@ tree_try_gc_obj(
 	if (obj == NULL || obj == tree->root)
 		return;
 	if (obj->has_entry != 0 ||
-	    obj->eff_children_head != NULL ||
+	    obj->eff_children_head != 0U ||
 	    obj->svc_head != 0U ||
 	    obj->replaced_by_count > 0U ||
 	    obj->shown_children_head != NULL)
@@ -3642,7 +3667,7 @@ tree_try_gc_obj(
 		tree_shown_detach(obj);
 		tree->visible_count--;
 	}
-	tree_eff_detach(obj);
+	tree_eff_detach(tree, obj);
 	tree_repl_detach(obj);
 	tree_node_set(tree, obj, 0ULL);
 	tree_object_unlink(tree, obj);
