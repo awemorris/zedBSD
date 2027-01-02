@@ -163,7 +163,7 @@ struct tree_obj {
 	const char *eff_version;
 	const char *eff_url;
 	uint32_t eff_parent;		/* the folder it lies in once the changes are laid over; 0: none */
-	struct tree_obj *replaces_obj;
+	uint32_t replaces;		/* the object it takes the place of; 0: none */
 
 	/* Intrusive effective-parent children list for subtree walks. */
 	uint32_t eff_children_head;
@@ -171,9 +171,9 @@ struct tree_obj {
 	uint32_t eff_next;
 
 	/* Intrusive replacement-target tracking list. */
-	struct tree_obj *repl_head;
-	struct tree_obj *repl_prev;
-	struct tree_obj *repl_next;
+	uint32_t repl_head;
+	uint32_t repl_prev;
+	uint32_t repl_next;
 	size_t replaced_by_count;
 
 	/* Placement and cycle-tracking flags. */
@@ -283,8 +283,8 @@ static int tree_edit_cmp(const void *a, const void *b);
 static int tree_stage_input(struct cl_tree *tree, const struct cl_item *item, const struct cl_change *changes, size_t count, const struct cl_write *write, struct tree_stage *stage);
 static void tree_eff_attach(struct cl_tree *tree, struct tree_obj *parent, struct tree_obj *child);
 static void tree_eff_detach(struct cl_tree *tree, struct tree_obj *child);
-static void tree_repl_attach(struct tree_obj *target, struct tree_obj *replacer);
-static void tree_repl_detach(struct tree_obj *replacer);
+static void tree_repl_attach(struct cl_tree *tree, struct tree_obj *target, struct tree_obj *replacer);
+static void tree_repl_detach(struct cl_tree *tree, struct tree_obj *replacer);
 static void tree_shown_attach(struct tree_obj *parent, struct tree_obj *child);
 static void tree_shown_detach(struct tree_obj *child);
 static void tree_mark_folder_dirty(struct tree_obj *folder, int bump_changed);
@@ -406,6 +406,7 @@ cl_tree_put(
 	struct tree_obj *old_shown_parent;
 	struct tree_obj *old_eff_parent;
 	struct tree_obj *old_repl;
+	struct tree_obj *repl;
 	struct tree_obj *seeds[4];
 	size_t seed_count;
 	struct tree_stage stage;
@@ -527,8 +528,9 @@ cl_tree_put(
 	seeds[seed_count++] = obj;
 	if (old_repl != NULL && old_repl != obj)
 		seeds[seed_count++] = old_repl;
-	if (obj->replaces_obj != NULL && obj->replaces_obj != obj && obj->replaces_obj != old_repl)
-		seeds[seed_count++] = obj->replaces_obj;
+	repl = tree_at(tree, obj->replaces);
+	if (repl != NULL && repl != obj && repl != old_repl)
+		seeds[seed_count++] = repl;
 	if (old_eff_parent != NULL && old_eff_parent != obj && old_eff_parent != tree->root)
 		seeds[seed_count++] = old_eff_parent;
 
@@ -877,11 +879,11 @@ cl_tree_became(
 	}
 
 	/* Moves all replacement-target references from obj_from to obj_to. */
-	repl = obj_from->repl_head;
+	repl = tree_at(tree, obj_from->repl_head);
 	while (repl != NULL) {
-		next = repl->repl_next;
-		tree_repl_detach(repl);
-		tree_repl_attach(obj_to, repl);
+		next = tree_at(tree, repl->repl_next);
+		tree_repl_detach(tree, repl);
+		tree_repl_attach(tree, obj_to, repl);
 		repl = next;
 	}
 
@@ -903,7 +905,7 @@ cl_tree_became(
 		tree->service_item_count--;
 	}
 	tree_eff_detach(tree, obj_from);
-	tree_repl_detach(obj_from);
+	tree_repl_detach(tree, obj_from);
 	tree_object_unlink(tree, obj_from);
 	tree_free_obj(tree, obj_from);
 
@@ -1263,8 +1265,8 @@ cl_tree_again_end(
 	seed_cap = 0U;
 	for (idx = 0U; idx < stale_count; idx++) {
 		obj = stale[idx];
-		if (obj->replaces_obj != NULL) {
-			error = tree_push_work(&seeds, &seed_count, &seed_cap, obj->replaces_obj);
+		if (obj->replaces != 0U) {
+			error = tree_push_work(&seeds, &seed_count, &seed_cap, tree_at(tree, obj->replaces));
 			if (error != 0) {
 				free(stale);
 				free(seeds);
@@ -1297,7 +1299,7 @@ cl_tree_again_end(
 		obj->eff_version = NULL;
 		obj->eff_url = NULL;
 		tree_eff_detach(tree, obj);
-		tree_repl_detach(obj);
+		tree_repl_detach(tree, obj);
 		tree_node_set(tree, obj, 0ULL);
 		error = tree_push_work(&seeds, &seed_count, &seed_cap, obj);
 		if (error != 0) {
@@ -2605,42 +2607,67 @@ tree_eff_detach(
 /* Links replacer into target's intrusive replacement list. */
 static void
 tree_repl_attach(
+	struct cl_tree *tree,
 	struct tree_obj *target,
 	struct tree_obj *replacer)
 {
-	if (replacer->replaces_obj == target)
+	struct tree_obj *first;
+	uint32_t number;
+
+	/* A replacer already on the target stays where it is; no target is number 0. */
+	number = 0U;
+	if (target != NULL)
+		number = target->number;
+	if (replacer->replaces == number)
 		return;
-	tree_repl_detach(replacer);
-	replacer->replaces_obj = target;
+
+	/* Leaves the old target's list and takes the new target. */
+	tree_repl_detach(tree, replacer);
+	replacer->replaces = number;
 	if (target == NULL)
 		return;
-	replacer->repl_prev = NULL;
+
+	/* Puts the replacer at the head of the target's list. */
+	replacer->repl_prev = 0U;
 	replacer->repl_next = target->repl_head;
-	if (target->repl_head != NULL)
-		target->repl_head->repl_prev = replacer;
-	target->repl_head = replacer;
+	if (target->repl_head != 0U) {
+		first = tree_at(tree, target->repl_head);
+		first->repl_prev = replacer->number;
+	}
+	target->repl_head = replacer->number;
 	target->replaced_by_count++;
 }
 
 /* Unlinks replacer from its current replacement target. */
 static void
 tree_repl_detach(
+	struct cl_tree *tree,
 	struct tree_obj *replacer)
 {
 	struct tree_obj *target;
+	struct tree_obj *other;
 
-	target = replacer->replaces_obj;
+	/* An object that replaces nothing is in no list. */
+	target = tree_at(tree, replacer->replaces);
 	if (target == NULL)
 		return;
-	if (replacer->repl_prev != NULL)
-		replacer->repl_prev->repl_next = replacer->repl_next;
-	else
+
+	/* Joins its neighbours, or gives the target the next one as its first. */
+	if (replacer->repl_prev != 0U) {
+		other = tree_at(tree, replacer->repl_prev);
+		other->repl_next = replacer->repl_next;
+	} else {
 		target->repl_head = replacer->repl_next;
-	if (replacer->repl_next != NULL)
-		replacer->repl_next->repl_prev = replacer->repl_prev;
-	replacer->repl_prev = NULL;
-	replacer->repl_next = NULL;
-	replacer->replaces_obj = NULL;
+	}
+	if (replacer->repl_next != 0U) {
+		other = tree_at(tree, replacer->repl_next);
+		other->repl_prev = replacer->repl_prev;
+	}
+	replacer->repl_prev = 0U;
+	replacer->repl_next = 0U;
+
+	/* The target is left, and counts one replacer fewer. */
+	replacer->replaces = 0U;
 	if (target->replaced_by_count > 0U)
 		target->replaced_by_count--;
 }
@@ -2719,7 +2746,7 @@ tree_compute_overlay(
 	size_t prev_repl_count_new;
 
 	prev_eff_parent = tree_at(tree, obj->eff_parent);
-	prev_repl = obj->replaces_obj;
+	prev_repl = tree_at(tree, obj->replaces);
 	if (old_eff_parent_out != NULL)
 		*old_eff_parent_out = prev_eff_parent;
 	if (old_repl_out != NULL)
@@ -2859,8 +2886,8 @@ tree_compute_overlay(
 	prev_repl_count_old = prev_repl != NULL ? prev_repl->replaced_by_count : 0U;
 	prev_repl_count_new = eff_replaces != NULL ? eff_replaces->replaced_by_count : 0U;
 	if (eff_replaces != prev_repl) {
-		tree_repl_detach(obj);
-		tree_repl_attach(eff_replaces, obj);
+		tree_repl_detach(tree, obj);
+		tree_repl_attach(tree, eff_replaces, obj);
 	}
 	if (repl_changed_out != NULL) {
 		*repl_changed_out = 0;
@@ -3045,7 +3072,7 @@ tree_resolve_cycles_from(
 				tree_mark_folder_dirty(best_owner->shown_parent, 1);
 			error = tree_push_unique(touched, touched_count, touched_cap, old_rep, wgen);
 			if (error == 0)
-				error = tree_push_unique(touched, touched_count, touched_cap, best_owner->replaces_obj, wgen);
+				error = tree_push_unique(touched, touched_count, touched_cap, tree_at(tree, best_owner->replaces), wgen);
 			if (error != 0) {
 				free(path);
 				return error;
@@ -3268,7 +3295,7 @@ tree_update_after_mutation(
 		if (error == 0)
 			error = tree_push_unique(&work, &work_count, &work_cap, old_rep, wgen);
 		if (error == 0)
-			error = tree_push_unique(&work, &work_count, &work_cap, obj->replaces_obj, wgen);
+			error = tree_push_unique(&work, &work_count, &work_cap, tree_at(tree, obj->replaces), wgen);
 		if (error != 0) {
 			free(work);
 			return error;
@@ -3668,7 +3695,7 @@ tree_try_gc_obj(
 		tree->visible_count--;
 	}
 	tree_eff_detach(tree, obj);
-	tree_repl_detach(obj);
+	tree_repl_detach(tree, obj);
 	tree_node_set(tree, obj, 0ULL);
 	tree_object_unlink(tree, obj);
 	tree_free_obj(tree, obj);
