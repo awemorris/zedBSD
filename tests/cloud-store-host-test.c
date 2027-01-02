@@ -3109,6 +3109,159 @@ test_random_and_eviction(
 	srv_free(&srv);
 }
 
+/*
+ * cl_store_room: the free space plus every copy that may go (none held, being
+ * written or shared with a payload), less the reserve; 0 when that is short.
+ * The reserve of a 10 GiB file system is 2 GiB (a tenth is less).
+ */
+static void
+test_room_value(
+	const char *base)
+{
+	struct fake_service srv;
+	struct test_acct acct;
+	struct cl_copy c_a, c_b, c_held, c_linked, c_sparse;
+	struct cl_write w;
+	char dir[512];
+	char cache[PATH_MAX], payload[PATH_MAX];
+	unsigned char bytes[8192];
+	uint64_t room;
+	int rcnt;
+	int fd;
+
+	printf("== test_room_value\n");
+	make_fresh_dir(base, "room_value", dir, sizeof(dir));
+	memset(&srv, 0, sizeof(srv));
+	acct_open(&acct, dir, &srv, "boot1", 0U);
+	memset(bytes, 'r', sizeof(bytes));
+	g_hook_statvfs_total = 10ULL * 1024ULL * 1024ULL * 1024ULL;
+
+	CHECK(cl_store_new_copy(acct.store, "r-a", "v1", 4096U, &fd, &c_a) == 0);
+	write_all_fd(fd, bytes, 4096U);
+	(void)close(fd);
+	CHECK(cl_store_new_copy(acct.store, "r-b", "v1", 8192U, &fd, &c_b) == 0);
+	write_all_fd(fd, bytes, 8192U);
+	(void)close(fd);
+	CHECK(cl_store_new_copy(acct.store, "r-held", "v1", 4096U, &fd, &c_held) == 0);
+	write_all_fd(fd, bytes, 4096U);
+	(void)close(fd);
+	cl_store_hold(acct.store, c_held.file, 1);
+	CHECK(cl_store_new_copy(acct.store, "r-link", "v1", 4096U, &fd, &c_linked) == 0);
+	write_all_fd(fd, bytes, 4096U);
+	(void)close(fd);
+	(void)snprintf(cache, sizeof(cache), "%s/cache/%016llx", dir, (unsigned long long)c_linked.file);
+	(void)snprintf(payload, sizeof(payload), "%s/payload/00000000-0000-4000-8000-000000000098", dir);
+	CHECK(link(cache, payload) == 0);
+	/* A copy with no byte written takes no blocks. */
+	CHECK(cl_store_new_copy(acct.store, "r-sparse", "v1", 1048576U, &fd, &c_sparse) == 0);
+	(void)close(fd);
+	CHECK(cl_store_create(acct.store, "r-edit", "root", "e.txt", &fd, &w) == 0);
+	write_all_fd(fd, bytes, 4096U);
+	(void)close(fd);
+
+	/* Before the recovery no copy may go. */
+	g_hook_statvfs_active = 1;
+	g_hook_statvfs_avail = 3ULL * 1024ULL * 1024ULL * 1024ULL;
+	room = 0ULL;
+	CHECK(cl_store_room(acct.store, &room) == 0);
+	CHECK(room == 1024ULL * 1024ULL * 1024ULL);
+	g_hook_statvfs_active = 0;
+	CHECK(cl_store_recover(acct.store, restored_cb, &rcnt) == 0);
+
+	/* The copies that may go are a (4096) and b (8192). */
+	g_hook_statvfs_active = 1;
+	CHECK(cl_store_room(acct.store, &room) == 0);
+	CHECK(room == 1024ULL * 1024ULL * 1024ULL + 12288ULL);
+
+	/* The held one counts once it is let go. */
+	cl_store_hold(acct.store, c_held.file, 0);
+	CHECK(cl_store_room(acct.store, &room) == 0);
+	CHECK(room == 1024ULL * 1024ULL * 1024ULL + 16384ULL);
+
+	/* Short of the reserve by more than the copies: none. */
+	g_hook_statvfs_avail = 2ULL * 1024ULL * 1024ULL * 1024ULL - 1048576ULL;
+	CHECK(cl_store_room(acct.store, &room) == 0);
+	CHECK(room == 0ULL);
+	g_hook_statvfs_active = 0;
+
+	cl_copy_clear(&c_a);
+	cl_copy_clear(&c_b);
+	cl_copy_clear(&c_held);
+	cl_copy_clear(&c_linked);
+	cl_copy_clear(&c_sparse);
+	cl_write_clear(&w);
+	acct_close(&acct);
+	srv_free(&srv);
+}
+
+/* Of 1000 copies, the ones opened longest ago go first, and the older number of two alike. */
+static void
+test_room_order(
+	const char *base)
+{
+	struct fake_service srv;
+	struct test_acct acct;
+	struct cl_copy copy;
+	char dir[512];
+	char object[32];
+	unsigned char bytes[4096];
+	int64_t opened[1000];
+	uint64_t freed;
+	unsigned i, j, before, wrong;
+	int rcnt;
+	int fd;
+	int error;
+
+	printf("== test_room_order\n");
+	make_fresh_dir(base, "room_order", dir, sizeof(dir));
+	memset(&srv, 0, sizeof(srv));
+	acct_open(&acct, dir, &srv, "boot1", 0U);
+	CHECK(cl_store_recover(acct.store, restored_cb, &rcnt) == 0);
+	memset(bytes, 'o', sizeof(bytes));
+	g_hook_fsync_noop = 1;
+	for (i = 0U; i < 1000U; i++) {
+		opened[i] = 1000 + (int64_t)((i * 7919U) % 250U);
+		g_test_clock = opened[i];
+		(void)snprintf(object, sizeof(object), "o-%04u", i);
+		CHECK(cl_store_new_copy(acct.store, object, "v1", sizeof(bytes), &fd, &copy) == 0);
+		write_all_fd(fd, bytes, sizeof(bytes));
+		(void)close(fd);
+		CHECK(cl_store_open_copy(acct.store, object, &copy, &fd, &rcnt) == 0);
+		(void)close(fd);
+		cl_copy_clear(&copy);
+	}
+
+	/* The free space stays at the reserve, so that exactly 500 copies of 4096 bytes go. */
+	g_hook_statvfs_active = 1;
+	g_hook_statvfs_total = 10ULL * 1024ULL * 1024ULL * 1024ULL;
+	g_hook_statvfs_avail = 2ULL * 1024ULL * 1024ULL * 1024ULL;
+	freed = 0ULL;
+	CHECK(cl_store_make_room(acct.store, 500ULL * 4096ULL, &freed) == 0);
+	g_hook_statvfs_active = 0;
+	g_hook_fsync_noop = 0;
+	CHECK(freed == 500ULL * 4096ULL);
+	wrong = 0U;
+	for (i = 0U; i < 1000U; i++) {
+		before = 0U;
+		for (j = 0U; j < 1000U; j++) {
+			if (opened[j] < opened[i] || (opened[j] == opened[i] && j < i))
+				before++;
+		}
+		(void)snprintf(object, sizeof(object), "o-%04u", i);
+		error = cl_store_copy(acct.store, object, &copy);
+		if (error == 0)
+			cl_copy_clear(&copy);
+		if (before < 500U && error != ENOENT)
+			wrong++;
+		if (before >= 500U && error != 0)
+			wrong++;
+	}
+	CHECK(wrong == 0U);
+	g_test_clock = 1700000000LL;
+	acct_close(&acct);
+	srv_free(&srv);
+}
+
 struct hash_race_ctx {
 	struct test_acct *acct;
 	uint64_t file;
@@ -3549,6 +3702,8 @@ main(
 	test_rescue_refused(dir);
 	test_rescue_together(dir);
 	test_random_and_eviction(dir);
+	test_room_value(dir);
+	test_room_order(dir);
 	test_finish_cancel_and_races(dir);
 	test_became_perf_tsan(dir, 0);
 #endif
