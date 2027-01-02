@@ -99,6 +99,7 @@ static uint64_t node_of(struct child *child, const char *mount, const char *path
 static int getattr_wait(struct child *child, const char *mount, uint64_t node, int want);
 static int64_t status_done(struct ol_watch *watch, const char *id);
 static int status_work(struct ol_watch *watch, const char *id, struct ol_work *work);
+static void check_downloading(struct child *child, const struct place *place);
 static void *sample_work(void *argument);
 static int64_t wait_up_all(struct ol_watch *watch, const char *id, int64_t at_least, int timeout_ms);
 static void check_sent_once(void);
@@ -313,12 +314,83 @@ test_read_write(
 	other = start_accountd(&fresh);
 	start_daemon(&second, &fresh, NULL);
 	wait_mounted(&second, fresh.mount);
+	if (google == 0)
+		check_downloading(&second, &fresh);
 	expect_cat(&second, fresh.mount, "zq-new.txt", "new text");
 	expect_cat(&second, fresh.mount, "zq-a.txt", "changed");
 	expect_cat(&second, fresh.mount, "zq-dir/zq-in.txt", "inside");
 	stop_daemon(&second);
 	(void)kill(other, SIGTERM);
 	(void)waitpid(other, NULL, 0);
+}
+
+/*
+ * Two files asked to be downloaded now: the status counts them while they come,
+ * its percent only grows, and it says nothing once both are there.
+ */
+static void
+check_downloading(
+	struct child *child,
+	const struct place *place)
+{
+	struct ol_watch *watch;
+	struct ol_work work;
+	char request[600];
+	int64_t deadline;
+	int highest;
+	int both_waiting;
+	int one_came;
+	int gone;
+	int error;
+
+	deadline = mono_ms() + 30000;
+	do {
+		error = command(child, NULL, 0U, "node\t%s\tzq-sub/zq-c.txt", place->mount);
+		if (error != 0)
+			sleep_ms(50);
+	} while (error != 0 && mono_ms() < deadline);
+	CHECK(error == 0);
+
+	/* The first comes after 2 s, the second after 5 s; both are 7 bytes. */
+	watch = open_watch(place);
+	ctrl_post(graph_ctrl, "/plan", "{\"rules\":["
+		  "{\"method\":\"GET\",\"path\":\"^/dl/F1$\",\"count\":null,\"do\":{\"delay_ms\":2000}},"
+		  "{\"method\":\"GET\",\"path\":\"^/dl/F3$\",\"count\":null,\"do\":{\"delay_ms\":5000}}]}");
+	(void)snprintf(request, sizeof(request), "{\"path\":\"%s/zq-a.txt\"}", place->mount);
+	CHECK(control(watch, CL_OP_DOWNLOAD, request, NULL) == 0);
+	(void)snprintf(request, sizeof(request), "{\"path\":\"%s/zq-sub/zq-c.txt\"}", place->mount);
+	CHECK(control(watch, CL_OP_DOWNLOAD, request, NULL) == 0);
+
+	/* Every status until the work is over again. */
+	highest = -1;
+	both_waiting = 0;
+	one_came = 0;
+	gone = 0;
+	deadline = mono_ms() + 30000;
+	while (gone == 0 && mono_ms() < deadline) {
+		ol_work_clear(&work);
+		if (status_work(watch, ID_A, &work) == 1) {
+			if (work.down_all != 0) {
+				CHECK(work.down_all == 2);
+				CHECK(work.down_percent >= highest);
+				CHECK(work.percent == work.down_percent);
+				highest = work.down_percent;
+				if (work.down_files == 0)
+					both_waiting = 1;
+				if (work.down_files == 1 && work.down_percent == 50)
+					one_came = 1;
+			} else if (one_came != 0) {
+				gone = 1;
+				CHECK(work.down_percent == -1 && work.percent == -1);
+			}
+		}
+		sleep_ms(100);
+	}
+	CHECK(both_waiting == 1);
+	CHECK(one_came == 1);
+	CHECK(gone == 1);
+	ctrl_post(graph_ctrl, "/plan", "{\"rules\":[]}");
+	ol_watch_close(watch);
 }
 
 /* Written while the service is away, read after a restart, then sent once. */

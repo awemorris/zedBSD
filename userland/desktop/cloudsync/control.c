@@ -69,11 +69,12 @@
 #endif
 #define CONTROL_REST_MS		(30000LL / OL_DAEMON_TIME_DIV)	/* the files asked for wait this long without a network */
 
-/* The order of the rows: the changes, the writes, the downloads. */
+/* The order of the rows: the changes, the writes, the downloads that failed, the downloads on their way. */
 enum control_section {
 	CONTROL_Q = 0,
 	CONTROL_W,
-	CONTROL_F
+	CONTROL_F,
+	CONTROL_D
 };
 
 /* A change of the queue, copied under the account's lock. */
@@ -114,7 +115,7 @@ struct control_state {
 struct control_entry {
 	unsigned section;
 	uint64_t number;
-	size_t index;			/* into the state's changes or writes, or the account's fetch failures */
+	size_t index;			/* into the state's changes or writes, the account's fetch failures, or the rows being fetched */
 };
 
 /* A row as answered. */
@@ -254,7 +255,7 @@ static void control_state_free(struct control_state *state);
 static int control_change_failed(const struct control_change *change);
 static int control_full(unsigned state, const char *word);
 static int control_write_failed(const struct control_write *write);
-static int control_fill(struct cl_run_view *view, const struct control_state *state, const struct control_entry *entry, struct control_row *row);
+static int control_fill(struct cl_run_view *view, const struct control_state *state, const struct cl_fetch_row *fetches, const struct control_entry *entry, struct control_row *row);
 static int control_fill_change(struct cl_run_view *view, const struct control_state *state, const struct control_change *copied, struct control_row *row);
 static int control_fill_behind(struct cl_run_view *view, const struct control_state *state, const struct control_change *copied, struct control_row *row);
 static int control_fill_write(struct cl_run_view *view, const struct control_write *write, struct control_row *row);
@@ -271,6 +272,7 @@ static int control_drop_each(void *context, struct cl_run_view *view);
 static int control_move(struct mj_value *json, struct mj_value **answer);
 static int control_move_each(void *context, struct cl_run_view *view);
 static int control_fill_fetch(struct cl_run_view *view, size_t index, struct control_row *row);
+static int control_fill_down(struct cl_run_view *view, const struct cl_fetch_row *fetch, struct control_row *row);
 static int control_fill_place(struct cl_run_view *view, const char *parent, const char *name, struct control_row *row);
 static int control_service(struct cl_account *account, const char *object, int64_t *modified, char **parent, char **name);
 static int control_marks(struct mj_value *json, struct mj_value **answer);
@@ -467,7 +469,9 @@ control_files_each(
 	struct control_state state;
 	struct control_entry *entries;
 	struct control_row row;
+	struct cl_fetch_row *fetches;
 	struct cl_account *account;
+	size_t fetch_count;
 	size_t count;
 	size_t room;
 	size_t at;
@@ -485,13 +489,24 @@ control_files_each(
 		return error;
 	}
 
+	/* The files being fetched, before the account is locked: the fetcher has its own lock. */
+	fetches = NULL;
+	fetch_count = 0U;
+	if (files->moving != 0) {
+		error = cl_fetch_rows(view->fetch, &fetches, &fetch_count);
+		if (error != 0) {
+			files->error = error;
+			return error;
+		}
+	}
+
 	/* What the account holds. */
 	cl_account_lock(account);
 	error = control_gather(view, &state);
 	entries = NULL;
 	count = 0U;
 	if (error == 0) {
-		room = state.change_count + state.write_count + CL_ACCOUNT_FETCH_FAIL_MAX;
+		room = state.change_count + state.write_count + CL_ACCOUNT_FETCH_FAIL_MAX + fetch_count;
 		entries = calloc(room, sizeof(entries[0]));
 		if (entries == NULL)
 			error = ENOMEM;
@@ -524,6 +539,12 @@ control_files_each(
 		entries[count].index = i;
 		count++;
 	}
+	for (i = 0; error == 0 && i < fetch_count; i++) {
+		entries[count].section = CONTROL_D;
+		entries[count].number = fetches[i].number;
+		entries[count].index = i;
+		count++;
+	}
 	if (error == 0 && count > 1U)
 		qsort(entries, count, sizeof(entries[0]), control_entry_compare);
 
@@ -539,7 +560,7 @@ control_files_each(
 		if (taken > CONTROL_PAGE)
 			continue;
 		memset(&row, 0, sizeof(row));
-		error = control_fill(view, &state, &entries[at], &row);
+		error = control_fill(view, &state, fetches, &entries[at], &row);
 		if (error == 0)
 			error = control_add_row(files, &row);
 		control_row_clear(&row);
@@ -550,6 +571,7 @@ control_files_each(
 	}
 	cl_account_unlock(account);
 	free(entries);
+	free(fetches);
 	control_state_free(&state);
 	files->error = error;
 	return error;
@@ -655,7 +677,7 @@ control_add_row(
 	return 0;
 }
 
-/* Reads "q:N", "w:N", "f:N" or "r:time:hash". */
+/* Reads "q:N", "w:N", "f:N", "d:N" or "r:time:hash". */
 static int
 control_after_read(
 	const char *key,
@@ -681,6 +703,8 @@ control_after_read(
 		after->section = CONTROL_W;
 	else if (key[0] == 'f')
 		after->section = CONTROL_F;
+	else if (key[0] == 'd')
+		after->section = CONTROL_D;
 	else
 		return EINVAL;
 	matched = sscanf(key + 1, ":%llu", &number);
@@ -1347,6 +1371,7 @@ static int
 control_fill(
 	struct cl_run_view *view,
 	const struct control_state *state,
+	const struct cl_fetch_row *fetches,
 	const struct control_entry *entry,
 	struct control_row *row)
 {
@@ -1363,6 +1388,11 @@ control_fill(
 	if (entry->section == CONTROL_W) {
 		(void)snprintf(row->key, sizeof(row->key), "w:%llu", (unsigned long long)entry->number);
 		error = control_fill_write(view, &state->writes[entry->index], row);
+		return error;
+	}
+	if (entry->section == CONTROL_D) {
+		(void)snprintf(row->key, sizeof(row->key), "d:%llu", (unsigned long long)entry->number);
+		error = control_fill_down(view, &fetches[entry->index], row);
 		return error;
 	}
 	(void)snprintf(row->key, sizeof(row->key), "f:%llu", (unsigned long long)entry->number);
@@ -1697,6 +1727,28 @@ control_fill_fetch(
 	free(service_name);
 	if (error == 0)
 		error = control_fill_place(view, seen.parent, seen.name, row);
+	return error;
+}
+
+/* A file on its way down: nothing may be done with it.  ENOENT when the tree lost it. */
+static int
+control_fill_down(
+	struct cl_run_view *view,
+	const struct cl_fetch_row *fetch,
+	struct control_row *row)
+{
+	struct cl_seen seen;
+	int error;
+
+	/* Where the file is now. */
+	memset(&seen, 0, sizeof(seen));
+	error = cl_tree_node(view->account->tree, fetch->node, &seen);
+	if (error != 0)
+		return error;
+	row->size = (int64_t)fetch->size;
+	row->total = (int64_t)fetch->size;
+	row->done = (int64_t)fetch->done;
+	error = control_fill_place(view, seen.parent, seen.name, row);
 	return error;
 }
 
@@ -3165,6 +3217,9 @@ control_again_one(
 {
 	int error;
 
+	/* A file on its way needs no second try. */
+	if (section == CONTROL_D)
+		return EINVAL;
 	if (section == CONTROL_Q)
 		error = control_again_change(view, number);
 	else if (section == CONTROL_F)

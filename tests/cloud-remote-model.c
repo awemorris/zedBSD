@@ -804,6 +804,37 @@ model_match_fault_locked(
 	return 0;
 }
 
+/*
+ * Holds a read while the gate is shut, until a pass is there for it; 1 when it
+ * was cancelled meanwhile.
+ */
+static int
+model_gate_wait(
+	struct cl_model *m,
+	struct cl_line *line)
+{
+	int cancelled;
+	int held;
+
+	for (;;) {
+		(void)pthread_mutex_lock(&m->lock);
+		held = m->read_gate;
+		if (held != 0 && m->read_passes != 0U) {
+			m->read_passes--;
+			held = 0;
+		}
+		(void)pthread_mutex_unlock(&m->lock);
+		if (held == 0)
+			return 0;
+		cancelled = 0;
+		if (line != NULL && line->cancel != NULL)
+			cancelled = ol_cancel_is_set(line->cancel);
+		if (cancelled != 0)
+			return 1;
+		(void)usleep(1000U);
+	}
+}
+
 static void
 model_enter_call(
 	struct cl_model *m)
@@ -1195,6 +1226,14 @@ model_read(
 			}
 			(void)usleep(10000U);
 		}
+	}
+
+	/* A test holds the reads to look at what waits. */
+	cancelled = model_gate_wait(m, line);
+	if (cancelled != 0) {
+		free(copy);
+		outcome->kind = OL_CANCELLED;
+		return;
 	}
 
 	/* Hands the bytes over in pieces, as a transfer arrives. */
