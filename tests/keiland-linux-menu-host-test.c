@@ -13,7 +13,9 @@
  * (apps/libkeiland/linux/menu-rows.c): the size of a popup, where its rows
  * are, and how the keys move the selection and the scroll.  Of the shortcuts
  * (apps/libkeiland/linux/menu-keys.c): their texts, the keysym of a key event
- * and the item chosen.  A text is measured as 8 units a byte.
+ * and the item chosen.  A text is measured as 8 units a byte.  The popups
+ * and the windows are not linked; the test takes the notice that a menu is
+ * destroyed in their place.
  *
  * The test is linked with --wrap=calloc and --wrap=realloc, so that it can
  * make the next allocation fail.
@@ -26,6 +28,7 @@
 #include "apps/libkeiland/linux/menu-private.h"
 
 #include <errno.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -68,6 +71,7 @@ static void test_shortcut_text(void);
 static void test_key_names(void);
 static void test_event_keysym(void);
 static void test_shortcut(void);
+static void test_destroy(void);
 static struct kl_menu *start(void);
 static void add(struct kl_menu *menu, uint32_t id, uint32_t parent, unsigned type, const char *label);
 static int measure(void *context, const char *text);
@@ -85,6 +89,10 @@ static int failures;
 
 /* Set while the allocations are to fail. */
 static int out_of_memory;
+
+/* The address of the menu last told as destroyed, and how often one was. */
+static uintptr_t forgotten_menu;
+static long forgotten_count;
 
 /* The tree the last snapshot kept: its items, their count and whether the transaction had a change. */
 static struct menu_item saved_items[TEST_ITEMS];
@@ -122,8 +130,8 @@ main(void)
 	test_event_keysym();
 	test_shortcut();
 
-	/* Destroying no menu does nothing. */
-	kl_menu_destroy(NULL);
+	/* What destroying a menu tells. */
+	test_destroy();
 
 	/* Any failure makes the run fail. */
 	if (failures != 0) {
@@ -134,6 +142,40 @@ main(void)
 	/* Succeeded: every rule held. */
 	printf("PASS\n");
 	return 0;
+}
+
+/*
+ * Takes the notice that a menu is destroyed, in the place of the popups and
+ * the windows that would forget it (menu-popup.c).
+ */
+void
+keiui_menus_forget(
+	const struct kl_menu *menu)
+{
+	/* Which menu, and once more. */
+	forgotten_menu = (uintptr_t)menu;
+	forgotten_count++;
+}
+
+/* A menu destroyed is told once, with itself; destroying no menu tells nothing and does nothing. */
+static void
+test_destroy(void)
+{
+	struct kl_menu *menu;
+	uintptr_t address;
+	long count;
+
+	/* Destroying no menu. */
+	count = forgotten_count;
+	kl_menu_destroy(NULL);
+	expect("destroying no menu tells nothing", forgotten_count - count, 0);
+
+	/* Destroying a menu. */
+	menu = start();
+	address = (uintptr_t)menu;
+	kl_menu_destroy(menu);
+	expect("destroying a menu tells once", forgotten_count - count, 1);
+	expect("destroying a menu tells which", forgotten_menu == address, 1);
 }
 
 /* The heights and the places of the rows: three items, a separator and one item make 143. */
