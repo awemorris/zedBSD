@@ -809,6 +809,21 @@ vm_object_resize_abort(
 int
 vm_object_reclaim_one(void);
 
+/*
+ * Gives back one clean page of a file that nobody has used for a while,
+ * mapped or not, without writing anything.
+ *
+ * A page in use loses its mappings first and is freed only if nobody came
+ * back for it by the time the clock reaches it again.  Unless urgent is set a
+ * new turn of the clock waits until some time after the last one began, so
+ * that pages have a chance to be used between two looks.  Only the page-out
+ * worker calls this, holding no lock.  Reports 0 when a page was freed and
+ * ENOMEM when none was found within the call's bounds.
+ */
+int
+vm_object_reclaim_mapped(
+	int urgent);
+
 unsigned
 vm_object_count(void);
 

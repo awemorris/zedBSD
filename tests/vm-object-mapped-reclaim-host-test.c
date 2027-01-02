@@ -35,7 +35,6 @@
 #include "object-internal.h"
 
 int printf(const char *, ...);
-int fflush(void *);
 void abort(void);
 
 extern int vmspace_object_page_revoke(struct vm_object_page *, uint32_t *) __attribute__((weak));
