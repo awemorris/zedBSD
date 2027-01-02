@@ -269,6 +269,9 @@ kl_backend_network_set_scanning(
 	return 0;
 }
 
+/* The notification of a failed join. */
+uint32_t kwl_notify_system_post(struct kwl_server *s, const char *title, const char *body, unsigned flags, const char *command) { (void)s; (void)title; (void)body; (void)flags; (void)command; return 1U; }
+
 /* The system extension's thread. */
 void kwl_system_bar_saved(struct kwl_server *s) { (void)s; stub_saved_asks++; }
 
@@ -1131,6 +1134,41 @@ test_reveal(void)
 	kwl_status_panel_dismiss(&server, "test");
 }
 
+/* A join's answer shows on the page: a refused key asks again under its network, which is scrolled to. */
+static void
+test_answers(void)
+{
+	struct kwl_timer *reveal;
+	unsigned index;
+
+	reopen();
+	stub_now = 11000U;
+	network_view.connecting[0] = '\0';
+	(void)snprintf(network_view.joining, sizeof(network_view.joining), "office");
+	network_view.joining_typed = 1U;
+	network_finished(&server, KL_BACKEND_NETWORK_REQUEST_JOIN, EACCES);
+	check(network_view.key_open && strcmp(network_view.key_ssid, "office") == 0 && network_view.key_length == 0U, "answers: a refused key asks again");
+	test_pane_height = 400;
+	draw(1U);
+	test_pane_height = 202;
+	check(text_of("office did not accept the key") != NULL, "answers: and says so under the field");
+	reveal = NULL;
+	for (index = 0U; index < stub_timer_count; index++) {
+		if (strcmp(stub_timers[index]->name, "network-reveal") == 0)
+			reveal = stub_timers[index];
+	}
+	check(reveal != NULL && reveal->due_ms == 11000U, "answers: the field is scrolled to");
+
+	/* A field an answer left open while no page showed is found when the page comes. */
+	kwl_bar_popups_dismiss(&server, KWL_BAR_POPUP_NONE, "test");
+	(void)snprintf(network_view.joining, sizeof(network_view.joining), "office");
+	network_finished(&server, KL_BACKEND_NETWORK_REQUEST_JOIN, EACCES);
+	kwl_status_panel_open_page(&server, KWL_PLANE_ANCHOR, KWL_STATUS_WIFI, "test");
+	check(network_view.key_open && network_view.reveal_pending == 1U, "answers: a field left open is scrolled to");
+	kwl_status_panel_dismiss(&server, "test");
+	check(key_gone(), "answers: and wiped with the page");
+}
+
 /* The page's lines in the log name no network or address. */
 static void
 test_log_clean(void)
@@ -1195,6 +1233,7 @@ main(
 	test_keys();
 	test_wipe();
 	test_reveal();
+	test_answers();
 	test_log_clean();
 
 	if (test_failures != 0U) {
