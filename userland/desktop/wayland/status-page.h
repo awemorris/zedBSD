@@ -9,7 +9,8 @@
  * What the pages of the system indicator's popup and its frame agree on:
  * the pages and their places that take a press, what a page does for the
  * frame (struct kwl_status_page_ops), what a page asks of the frame
- * (status-panel.c), and the parts the pages are drawn with (status-draw.c).
+ * (status-panel.c, drawn by status-frame.c), and the parts the pages are
+ * drawn with (status-draw.c).
  */
 
 #ifndef KWL_STATUS_PAGE_H
