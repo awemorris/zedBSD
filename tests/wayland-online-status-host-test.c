@@ -8,8 +8,9 @@
 /*
  * Host check of the online account uses field in accounts-zedbsd.c against
  * accountd-fake, and of kl_backend_online_status_* in online-zedbsd.c against
- * a minimal ol_control_server stand-in: status summaries, pause/resume
- * replies, disconnect and reconnect, and clean shutdown under sanitizers.
+ * a minimal ol_control_server stand-in: status summaries, the accounts' work
+ * and its sum, pause/resume replies, disconnect and reconnect, and clean
+ * shutdown under sanitizers.
  *
  * Built and run by tests/wayland-online-status-host-test.sh.
  */
@@ -38,6 +39,11 @@ static unsigned test_failures;
 
 static void check(int ok, const char *what);
 static uint64_t now_ms(void);
+static void account_set(struct ol_status_account *account, char id, const char *phase);
+static void account_batch(struct ol_status_account *account, int down, int64_t files, int64_t all, int percent);
+static void account_list(struct ol_status_account *account, int64_t done, int64_t total, int first);
+static int wait_work(struct kl_backend_online_status_watch *watch, struct kl_backend_online_status *out, const struct ol_status_account *accounts, size_t count);
+static void test_online_work(struct kl_backend_online_status_watch *watch);
 
 /*
  * Fake control socket server state shared between main test and server thread.
@@ -248,6 +254,210 @@ wait_status(
 	}
 }
 
+/* Makes one account of a phase, with no work; id is the letter its identifier repeats. */
+static void
+account_set(
+	struct ol_status_account *account,
+	char id,
+	const char *phase)
+{
+	memset(account, 0, sizeof(*account));
+	memset(account->id, id, 32U);
+	(void)snprintf(account->phase, sizeof(account->phase), "%s", phase);
+	account->total = -1;
+	ol_work_clear(&account->work);
+}
+
+/* Gives an account changes being sent (down 0) or files being fetched (down 1). */
+static void
+account_batch(
+	struct ol_status_account *account,
+	int down,
+	int64_t files,
+	int64_t all,
+	int percent)
+{
+	if (down != 0) {
+		account->work.down_files = files;
+		account->work.down_all = all;
+		account->work.down_percent = percent;
+	} else {
+		account->work.up_files = files;
+		account->work.up_all = all;
+		account->work.up_percent = percent;
+	}
+
+	account->work.percent = percent;
+}
+
+/* Gives an account a whole list under way. */
+static void
+account_list(
+	struct ol_status_account *account,
+	int64_t done,
+	int64_t total,
+	int first)
+{
+	account->work.listing = 1;
+	account->work.list_done = done;
+	account->work.list_total = total;
+	account->work.first = first;
+}
+
+/*
+ * Publishes the accounts and waits until the watcher has the same number of
+ * them with the same phase, work and time of the first one.  Returns 1 with
+ * the summary in *out.
+ */
+static int
+wait_work(
+	struct kl_backend_online_status_watch *watch,
+	struct kl_backend_online_status *out,
+	const struct ol_status_account *accounts,
+	size_t count)
+{
+	struct kl_backend_online_account_info infos[8];
+	uint64_t deadline;
+	unsigned changed;
+	size_t got;
+	size_t i;
+	int same;
+
+	srv_set_status(accounts, count);
+	deadline = now_ms() + TEST_WAIT_MS;
+	for (;;) {
+		changed = 0U;
+		(void)kl_backend_online_status_update(watch, &changed);
+		got = kl_backend_online_status_accounts(watch, infos, 8U);
+		same = got == count;
+		for (i = 0U; same != 0 && i < count; i++) {
+			if (strcmp(infos[i].id, accounts[i].id) != 0 ||
+			    strcmp(infos[i].phase, accounts[i].phase) != 0 ||
+			    strcmp(infos[i].error, accounts[i].error) != 0 ||
+			    infos[i].last != accounts[i].last ||
+			    infos[i].paused != accounts[i].paused ||
+			    infos[i].work.up_all != accounts[i].work.up_all ||
+			    infos[i].work.down_all != accounts[i].work.down_all ||
+			    infos[i].work.list_done != accounts[i].work.list_done ||
+			    infos[i].work.list_total != accounts[i].work.list_total)
+				same = 0;
+		}
+
+		if (same != 0 && kl_backend_online_status_get(watch, KL_BACKEND_ONLINE_CLOUD, out) == 0)
+			return 1;
+		if (now_ms() >= deadline)
+			return 0;
+		(void)usleep(10000U);
+	}
+}
+
+/*
+ * What the accounts do: which count as working, the sums of their counts, a
+ * percent only while one works, and those that retry or prepare.
+ */
+static void
+test_online_work(
+	struct kl_backend_online_status_watch *watch)
+{
+	struct kl_backend_online_account_info infos[4];
+	struct kl_backend_online_status st;
+	struct ol_status_account accts[4];
+	size_t count;
+
+	/* One account sending while its phase is idle. */
+	account_set(&accts[0], '1', "idle");
+	accts[0].last = 100;
+	account_batch(&accts[0], 0, 3, 12, 45);
+	check(wait_work(watch, &st, accts, 1U), "a sending account arrives");
+	check(st.busy == 1U && st.working == 1U, "an idle account that sends is busy and working");
+	check(st.work.up_files == 3 && st.work.up_all == 12, "the files sent are counted");
+	check(st.work.up_percent == 45 && st.work.percent == 45, "one account's percent is the percent");
+	check(st.work.down_all == 0 && st.work.down_percent == -1, "nothing is fetched");
+	check(st.work.listing == 0U && st.work.list_total == -1 && st.work.list_percent == -1, "nothing is listed");
+	check(st.retrying == 0U && st.preparing == 0U, "a sending account neither retries nor prepares");
+	count = kl_backend_online_status_accounts(watch, infos, 4U);
+	check(count == 1U && infos[0].work.up_files == 3 && infos[0].work.up_all == 12 && infos[0].work.up_percent == 45, "the account's own work is kept");
+
+	/* Two accounts at work: the counts are summed and no percent is said. */
+	account_set(&accts[0], '1', "idle");
+	account_batch(&accts[0], 0, 3, 12, 45);
+	account_set(&accts[1], '2', "waiting");
+	account_batch(&accts[1], 0, 1, 4, 20);
+	account_batch(&accts[1], 1, 2, 8, 30);
+	check(wait_work(watch, &st, accts, 2U), "two working accounts arrive");
+	check(st.busy == 2U && st.working == 2U, "both accounts work");
+	check(st.work.up_files == 4 && st.work.up_all == 16, "the files sent are summed");
+	check(st.work.down_files == 2 && st.work.down_all == 8, "the files fetched are summed");
+	check(st.work.up_percent == -1 && st.work.down_percent == -1 && st.work.percent == -1 && st.work.list_percent == -1, "two accounts have no percent");
+
+	/* A stopped or offline account's changes are not under way. */
+	account_set(&accts[0], '1', "paused");
+	accts[0].paused = 1;
+	account_batch(&accts[0], 0, 1, 5, 10);
+	account_set(&accts[1], '2', "offline");
+	account_batch(&accts[1], 0, 2, 6, 10);
+	account_set(&accts[2], '3', "syncing");
+	accts[2].paused = 1;
+	account_batch(&accts[2], 1, 1, 7, 10);
+	account_list(&accts[2], 10, 20, 0);
+	check(wait_work(watch, &st, accts, 3U), "stopped accounts arrive");
+	check(st.busy == 0U && st.working == 0U, "no stopped or offline account is busy");
+	check(st.work.up_all == 0 && st.work.down_all == 0 && st.work.listing == 0U, "their work is not summed");
+
+	/* The service did not answer. */
+	account_set(&accts[0], '1', "waiting");
+	(void)snprintf(accts[0].error, sizeof(accts[0].error), "service");
+	account_list(&accts[0], 120500, -1, 1);
+	check(wait_work(watch, &st, accts, 1U), "a retrying account arrives");
+	check(st.retrying == 1U && st.preparing == 0U, "a waiting account with a service error retries");
+	check(st.busy == 0U && st.working == 0U && st.work.listing == 0U, "a list that waits is not under way");
+	count = kl_backend_online_status_accounts(watch, infos, 4U);
+	check(count == 1U && infos[0].work.listing == 1U && infos[0].work.first == 1U && infos[0].work.list_done == 120500, "the waiting account keeps its list");
+
+	/* An account that never finished a round and has no trouble prepares. */
+	account_set(&accts[0], '1', "waiting");
+	check(wait_work(watch, &st, accts, 1U), "a new account arrives");
+	check(st.preparing == 1U && st.retrying == 0U && st.busy == 0U, "a new waiting account prepares");
+
+	account_set(&accts[0], '1', "syncing");
+	check(wait_work(watch, &st, accts, 1U), "a first round arrives");
+	check(st.preparing == 1U && st.busy == 1U && st.working == 0U, "a first round without a list is busy, not working");
+
+	/* A first list, whose whole is unknown. */
+	account_set(&accts[0], '1', "syncing");
+	account_list(&accts[0], 120500, -1, 1);
+	check(wait_work(watch, &st, accts, 1U), "a first list arrives");
+	check(st.working == 1U && st.busy == 1U, "a listing account works");
+	check(st.work.listing == 1U && st.work.first == 1U && st.work.list_done == 120500, "the items listed are counted");
+	check(st.work.list_total == -1 && st.work.list_percent == -1, "a first list has no whole");
+
+	/* A list of which the last whole is known. */
+	account_set(&accts[0], '1', "syncing");
+	accts[0].last = 100;
+	account_list(&accts[0], 120500, 249300, 0);
+	check(wait_work(watch, &st, accts, 1U), "a second list arrives");
+	check(st.work.list_total == 249300 && st.work.list_percent == 48 && st.work.first == 0U, "the list has its percent");
+	check(st.preparing == 0U, "an account that finished once does not prepare");
+	count = kl_backend_online_status_accounts(watch, infos, 4U);
+	check(count == 1U && infos[0].work.list_percent == 48, "the account has its list percent");
+
+	/* Two lists, one without a whole. */
+	account_set(&accts[0], '1', "syncing");
+	account_list(&accts[0], 100, 400, 0);
+	account_set(&accts[1], '2', "syncing");
+	account_list(&accts[1], 50, -1, 1);
+	check(wait_work(watch, &st, accts, 2U), "two lists arrive");
+	check(st.work.list_done == 150 && st.work.list_total == -1 && st.work.list_percent == -1, "one unknown whole leaves the sum unknown");
+	check(st.work.first == 1U && st.working == 2U, "a first list among them is said");
+
+	account_set(&accts[0], '1', "syncing");
+	account_list(&accts[0], 100, 400, 0);
+	account_set(&accts[1], '2', "syncing");
+	account_list(&accts[1], 50, 200, 0);
+	check(wait_work(watch, &st, accts, 2U), "two lists of known wholes arrive");
+	check(st.work.list_done == 150 && st.work.list_total == 600 && st.work.list_percent == -1, "two wholes are summed without a percent");
+}
+
 static void
 test_accounts_uses(
 	const char *daemon_prog,
@@ -369,7 +579,7 @@ test_online_status(
 	srv_set_status(accts, 4U);
 
 	check(wait_status(watch, &st, 1U, 4U, 1U, 3U, 0U), "summary counts busy and attention phases");
-	check(st.items == 7U, "remaining syncing items computed");
+	check(st.working == 0U && st.work.up_all == 0 && st.work.up_files == 0 && st.work.down_all == 0, "bytes sent are not counted as files");
 	check(st.pending == 3U, "pending count summed");
 	check(st.blocked == 2U, "blocked count summed");
 	check(st.sign_in == 1U, "sign_in count tracked");
@@ -439,6 +649,9 @@ test_online_status(
 
 	check(wait_status(watch, &st, 1U, 1U, 0U, 0U, 0U), "reconnect restores running");
 	check(st.offline == 1U, "offline count updated after reconnect");
+
+	/* The accounts' work and its sum. */
+	test_online_work(watch);
 
 	srv_stop();
 	kl_backend_online_status_close(watch);

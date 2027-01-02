@@ -37,6 +37,7 @@ $CC $CFLAGS \
 	-include tests/accountd-peer-host.h \
 	tests/wayland-cloud-bar-host-test.c \
 	"$WAYLAND/cloud-bar.c" \
+	"$WAYLAND/cloud-words.c" \
 	"$BACKEND/online-zedbsd.c" \
 	"$ONLINE/control.c" \
 	"$ONLINE/json.c" \

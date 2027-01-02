@@ -9,7 +9,9 @@
  * Host check of the Cloud Storage bar indicator and status panel row
  * (online-bar.c, status-panel.c, online-daemons.c, online-zedbsd.c, icons.c):
  * visibility rules, lazy watcher opening, icon & status text priorities,
- * 2s/1s busy hysteresis, red alert ink, PAUSE/RESUME + error rollback,
+ * the words of the work under way in English and Japanese with their shorter
+ * forms, 2s/1s busy hysteresis, redraws only when what is shown changes, red
+ * alert ink, PAUSE/RESUME + error rollback,
  * daemon restart persistence, and opening Cloud Settings; and the panel's rows
  * of the running recordings (status-panel.c), from a fake state of the mark.
  *
@@ -23,6 +25,7 @@
 
 #include "userland/desktop/paths.h"
 #include "userland/desktop/libonline/control.h"
+#include "userland/desktop/wayland/backend/keiland-backend.h"
 
 #include <keiland/keiland_online_account.h>
 
@@ -39,6 +42,29 @@
 #include <unistd.h>
 
 #define TEST_WAIT_MS	8000U
+#define TEST_CATALOG	"userland/desktop/locale/ja/wayland.tr"
+#define TEST_MESSAGES	2048U
+
+/*
+ * One account's work and the row's words that the design gives for it, in
+ * English and Japanese, with the shorter words for a narrow row ("" for none).
+ */
+struct test_row {
+	const char *phase;
+	int64_t up_files;
+	int64_t up_all;
+	int up_percent;
+	int64_t down_files;
+	int64_t down_all;
+	int down_percent;
+	int percent;
+	int64_t list_done;
+	int64_t list_total;
+	const char *english;
+	const char *english_brief;
+	const char *japanese;
+	const char *japanese_brief;
+};
 
 static unsigned test_checks;
 static unsigned test_failures;
@@ -69,6 +95,16 @@ static unsigned saw_cloud_title;
 static int last_bt_y = -1;
 static int last_cloud_y = -1;
 static unsigned expect_next_state_text;
+
+/* The Japanese catalog as read, and whether kl_tr answers from it. */
+static char catalog_text[256 * 1024];
+static const char *catalog_english[TEST_MESSAGES];
+static const char *catalog_japanese[TEST_MESSAGES];
+static unsigned catalog_count;
+static unsigned stub_japanese;
+
+/* The width of one byte of text, 0 for a fixed narrow text of 40 pixels. */
+static int32_t stub_char_width;
 
 /* What the fake recording mark shows (KWL_RECORDING_* bits), and where the panel drew each recording's row. */
 static unsigned stub_recording;
@@ -101,6 +137,13 @@ static struct {
 
 static void check(int ok, const char *what);
 static uint64_t real_ms(void);
+static void catalog_load(void);
+static void account_work(struct ol_status_account *account, char id, const char *phase, const struct test_row *row);
+static void wait_accounts(struct kwl_server *server, const struct ol_status_account *accounts, size_t count);
+static void check_words(const char *english, const char *english_brief, const char *japanese, const char *japanese_brief);
+static unsigned bar_icon(struct kwl_server *server);
+static void test_work(struct kwl_server *server);
+static void draw_panel_and_probe(struct kwl_server *server);
 
 /*
  * Stubs for compositor/glass helpers linked by online-bar.c, online-daemons.c,
@@ -150,38 +193,59 @@ int kwl_spawn(struct kwl_server *server, const char *command, kwl_spawn_fn *then
 	return 0;
 }
 
-const char *kl_tr(const char *msgid) { return msgid; }
+const char *
+kl_tr(const char *msgid)
+{
+	unsigned index;
+
+	if (stub_japanese == 0U)
+		return msgid;
+	for (index = 0U; index < catalog_count; index++) {
+		if (strcmp(catalog_english[index], msgid) == 0)
+			return catalog_japanese[index];
+	}
+
+	return msgid;
+}
 
 /* English's rule, as the library has it with no catalog. */
 const char *kl_trn(const char *singular, const char *plural, unsigned long count) { return count == 1UL ? singular : plural; }
 
-size_t kl_tr_format(char *out, size_t size, const char *pattern, ...)
+int
+kl_tr_format(char *out, size_t size, const char *pattern, ...)
 {
+	const char *args[8];
+	const char *arg;
+	const char *at;
+	unsigned count;
+	unsigned number;
+	size_t used;
 	va_list ap;
-	const char *arg1;
-	const char *p;
-	size_t n;
 
+	count = 0U;
 	va_start(ap, pattern);
-	arg1 = va_arg(ap, const char *);
+	for (arg = va_arg(ap, const char *); arg != NULL && count < 8U; arg = va_arg(ap, const char *))
+		args[count++] = arg;
 	va_end(ap);
 
-	if (out == NULL || size == 0U || pattern == NULL)
-		return 0U;
+	used = 0U;
+	for (at = pattern; *at != '\0' && used + 1U < size; at++) {
+		if (at[0] == '{' && at[1] >= '1' && at[1] <= '8' && at[2] == '}') {
+			number = (unsigned)(at[1] - '1');
+			if (number < count) {
+				(void)snprintf(out + used, size - used, "%s", args[number]);
+				used = strlen(out);
+				at += 2;
+				continue;
+			}
+		}
 
-	p = strstr(pattern, "{1}");
-	if (p == NULL || arg1 == NULL) {
-		(void)snprintf(out, size, "%s", pattern);
-		return strlen(out);
+		out[used++] = *at;
+		out[used] = '\0';
 	}
 
-	n = (size_t)(p - pattern);
-	if (n >= size)
-		n = size - 1U;
-	memcpy(out, pattern, n);
-	out[n] = '\0';
-	(void)snprintf(out + n, size - n, "%s%s", arg1, p + 3);
-	return strlen(out);
+	out[used] = '\0';
+	return 0;
 }
 
 int kwl_input_alt_held(const struct kwl_server *server) { (void)server; return stub_alt_held; }
@@ -263,7 +327,7 @@ void glass_draw_solid(struct kwl_server *server, struct kwl_list *command, float
 	}
 }
 
-int32_t glass_text_width(struct kwl_server *server, enum glass_size size, const char *text) { (void)server; (void)size; (void)text; return 40; }
+int32_t glass_text_width(struct kwl_server *server, enum glass_size size, const char *text) { (void)server; (void)size; if (stub_char_width != 0) return (int32_t)strlen(text) * stub_char_width; return 40; }
 void glass_draw_text_centred(struct kwl_server *server, struct kwl_list *command, enum glass_size size, int32_t centre, int32_t baseline, const char *text, int32_t limit, const float *color) { (void)server; (void)command; (void)size; (void)centre; (void)baseline; (void)text; (void)limit; (void)color; }
 
 void glass_draw_text(struct kwl_server *server, struct kwl_list *command, enum glass_size size, int32_t x, int32_t baseline, const char *text, int32_t limit, const float *color)
@@ -512,6 +576,295 @@ wait_tick_until(struct kwl_server *server, unsigned want_icon, const char *want_
 	}
 }
 
+/* Reads the Japanese catalog's "msg" lines, which are the words kl_tr gives in Japanese. */
+static void
+catalog_load(void)
+{
+	char *line;
+	char *next;
+	char *english;
+	char *japanese;
+	FILE *file;
+	size_t got;
+
+	file = fopen(TEST_CATALOG, "r");
+	check(file != NULL, "the Japanese catalog opens");
+	if (file == NULL)
+		return;
+	got = fread(catalog_text, 1U, sizeof(catalog_text) - 1U, file);
+	(void)fclose(file);
+	catalog_text[got] = '\0';
+
+	for (line = catalog_text; line != NULL && catalog_count < TEST_MESSAGES; line = next) {
+		next = strchr(line, '\n');
+		if (next != NULL)
+			*next++ = '\0';
+		if (strncmp(line, "msg\t", 4U) != 0)
+			continue;
+		english = line + 4;
+		japanese = strchr(english, '\t');
+		if (japanese == NULL)
+			continue;
+		*japanese++ = '\0';
+		catalog_english[catalog_count] = english;
+		catalog_japanese[catalog_count] = japanese;
+		catalog_count++;
+	}
+}
+
+/* Makes one account of a phase with a row's work; id is the letter its identifier repeats. */
+static void
+account_work(struct ol_status_account *account, char id, const char *phase, const struct test_row *row)
+{
+	memset(account, 0, sizeof(*account));
+	memset(account->id, id, 32U);
+	(void)snprintf(account->phase, sizeof(account->phase), "%s", phase);
+	account->total = -1;
+	account->last = 100;
+	ol_work_clear(&account->work);
+	if (row == NULL)
+		return;
+
+	account->work.up_files = row->up_files;
+	account->work.up_all = row->up_all;
+	account->work.up_percent = row->up_percent;
+	account->work.down_files = row->down_files;
+	account->work.down_all = row->down_all;
+	account->work.down_percent = row->down_percent;
+	account->work.percent = row->percent;
+	if (row->list_done != 0) {
+		account->work.listing = 1;
+		account->work.list_done = row->list_done;
+		account->work.list_total = row->list_total;
+	}
+}
+
+/* Publishes the accounts and ticks the bar until it has taken them. */
+static void
+wait_accounts(struct kwl_server *server, const struct ol_status_account *accounts, size_t count)
+{
+	struct kl_backend_online_account_info infos[4];
+	struct kl_backend_online_status_watch *watch;
+	uint64_t deadline;
+	size_t got;
+	size_t index;
+	int same;
+
+	srv_set_status(accounts, count);
+	deadline = real_ms() + TEST_WAIT_MS;
+	for (;;) {
+		kwl_online_bar_tick(server);
+		watch = kwl_online_bar_watch();
+		got = kl_backend_online_status_accounts(watch, infos, 4U);
+		same = got == count;
+		for (index = 0U; same != 0 && index < count; index++) {
+			if (strcmp(infos[index].id, accounts[index].id) != 0 ||
+			    strcmp(infos[index].phase, accounts[index].phase) != 0 ||
+			    strcmp(infos[index].error, accounts[index].error) != 0 ||
+			    infos[index].last != accounts[index].last ||
+			    infos[index].work.up_files != accounts[index].work.up_files ||
+			    infos[index].work.up_all != accounts[index].work.up_all ||
+			    infos[index].work.up_percent != accounts[index].work.up_percent ||
+			    infos[index].work.down_all != accounts[index].work.down_all ||
+			    infos[index].work.down_percent != accounts[index].work.down_percent ||
+			    infos[index].work.percent != accounts[index].work.percent ||
+			    infos[index].work.list_done != accounts[index].work.list_done ||
+			    infos[index].work.list_total != accounts[index].work.list_total)
+				same = 0;
+		}
+
+		if (same != 0)
+			return;
+		if (real_ms() >= deadline) {
+			check(0, "the bar takes the accounts");
+			return;
+		}
+
+		(void)usleep(10000U);
+	}
+}
+
+/* Checks the row's words and shorter words, in English and in Japanese. */
+static void
+check_words(const char *english, const char *english_brief, const char *japanese, const char *japanese_brief)
+{
+	char text[160];
+	char brief[160];
+	unsigned usable;
+	unsigned on;
+	unsigned alert;
+
+	kwl_online_bar_panel_state(&usable, &on, &alert, text, sizeof(text));
+	kwl_online_bar_panel_brief(brief, sizeof(brief));
+	if (strcmp(text, english) != 0 || strcmp(brief, english_brief) != 0)
+		fprintf(stderr, "got \"%s\" / \"%s\", want \"%s\" / \"%s\"\n", text, brief, english, english_brief);
+	check(strcmp(text, english) == 0, "the row's words");
+	check(strcmp(brief, english_brief) == 0, "the row's shorter words");
+
+	stub_japanese = 1U;
+	kwl_online_bar_panel_state(&usable, &on, &alert, text, sizeof(text));
+	kwl_online_bar_panel_brief(brief, sizeof(brief));
+	stub_japanese = 0U;
+	if (strcmp(text, japanese) != 0 || strcmp(brief, japanese_brief) != 0)
+		fprintf(stderr, "got \"%s\" / \"%s\", want \"%s\" / \"%s\"\n", text, brief, japanese, japanese_brief);
+	check(strcmp(text, japanese) == 0, "the row's words in Japanese");
+	check(strcmp(brief, japanese_brief) == 0, "the row's shorter words in Japanese");
+}
+
+/* Gives the icon the bar draws now. */
+static unsigned
+bar_icon(struct kwl_server *server)
+{
+	static const float ink[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+	struct kwl_list cmd;
+
+	memset(&cmd, 0, sizeof(cmd));
+	drawn_icon = 0U;
+	kwl_online_bar_draw_icon(server, &cmd, 120, 0, ink);
+	return drawn_icon;
+}
+
+/*
+ * The row and the icon while work goes on: nothing changes in the first 2
+ * seconds, every kind of work has its words, the end keeps them for 1 second,
+ * and the frame is drawn again only when what is shown changes.
+ */
+static void
+test_work(struct kwl_server *server)
+{
+	static const struct test_row sending = {
+		"idle", 3, 12, 45, 0, 0, -1, 45, 0, -1,
+		"Uploading 3 of 12 (45%)", "Uploading 45%",
+		"アップロード中 3 / 12 件（45%）", "アップロード中 45%" };
+	static const struct test_row rows[] = {
+		{ "idle", 3, 12, -1, 0, 0, -1, -1, 0, -1,
+		  "Uploading 3 of 12", "Uploading", "アップロード中 3 / 12 件", "アップロード中" },
+		{ "idle", 0, 0, -1, 2, 8, 30, 30, 0, -1,
+		  "Downloading 2 of 8 (30%)", "Downloading 30%", "ダウンロード中 2 / 8 件（30%）", "ダウンロード中 30%" },
+		{ "idle", 0, 0, -1, 2, 8, -1, -1, 0, -1,
+		  "Downloading 2 of 8", "Downloading", "ダウンロード中 2 / 8 件", "ダウンロード中" },
+		{ "idle", 3, 12, 45, 2, 8, 30, 38, 0, -1,
+		  "Syncing 5 of 20 (38%)", "Syncing 38%", "同期中 5 / 20 件（38%）", "同期中 38%" },
+		{ "idle", 3, 12, -1, 2, 8, -1, -1, 0, -1,
+		  "Syncing 5 of 20", "Syncing...", "同期中 5 / 20 件", "同期しています" },
+		{ "syncing", 0, 0, -1, 0, 0, -1, -1, 0, -1,
+		  "Syncing...", "", "同期しています", "" },
+		{ "syncing", 0, 0, -1, 0, 0, -1, -1, 120500, -1,
+		  "Listing 120,500 items", "Listing items", "一覧を取得中 120,500 件", "一覧を取得中" },
+		{ "syncing", 0, 0, -1, 0, 0, -1, -1, 120500, 249300,
+		  "Listing items (48%)", "Listing items", "一覧を取得中 48%", "一覧を取得中" },
+		{ "syncing", 3, 12, 45, 0, 0, -1, 45, 1234567, -1,
+		  "Listing 1,234,567 items", "Listing items", "一覧を取得中 1,234,567 件", "一覧を取得中" },
+		{ "syncing", 0, 0, -1, 0, 0, -1, -1, 500, -1,
+		  "Listing 500 items", "Listing items", "一覧を取得中 500 件", "一覧を取得中" }
+	};
+	struct ol_status_account accounts[2];
+	struct test_row second;
+	unsigned index;
+
+	/* A check of 60 ms changes neither the words nor the frame. */
+	account_work(&accounts[0], '1', "idle", NULL);
+	wait_accounts(server, accounts, 1U);
+	server->dirty = 0;
+	account_work(&accounts[0], '1', "syncing", NULL);
+	accounts[0].total = 10;
+	accounts[0].done = 6;
+	wait_accounts(server, accounts, 1U);
+	check_words("Up to date", "", "同期済み", "");
+	check(bar_icon(server) == GLASS_ICON_CLOUD, "a check just started draws a plain cloud");
+	fake_now_ms += 60ULL;
+	account_work(&accounts[0], '1', "idle", NULL);
+	wait_accounts(server, accounts, 1U);
+	fake_now_ms += 2000ULL;
+	kwl_online_bar_tick(server);
+	check_words("Up to date", "", "同期済み", "");
+	check(server->dirty == 0, "a 60 ms check draws no frame again");
+
+	/* Nor does a STATUS that says the same words. */
+	accounts[0].last = 200;
+	wait_accounts(server, accounts, 1U);
+	check(server->dirty == 0, "only the time of the last round draws no frame again");
+
+	/* Sending shows from 2 seconds on. */
+	account_work(&accounts[0], '1', sending.phase, &sending);
+	wait_accounts(server, accounts, 1U);
+	check_words("Up to date", "", "同期済み", "");
+	check(stub_wake_at == fake_now_ms + 2000ULL, "a wake is set for the 2 seconds");
+	fake_now_ms += 1900ULL;
+	kwl_online_bar_tick(server);
+	check_words("Up to date", "", "同期済み", "");
+	check(bar_icon(server) == GLASS_ICON_CLOUD, "1.9 s is still a plain cloud");
+	server->dirty = 0;
+	fake_now_ms += 100ULL;
+	kwl_online_bar_tick(server);
+	check_words(sending.english, sending.english_brief, sending.japanese, sending.japanese_brief);
+	check(bar_icon(server) == GLASS_ICON_CLOUD_SYNC, "2 s shows the syncing cloud");
+	check(server->dirty != 0, "the new words draw the frame");
+	check(kwl_online_bar_shown_busy() == 1U, "the sync is shown");
+
+	/* The panel draws the long words, and the short ones on a row too narrow for them. */
+	draw_panel_and_probe(server);
+	check(strcmp(drawn_cloud_state, "Uploading 3 of 12 (45%)") == 0, "the panel draws the long words");
+	kwl_status_panel_dismiss(server, "test");
+	stub_char_width = 15;
+	draw_panel_and_probe(server);
+	check(strcmp(drawn_cloud_state, "Uploading 45%") == 0, "a narrow row draws the short words");
+	kwl_status_panel_dismiss(server, "test");
+	stub_char_width = 0;
+
+	server->dirty = 0;
+	accounts[0].last = 300;
+	wait_accounts(server, accounts, 1U);
+	check(server->dirty == 0, "the same work draws no frame again");
+
+	/* Each kind of work, once it is shown. */
+	for (index = 0U; index < sizeof(rows) / sizeof(rows[0]); index++) {
+		account_work(&accounts[0], '1', rows[index].phase, &rows[index]);
+		wait_accounts(server, accounts, 1U);
+		check_words(rows[index].english, rows[index].english_brief, rows[index].japanese, rows[index].japanese_brief);
+		check(bar_icon(server) == GLASS_ICON_CLOUD_SYNC, "work shows the syncing cloud");
+	}
+
+	/* Two accounts sending add their counts and say no percent. */
+	second = sending;
+	second.up_files = 1;
+	second.up_all = 4;
+	second.up_percent = 20;
+	account_work(&accounts[0], '1', "idle", &sending);
+	account_work(&accounts[1], '2', "idle", &second);
+	wait_accounts(server, accounts, 2U);
+	check_words("Uploading 4 of 16", "Uploading", "アップロード中 4 / 16 件", "アップロード中");
+
+	/* The end keeps the last words and the syncing cloud for 1 second. */
+	account_work(&accounts[0], '1', "idle", &sending);
+	wait_accounts(server, accounts, 1U);
+	account_work(&accounts[0], '1', "idle", NULL);
+	wait_accounts(server, accounts, 1U);
+	fake_now_ms += 900ULL;
+	kwl_online_bar_tick(server);
+	check_words(sending.english, sending.english_brief, sending.japanese, sending.japanese_brief);
+	check(bar_icon(server) == GLASS_ICON_CLOUD_SYNC, "0.9 s after the end keeps the syncing cloud");
+	fake_now_ms += 100ULL;
+	kwl_online_bar_tick(server);
+	check_words("Up to date", "", "同期済み", "");
+	check(bar_icon(server) == GLASS_ICON_CLOUD, "1 s after the end is a plain cloud");
+	check(kwl_online_bar_shown_busy() == 0U, "the sync is no longer shown");
+
+	/* No answer of the service, and a new account, are said at once. */
+	account_work(&accounts[0], '1', "waiting", NULL);
+	(void)snprintf(accounts[0].error, sizeof(accounts[0].error), "service");
+	wait_accounts(server, accounts, 1U);
+	check_words("Trying again", "", "再試行しています", "");
+	check(bar_icon(server) == GLASS_ICON_CLOUD, "trying again is a plain cloud");
+	account_work(&accounts[0], '1', "waiting", NULL);
+	accounts[0].last = 0;
+	wait_accounts(server, accounts, 1U);
+	check_words("Getting ready", "", "準備しています", "");
+	account_work(&accounts[0], '1', "idle", NULL);
+	wait_accounts(server, accounts, 1U);
+	check_words("Up to date", "", "同期済み", "");
+}
+
 static void
 draw_panel_and_probe(struct kwl_server *server)
 {
@@ -558,6 +911,7 @@ main(int argc, char **argv)
 		return 2;
 
 	(void)signal(SIGPIPE, SIG_IGN);
+	catalog_load();
 	memset(&server, 0, sizeof(server));
 	memset(&cmd, 0, sizeof(cmd));
 	server.power.percent = 80;
@@ -678,56 +1032,8 @@ main(int argc, char **argv)
 	check(strcmp(text, "Up to date") == 0, "up-to-date text");
 	check(drawn_icon == GLASS_ICON_CLOUD && drawn_icon_color[3] > 0.9f, "up-to-date solid cloud");
 
-	/* Quick sync < 2s never shows arrows. */
-	(void)snprintf(status_acc.phase, sizeof(status_acc.phase), "syncing");
-	status_acc.total = 10;
-	status_acc.done = 6;
-	srv_set_status(&status_acc, 1U);
-	wait_tick_until(&server, 0U, "Syncing 4 items", 1);
-	kwl_online_bar_panel_state(&usable, &on, &alert, text, sizeof(text));
-	check(strcmp(text, "Syncing 4 items") == 0, "syncing N items text");
-	fake_now_ms += 1500ULL;
-	kwl_online_bar_tick(&server);
-	kwl_online_bar_draw_icon(&server, &cmd, 120, 0, ink);
-	check(drawn_icon == GLASS_ICON_CLOUD, "under 2s still plain cloud");
-	check(stub_wake_at == fake_now_ms + 500ULL, "wake armed for remaining busy delay");
-	(void)snprintf(status_acc.phase, sizeof(status_acc.phase), "idle");
-	status_acc.total = -1;
-	status_acc.done = 0;
-	srv_set_status(&status_acc, 1U);
-	wait_tick_until(&server, GLASS_ICON_CLOUD, "Up to date", 1);
-	fake_now_ms += 1000ULL;
-	kwl_online_bar_tick(&server);
-	kwl_online_bar_draw_icon(&server, &cmd, 120, 0, ink);
-	check(drawn_icon == GLASS_ICON_CLOUD, "short sync never showed arrows");
-
-	/* Sustained sync >= 2s shows arrows; persists 1s after idle. */
-	(void)snprintf(status_acc.phase, sizeof(status_acc.phase), "syncing");
-	status_acc.total = -1;
-	srv_set_status(&status_acc, 1U);
-	wait_tick_until(&server, 0U, "Syncing...", 1);
-	kwl_online_bar_panel_state(&usable, &on, &alert, text, sizeof(text));
-	check(strcmp(text, "Syncing...") == 0, "syncing without item count");
-	fake_now_ms += 1999ULL;
-	kwl_online_bar_tick(&server);
-	kwl_online_bar_draw_icon(&server, &cmd, 120, 0, ink);
-	check(drawn_icon == GLASS_ICON_CLOUD, "1999ms still plain cloud");
-	fake_now_ms += 1ULL;
-	kwl_online_bar_tick(&server);
-	kwl_online_bar_draw_icon(&server, &cmd, 120, 0, ink);
-	check(drawn_icon == GLASS_ICON_CLOUD_SYNC, "2000ms switches to sync arrows");
-
-	(void)snprintf(status_acc.phase, sizeof(status_acc.phase), "idle");
-	srv_set_status(&status_acc, 1U);
-	wait_tick_until(&server, GLASS_ICON_CLOUD_SYNC, "Up to date", 1);
-	fake_now_ms += 999ULL;
-	kwl_online_bar_tick(&server);
-	kwl_online_bar_draw_icon(&server, &cmd, 120, 0, ink);
-	check(drawn_icon == GLASS_ICON_CLOUD_SYNC, "999ms linger keeps arrows");
-	fake_now_ms += 1ULL;
-	kwl_online_bar_tick(&server);
-	kwl_online_bar_draw_icon(&server, &cmd, 120, 0, ink);
-	check(drawn_icon == GLASS_ICON_CLOUD, "1000ms linger returns to cloud");
+	/* The words of the work, the 2 s start and the 1 s end, and the redraws. */
+	test_work(&server);
 
 	/* 6. Offline, attention (sign_in, full, denied), and blocked priorities. */
 	(void)snprintf(status_acc.phase, sizeof(status_acc.phase), "offline");
