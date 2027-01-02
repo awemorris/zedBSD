@@ -171,6 +171,9 @@ static uint32_t desktop_key_eaten;
 #define GLASS_TITLE_START	72
 #define GLASS_TITLE_LOW		8
 
+/* How much of the accent lies over the focused window's title bar glass, so that it is told from the others. */
+#define TITLE_ACCENT		0.10f
+
 /* The docked title's buttons in the system bar, in a pill of their own left of the desktops (ws099-p034). */
 #define BAR_BUTTON_SPACING	34
 
@@ -4788,7 +4791,8 @@ body_shadow_hole(
 /*
  * Draws a title bar in a rectangle: its shadow and glass faded by fade, the
  * mark and title, and its buttons faded by buttons (a docking title bar
- * keeps its title while its glass and buttons fade).
+ * keeps its title while its glass and buttons fade).  The focused window's
+ * has a tenth of the accent over its glass.
  */
 static void
 draw_title_bar(
@@ -4805,6 +4809,7 @@ draw_title_bar(
 	struct kwl_menu_area area;
 	struct glass_shape shape;
 	const float *ink;
+	float accent[4];
 	int32_t available;
 	int32_t limit;
 	int32_t end;
@@ -4848,6 +4853,12 @@ draw_title_bar(
 	shape.edge = 0.85f;
 	shape.opacity = fade;
 	glass_shape_draw(server, command, &shape);
+
+	/* The focused window's glass is tinted with the accent; the glass stays white, which the dark appearance tells it by. */
+	if (focused) {
+		kwl_accent_colour(server, server->dark, KWL_ACCENT_FILL, TITLE_ACCENT * fade, accent);
+		glass_draw_solid(server, command, (float)panel->x, (float)panel->y, (float)panel->width, (float)panel->height, GLASS_RADIUS, accent);
+	}
 
 	/* The mark and the title, darker for the focused window, cut short to share the room before the buttons with the menu. */
 	ink = faint;
