@@ -22,8 +22,9 @@
 #   -DMIKUSCAPE_WERROR=OFF                  do not make warnings errors
 #
 # Installed: bin/mikuscape, <libdir>/mikuscape (the tree's libraries, found by RUNPATH),
-# libexec/mikuscape/keiland-pdf (the program that reads a PDF in a process of its own) and
-# share/mikuscape (the fonts, their licenses and the browser's own pages).
+# libexec/mikuscape/keiland-pdf (the program that reads a PDF in a process of its own),
+# share/mikuscape (the fonts, their licenses and the browser's own pages), and for the desktop the
+# entry in share/applications, the metainfo in share/metainfo and the icons in share/icons/hicolor.
 #
 # The installed tree cannot be moved.  The paths of the libraries, the helper, the fonts and the
 # pages are compiled into the program, so the prefix is chosen when the build is configured, and
@@ -38,6 +39,19 @@ set(MIKUSCAPE_DIR ${CMAKE_CURRENT_SOURCE_DIR})
 
 # The application's ID: the Wayland app_id of the window.
 set(MIKUSCAPE_APP_ID io.noctvm.mikuscape)
+
+# The metainfo's newest release names the version too; a version changed in one place only stops here.
+set(MIKUSCAPE_METAINFO ${MIKUSCAPE_DIR}/freedesktop/${MIKUSCAPE_APP_ID}.metainfo.xml)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${MIKUSCAPE_METAINFO})
+file(STRINGS ${MIKUSCAPE_METAINFO} MIKUSCAPE_RELEASES REGEX "<release version=\"")
+if(NOT MIKUSCAPE_RELEASES)
+	message(FATAL_ERROR "${MIKUSCAPE_METAINFO} names no release")
+endif()
+list(GET MIKUSCAPE_RELEASES 0 MIKUSCAPE_RELEASE)
+string(REGEX MATCH "<release version=\"([^\"]*)\"" MIKUSCAPE_RELEASE "${MIKUSCAPE_RELEASE}")
+if(NOT CMAKE_MATCH_1 STREQUAL PROJECT_VERSION)
+	message(FATAL_ERROR "The first release of ${MIKUSCAPE_METAINFO} is ${CMAKE_MATCH_1}, the project's version is ${PROJECT_VERSION}")
+endif()
 
 set(MIKUSCAPE_VULKAN_INCLUDE "" CACHE PATH "A directory holding vulkan/vulkan_core.h (empty: the system's headers)")
 set(MIKUSCAPE_COMMIT "" CACHE STRING "The commit About shows (empty: git's)")
@@ -332,3 +346,14 @@ foreach(line IN LISTS MIKUSCAPE_DATA_LINES)
 	endif()
 	install(FILES ${MIKUSCAPE_ROOT}/${from} DESTINATION ${CMAKE_INSTALL_DATADIR}/mikuscape/${directory} RENAME ${name})
 endforeach()
+
+# The desktop entry, the metainfo and the icons, each named by the application's ID.
+install(FILES ${MIKUSCAPE_DIR}/freedesktop/${MIKUSCAPE_APP_ID}.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
+install(FILES ${MIKUSCAPE_METAINFO} DESTINATION ${CMAKE_INSTALL_DATADIR}/metainfo)
+foreach(size 16 24 32 48 64 128 256 512)
+	install(FILES ${MIKUSCAPE_DIR}/freedesktop/icons/${MIKUSCAPE_APP_ID}-${size}.png
+		DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/${size}x${size}/apps
+		RENAME ${MIKUSCAPE_APP_ID}.png)
+endforeach()
+install(FILES ${MIKUSCAPE_DIR}/freedesktop/icons/${MIKUSCAPE_APP_ID}.svg
+	DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps)

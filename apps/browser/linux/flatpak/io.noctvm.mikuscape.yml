@@ -4,17 +4,34 @@ runtime-version: '25.08'
 sdk: org.freedesktop.Sdk
 command: mikuscape
 
+# A Wayland program (libkeiland has no X11 backend, so no --share=ipc) that
+# draws and decodes video with Vulkan (dri), plays sound (pulseaudio) and
+# loads pages (network).  Downloads go to the host's download folder, the
+# only host directory it sees.  ~/.config/keiland, which libkeiland reads
+# under the home directory, is kept with the application's own data.
 finish-args:
   - --socket=wayland
   - --device=dri
   - --socket=pulseaudio
-  - --share=ipc
+  - --share=network
+  - --filesystem=xdg-download
+  - --persist=.config/keiland
 
 modules:
   - name: mikuscape
-    buildsystem: cmake
+    buildsystem: cmake-ninja
+    subdir: apps/browser/linux
     config-opts:
-      - "-DCMAKE_BUILD_TYPE=Release"
+      - -DCMAKE_BUILD_TYPE=Release
+      - -DMIKUSCAPE_VULKAN_INCLUDE=/usr/include
     sources:
       - type: dir
-        path: ..
+        path: ../../../..
+        skip:
+          - .git
+          - build
+          - plan
+          - AGENTS.md
+          - CLAUDE.md
+          - CLAUDE.local.md
+          - toolchain

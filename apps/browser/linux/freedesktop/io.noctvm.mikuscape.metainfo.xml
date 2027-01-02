@@ -9,7 +9,9 @@
 
   <launchable type="desktop-id">io.noctvm.mikuscape.desktop</launchable>
 
-  <developer_name>Awe Morris</developer_name>
+  <developer id="io.noctvm">
+    <name>Awe Morris</name>
+  </developer>
 
   <description>
     <p>
@@ -32,6 +34,15 @@
   <url type="bugtracker">https://github.com/awemorris/mikuscape/issues</url>
   <url type="vcs-browser">https://github.com/awemorris/mikuscape</url>
 
+  <categories>
+    <category>Network</category>
+    <category>WebBrowser</category>
+  </categories>
+
+  <provides>
+    <binary>mikuscape</binary>
+  </provides>
+
   <content_rating type="oars-1.1" />
 
   <branding>
@@ -40,7 +51,7 @@
   </branding>
 
   <releases>
-    <release version="0.9.0" date="2027-01-2">
+    <release version="0.9.0" date="2027-01-02">
       <description>
         <p>Initial release.</p>
       </description>

@@ -79,10 +79,35 @@ building a package.
 
 It installs `bin/mikuscape`, its libraries in `<libdir>/mikuscape`, the PDF
 helper in `libexec/mikuscape` and the fonts, licenses and pages in
-`share/mikuscape`.
+`share/mikuscape`.  For the desktop it installs the entry in
+`share/applications`, the metainfo in `share/metainfo` and the icons in
+`share/icons/hicolor`.  The entry starts `mikuscape` by name, so a desktop
+finds it when `<prefix>/bin` is on its `PATH`.
 
 A distribution without `/etc/ssl/cert.pem` (Debian is one) needs
 `--ca-file=/etc/ssl/certs/ca-certificates.crt` to open an `https` page.
+
+## Flatpak
+
+`flatpak/io.noctvm.mikuscape.yml` builds Mikuscape with the CMake build, on the
+`org.freedesktop.Platform` and `org.freedesktop.Sdk` runtimes, version 25.08:
+
+    cd apps/browser/linux/flatpak
+    flatpak-builder --user --install --force-clean build-dir io.noctvm.mikuscape.yml
+    flatpak run io.noctvm.mikuscape
+
+What the sandbox is allowed to use (`finish-args`), and why:
+
+- `--socket=wayland`: Mikuscape is a Wayland program.
+- `--device=dri`: it draws and decodes video with Vulkan.
+- `--socket=pulseaudio`: it plays sound.
+- `--share=network`: it loads pages.
+- `--filesystem=xdg-download`: downloads go to the host's download folder.
+- `--persist=.config/keiland`: the settings kept under the home directory stay
+  with the application's own data.
+
+The only folder of the host the sandbox sees is the download folder, so the
+window that chooses a file shows no other file of the host.
 
 ## Running
 
