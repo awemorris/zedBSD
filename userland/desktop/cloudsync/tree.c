@@ -190,14 +190,14 @@ struct tree_obj {
 	uint64_t walk_pos;
 
 	/* Visible placement and per-folder lazy disambiguated name cache. */
-	struct tree_obj *shown_parent;
-	struct tree_obj *shown_children_head;
-	struct tree_obj *shown_prev;
-	struct tree_obj *shown_next;
+	uint32_t shown_parent;		/* the folder it is listed in; 0: not to be seen */
+	uint32_t shown_children_head;
+	uint32_t shown_prev;
+	uint32_t shown_next;
 	size_t shown_children_count;
 	uint32_t shown_name;		/* the stored name's own number while they are the same text */
 
-	struct tree_obj **cache;
+	uint32_t *cache;		/* the numbers of the listed children, in the order of their names */
 	size_t cache_count;
 	int cache_dirty;
 	uint64_t changed;
@@ -285,9 +285,9 @@ static void tree_eff_attach(struct cl_tree *tree, struct tree_obj *parent, struc
 static void tree_eff_detach(struct cl_tree *tree, struct tree_obj *child);
 static void tree_repl_attach(struct cl_tree *tree, struct tree_obj *target, struct tree_obj *replacer);
 static void tree_repl_detach(struct cl_tree *tree, struct tree_obj *replacer);
-static void tree_shown_attach(struct tree_obj *parent, struct tree_obj *child);
-static void tree_shown_detach(struct tree_obj *child);
-static void tree_mark_folder_dirty(struct tree_obj *folder, int bump_changed);
+static void tree_shown_attach(struct cl_tree *tree, struct tree_obj *parent, struct tree_obj *child);
+static void tree_shown_detach(struct cl_tree *tree, struct tree_obj *child);
+static void tree_mark_folder_dirty(struct cl_tree *tree, struct tree_obj *folder, int bump_changed);
 static void tree_compute_overlay(struct cl_tree *tree, struct tree_obj *obj, struct tree_obj **old_eff_parent_out, struct tree_obj **old_repl_out, int *repl_changed_out);
 static int tree_add_suppressed(struct cl_tree *tree, struct tree_obj *obj);
 static int tree_add_ring(struct cl_tree *tree, struct tree_obj *obj);
@@ -459,7 +459,7 @@ cl_tree_put(
 	}
 
 	/* Pre-duplicates the previous visible attributes to detect folder changes. */
-	old_shown_parent = obj->shown_parent;
+	old_shown_parent = tree_at(tree, obj->shown_parent);
 	old_kind = obj->eff_kind;
 	old_size = obj->eff_size;
 	old_modified = obj->eff_modified;
@@ -543,11 +543,11 @@ cl_tree_put(
 	}
 
 	/* Allocates a stable node number once the object becomes visible. */
-	if (obj->shown_parent != NULL && obj->node == 0ULL)
+	if (obj->shown_parent != 0U && obj->node == 0ULL)
 		tree_alloc_node(tree, obj);
 
 	/* Bumps the parent folder change counter when visible attributes changed. */
-	if (old_shown_parent != NULL && obj->shown_parent == old_shown_parent) {
+	if (old_shown_parent != NULL && obj->shown_parent == old_shown_parent->number) {
 		visible_changed = 0;
 		if (old_kind != obj->eff_kind ||
 		    old_size != obj->eff_size ||
@@ -569,7 +569,7 @@ cl_tree_put(
 			visible_changed = 1;
 		}
 		if (visible_changed != 0)
-			tree_mark_folder_dirty(obj->shown_parent, 1);
+			tree_mark_folder_dirty(tree, old_shown_parent, 1);
 	}
 
 	free(old_eff_name);
@@ -595,6 +595,7 @@ cl_tree_find(
 {
 	const char *resolved;
 	struct tree_obj *folder;
+	struct tree_obj *child;
 	size_t low;
 	size_t high;
 	size_t mid;
@@ -608,7 +609,7 @@ cl_tree_find(
 	folder = tree_obj_find(tree, resolved);
 	if (folder == NULL)
 		return ENOENT;
-	if (folder != tree->root && folder->shown_parent == NULL)
+	if (folder != tree->root && folder->shown_parent == 0U)
 		return ENOENT;
 
 	/* Rebuilds the folder's disambiguated name cache if dirty. */
@@ -623,9 +624,10 @@ cl_tree_find(
 	high = folder->cache_count;
 	while (low < high) {
 		mid = low + (high - low) / 2U;
-		cmp = strcmp(tree_text(tree, folder->cache[mid]->shown_name), name);
+		child = tree_at(tree, folder->cache[mid]);
+		cmp = strcmp(tree_text(tree, child->shown_name), name);
 		if (cmp == 0) {
-			tree_fill_seen(tree, folder->cache[mid], seen);
+			tree_fill_seen(tree, child, seen);
 			return 0;
 		}
 		if (cmp < 0)
@@ -649,6 +651,7 @@ cl_tree_get(
 {
 	const char *resolved;
 	struct tree_obj *obj;
+	struct tree_obj *folder;
 	int error;
 
 	/* Validates arguments and resolves the object identifier. */
@@ -658,12 +661,13 @@ cl_tree_get(
 	obj = tree_obj_find(tree, resolved);
 	if (obj == NULL)
 		return ENOENT;
-	if (obj != tree->root && obj->shown_parent == NULL)
+	if (obj != tree->root && obj->shown_parent == 0U)
 		return ENOENT;
 
 	/* Ensures the parent folder's disambiguated shown names are current. */
-	if (obj->shown_parent != NULL && obj->shown_parent->cache_dirty != 0) {
-		error = tree_build_folder_cache(tree, obj->shown_parent);
+	folder = tree_at(tree, obj->shown_parent);
+	if (folder != NULL && folder->cache_dirty != 0) {
+		error = tree_build_folder_cache(tree, folder);
 		if (error != 0)
 			return error;
 	}
@@ -683,6 +687,7 @@ cl_tree_node(
 	struct cl_seen *seen)
 {
 	struct tree_obj *obj;
+	struct tree_obj *folder;
 	int error;
 
 	/* Validates arguments and searches the runtime node index. */
@@ -691,12 +696,13 @@ cl_tree_node(
 	obj = tree_node_find(tree, node);
 	if (obj == NULL)
 		return ENOENT;
-	if (obj != tree->root && obj->shown_parent == NULL)
+	if (obj != tree->root && obj->shown_parent == 0U)
 		return ENOENT;
 
 	/* Ensures the parent folder's disambiguated shown names are current. */
-	if (obj->shown_parent != NULL && obj->shown_parent->cache_dirty != 0) {
-		error = tree_build_folder_cache(tree, obj->shown_parent);
+	folder = tree_at(tree, obj->shown_parent);
+	if (folder != NULL && folder->cache_dirty != 0) {
+		error = tree_build_folder_cache(tree, folder);
 		if (error != 0)
 			return error;
 	}
@@ -717,6 +723,7 @@ cl_tree_renumber(
 {
 	const char *resolved;
 	struct tree_obj *obj;
+	struct tree_obj *folder;
 
 	/* Rejects invalid inputs and refuses renumbering the root node. */
 	if (tree == NULL || object == NULL || object[0] == '\0')
@@ -725,13 +732,14 @@ cl_tree_renumber(
 	if (strcmp(resolved, tree->root_id) == 0)
 		return EINVAL;
 	obj = tree_obj_find(tree, resolved);
-	if (obj == NULL || obj->shown_parent == NULL)
+	if (obj == NULL || obj->shown_parent == 0U)
 		return ENOENT;
 
 	/* Detaches the previous node number and assigns a new sequence number. */
 	tree_node_set(tree, obj, 0ULL);
 	tree_alloc_node(tree, obj);
-	obj->shown_parent->changed++;
+	folder = tree_at(tree, obj->shown_parent);
+	folder->changed++;
 
 	/* Succeeded: object now carries a fresh node number. */
 	return 0;
@@ -749,6 +757,7 @@ cl_tree_take(
 	const char *resolved;
 	struct tree_obj *holder;
 	struct tree_obj *obj;
+	struct tree_obj *folder;
 	uint32_t low_seq;
 	int error;
 
@@ -776,8 +785,9 @@ cl_tree_take(
 		if (low_seq >= tree->next_seq)
 			tree->next_seq = low_seq + 1U;
 	}
-	if (obj->shown_parent != NULL)
-		obj->shown_parent->changed++;
+	folder = tree_at(tree, obj->shown_parent);
+	if (folder != NULL)
+		folder->changed++;
 
 	/* Succeeded: object now carries the requested node number. */
 	return 0;
@@ -801,6 +811,7 @@ cl_tree_became(
 	struct tree_obj *next;
 	struct tree_obj *repl;
 	struct tree_obj *seeds[2];
+	struct tree_obj *folder;
 	uint64_t moved;
 	uint32_t new_object;
 	int error;
@@ -846,8 +857,8 @@ cl_tree_became(
 		cl_arena_drop(tree->arena, obj_from->object);
 		obj_from->object = new_object;
 		tree_object_link(tree, obj_from);
-		if (obj_from->shown_parent != NULL)
-			tree_mark_folder_dirty(obj_from->shown_parent, 1);
+		folder = tree_at(tree, obj_from->shown_parent);
+		tree_mark_folder_dirty(tree, folder, 1);
 		return 0;
 	}
 
@@ -856,8 +867,9 @@ cl_tree_became(
 		moved = obj_from->node;
 		tree_node_set(tree, obj_from, 0ULL);
 		tree_node_set(tree, obj_to, moved);
-		if (obj_to->shown_parent != NULL)
-			obj_to->shown_parent->changed++;
+		folder = tree_at(tree, obj_to->shown_parent);
+		if (folder != NULL)
+			folder->changed++;
 	} else {
 		tree_node_set(tree, obj_from, 0ULL);
 	}
@@ -888,16 +900,17 @@ cl_tree_became(
 	}
 
 	/* Moves visible children over and drops obj_from from indexes. */
-	child = obj_from->shown_children_head;
+	child = tree_at(tree, obj_from->shown_children_head);
 	while (child != NULL) {
-		next = child->shown_next;
-		tree_shown_detach(child);
-		tree_shown_attach(obj_to, child);
+		next = tree_at(tree, child->shown_next);
+		tree_shown_detach(tree, child);
+		tree_shown_attach(tree, obj_to, child);
 		child = next;
 	}
-	if (obj_from->shown_parent != NULL) {
-		tree_mark_folder_dirty(obj_from->shown_parent, 1);
-		tree_shown_detach(obj_from);
+	if (obj_from->shown_parent != 0U) {
+		folder = tree_at(tree, obj_from->shown_parent);
+		tree_mark_folder_dirty(tree, folder, 1);
+		tree_shown_detach(tree, obj_from);
 		tree->visible_count--;
 	}
 	if (obj_from->has_item != 0 && obj_from->svc_parent != 0U) {
@@ -938,6 +951,7 @@ cl_tree_forked(
 	const char *res_fresh;
 	struct tree_obj *obj;
 	struct tree_obj *fresh_obj;
+	struct tree_obj *folder;
 	uint64_t old_node;
 	int error;
 
@@ -965,10 +979,12 @@ cl_tree_forked(
 	tree_node_set(tree, obj, 0ULL);
 	tree_node_set(tree, fresh_obj, old_node);
 	tree_alloc_node(tree, obj);
-	if (fresh_obj->shown_parent != NULL)
-		fresh_obj->shown_parent->changed++;
-	if (obj->shown_parent != NULL)
-		obj->shown_parent->changed++;
+	folder = tree_at(tree, fresh_obj->shown_parent);
+	if (folder != NULL)
+		folder->changed++;
+	folder = tree_at(tree, obj->shown_parent);
+	if (folder != NULL)
+		folder->changed++;
 
 	/* Succeeded: fresh inherits the open node while object continues with a new one. */
 	return 0;
@@ -986,6 +1002,7 @@ cl_tree_each(
 {
 	const char *resolved;
 	struct tree_obj *folder;
+	struct tree_obj *child;
 	int error;
 
 	/* Validates arguments and resolves the parent folder. */
@@ -995,7 +1012,7 @@ cl_tree_each(
 	folder = tree_obj_find(tree, resolved);
 	if (folder == NULL)
 		return ENOENT;
-	if (folder != tree->root && folder->shown_parent == NULL)
+	if (folder != tree->root && folder->shown_parent == 0U)
 		return ENOENT;
 
 	/* Rebuilds the folder's sorted visible cache if dirty. */
@@ -1008,7 +1025,8 @@ cl_tree_each(
 	/* Returns ENOENT once all visible children have been enumerated. */
 	if (*at >= folder->cache_count)
 		return ENOENT;
-	tree_fill_seen(tree, folder->cache[*at], seen);
+	child = tree_at(tree, folder->cache[*at]);
+	tree_fill_seen(tree, child, seen);
 	(*at)++;
 
 	/* Succeeded: delivered the next visible child in name order. */
@@ -1041,9 +1059,9 @@ cl_tree_below(
 	target = tree_obj_find(tree, res_folder);
 	if (cur == NULL || target == NULL)
 		return 0;
-	if (cur != tree->root && cur->shown_parent == NULL)
+	if (cur != tree->root && cur->shown_parent == 0U)
 		return 0;
-	if (target != tree->root && target->shown_parent == NULL)
+	if (target != tree->root && target->shown_parent == 0U)
 		return 0;
 
 	/* Walks visible ancestors with a strict step bound. */
@@ -1051,7 +1069,7 @@ cl_tree_below(
 	for (steps = 0U; cur != NULL && steps < limit; steps++) {
 		if (cur == target)
 			return 1;
-		cur = cur->shown_parent;
+		cur = tree_at(tree, cur->shown_parent);
 	}
 
 	/* Reports that object does not lie under folder. */
@@ -1071,6 +1089,7 @@ cl_tree_path(
 	const char *resolved;
 	struct tree_obj *obj;
 	struct tree_obj *cur;
+	struct tree_obj *folder;
 	struct tree_obj **stack;
 	size_t depth;
 	size_t cap;
@@ -1091,7 +1110,7 @@ cl_tree_path(
 		return 0;
 	}
 	obj = tree_obj_find(tree, resolved);
-	if (obj == NULL || obj->shown_parent == NULL)
+	if (obj == NULL || obj->shown_parent == 0U)
 		return ENOENT;
 
 	/* Collects visible ancestors up to root while ensuring shown names exist. */
@@ -1106,8 +1125,9 @@ cl_tree_path(
 			free(stack);
 			return ELOOP;
 		}
-		if (cur->shown_parent != NULL && cur->shown_parent->cache_dirty != 0) {
-			error = tree_build_folder_cache(tree, cur->shown_parent);
+		folder = tree_at(tree, cur->shown_parent);
+		if (folder != NULL && folder->cache_dirty != 0) {
+			error = tree_build_folder_cache(tree, folder);
 			if (error != 0) {
 				free(stack);
 				return error;
@@ -1125,7 +1145,7 @@ cl_tree_path(
 			stack = grown;
 		}
 		stack[depth++] = cur;
-		cur = cur->shown_parent;
+		cur = folder;
 	}
 	if (cur != tree->root) {
 		free(stack);
@@ -1273,9 +1293,9 @@ cl_tree_again_end(
 				return error;
 			}
 		}
-		if (obj->shown_parent != NULL) {
-			tree_mark_folder_dirty(obj->shown_parent, 1);
-			tree_shown_detach(obj);
+		if (obj->shown_parent != 0U) {
+			tree_mark_folder_dirty(tree, tree_at(tree, obj->shown_parent), 1);
+			tree_shown_detach(tree, obj);
 			tree->visible_count--;
 		}
 		tree_svc_detach(tree, obj);
@@ -2675,42 +2695,67 @@ tree_repl_detach(
 /* Links child into parent's intrusive visible-children list. */
 static void
 tree_shown_attach(
+	struct cl_tree *tree,
 	struct tree_obj *parent,
 	struct tree_obj *child)
 {
-	if (child->shown_parent == parent)
+	struct tree_obj *first;
+	uint32_t number;
+
+	/* A child already listed there stays where it is; no folder is number 0. */
+	number = 0U;
+	if (parent != NULL)
+		number = parent->number;
+	if (child->shown_parent == number)
 		return;
-	tree_shown_detach(child);
-	child->shown_parent = parent;
+
+	/* Leaves the old folder's list and takes the new folder. */
+	tree_shown_detach(tree, child);
+	child->shown_parent = number;
 	if (parent == NULL)
 		return;
-	child->shown_prev = NULL;
+
+	/* Puts the child at the head of the folder's list. */
+	child->shown_prev = 0U;
 	child->shown_next = parent->shown_children_head;
-	if (parent->shown_children_head != NULL)
-		parent->shown_children_head->shown_prev = child;
-	parent->shown_children_head = child;
+	if (parent->shown_children_head != 0U) {
+		first = tree_at(tree, parent->shown_children_head);
+		first->shown_prev = child->number;
+	}
+	parent->shown_children_head = child->number;
 	parent->shown_children_count++;
 }
 
 /* Unlinks child from its current visible-parent list. */
 static void
 tree_shown_detach(
+	struct cl_tree *tree,
 	struct tree_obj *child)
 {
 	struct tree_obj *parent;
+	struct tree_obj *other;
 
-	parent = child->shown_parent;
+	/* An object that is listed nowhere is in no list. */
+	parent = tree_at(tree, child->shown_parent);
 	if (parent == NULL)
 		return;
-	if (child->shown_prev != NULL)
-		child->shown_prev->shown_next = child->shown_next;
-	else
+
+	/* Joins its neighbours, or gives the folder the next one as its first. */
+	if (child->shown_prev != 0U) {
+		other = tree_at(tree, child->shown_prev);
+		other->shown_next = child->shown_next;
+	} else {
 		parent->shown_children_head = child->shown_next;
-	if (child->shown_next != NULL)
-		child->shown_next->shown_prev = child->shown_prev;
-	child->shown_prev = NULL;
-	child->shown_next = NULL;
-	child->shown_parent = NULL;
+	}
+	if (child->shown_next != 0U) {
+		other = tree_at(tree, child->shown_next);
+		other->shown_prev = child->shown_prev;
+	}
+	child->shown_prev = 0U;
+	child->shown_next = 0U;
+
+	/* The folder is left, and lists one fewer. */
+	child->shown_parent = 0U;
 	if (parent->shown_children_count > 0U)
 		parent->shown_children_count--;
 }
@@ -2718,9 +2763,12 @@ tree_shown_detach(
 /* Invalidates folder's cached name table and optionally increments its change counter. */
 static void
 tree_mark_folder_dirty(
+	struct cl_tree *tree,
 	struct tree_obj *folder,
 	int bump_changed)
 {
+	/* The folder is given itself, and nothing of the tree's is looked up. */
+	(void)tree;
 	if (folder == NULL)
 		return;
 	folder->cache_dirty = 1;
@@ -3068,8 +3116,8 @@ tree_resolve_cycles_from(
 				return error;
 			}
 			tree_compute_overlay(tree, best_owner, NULL, &old_rep, NULL);
-			if (best_owner->shown_parent != NULL)
-				tree_mark_folder_dirty(best_owner->shown_parent, 1);
+			if (best_owner->shown_parent != 0U)
+				tree_mark_folder_dirty(tree, tree_at(tree, best_owner->shown_parent), 1);
 			error = tree_push_unique(touched, touched_count, touched_cap, old_rep, wgen);
 			if (error == 0)
 				error = tree_push_unique(touched, touched_count, touched_cap, tree_at(tree, best_owner->replaces), wgen);
@@ -3115,7 +3163,7 @@ tree_recompute_placement(
 		return;
 	}
 
-	old_shown_parent = obj->shown_parent;
+	old_shown_parent = tree_at(tree, obj->shown_parent);
 	new_shown_parent = NULL;
 	reached_root = 0;
 	hit_removed = obj->removed_locally;
@@ -3175,13 +3223,13 @@ tree_recompute_placement(
 
 	if (new_shown_parent != old_shown_parent) {
 		if (old_shown_parent != NULL) {
-			tree_mark_folder_dirty(old_shown_parent, 1);
-			tree_shown_detach(obj);
+			tree_mark_folder_dirty(tree, old_shown_parent, 1);
+			tree_shown_detach(tree, obj);
 			tree->visible_count--;
 		}
 		if (new_shown_parent != NULL) {
-			tree_shown_attach(new_shown_parent, obj);
-			tree_mark_folder_dirty(new_shown_parent, 1);
+			tree_shown_attach(tree, new_shown_parent, obj);
+			tree_mark_folder_dirty(tree, new_shown_parent, 1);
 			tree->visible_count++;
 		}
 	}
@@ -3233,7 +3281,7 @@ tree_propagate_subtree(
 			new_stopped |= 2;
 		cur->was_removed = cur->removed_locally;
 		cur->was_stopped = new_stopped;
-		if (cur->shown_parent != NULL && cur->node == 0ULL)
+		if (cur->shown_parent != 0U && cur->node == 0ULL)
 			tree_alloc_node(tree, cur);
 		if (cur == root_sub ||
 		    cur->reachable_from_root != old_reach ||
@@ -3289,8 +3337,8 @@ tree_update_after_mutation(
 			obj->edits[eidx].suppressed = 0;
 		old_rep = NULL;
 		tree_compute_overlay(tree, obj, NULL, &old_rep, NULL);
-		if (obj->shown_parent != NULL)
-			tree_mark_folder_dirty(obj->shown_parent, 1);
+		if (obj->shown_parent != 0U)
+			tree_mark_folder_dirty(tree, tree_at(tree, obj->shown_parent), 1);
 		error = tree_push_unique(&work, &work_count, &work_cap, obj, wgen);
 		if (error == 0)
 			error = tree_push_unique(&work, &work_count, &work_cap, old_rep, wgen);
@@ -3357,7 +3405,7 @@ tree_update_after_mutation(
 			new_stopped |= 2;
 		obj->was_removed = obj->removed_locally;
 		obj->was_stopped = new_stopped;
-		if (obj->shown_parent != NULL && obj->node == 0ULL && obj != tree->root)
+		if (obj->shown_parent != 0U && obj->node == 0ULL && obj != tree->root)
 			tree_alloc_node(tree, obj);
 		if (obj->eff_children_head != 0U &&
 		    (obj->reachable_from_root != old_reach ||
@@ -3477,7 +3525,7 @@ tree_build_folder_cache(
 {
 	size_t count;
 	struct tree_cache_work *work;
-	struct tree_obj **cache;
+	uint32_t *cache;
 	struct tree_name_slot *used;
 	size_t used_cap;
 	struct tree_obj *child;
@@ -3514,7 +3562,7 @@ tree_build_folder_cache(
 
 	/* Computes base shown names (with .url for documents and shortcuts). */
 	idx = 0U;
-	for (child = folder->shown_children_head; child != NULL; child = child->shown_next) {
+	for (child = tree_at(tree, folder->shown_children_head); child != NULL; child = tree_at(tree, child->shown_next)) {
 		char shown_buf[256];
 
 		work[idx].obj = child;
@@ -3605,7 +3653,7 @@ tree_build_folder_cache(
 	/* Lists the children in the byte order of their final names. */
 	qsort(work, count, sizeof(*work), tree_cache_final_cmp);
 	for (idx = 0U; idx < count; idx++)
-		cache[idx] = work[idx].obj;
+		cache[idx] = work[idx].obj->number;
 
 	free(folder->cache);
 	folder->cache = cache;
@@ -3624,6 +3672,8 @@ tree_fill_seen(
 	const struct tree_obj *obj,
 	struct cl_seen *seen)
 {
+	const struct tree_obj *folder;
+
 	if (obj == tree->root) {
 		seen->node = 1ULL;
 		seen->object = tree->root_id;
@@ -3641,8 +3691,10 @@ tree_fill_seen(
 	seen->node = obj->node;
 	seen->object = tree_text(tree, obj->object);
 	seen->parent = NULL;
-	if (obj->shown_parent != NULL)
-		seen->parent = tree_text(tree, obj->shown_parent->object);
+	if (obj->shown_parent != 0U) {
+		folder = tree_at(tree, obj->shown_parent);
+		seen->parent = tree_text(tree, folder->object);
+	}
 	seen->name = tree_text(tree, obj->shown_name);
 	if (seen->name == NULL)
 		seen->name = "";
@@ -3685,13 +3737,13 @@ tree_try_gc_obj(
 	    obj->eff_children_head != 0U ||
 	    obj->svc_head != 0U ||
 	    obj->replaced_by_count > 0U ||
-	    obj->shown_children_head != NULL)
+	    obj->shown_children_head != 0U)
 		return;
 	if (obj->in_suppressed_list != 0 || obj->in_ring_list != 0)
 		return;
-	if (obj->shown_parent != NULL) {
-		tree_mark_folder_dirty(obj->shown_parent, 1);
-		tree_shown_detach(obj);
+	if (obj->shown_parent != 0U) {
+		tree_mark_folder_dirty(tree, tree_at(tree, obj->shown_parent), 1);
+		tree_shown_detach(tree, obj);
 		tree->visible_count--;
 	}
 	tree_eff_detach(tree, obj);
