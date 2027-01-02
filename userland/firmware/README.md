@@ -48,6 +48,10 @@ Solar block of WHENCE (`BT_Solar_REL82122_23.50.26053.82122`): the three
 `intel/ibt-*-0041.{sfi,ddc}` pairs that bluetoothd loads into an AX211's
 Bluetooth controller, and, as copies of the same verified bytes, the eight
 names WHENCE links to them, because the image builder installs files only.
+It also installs the Magnetar block (`BT_Magnetar_REL103882_23.50.25205.103882`)
+for the Bluetooth controllers of Meteor Lake computers: one fetched pair,
+`intel/ibt-0180-0041.{sfi,ddc}`, and copies of it under the two other names,
+whose files are the same bytes upstream.
 `LICENCE.ibt_firmware` permits redistribution of the unmodified binaries
 with its notice and forbids reverse engineering; bluetoothd reads only the
 HCI command frames a `.sfi` file is made of. `brcmbt/` (package
