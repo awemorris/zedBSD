@@ -92,17 +92,6 @@ struct tree_stage {
 };
 
 /*
- * Hash slot mapping a persistent or temporary object identifier to its object
- * node in the tree.
- */
-struct tree_obj_slot {
-	const char *key;
-	uint64_t hash;
-	struct tree_obj *obj;
-	int state;	/* 0: empty, 1: occupied, 2: tombstone */
-};
-
-/*
  * Temporary hash slot used while resolving folder name collisions.
  */
 struct tree_name_slot {
@@ -132,6 +121,7 @@ struct tree_obj {
 	uint32_t number;		/* its own in the arena; 0: a free one */
 	uint32_t object;		/* the texts are numbers of the arena's */
 	uint64_t put_gen;
+	uint32_t object_next;		/* the next in the chain of its identifier; 0: the last */
 	uint32_t node_next;		/* the next in the chain of its node number; 0: the last */
 
 	/* Stored remote snapshot, local edits, and active write. */
@@ -234,10 +224,10 @@ struct cl_tree {
 	size_t became_count;
 	size_t became_cap;
 
-	struct tree_obj_slot *obj_map;
-	size_t obj_cap;
-	size_t obj_count;
-	size_t obj_used;
+	/* Every object, chained by its identifier; a head of 0 has none. */
+	uint32_t *object_heads;
+	size_t object_cap;
+	size_t object_count;
 
 	/* The objects with a node number, chained by the number; a head of 0 has none. */
 	uint32_t *node_heads;
@@ -273,10 +263,10 @@ static const char *tree_became_lookup_one(const struct cl_tree *tree, const char
 static const char *tree_resolve(const struct cl_tree *tree, const char *id);
 static int tree_became_grow(struct cl_tree *tree);
 static int tree_became_insert(struct cl_tree *tree, const char *from, const char *to);
-static int tree_obj_map_grow(struct cl_tree *tree, size_t need);
+static void tree_object_grow(struct cl_tree *tree);
 static struct tree_obj *tree_obj_find(const struct cl_tree *tree, const char *key);
-static int tree_obj_insert(struct cl_tree *tree, struct tree_obj *obj);
-static void tree_obj_remove_key(struct cl_tree *tree, const char *key);
+static void tree_object_link(struct cl_tree *tree, struct tree_obj *obj);
+static void tree_object_unlink(struct cl_tree *tree, struct tree_obj *obj);
 static void tree_node_grow(struct cl_tree *tree);
 static struct tree_obj *tree_node_find(const struct cl_tree *tree, uint64_t node);
 static void tree_node_set(struct cl_tree *tree, struct tree_obj *obj, uint64_t node);
@@ -360,6 +350,14 @@ cl_tree_new(
 	}
 	created->name_cap = TREE_HEADS;
 
+	/* Takes the smallest table of identifier chains, which is widened the same way. */
+	created->object_heads = calloc(TREE_HEADS, sizeof(*created->object_heads));
+	if (created->object_heads == NULL) {
+		cl_tree_free(created);
+		return ENOMEM;
+	}
+	created->object_cap = TREE_HEADS;
+
 	/* Takes the smallest table of node number chains, which is widened the same way. */
 	created->node_heads = calloc(TREE_HEADS, sizeof(*created->node_heads));
 	if (created->node_heads == NULL) {
@@ -384,11 +382,7 @@ cl_tree_new(
 	created->root = root_obj;
 
 	/* Inserts root into the object index and gives it node number 1. */
-	error = tree_obj_insert(created, root_obj);
-	if (error != 0) {
-		cl_tree_free(created);
-		return error;
-	}
+	tree_object_link(created, root_obj);
 	tree_node_set(created, root_obj, 1ULL);
 
 	/* Succeeded: caller owns the initialized tree. */
@@ -844,17 +838,12 @@ cl_tree_became(
 		error = cl_arena_text(tree->arena, final_to, &new_object);
 		if (error != 0)
 			return error;
-		error = tree_obj_map_grow(tree, tree->obj_used + 1U);
-		if (error != 0) {
-			cl_arena_drop(tree->arena, new_object);
-			return error;
-		}
 
-		/* The old key leaves the table before its text is given back. */
-		tree_obj_remove_key(tree, from);
+		/* The object leaves its chain before the text it is chained by is given back. */
+		tree_object_unlink(tree, obj_from);
 		cl_arena_drop(tree->arena, obj_from->object);
 		obj_from->object = new_object;
-		(void)tree_obj_insert(tree, obj_from);
+		tree_object_link(tree, obj_from);
 		if (obj_from->shown_parent != NULL)
 			tree_mark_folder_dirty(obj_from->shown_parent, 1);
 		return 0;
@@ -915,7 +904,7 @@ cl_tree_became(
 	}
 	tree_eff_detach(obj_from);
 	tree_repl_detach(obj_from);
-	tree_obj_remove_key(tree, from);
+	tree_object_unlink(tree, obj_from);
 	tree_free_obj(tree, obj_from);
 
 	/* Recomputes placement across obj_to's updated subtree. */
@@ -1235,6 +1224,8 @@ cl_tree_again_end(
 	size_t seed_count;
 	size_t seed_cap;
 	size_t idx;
+	uint32_t number;
+	uint32_t last;
 	struct tree_obj *obj;
 	int error;
 
@@ -1249,10 +1240,12 @@ cl_tree_again_end(
 	stale = NULL;
 	stale_count = 0U;
 	stale_cap = 0U;
-	for (idx = 0U; idx < tree->obj_cap; idx++) {
-		if (tree->obj_map[idx].state != 1)
+	last = cl_arena_last(tree->arena);
+	for (number = 1U; number <= last; number++) {
+		/* A record given back reads its number as 0. */
+		obj = tree_at(tree, number);
+		if (obj->number == 0U)
 			continue;
-		obj = tree->obj_map[idx].obj;
 		if (obj == tree->root || obj->has_entry == 0)
 			continue;
 		if (obj->put_gen != tree->again_gen) {
@@ -1334,20 +1327,27 @@ void
 cl_tree_free(
 	struct cl_tree *tree)
 {
+	struct tree_obj *obj;
+	uint32_t number;
+	uint32_t last;
 	size_t idx;
 
 	/* Allows freeing a null pointer safely. */
 	if (tree == NULL)
 		return;
 
-	/* Releases every object node stored in the object hash map. */
-	for (idx = 0U; idx < tree->obj_cap; idx++) {
-		if (tree->obj_map[idx].state == 1)
-			tree_free_obj(tree, tree->obj_map[idx].obj);
+	/* Releases what every object still in use holds; a tree whose place was never made has none. */
+	last = 0U;
+	if (tree->arena != NULL)
+		last = cl_arena_last(tree->arena);
+	for (number = 1U; number <= last; number++) {
+		obj = tree_at(tree, number);
+		if (obj->number != 0U)
+			tree_free_obj(tree, obj);
 	}
-	free(tree->obj_map);
 
 	/* Releases the heads of the tables of chains; the chains are in the objects. */
+	free(tree->object_heads);
 	free(tree->node_heads);
 	free(tree->name_heads);
 
@@ -1862,152 +1862,130 @@ tree_became_insert(
 	return 0;
 }
 
-/* Ensures the object hash map can hold at least need used slots cleanly. */
-static int
-tree_obj_map_grow(
-	struct cl_tree *tree,
-	size_t need)
+/* Doubles the heads of the identifier chains; without memory the table stays as it is. */
+static void
+tree_object_grow(
+	struct cl_tree *tree)
 {
-	size_t new_cap;
-	struct tree_obj_slot *new_tbl;
+	uint32_t *heads;
+	struct tree_obj *obj;
+	const char *key;
+	size_t cap;
 	size_t idx;
-	size_t mask;
+	size_t pos;
+	uint32_t number;
+	uint32_t next;
+#ifdef CL_TREE_TEST_HOOKS
+	int refused;
 
-	if (tree->obj_cap > 0U && need * 10U <= tree->obj_cap * 7U)
-		return 0;
-	new_cap = tree->obj_cap == 0U ? 64U : tree->obj_cap;
-	while ((tree->obj_count + 1U) * 10U > new_cap * 7U)
-		new_cap *= 2U;
-	new_tbl = calloc(new_cap, sizeof(*new_tbl));
-	if (new_tbl == NULL)
-		return ENOMEM;
-	mask = new_cap - 1U;
-	for (idx = 0U; idx < tree->obj_cap; idx++) {
-		size_t pos;
+	/* Lets a test refuse the wider table. */
+	refused = cl_tree_test_grow();
+	if (refused != 0)
+		return;
+#endif
 
-		if (tree->obj_map[idx].state != 1)
-			continue;
-		pos = (size_t)tree->obj_map[idx].hash & mask;
-		while (new_tbl[pos].state == 1)
-			pos = (pos + 1U) & mask;
-		new_tbl[pos] = tree->obj_map[idx];
+	/* Takes a table of twice the heads; longer chains still answer rightly. */
+	cap = tree->object_cap * 2U;
+	heads = calloc(cap, sizeof(*heads));
+	if (heads == NULL)
+		return;
+
+	/* Moves every chained object to its head in the wider table. */
+	for (idx = 0U; idx < tree->object_cap; idx++) {
+		for (number = tree->object_heads[idx]; number != 0U; number = next) {
+			obj = tree_at(tree, number);
+			next = obj->object_next;
+			key = tree_text(tree, obj->object);
+			pos = (size_t)tree_hash_str(key) & (cap - 1U);
+			obj->object_next = heads[pos];
+			heads[pos] = number;
+		}
 	}
-	free(tree->obj_map);
-	tree->obj_map = new_tbl;
-	tree->obj_cap = new_cap;
-	tree->obj_used = tree->obj_count;
-	return 0;
+
+	/* The wider table takes the old one's place. */
+	free(tree->object_heads);
+	tree->object_heads = heads;
+	tree->object_cap = cap;
 }
 
-/* Finds an object entry in obj_map by exact key string. */
+/* Finds an object by the exact bytes of its identifier. */
 static struct tree_obj *
 tree_obj_find(
 	const struct cl_tree *tree,
 	const char *key)
 {
-	uint64_t hash;
-	size_t mask;
+	struct tree_obj *obj;
+	const char *held;
+	uint32_t number;
 	size_t pos;
+	int differs;
 
-	if (tree->obj_cap == 0U || key == NULL)
+	/* No identifier names no object. */
+	if (key == NULL)
 		return NULL;
-	hash = tree_hash_str(key);
-	mask = tree->obj_cap - 1U;
-	pos = (size_t)hash & mask;
-	for (;;) {
-		const struct tree_obj_slot *slot;
 
-		slot = &tree->obj_map[pos];
-		if (slot->state == 0)
-			return NULL;
-		if (slot->state == 1 && slot->hash == hash && strcmp(slot->key, key) == 0)
-			return slot->obj;
-		pos = (pos + 1U) & mask;
+	/* Walks the chain of the identifier. */
+	pos = (size_t)tree_hash_str(key) & (tree->object_cap - 1U);
+	for (number = tree->object_heads[pos]; number != 0U; number = obj->object_next) {
+		obj = tree_at(tree, number);
+		held = tree_text(tree, obj->object);
+		differs = strcmp(held, key);
+		if (differs == 0)
+			return obj;
 	}
+
+	/* Reports that no object has the identifier. */
+	return NULL;
 }
 
-/* Inserts obj into tree->obj_map under obj->object. */
-static int
-tree_obj_insert(
+/* Puts obj, whose identifier no other object has, at the head of its identifier's chain. */
+static void
+tree_object_link(
 	struct cl_tree *tree,
 	struct tree_obj *obj)
 {
 	const char *key;
-	uint64_t hash;
-	size_t mask;
 	size_t pos;
-	size_t tomb;
-	int have_tomb;
-	int error;
 
-	error = tree_obj_map_grow(tree, tree->obj_used + 1U);
-	if (error != 0)
-		return error;
+	/* Widens the table so that there is no more than one object for each head. */
+	if (tree->object_count >= tree->object_cap)
+		tree_object_grow(tree);
 
-	/* The table keeps a pointer to the object's own text, which does not move. */
+	/* Puts the object at the head of its chain. */
 	key = tree_text(tree, obj->object);
-	hash = tree_hash_str(key);
-	mask = tree->obj_cap - 1U;
-	pos = (size_t)hash & mask;
-	tomb = 0U;
-	have_tomb = 0;
-	for (;;) {
-		struct tree_obj_slot *slot;
-
-		slot = &tree->obj_map[pos];
-		if (slot->state == 0) {
-			if (have_tomb != 0)
-				pos = tomb;
-			else
-				tree->obj_used++;
-			tree->obj_map[pos].key = key;
-			tree->obj_map[pos].hash = hash;
-			tree->obj_map[pos].obj = obj;
-			tree->obj_map[pos].state = 1;
-			tree->obj_count++;
-			return 0;
-		}
-		if (slot->state == 2 && have_tomb == 0) {
-			tomb = pos;
-			have_tomb = 1;
-		} else if (slot->state == 1 && slot->hash == hash && strcmp(slot->key, key) == 0) {
-			slot->obj = obj;
-			slot->key = key;
-			return 0;
-		}
-		pos = (pos + 1U) & mask;
-	}
+	pos = (size_t)tree_hash_str(key) & (tree->object_cap - 1U);
+	obj->object_next = tree->object_heads[pos];
+	tree->object_heads[pos] = obj->number;
+	tree->object_count++;
 }
 
-/* Removes key from tree->obj_map using a tombstone slot. */
+/*
+ * Takes obj out of the chain of its identifier.  The identifier must still be
+ * the one it was put in with, or its chain would not be found.
+ */
 static void
-tree_obj_remove_key(
+tree_object_unlink(
 	struct cl_tree *tree,
-	const char *key)
+	struct tree_obj *obj)
 {
-	uint64_t hash;
-	size_t mask;
+	struct tree_obj *other;
+	const char *key;
+	uint32_t *link;
 	size_t pos;
 
-	if (tree->obj_cap == 0U || key == NULL)
-		return;
-	hash = tree_hash_str(key);
-	mask = tree->obj_cap - 1U;
-	pos = (size_t)hash & mask;
-	for (;;) {
-		struct tree_obj_slot *slot;
-
-		slot = &tree->obj_map[pos];
-		if (slot->state == 0)
-			return;
-		if (slot->state == 1 && slot->hash == hash && strcmp(slot->key, key) == 0) {
-			slot->state = 2;
-			slot->key = NULL;
-			slot->obj = NULL;
-			tree->obj_count--;
+	/* Walks the chain to the link that leads to the object and joins past it. */
+	key = tree_text(tree, obj->object);
+	pos = (size_t)tree_hash_str(key) & (tree->object_cap - 1U);
+	link = &tree->object_heads[pos];
+	while (*link != 0U) {
+		if (*link == obj->number) {
+			*link = obj->object_next;
+			obj->object_next = 0U;
+			tree->object_count--;
 			return;
 		}
-		pos = (pos + 1U) & mask;
+		other = tree_at(tree, *link);
+		link = &other->object_next;
 	}
 }
 
@@ -2319,7 +2297,7 @@ tree_obj_new(
 	return 0;
 }
 
-/* Looks up key in tree->obj_map or allocates a placeholder tree_obj for it. */
+/* Looks up the object of key or makes a placeholder tree_obj for it. */
 static int
 tree_obj_ensure(
 	struct cl_tree *tree,
@@ -2340,11 +2318,7 @@ tree_obj_ensure(
 		return error;
 	obj->cache_dirty = 1;
 	obj->changed = 1ULL;
-	error = tree_obj_insert(tree, obj);
-	if (error != 0) {
-		tree_free_obj(tree, obj);
-		return error;
-	}
+	tree_object_link(tree, obj);
 	*out = obj;
 	return 0;
 }
@@ -3664,6 +3638,6 @@ tree_try_gc_obj(
 	tree_eff_detach(obj);
 	tree_repl_detach(obj);
 	tree_node_set(tree, obj, 0ULL);
-	tree_obj_remove_key(tree, tree_text(tree, obj->object));
+	tree_object_unlink(tree, obj);
 	tree_free_obj(tree, obj);
 }
