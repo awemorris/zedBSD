@@ -64,6 +64,8 @@ mutate M3 order.c 's/last_vacate->change\.held != 2U/1/'
 mutate M4 order.c 's/if \(stuck == 0 && later->early == 0\)/if (0 \&\& stuck == 0 \&\& later->early == 0)/'
 # M5: discard sent history when joining into CL_REMOVE.
 mutate M5 order.c 's/memcpy\(earlier->sent, sent_stage\.sent, sizeof\(earlier->sent\)\);/if (next_op != CL_REMOVE) memcpy(earlier->sent, sent_stage.sent, sizeof(earlier->sent)); else sent_stage.sent_count = 0U;/'
+# M6: leave the next of a name chain pointing back at the object taken out.
+mutate M6 tree.c 's/other->name_prev = child->name_prev;/(void)other;/'
 
 echo "mutations: $n, not killed: $survived"
 test "$survived" -eq 0

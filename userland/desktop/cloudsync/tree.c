@@ -26,6 +26,7 @@
 
 #ifdef CL_TREE_TEST_HOOKS
 extern int cl_tree_test_grow(void);
+int cl_tree_test_chains(const struct cl_tree *tree);
 #endif
 
 struct tree_obj;
@@ -145,6 +146,7 @@ struct tree_obj {
 	int has_entry;
 	int has_item;
 	unsigned item_kind;
+	uint32_t name_prev;		/* the one before in the chain of its folder and folded name; 0: the head */
 	uint64_t item_size;
 	int64_t item_modified;
 	int64_t item_created;
@@ -1561,6 +1563,47 @@ cl_tree_service_inside(
 	return 0;
 }
 
+#ifdef CL_TREE_TEST_HOOKS
+/*
+ * For the tests: 0 when every name chain is linked both ways, its heads have
+ * none before them, each object is under its own head, and the count is right.
+ */
+int
+cl_tree_test_chains(
+	const struct cl_tree *tree)
+{
+	struct tree_obj *obj;
+	uint64_t hash;
+	size_t idx;
+	size_t seen;
+	uint32_t number;
+	uint32_t before;
+
+	/* Walks every chain, stopping one that goes round. */
+	seen = 0U;
+	for (idx = 0U; idx < tree->name_cap; idx++) {
+		before = 0U;
+		for (number = tree->name_heads[idx]; number != 0U; number = obj->name_next) {
+			obj = tree_at(tree, number);
+			if (obj == NULL || obj->name_prev != before || obj->svc_parent_obj == NULL)
+				return 1;
+			hash = tree_hash_name(obj->svc_parent_obj, tree_text(tree, obj->item_name));
+			if (((size_t)hash & (tree->name_cap - 1U)) != idx)
+				return 1;
+			seen++;
+			if (seen > tree->name_count)
+				return 1;
+			before = number;
+		}
+	}
+	if (seen != tree->name_count)
+		return 1;
+
+	/* Succeeded: the chains are whole. */
+	return 0;
+}
+#endif
+
 /* Duplicates a non-null NUL-terminated string. */
 static char *
 tree_strdup(
@@ -2168,6 +2211,7 @@ tree_name_grow(
 {
 	uint32_t *heads;
 	struct tree_obj *obj;
+	struct tree_obj *head;
 	uint64_t hash;
 	size_t cap;
 	size_t idx;
@@ -2196,7 +2240,12 @@ tree_name_grow(
 			next = obj->name_next;
 			hash = tree_hash_name(obj->svc_parent_obj, tree_text(tree, obj->item_name));
 			pos = (size_t)hash & (cap - 1U);
+			obj->name_prev = 0U;
 			obj->name_next = heads[pos];
+			if (heads[pos] != 0U) {
+				head = tree_at(tree, heads[pos]);
+				head->name_prev = number;
+			}
 			heads[pos] = number;
 		}
 	}
@@ -2246,7 +2295,12 @@ tree_svc_attach(
 	/* Puts the object at the head of its chain. */
 	hash = tree_hash_name(parent, name);
 	pos = (size_t)hash & (tree->name_cap - 1U);
+	child->name_prev = 0U;
 	child->name_next = tree->name_heads[pos];
+	if (child->name_next != 0U) {
+		first = tree_at(tree, child->name_next);
+		first->name_prev = child->number;
+	}
 	tree->name_heads[pos] = child->number;
 	tree->name_count++;
 }
@@ -2262,10 +2316,8 @@ tree_svc_detach(
 	struct tree_obj *child)
 {
 	struct tree_obj *parent;
-	struct tree_obj *obj;
 	struct tree_obj *other;
 	const char *name;
-	uint32_t *link;
 	uint64_t hash;
 
 	/* An object in no service folder is in no chain either. */
@@ -2273,21 +2325,26 @@ tree_svc_detach(
 	if (parent == NULL)
 		return;
 
-	/* Finds the link that names the object in its chain and passes it over. */
+	/*
+	 * Joins its neighbours in the chain of its name.  Only the first of a chain
+	 * needs the name's hash, to find the head.
+	 */
 	name = tree_text(tree, child->item_name);
 	if (name != NULL) {
-		hash = tree_hash_name(parent, name);
-		link = &tree->name_heads[(size_t)hash & (tree->name_cap - 1U)];
-		while (*link != 0U) {
-			if (*link == child->number) {
-				*link = child->name_next;
-				tree->name_count--;
-				break;
-			}
-			obj = tree_at(tree, *link);
-			link = &obj->name_next;
+		if (child->name_prev != 0U) {
+			other = tree_at(tree, child->name_prev);
+			other->name_next = child->name_next;
+		} else {
+			hash = tree_hash_name(parent, name);
+			tree->name_heads[(size_t)hash & (tree->name_cap - 1U)] = child->name_next;
 		}
+		if (child->name_next != 0U) {
+			other = tree_at(tree, child->name_next);
+			other->name_prev = child->name_prev;
+		}
+		child->name_prev = 0U;
 		child->name_next = 0U;
+		tree->name_count--;
 	}
 
 	/* Joins its neighbours in the folder's list. */

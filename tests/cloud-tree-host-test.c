@@ -113,6 +113,7 @@ static int test_refuse_grow;
 static unsigned long test_grow_calls;
 
 int cl_tree_test_grow(void);
+int cl_tree_test_chains(const struct cl_tree *tree);
 #endif
 
 #ifdef CL_ARENA_TEST_HOOKS
@@ -142,6 +143,7 @@ static void test_tree_given_back(void);
 static void same_name(char *name, const char *base, unsigned number);
 static unsigned same_count(struct cl_tree *tree, const char *name, unsigned char *found);
 static void same_check(struct cl_tree *tree, unsigned renamed, unsigned dropped, const char *section);
+static void chains_check(const struct cl_tree *tree, const char *section);
 static void test_service_same_names(void);
 static void list_id(unsigned number, char *id);
 static int list_number(const char *id);
@@ -1215,6 +1217,30 @@ same_count(
 	return count;
 }
 
+/* Checks that the tree's chains of names are linked both ways. */
+static void
+chains_check(
+	const struct cl_tree *tree,
+	const char *section)
+{
+#ifdef CL_TREE_TEST_HOOKS
+	int broken;
+
+	broken = cl_tree_test_chains(tree);
+	if (broken != 0)
+		fail_msg(section, "a chain of names is broken");
+#else
+	static int said;
+
+	/* A build without the hook says once that the chains were not looked at. */
+	(void)tree;
+	(void)section;
+	if (said == 0)
+		printf("cloud-tree: skipped the chain checks, which need CL_TREE_TEST_HOOKS\n");
+	said = 1;
+#endif
+}
+
 /*
  * Checks the three lists: the even numbers below renamed hold the other name,
  * and the objects below dropped that are odd have gone.
@@ -1234,6 +1260,7 @@ same_check(
 	unsigned in_second;
 	unsigned gone;
 
+	chains_check(tree, section);
 	(void)same_count(tree, "THE-SAME-NAME-OF-ALL.TXT", first);
 	(void)same_count(tree, "The-Other-Name.txt", second);
 	(void)same_count(tree, NULL, all);
@@ -1426,6 +1453,7 @@ list_check(
 	unsigned folder;
 	unsigned name;
 
+	chains_check(tree, section);
 	for (folder = 0U; folder < TEST_LIST_FOLDERS; folder++) {
 		list_check_one(tree, model, folder, NULL, section);
 		for (name = 0U; name < 4U; name++)
