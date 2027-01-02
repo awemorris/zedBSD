@@ -624,9 +624,10 @@ network and no mount; while a program still uses its mount that answers
 The kind's operations of the control socket, from `256` (`control.c`).  They
 are answered on the daemon's main thread and never wait for the network: what
 takes long goes to one of the account's sending threads or to the transfers.
-DOWNLOAD, which may look at many files, and MOVE_LOCAL, which copies them, are
-done by a thread an account has for its commands, one at a time; a request that
-names no account goes to any account that runs.
+DOWNLOAD, which may look at many files, FREE, which may let many go, and
+MOVE_LOCAL, which copies them, are done by a thread an account has for its
+commands, one at a time; a request that names no account goes to any account
+that runs.
 
 | Op | Request | Answer |
 | --- | --- | --- |
@@ -637,7 +638,7 @@ names no account goes to any account that runs.
 | `260` RENAME | `{"account","key","name"}` | `0`, `EEXIST` when the name is in use, or `EINVAL` with `{"word"}` for a name the service does not take |
 | `261` MOVE_LOCAL | `{"account","key"}` | `{"path","count"}`: the folder in the home and how many files went there |
 | `262` DOWNLOAD | `{"path"}` | `0` once the fetching has begun or waits its turn; `ENOSPC` when the files cannot fit, `EBUSY` while the account is taken away |
-| `263` FREE | `{"path"}` | `{"count"}` of local copies let go |
+| `263` FREE | `{"path"}` | `{"count","busy"}`: the local copies let go and the files of a folder kept; `EBUSY` for one file that is kept, and for a folder while the account is taken away |
 | `264` AGAIN | `{"account","key"}`, no key for every row that can | `0` |
 | `265` DROP | `{"account","key"}` | `0` |
 
@@ -666,6 +667,16 @@ TRASH answers `EINVAL` for the top and paths outside the mounts, `EPERM` for
 documents, shortcuts and read-only things, `ENOTEMPTY` when something inside is
 only on this computer and `EBUSY` while a program writes it.  FREE lets go only
 copies the service has, with nothing waiting, written or open.
+
+**Freeing a folder.**  The numbers of its files are collected under the account
+lock.  Then nothing more is brought for them: they leave the fetcher's queue,
+the one being begun is waited for (`cl_fetch_settle`) and their jobs are
+stopped; a file a program holds open is no job and goes on.  The copies then go
+64 files at a time.  `choosing` and the account lock are held for one batch
+only, with a short rest between two, so that an OPEN or the removal of the
+account gets in, and each file is looked at afresh, so that one opened or
+written meanwhile stays.  `busy` counts the files kept because they are open,
+written or waiting.  The removal of the account ends the freeing with `EBUSY`.
 
 Control commands expose sync status, marks, mounts, trash, rename, local move,
 download, free, retry, and discard operations over the daemon's command channel.

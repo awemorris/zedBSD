@@ -98,6 +98,23 @@ static void test_paused(void);
 static void test_offline(void);
 static void test_two(void);
 static void test_downloading(void);
+static void down_many(struct stage *stage, unsigned count);
+static uint32_t send_path(struct ol_watch *watch, const struct stage *stage, unsigned op, const char *name);
+static int take_answer(struct ol_watch *watch, uint32_t request, int timeout_ms, struct mj_value **answer);
+static void free_folder(struct stage *stage, const char *name, int64_t count, int64_t busy);
+static unsigned cache_files(const struct stage *stage, off_t size);
+static size_t snapshot(const struct stage *stage, const char *sub, char *bytes, size_t room);
+static void expect_peek(struct stage *stage, const char *verb, const char *want);
+static void test_free_large(void);
+static void test_free_leave(void);
+static void test_free_unsent(void);
+static void test_free_open(void);
+static void test_free_queued(void);
+static void test_free_writing(void);
+static void test_free_between(void);
+static void test_free_queue(void);
+static void test_free_beginning(void);
+static void test_free_program(void);
 
 /* Runs the daemon when told so, else the whole test. */
 int
@@ -166,6 +183,26 @@ main(
 		test_two();
 	if (wanted(only, "downloading"))
 		test_downloading();
+	if (wanted(only, "free-large"))
+		test_free_large();
+	if (wanted(only, "free-leave"))
+		test_free_leave();
+	if (wanted(only, "free-unsent"))
+		test_free_unsent();
+	if (wanted(only, "free-open"))
+		test_free_open();
+	if (wanted(only, "free-queued"))
+		test_free_queued();
+	if (wanted(only, "free-writing"))
+		test_free_writing();
+	if (wanted(only, "free-between"))
+		test_free_between();
+	if (wanted(only, "free-queue"))
+		test_free_queue();
+	if (wanted(only, "free-beginning"))
+		test_free_beginning();
+	if (wanted(only, "free-program"))
+		test_free_program();
 
 	if (failures != 0) {
 		printf("cloud-control-test: FAIL (%d)\n", failures);
@@ -1647,5 +1684,553 @@ test_downloading(void)
 	answer = files(&stage, "failed", NULL);
 	CHECK(row_count(answer) == 0);
 	mj_free(answer);
+	finish(&stage);
+}
+
+/* A daemon with count small files in "zq-many", all of them here. */
+static void
+down_many(
+	struct stage *stage,
+	unsigned count)
+{
+	begin_many(stage, count);
+	CHECK(path_op(stage, OP_DOWNLOAD, "zq-many", NULL) == 0);
+	CHECK(wait_filled(stage, count, 120000, 0L, NULL, NULL) == count);
+	sleep_ms(500);
+}
+
+/* Sends an operation on a path without waiting for its answer; the request's number. */
+static uint32_t
+send_path(
+	struct ol_watch *watch,
+	const struct stage *stage,
+	unsigned op,
+	const char *name)
+{
+	char text[600];
+	uint32_t request;
+	int64_t deadline;
+
+	(void)snprintf(text, sizeof(text), "{\"path\":\"%s/%s\"}", stage->place.mount, name);
+	request = 0U;
+	deadline = mono_ms() + 10000;
+	while (ol_watch_send(watch, 0U, op, text, &request) != 0 && mono_ms() < deadline)
+		sleep_ms(20);
+	CHECK(request != 0U);
+	return request;
+}
+
+/* The answer to a sent request; its error, or -1 when none came in the time. */
+static int
+take_answer(
+	struct ol_watch *watch,
+	uint32_t request,
+	int timeout_ms,
+	struct mj_value **answer)
+{
+	uint32_t taken;
+	int64_t deadline;
+	size_t kind;
+	char *text;
+	int error;
+
+	if (answer != NULL)
+		*answer = NULL;
+	deadline = mono_ms() + timeout_ms;
+	for (;;) {
+		while (ol_watch_answer(watch, &kind, &taken, &text) != 0) {
+			if (taken != request) {
+				free(text);
+				continue;
+			}
+			error = control_error(text);
+			if (answer != NULL && text != NULL)
+				(void)ol_json_parse(text, strlen(text), answer);
+			free(text);
+			return error;
+		}
+		if (mono_ms() >= deadline)
+			return -1;
+		sleep_ms(10);
+	}
+}
+
+/* Frees a folder: the answer says how many files went and how many stayed. */
+static void
+free_folder(
+	struct stage *stage,
+	const char *name,
+	int64_t count,
+	int64_t busy)
+{
+	struct mj_value *answer;
+	int error;
+
+	error = path_op(stage, OP_FREE, name, &answer);
+	CHECK(error == 0);
+	if (number_of(answer, "count") != count || number_of(answer, "busy") != busy)
+		printf("a freeing: count %lld busy %lld, want %lld %lld\n", (long long)number_of(answer, "count"),
+		       (long long)number_of(answer, "busy"), (long long)count, (long long)busy);
+	CHECK(number_of(answer, "count") == count);
+	CHECK(number_of(answer, "busy") == busy);
+	mj_free(answer);
+}
+
+/* How many regular files the store's copies are, of the size (-1: any). */
+static unsigned
+cache_files(
+	const struct stage *stage,
+	off_t size)
+{
+	struct dirent *entry;
+	struct stat status;
+	char directory[700];
+	char path[1000];
+	DIR *list;
+	unsigned count;
+
+	(void)snprintf(directory, sizeof(directory), "%s/.local/share/keiland/cloud/" ID_A "/cache", stage->place.home);
+	list = opendir(directory);
+	if (list == NULL)
+		return 0U;
+	count = 0U;
+	while ((entry = readdir(list)) != NULL) {
+		(void)snprintf(path, sizeof(path), "%s/%s", directory, entry->d_name);
+		if (stat(path, &status) != 0 || !S_ISREG(status.st_mode))
+			continue;
+		if (size < 0 || status.st_size == size)
+			count++;
+	}
+	(void)closedir(list);
+	return count;
+}
+
+/*
+ * Every name, size and byte of the files in one of the account's directories,
+ * in the order of their names; the length written.
+ */
+static size_t
+snapshot(
+	const struct stage *stage,
+	const char *sub,
+	char *bytes,
+	size_t room)
+{
+	struct dirent **names;
+	struct stat status;
+	char directory[700];
+	char path[1000];
+	size_t used;
+	ssize_t got;
+	int descriptor;
+	int found;
+	int i;
+
+	(void)snprintf(directory, sizeof(directory), "%s/.local/share/keiland/cloud/" ID_A "/%s", stage->place.home, sub);
+	found = scandir(directory, &names, NULL, alphasort);
+	CHECK(found >= 0);
+	used = 0U;
+	for (i = 0; i < found; i++) {
+		(void)snprintf(path, sizeof(path), "%s/%s", directory, names[i]->d_name);
+		if (stat(path, &status) == 0 && S_ISREG(status.st_mode) && used + 300U + (size_t)status.st_size < room) {
+			used += (size_t)snprintf(bytes + used, room - used, "%s %lld:", names[i]->d_name, (long long)status.st_size);
+			descriptor = open(path, O_RDONLY | O_CLOEXEC);
+			CHECK(descriptor >= 0);
+			got = descriptor >= 0 ? read(descriptor, bytes + used, (size_t)status.st_size) : -1;
+			CHECK(got == (ssize_t)status.st_size);
+			if (got > 0)
+				used += (size_t)got;
+			if (descriptor >= 0)
+				(void)close(descriptor);
+			bytes[used++] = '\n';
+		}
+		free(names[i]);
+	}
+	if (found >= 0)
+		free(names);
+	return used;
+}
+
+/* What the program that keeps a file open reads of it. */
+static void
+expect_peek(
+	struct stage *stage,
+	const char *verb,
+	const char *want)
+{
+	char answer[LINE_ROOM];
+	int error;
+
+	error = command(&stage->child, answer, sizeof(answer), "%s\t%s", verb, stage->place.mount);
+	if (error != 0 || strcmp(answer, want) != 0)
+		printf("%s: error %d, got \"%s\", want \"%s\"\n", verb, error, answer, want);
+	CHECK(error == 0 && strcmp(answer, want) == 0);
+}
+
+/*
+ * 300 files freed while each removal takes 20 ms: STATUS and MOUNTS are
+ * answered within 200 ms, another file is opened and read meanwhile, and one
+ * kept open stays (count 299, busy 1); a second freeing finds nothing more.
+ */
+static void
+test_free_large(void)
+{
+	struct stage stage;
+	struct ol_watch *other;
+	struct mj_value *answer;
+	uint32_t request;
+	int64_t start;
+	int64_t worst;
+	int64_t taken;
+	int error;
+	int i;
+
+	printf("== test_free_large\n");
+	down_many(&stage, 300U);
+	expect_cat(&stage.child, stage.place.mount, "zq-b.txt", "beta");
+	CHECK(command(&stage.child, NULL, 0U, "hold\t%s\tzq-many/zq-m0100.txt", stage.place.mount) == 0);
+	CHECK(command(&stage.child, NULL, 0U, "slow-unlink\t%s\t20", stage.place.mount) == 0);
+	other = open_watch(&stage.place);
+	request = send_path(other, &stage, OP_FREE, "zq-many");
+	sleep_ms(200);
+	worst = 0;
+	for (i = 0; i < 8; i++) {
+		start = mono_ms();
+		CHECK(control(stage.watch, OP_MOUNTS, "{}", NULL) == 0);
+		taken = mono_ms() - start;
+		if (taken > worst)
+			worst = taken;
+		taken = status_took(&stage);
+		if (taken > worst)
+			worst = taken;
+		sleep_ms(100);
+	}
+	printf("slowest answer while freeing: %lld ms\n", (long long)worst);
+	CHECK(worst < OP_LIMIT_MS);
+	start = mono_ms();
+	expect_cat(&stage.child, stage.place.mount, "zq-b.txt", "beta");
+	taken = mono_ms() - start;
+	printf("another file read while freeing: %lld ms\n", (long long)taken);
+	CHECK(taken < 3000);
+
+	/* The freeing was still under way when these were answered. */
+	CHECK(take_answer(other, request, 0, NULL) == -1);
+	error = take_answer(other, request, 60000, &answer);
+	CHECK(error == 0);
+	printf("count %lld busy %lld\n", (long long)number_of(answer, "count"), (long long)number_of(answer, "busy"));
+	CHECK(number_of(answer, "count") == 299);
+	CHECK(number_of(answer, "busy") == 1);
+	mj_free(answer);
+	ol_watch_close(other);
+	expect_peek(&stage, "peek", "m0100");
+	CHECK(command(&stage.child, NULL, 0U, "slow-unlink\t%s\t0", stage.place.mount) == 0);
+	free_folder(&stage, "zq-many", 0, 1);
+	CHECK(command(&stage.child, NULL, 0U, "drop\t%s", stage.place.mount) == 0);
+	finish(&stage);
+}
+
+/*
+ * The removal of the account does not wait for a long freeing: it ends with
+ * EBUSY.
+ */
+static void
+test_free_leave(void)
+{
+	struct stage stage;
+	struct ol_watch *other;
+	struct mj_value *answer;
+	uint32_t request;
+	int64_t start;
+	int64_t taken;
+	int error;
+
+	printf("== test_free_leave\n");
+	down_many(&stage, 300U);
+	CHECK(command(&stage.child, NULL, 0U, "slow-unlink\t%s\t50", stage.place.mount) == 0);
+	other = open_watch(&stage.place);
+	request = send_path(other, &stage, OP_FREE, "zq-many");
+	sleep_ms(500);
+	start = mono_ms();
+	CHECK(control(stage.watch, OL_OP_HOLD, "{\"account\":\"" ID_A "\",\"use\":0}", NULL) == 0);
+	taken = mono_ms() - start;
+	printf("held in %lld ms while freeing 300 files at 50 ms each\n", (long long)taken);
+	CHECK(taken < 9000);
+	error = take_answer(other, request, 30000, NULL);
+	printf("the freeing answered %d\n", error);
+	CHECK(error == EBUSY);
+	ol_watch_close(other);
+
+	/* Let go again, what stayed is freed. */
+	CHECK(command(&stage.child, NULL, 0U, "slow-unlink\t%s\t0", stage.place.mount) == 0);
+	CHECK(control(stage.watch, OL_OP_RELEASE, "{\"account\":\"" ID_A "\"}", NULL) == 0);
+	CHECK(path_op(&stage, OP_FREE, "zq-many", &answer) == 0);
+	CHECK(number_of(answer, "count") > 0);
+	CHECK(number_of(answer, "busy") == 0);
+	mj_free(answer);
+	CHECK(filled_copies(&stage) == 0U);
+	finish(&stage);
+}
+
+/*
+ * (a) Changes not sent (the account is paused): a folder freed keeps every
+ * byte of them, counts them busy, and they reach the service afterwards.
+ */
+static void
+test_free_unsent(void)
+{
+	struct stage stage;
+
+	printf("== test_free_unsent\n");
+	down_many(&stage, 30U);
+	CHECK(control(stage.watch, OL_OP_PAUSE, "{}", NULL) == 0);
+	CHECK(wait_phase(stage.watch, ID_A, "paused", 5000) == 1);
+	write_file(&stage, "zq-many/zq-m0003.txt", "changed-0003");
+	write_file(&stage, "zq-many/zq-new.txt", "new-file");
+	sleep_ms(1500);
+
+	/* 29 of the 30 go; the changed one and the new one stay. */
+	free_folder(&stage, "zq-many", 29, 2);
+	cut_service(graph_ctrl, 1);
+	expect_cat(&stage.child, stage.place.mount, "zq-many/zq-m0003.txt", "changed-0003");
+	expect_cat(&stage.child, stage.place.mount, "zq-many/zq-new.txt", "new-file");
+	cut_service(graph_ctrl, 0);
+	CHECK(control(stage.watch, OL_OP_RESUME, "{}", NULL) == 0);
+	CHECK(wait_server_file(graph_ctrl, 0, "zq-m0003.txt", 12, 30000) == 1);
+	CHECK(wait_server_file(graph_ctrl, 0, "zq-new.txt", 8, 30000) == 1);
+
+	/* Sent: they may go, and what is read again from the service is what was written. */
+	sleep_ms(3000);
+	free_folder(&stage, "zq-many", 2, 0);
+	expect_cat(&stage.child, stage.place.mount, "zq-many/zq-m0003.txt", "changed-0003");
+	expect_cat(&stage.child, stage.place.mount, "zq-many/zq-new.txt", "new-file");
+	finish(&stage);
+}
+
+/* (b) A file a program reads and one it writes stay, whole, and what is written goes up. */
+static void
+test_free_open(void)
+{
+	struct stage stage;
+
+	printf("== test_free_open\n");
+	down_many(&stage, 30U);
+	CHECK(command(&stage.child, NULL, 0U, "hold\t%s\tzq-many/zq-m0001.txt", stage.place.mount) == 0);
+	CHECK(command(&stage.child, NULL, 0U, "hold2\t%s\tzq-many/zq-m0002.txt\twrite", stage.place.mount) == 0);
+	cut_service(graph_ctrl, 1);
+	free_folder(&stage, "zq-many", 28, 2);
+	expect_peek(&stage, "peek", "m0001");
+	expect_peek(&stage, "peek2", "x0002");
+	cut_service(graph_ctrl, 0);
+	CHECK(command(&stage.child, NULL, 0U, "drop2\t%s", stage.place.mount) == 0);
+	CHECK(command(&stage.child, NULL, 0U, "drop\t%s", stage.place.mount) == 0);
+	CHECK(wait_row_gone(&stage, "moving", "zq-m0002.txt"));
+	sleep_ms(2000);
+
+	/* The one read is freed now and the written one, sent; the text comes from the service. */
+	free_folder(&stage, "zq-many", 2, 0);
+	expect_cat(&stage.child, stage.place.mount, "zq-many/zq-m0002.txt", "x0002");
+	finish(&stage);
+}
+
+/* (c) Files waiting to be sent, behind a slow one, stay and reach the service. */
+static void
+test_free_queued(void)
+{
+	struct stage stage;
+
+	printf("== test_free_queued\n");
+	down_many(&stage, 30U);
+	plan("{\"method\":\"PUT\",\"path\":\".*\",\"count\":null,\"do\":{\"delay_ms\":3000}},"
+	     "{\"method\":\"POST\",\"path\":\".*\",\"count\":null,\"do\":{\"delay_ms\":3000}}");
+	write_file(&stage, "zq-many/zq-m0004.txt", "queued-0004");
+	write_file(&stage, "zq-many/zq-m0005.txt", "queued-0005");
+	write_file(&stage, "zq-many/zq-m0006.txt", "queued-0006");
+	sleep_ms(500);
+	free_folder(&stage, "zq-many", 27, 3);
+	expect_cat(&stage.child, stage.place.mount, "zq-many/zq-m0004.txt", "queued-0004");
+	expect_cat(&stage.child, stage.place.mount, "zq-many/zq-m0005.txt", "queued-0005");
+	expect_cat(&stage.child, stage.place.mount, "zq-many/zq-m0006.txt", "queued-0006");
+	plan("");
+	CHECK(wait_server_file(graph_ctrl, 0, "zq-m0004.txt", 11, 60000) == 1);
+	CHECK(wait_server_file(graph_ctrl, 0, "zq-m0005.txt", 11, 60000) == 1);
+	CHECK(wait_server_file(graph_ctrl, 0, "zq-m0006.txt", 11, 60000) == 1);
+	sleep_ms(3000);
+	free_folder(&stage, "zq-many", 3, 0);
+	expect_cat(&stage.child, stage.place.mount, "zq-many/zq-m0004.txt", "queued-0004");
+	finish(&stage);
+}
+
+/*
+ * (d) A write under way (a file in edit/) and a change not sent (a file in
+ * payload/): the folder freed leaves both directories byte for byte.
+ */
+static void
+test_free_writing(void)
+{
+	struct stage stage;
+	static char edit_before[65536];
+	static char edit_after[65536];
+	static char payload_before[65536];
+	static char payload_after[65536];
+	size_t edit_length;
+	size_t payload_length;
+
+	printf("== test_free_writing\n");
+	down_many(&stage, 30U);
+	CHECK(control(stage.watch, OL_OP_PAUSE, "{}", NULL) == 0);
+	CHECK(wait_phase(stage.watch, ID_A, "paused", 5000) == 1);
+	write_file(&stage, "zq-many/zq-m0008.txt", "payload-0008");
+	sleep_ms(1000);
+	CHECK(command(&stage.child, NULL, 0U, "hold\t%s\tzq-many/zq-m0007.txt\tflush", stage.place.mount) == 0);
+	sleep_ms(1000);
+	edit_length = snapshot(&stage, "edit", edit_before, sizeof(edit_before));
+	payload_length = snapshot(&stage, "payload", payload_before, sizeof(payload_before));
+	CHECK(edit_length > 0U);
+	CHECK(payload_length > 0U);
+	free_folder(&stage, "zq-many", 28, 2);
+	CHECK(snapshot(&stage, "edit", edit_after, sizeof(edit_after)) == edit_length);
+	CHECK(snapshot(&stage, "payload", payload_after, sizeof(payload_after)) == payload_length);
+	CHECK(memcmp(edit_before, edit_after, edit_length) == 0);
+	CHECK(memcmp(payload_before, payload_after, payload_length) == 0);
+	expect_peek(&stage, "peek", "x0007");
+	expect_cat(&stage.child, stage.place.mount, "zq-many/zq-m0008.txt", "payload-0008");
+	CHECK(command(&stage.child, NULL, 0U, "drop\t%s", stage.place.mount) == 0);
+	CHECK(control(stage.watch, OL_OP_RESUME, "{}", NULL) == 0);
+	CHECK(wait_server_file(graph_ctrl, 0, "zq-m0008.txt", 12, 30000) == 1);
+	CHECK(wait_row_gone(&stage, "moving", "zq-m0007.txt"));
+	finish(&stage);
+}
+
+/*
+ * (e) Files opened and written between two batches of a freeing of 200 files
+ * (the daemon waits 2 s after the first batch): they stay.
+ */
+static void
+test_free_between(void)
+{
+	struct stage stage;
+	struct ol_watch *other;
+	struct mj_value *answer;
+	uint32_t request;
+	int64_t deadline;
+	int error;
+
+	printf("== test_free_between\n");
+	down_many(&stage, 200U);
+	CHECK(control(stage.watch, OL_OP_PAUSE, "{}", NULL) == 0);
+	CHECK(wait_phase(stage.watch, ID_A, "paused", 5000) == 1);
+	CHECK(command(&stage.child, NULL, 0U, "pause\t%s\tfree_between", stage.place.mount) == 0);
+	other = open_watch(&stage.place);
+	request = send_path(other, &stage, OP_FREE, "zq-many");
+	deadline = mono_ms() + 10000;
+	while (filled_copies(&stage) > 136U && mono_ms() < deadline)
+		sleep_ms(20);
+	CHECK(filled_copies(&stage) <= 136U);
+	CHECK(command(&stage.child, NULL, 0U, "hold\t%s\tzq-many/zq-m0150.txt", stage.place.mount) == 0);
+	write_file(&stage, "zq-many/zq-m0160.txt", "between-0160");
+	CHECK(take_answer(other, request, 0, NULL) == -1);
+	error = take_answer(other, request, 60000, &answer);
+	CHECK(error == 0);
+	printf("count %lld busy %lld\n", (long long)number_of(answer, "count"), (long long)number_of(answer, "busy"));
+	CHECK(number_of(answer, "count") == 198);
+	CHECK(number_of(answer, "busy") == 2);
+	mj_free(answer);
+	ol_watch_close(other);
+	cut_service(graph_ctrl, 1);
+	expect_peek(&stage, "peek", "m0150");
+	expect_cat(&stage.child, stage.place.mount, "zq-many/zq-m0160.txt", "between-0160");
+	cut_service(graph_ctrl, 0);
+	CHECK(command(&stage.child, NULL, 0U, "drop\t%s", stage.place.mount) == 0);
+	CHECK(control(stage.watch, OL_OP_RESUME, "{}", NULL) == 0);
+	CHECK(wait_server_file(graph_ctrl, 0, "zq-m0160.txt", 12, 30000) == 1);
+	finish(&stage);
+}
+
+/*
+ * (f) A folder freed while its files wait in the queue and come: they stop, and
+ * nothing more comes of them.  An empty folder freed takes nothing off the
+ * queue.
+ */
+static void
+test_free_queue(void)
+{
+	struct stage stage;
+	unsigned asked;
+
+	printf("== test_free_queue\n");
+	begin_many(&stage, 30U);
+	CHECK(command(&stage.child, NULL, 0U, "mkdir\t%s\tzq-empty", stage.place.mount) == 0);
+	CHECK(control(stage.watch, OL_OP_PAUSE, "{}", NULL) == 0);
+	CHECK(wait_phase(stage.watch, ID_A, "paused", 5000) == 1);
+	sleep_ms(500);
+	CHECK(path_op(&stage, OP_DOWNLOAD, "zq-many", NULL) == 0);
+	free_folder(&stage, "zq-empty", 0, 0);
+	CHECK(control(stage.watch, OL_OP_RESUME, "{}", NULL) == 0);
+	CHECK(wait_filled(&stage, 30U, 30000, 0L, NULL, NULL) == 30U);
+	free_folder(&stage, "zq-many", 30, 0);
+
+	/* Now with each taking a second: the freeing stops what comes and what waits. */
+	plan("{\"method\":\"GET\",\"path\":\"^/dl/M\",\"count\":null,\"do\":{\"delay_ms\":1000}}");
+	CHECK(path_op(&stage, OP_DOWNLOAD, "zq-many", NULL) == 0);
+	CHECK(wait_filled(&stage, 3U, 30000, 0L, NULL, NULL) >= 3U);
+	CHECK(path_op(&stage, OP_FREE, "zq-many", NULL) == 0);
+	asked = asked_of_service();
+	sleep_ms(3000);
+	CHECK(asked_of_service() == asked);
+	CHECK(filled_copies(&stage) == 0U);
+	CHECK(cache_files(&stage, -1) == 0U);
+	CHECK(!status_has(&stage, "\"down\""));
+	finish(&stage);
+}
+
+/*
+ * (g) A freeing while one file of the queue is being begun waits for it, and
+ * nothing of it is left after.
+ */
+static void
+test_free_beginning(void)
+{
+	struct stage stage;
+	int64_t start;
+	int64_t taken;
+
+	printf("== test_free_beginning\n");
+	begin(&stage);
+	plan("{\"method\":\"GET\",\"path\":\"^/dl/F3$\",\"count\":null,\"do\":{\"delay_ms\":3000}}");
+	CHECK(command(&stage.child, NULL, 0U, "pause\t%s\tfetch_begin", stage.place.mount) == 0);
+	CHECK(path_op(&stage, OP_DOWNLOAD, "zq-sub", NULL) == 0);
+	sleep_ms(300);
+	start = mono_ms();
+	CHECK(path_op(&stage, OP_FREE, "zq-sub", NULL) == 0);
+	taken = mono_ms() - start;
+	printf("the freeing took %lld ms\n", (long long)taken);
+	CHECK(taken >= 1000);
+	sleep_ms(5000);
+	CHECK(cache_files(&stage, 7) == 0U);
+	CHECK(!status_has(&stage, "\"down\""));
+	finish(&stage);
+}
+
+/* (h) A file being fetched that a program has open goes on, and the program reads it. */
+static void
+test_free_program(void)
+{
+	struct stage stage;
+	struct mj_value *answer;
+	int error;
+
+	printf("== test_free_program\n");
+	begin(&stage);
+	plan("{\"method\":\"GET\",\"path\":\"^/dl/F3$\",\"count\":null,\"do\":{\"delay_ms\":3000}}");
+	CHECK(path_op(&stage, OP_DOWNLOAD, "zq-sub", NULL) == 0);
+	sleep_ms(1000);
+	CHECK(command(&stage.child, NULL, 0U, "hold\t%s\tzq-sub/zq-c.txt", stage.place.mount) == 0);
+	error = path_op(&stage, OP_FREE, "zq-sub", &answer);
+	CHECK(error == 0);
+	CHECK(number_of(answer, "count") == 0);
+	CHECK(number_of(answer, "busy") == 1);
+	mj_free(answer);
+	expect_peek(&stage, "peek", "charlie");
+	CHECK(command(&stage.child, NULL, 0U, "drop\t%s", stage.place.mount) == 0);
 	finish(&stage);
 }

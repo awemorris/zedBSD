@@ -70,6 +70,7 @@ int cl_fetch_ask(struct cl_fetch *fetch, const struct cl_fetch_ask *asks, size_t
 void cl_fetch_unask(struct cl_fetch *fetch, const uint64_t *nodes, size_t count);	/* takes them off the queue; nodes NULL: every one */
 void cl_fetch_hold(struct cl_fetch *fetch, int held);		/* 1: no queued file begins (the account is paused) */
 void cl_fetch_rest(struct cl_fetch *fetch, int64_t milliseconds);	/* none begins for that long (no network) */
+void cl_fetch_settle(struct cl_fetch *fetch);	/* waits until the file being begun now has its want; nothing may be held */
 size_t cl_fetch_jobs_locked(const struct cl_mount *mount);	/* files fetched that no program holds open; with mount->lock held */
 void cl_fetch_batch(struct cl_fetch *fetch, struct cl_fetch_batch *batch);	/* starts over once none waits; the account's keeper alone calls it; not with the account locked */
 int cl_fetch_rows(struct cl_fetch *fetch, struct cl_fetch_row **rows, size_t *count);	/* malloc'd, by number; not with the account locked */

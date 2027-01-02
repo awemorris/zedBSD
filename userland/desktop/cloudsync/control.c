@@ -62,12 +62,21 @@
 #define CONTROL_TRASH_MAX	64U
 #define CONTROL_FETCH_TRIES	3U
 #define CONTROL_DEPTH_MAX	256U
+#define CONTROL_FREE_BATCH	64U	/* files a freeing of a folder lets go under the locks at a time */
+#define CONTROL_FREE_REST_NS	10000000L	/* the rest between two batches */
 
 /* The tests run the daemon's clock faster (see libonline's daemon.c). */
 #ifndef OL_DAEMON_TIME_DIV
 #define OL_DAEMON_TIME_DIV	1LL
 #endif
 #define CONTROL_REST_MS		(30000LL / OL_DAEMON_TIME_DIV)	/* the files asked for wait this long without a network */
+
+#ifdef CL_STORE_TEST_HOOKS
+extern void cl_store_test_stop_hook(const char *tag);
+#define CONTROL_STOP(tag)	cl_store_test_stop_hook(tag)
+#else
+#define CONTROL_STOP(tag)	((void)0)
+#endif
 
 /* The order of the rows: the changes, the writes, the downloads that failed, the downloads on their way. */
 enum control_section {
@@ -192,6 +201,13 @@ struct control_wants {
 	size_t room;
 };
 
+/* The numbers of the files of a folder being freed. */
+struct control_nodes {
+	uint64_t *items;
+	size_t count;
+	size_t room;
+};
+
 /* A request about one path. */
 struct control_path {
 	const char *path;
@@ -200,7 +216,8 @@ struct control_path {
 	struct mj_value *moving;	/* MARKS */
 	struct mj_value *failed;	/* MARKS */
 	struct control_wants wants;	/* DOWNLOAD */
-	uint64_t count;			/* FREE */
+	uint64_t count;			/* FREE: the files let go */
+	uint64_t busy;			/* FREE: the files of a folder kept */
 };
 
 /* A request to try again, for one account. */
@@ -309,7 +326,11 @@ static void control_refetch(void *context, struct cl_run_view *view, struct cl_l
 static void control_fetch_free(struct control_fetch *fetch);
 static int control_free(struct mj_value *json, struct mj_value **answer);
 static int control_free_each(void *context, struct cl_run_view *view);
-static int control_free_tree(struct cl_run_view *view, const char *object, uint64_t *count, unsigned depth);
+static int control_nodes_below(struct cl_account *account, const char *object, struct control_nodes *nodes, unsigned depth);
+static int control_node_add(struct control_nodes *nodes, uint64_t node);
+static int control_free_stop(struct cl_run_view *view, const struct control_nodes *nodes);
+static int control_free_nodes(struct cl_run_view *view, const struct control_nodes *nodes, struct control_path *request);
+static int control_free_batch(struct cl_run_view *view, const struct control_nodes *nodes, size_t first, size_t last, struct control_path *request);
 static int control_free_file(struct cl_run_view *view, uint64_t node, unsigned waiting, const char *object);
 static int control_again(struct mj_value *json);
 static int control_again_each(void *context, struct cl_run_view *view);
@@ -350,9 +371,6 @@ cl_control(
 	case CL_OP_TRASH:
 		error = control_trash(json, answer);
 		return error;
-	case CL_OP_FREE:
-		error = control_free(json, answer);
-		return error;
 	case CL_OP_RENAME:
 		error = control_rename(json, answer);
 		if (error != 0 || *answer != NULL)
@@ -388,8 +406,8 @@ cl_control(
 }
 
 /*
- * Answers DOWNLOAD and MOVE_LOCAL on the daemon's thread for commands, one at
- * a time in the order they came.  MOVE_LOCAL: {"account","key"} ->
+ * Answers DOWNLOAD, FREE and MOVE_LOCAL on the daemon's thread for commands,
+ * one at a time in the order they came.  MOVE_LOCAL: {"account","key"} ->
  * {"error":0,"path":the folder moved to,"count":the files moved}.
  */
 int
@@ -405,6 +423,8 @@ cl_control_command(
 	*answer = NULL;
 	if (op == CL_OP_DOWNLOAD)
 		error = control_download(json, answer);
+	else if (op == CL_OP_FREE)
+		error = control_free(json, answer);
 	else if (op == CL_OP_MOVE_LOCAL)
 		error = control_move(json, answer);
 	else
@@ -2790,6 +2810,7 @@ control_begin(
 {
 	int error;
 
+	CONTROL_STOP("fetch_begin");
 	error = control_fetch_start(fetch, context, object, 1);
 	return error;
 }
@@ -2933,7 +2954,10 @@ control_fetch_free(
 	free(fetch);
 }
 
-/* FREE: {"path"} -> {"count"}: the local copies of what the service has go. */
+/*
+ * FREE: {"path"} -> {"count","busy"}: the local copies of what the service has
+ * go; busy counts the files of a folder kept as they are open or not sent.
+ */
 static int
 control_free(
 	struct mj_value *json,
@@ -2958,6 +2982,8 @@ control_free(
 	error = ol_json_set_integer(made, "error", 0);
 	if (error == 0)
 		error = ol_json_set_integer(made, "count", (int64_t)request.count);
+	if (error == 0)
+		error = ol_json_set_integer(made, "busy", (int64_t)request.busy);
 	if (error != 0) {
 		mj_free(made);
 		return error;
@@ -2969,8 +2995,9 @@ control_free(
 }
 
 /*
- * Frees under the path, when it is this account's.  No OPEN chooses a file
- * meanwhile.
+ * Frees under the path, when it is this account's.  A file goes at once; the
+ * files of a folder are collected, what comes for them is stopped, and then
+ * they go a batch at a time, so that other files open meanwhile.
  */
 static int
 control_free_each(
@@ -2978,10 +3005,12 @@ control_free_each(
 	struct cl_run_view *view)
 {
 	struct control_path *request;
+	struct control_nodes nodes;
 	struct cl_seen seen;
 	char object[1025];
 	int under;
 	int differs;
+	int folder;
 	int error;
 
 	request = context;
@@ -2989,6 +3018,10 @@ control_free_each(
 	if (under == 0)
 		return 0;
 	request->found = 1;
+
+	/* No OPEN chooses a file while one goes, or while a folder's are collected. */
+	memset(&nodes, 0, sizeof(nodes));
+	folder = 0;
 	(void)pthread_mutex_lock(&view->mount->choosing);
 	cl_account_lock(view->account);
 	error = cl_account_sync_locked(view->account);
@@ -2998,7 +3031,8 @@ control_free_each(
 	if (error == 0 && differs == 0)
 		error = EINVAL;
 	if (error == 0 && seen.kind == CL_FOLDER) {
-		error = control_free_tree(view, object, &request->count, 0U);
+		folder = 1;
+		error = control_nodes_below(view->account, object, &nodes, 0U);
 	} else if (error == 0) {
 		error = control_free_file(view, seen.node, seen.waiting, object);
 		if (error == 0)
@@ -3008,18 +3042,27 @@ control_free_each(
 	}
 	cl_account_unlock(view->account);
 	(void)pthread_mutex_unlock(&view->mount->choosing);
+
+	/* The folder: nothing more comes for its files, and then they go. */
+	if (folder != 0 && error == 0)
+		error = control_free_stop(view, &nodes);
+	if (folder != 0 && error == 0)
+		error = control_free_nodes(view, &nodes, request);
+	free(nodes.items);
+
+	/* Something went, so STATUS says no more that there is no room. */
 	if (request->count > 0U)
 		cl_run_no_room(view, 0);
 	request->error = error;
 	return 1;
 }
 
-/* Frees every file inside a folder that may be freed, and counts them. */
+/* Collects the numbers of the files inside a folder.  The account is locked. */
 static int
-control_free_tree(
-	struct cl_run_view *view,
+control_nodes_below(
+	struct cl_account *account,
 	const char *object,
-	uint64_t *count,
+	struct control_nodes *nodes,
 	unsigned depth)
 {
 	struct cl_seen child;
@@ -3028,32 +3071,184 @@ control_free_tree(
 	int found;
 	int error;
 
+	/* Refuses a tree that is deeper than any real one. */
 	if (depth > CONTROL_DEPTH_MAX)
 		return ELOOP;
+
+	/* The folder's things in turn. */
 	at = 0U;
 	for (;;) {
 		memset(&child, 0, sizeof(child));
-		found = cl_tree_each(view->account->tree, object, &at, &child);
+		found = cl_tree_each(account->tree, object, &at, &child);
 		if (found == ENOENT)
 			break;
 		if (found != 0)
 			return found;
+
+		/* A folder is walked and a file noted; anything else is passed over. */
 		(void)snprintf(inside, sizeof(inside), "%s", child.object);
-		if (child.kind == CL_FOLDER) {
-			error = control_free_tree(view, inside, count, depth + 1U);
-			if (error != 0)
-				return error;
-			continue;
+		error = 0;
+		if (child.kind == CL_FOLDER)
+			error = control_nodes_below(account, inside, nodes, depth + 1U);
+		else if (child.kind == CL_FILE)
+			error = control_node_add(nodes, child.node);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: collected. */
+	return 0;
+}
+
+/* Adds one number to the files of a freeing. */
+static int
+control_node_add(
+	struct control_nodes *nodes,
+	uint64_t node)
+{
+	uint64_t *grown;
+	size_t room;
+
+	/* Room for one more. */
+	if (nodes->count == nodes->room) {
+		room = nodes->room == 0U ? CONTROL_FREE_BATCH : nodes->room * 2U;
+		grown = realloc(nodes->items, room * sizeof(*grown));
+		if (grown == NULL)
+			return ENOMEM;
+		nodes->items = grown;
+		nodes->room = room;
+	}
+	nodes->items[nodes->count] = node;
+	nodes->count++;
+
+	/* Succeeded: added. */
+	return 0;
+}
+
+/*
+ * Stops what comes for these files: they leave the queue, the one being begun
+ * is waited for, and their jobs end.  Nothing is held.  A file a program holds
+ * open is no job and goes on.  EBUSY once the account is being taken away.
+ */
+static int
+control_free_stop(
+	struct cl_run_view *view,
+	const struct control_nodes *nodes)
+{
+	size_t at;
+	int leaving;
+
+	/* Without files nothing comes; and no nodes at all would take every file off the queue. */
+	if (nodes->count == 0U || view->fetch == NULL)
+		return 0;
+	cl_fetch_unask(view->fetch, nodes->items, nodes->count);
+	cl_fetch_settle(view->fetch);
+
+	/* The jobs under way end; what they brought goes with the copies. */
+	for (at = 0U; at < nodes->count; at++) {
+		if (at % CONTROL_FREE_BATCH == 0U) {
+			leaving = cl_run_leaving(view);
+			if (leaving != 0)
+				return EBUSY;
 		}
-		error = control_free_file(view, child.node, child.waiting, inside);
-		if (error == 0)
-			(*count)++;
-		else if (error != EBUSY && error != ENOENT)
+		cl_mount_job_stop(view->mount, nodes->items[at]);
+	}
+
+	/* Succeeded: nothing comes for them. */
+	return 0;
+}
+
+/*
+ * Lets the copies of the files go a batch at a time, looking at each one afresh
+ * under the locks: what was opened or written meanwhile stays.  EBUSY once the
+ * account is being taken away.
+ */
+static int
+control_free_nodes(
+	struct cl_run_view *view,
+	const struct control_nodes *nodes,
+	struct control_path *request)
+{
+	struct timespec rest;
+	size_t first;
+	size_t last;
+	int leaving;
+	int error;
+
+	rest.tv_sec = 0;
+	rest.tv_nsec = CONTROL_FREE_REST_NS;
+	for (first = 0U; first < nodes->count; first = last) {
+		/*
+		 * Between two batches nothing is held, for long enough that an
+		 * OPEN or the removal of the account waiting for a lock gets it
+		 * before the next batch takes it again.
+		 */
+		if (first != 0U) {
+			CONTROL_STOP("free_between");
+			(void)nanosleep(&rest, NULL);
+		}
+		leaving = cl_run_leaving(view);
+		if (leaving != 0)
+			return EBUSY;
+
+		last = nodes->count;
+		if (last - first > CONTROL_FREE_BATCH)
+			last = first + CONTROL_FREE_BATCH;
+		error = control_free_batch(view, nodes, first, last, request);
+		if (error != 0)
 			return error;
 	}
 
 	/* Succeeded: what could go went. */
 	return 0;
+}
+
+/*
+ * One batch of a folder's freeing, with no OPEN choosing a file meanwhile.
+ * Counts the files let go and the ones kept.
+ */
+static int
+control_free_batch(
+	struct cl_run_view *view,
+	const struct control_nodes *nodes,
+	size_t first,
+	size_t last,
+	struct control_path *request)
+{
+	struct cl_seen seen;
+	char object[1025];
+	size_t at;
+	int error;
+
+	(void)pthread_mutex_lock(&view->mount->choosing);
+	cl_account_lock(view->account);
+
+	error = cl_account_sync_locked(view->account);
+	for (at = first; at < last && error == 0; at++) {
+		/* What the file is now; one gone from the tree, or a file no more, is passed over. */
+		error = cl_tree_node(view->account->tree, nodes->items[at], &seen);
+		if (error == ENOENT) {
+			error = 0;
+			continue;
+		}
+		if (error != 0 || seen.kind != CL_FILE)
+			continue;
+
+		/* A file open, written or waiting is kept and counted. */
+		(void)snprintf(object, sizeof(object), "%s", seen.object);
+		error = control_free_file(view, seen.node, seen.waiting, object);
+		if (error == 0)
+			request->count++;
+		else if (error == EBUSY)
+			request->busy++;
+		if (error == EBUSY || error == ENOENT)
+			error = 0;
+	}
+
+	cl_account_unlock(view->account);
+	(void)pthread_mutex_unlock(&view->mount->choosing);
+
+	return error;
 }
 
 /*
