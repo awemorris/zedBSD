@@ -774,18 +774,22 @@ srv_thread_fn(void *arg)
 	return NULL;
 }
 
-/* Publishes the daemon's state: two idle accounts. */
+/* Publishes the daemon's state: the first account as given, the second idle and never synced. */
 static void
-srv_set_status(void)
+srv_set_account(const char *phase, int64_t last, unsigned pending, const char *error, int paused)
 {
 	struct ol_status_account accounts[2];
 	char *json;
 	size_t len;
 
 	memset(accounts, 0, sizeof(accounts));
+	accounts[0].last = last;
+	accounts[0].pending = pending;
+	accounts[0].paused = paused;
+	(void)snprintf(accounts[0].error, sizeof(accounts[0].error), "%s", error);
 	(void)snprintf(accounts[0].id, sizeof(accounts[0].id), "a1");
 	(void)snprintf(accounts[1].id, sizeof(accounts[1].id), "a2");
-	(void)snprintf(accounts[0].phase, sizeof(accounts[0].phase), "idle");
+	(void)snprintf(accounts[0].phase, sizeof(accounts[0].phase), "%s", phase);
 	(void)snprintf(accounts[1].phase, sizeof(accounts[1].phase), "idle");
 	accounts[0].total = -1;
 	accounts[1].total = -1;
@@ -800,6 +804,13 @@ srv_set_status(void)
 	srv.status_len = len;
 	srv.status_dirty = 1U;
 	(void)pthread_mutex_unlock(&srv.lock);
+}
+
+/* Publishes two idle accounts. */
+static void
+srv_set_status(void)
+{
+	srv_set_account("idle", 0, 0U, "", 0);
 }
 
 static void
@@ -1471,6 +1482,103 @@ test_daemon_trouble(struct kwl_server *server)
 	check(drawn("Sync is not running"), "a lost daemon says not running");
 }
 
+/* The text drawn one line under a text, or "" when nothing is there. */
+static const char *
+drawn_under(const char *part)
+{
+	unsigned index;
+	unsigned other;
+
+	for (index = 0U; index < text_count; index++) {
+		if (strstr(texts[index].text, part) == NULL)
+			continue;
+		for (other = index + 1U; other < text_count; other++) {
+			if (texts[other].baseline == texts[index].baseline + 20)
+				return texts[other].text;
+		}
+	}
+
+	return "";
+}
+
+/* Each account always says its state under its address, in every state and on every screen. */
+static void
+test_states(struct kwl_server *server)
+{
+	static const struct {
+		const char *phase;
+		int synced;
+		unsigned pending;
+		const char *error;
+		int paused;
+		const char *says;
+	} cases[] = {
+		{ "waiting", 0, 0U, "", 0, "Getting ready" },
+		{ "syncing", 0, 0U, "", 0, "Syncing..." },
+		{ "syncing", 1, 2U, "", 0, "Syncing 2 items" },
+		{ "idle", 0, 0U, "", 0, "Up to date" },
+		{ "idle", 1, 0U, "", 0, "Up to date \xc2\xb7 Last synced " },
+		{ "waiting", 1, 0U, "", 0, "Up to date \xc2\xb7 Last synced " },
+		{ "idle", 2, 0U, "", 0, "Up to date \xc2\xb7 Last synced 2001-09-0" },
+		{ "paused", 1, 0U, "", 1, "Off" },
+		{ "paused", 0, 3U, "", 1, "Off - 3 changes waiting" },
+		{ "paused", 1, 0U, "service", 1, "Off" },
+		{ "waiting", 0, 0U, "service", 0, "The service is having trouble." },
+		{ "offline", 1, 0U, "offline", 0, "Offline." },
+		{ "sign_in", 1, 0U, "sign_in", 0, "Sign in again" },
+		{ "held", 1, 0U, "", 0, "Getting ready to remove" }
+	};
+	static const unsigned screens[][2] = { { 1024U, 600U }, { 1280U, 800U }, { 1920U, 1080U } };
+	struct tm parts;
+	char expected[96];
+	char clock_text[16];
+	const char *says;
+	unsigned index;
+	unsigned screen;
+	time_t now;
+	time_t last;
+	int same;
+
+	srv_files(0U, 0U, 0U);
+	for (index = 0U; index < sizeof(cases) / sizeof(cases[0]); index++) {
+		now = time(NULL);
+		last = 0;
+		clock_text[0] = '\0';
+		if (cases[index].synced == 1) {
+			last = now;
+			(void)strftime(clock_text, sizeof(clock_text), "%H:%M", localtime_r(&last, &parts));
+		}
+		if (cases[index].synced == 2)
+			last = 1000000000;
+		(void)snprintf(expected, sizeof(expected), "%s", cases[index].says);
+		if (strncmp(expected, "Up to date \xc2\xb7", 13U) == 0 && cases[index].synced == 1)
+			(void)snprintf(expected, sizeof(expected), "%s%s", cases[index].says, clock_text);
+
+		srv_set_account(cases[index].phase, (int64_t)last, cases[index].pending, cases[index].error, cases[index].paused);
+		for (screen = 0U; screen < 3U; screen++) {
+			screen_width = screens[screen][0];
+			screen_height = screens[screen][1];
+			reopen(server);
+			if (screen == 0U)
+				settle(server);
+			says = drawn_under("SECRETADDRESS@example.com");
+			same = strcmp(says, expected);
+			if (cases[index].synced == 2)
+				same = strncmp(says, expected, strlen(expected));
+			if (same != 0)
+				printf("state %s: \"%s\", not \"%s\"\n", cases[index].phase, says, expected);
+			check(same == 0, "the account says its state under its address");
+			check(strcmp(drawn_under("SECRETADDRESS@example.org"), "Up to date") == 0, "the other account says its own");
+			check_layout("state");
+		}
+	}
+
+	screen_width = 1280U;
+	screen_height = 800U;
+	srv_set_status();
+	settle(server);
+}
+
 int
 main(
 	int argc,
@@ -1512,6 +1620,7 @@ main(
 	pump(&server, 300U);
 
 	test_layout(&server);
+	test_states(&server);
 	test_actions(&server);
 	test_discard(&server);
 	test_closing(&server);

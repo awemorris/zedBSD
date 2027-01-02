@@ -363,8 +363,12 @@ msg	Open	打开
 msg	Cloud settings...	云设置…
 # userland/desktop/wayland/cloud-bar.c:1045
 msg	Cloud Storage Sync	云存储同步
-# userland/desktop/wayland/cloud-bar.c:1109
-msg	{1} - syncing {2} items	{1}：正在同步 {2} 项
+# userland/desktop/wayland/cloud-bar.c:2144
+msg	Getting ready	正在准备
+# userland/desktop/wayland/cloud-bar.c:2150
+msg	Getting ready to remove	正在准备移除
+# userland/desktop/wayland/cloud-bar.c:2180
+msg	Up to date · Last synced {1}	已是最新 · 上次同步 {1}
 # userland/desktop/wayland/cloud-bar.c:1148
 msg	Files that could not be synced: {1}	无法同步的文件：{1}
 # userland/desktop/wayland/cloud-bar.c:1150, userland/desktop/wayland/cloud-bar.c:1151

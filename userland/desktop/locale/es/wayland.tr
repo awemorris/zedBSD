@@ -363,8 +363,12 @@ msg	Open	Abrir
 msg	Cloud settings...	Ajustes de la nube…
 # userland/desktop/wayland/cloud-bar.c:1045
 msg	Cloud Storage Sync	Sincronización de la nube
-# userland/desktop/wayland/cloud-bar.c:1109
-msg	{1} - syncing {2} items	{1}: sincronizando {2} elementos
+# userland/desktop/wayland/cloud-bar.c:2144
+msg	Getting ready	Preparando
+# userland/desktop/wayland/cloud-bar.c:2150
+msg	Getting ready to remove	Preparando la eliminación
+# userland/desktop/wayland/cloud-bar.c:2180
+msg	Up to date · Last synced {1}	Al día · Última sincronización: {1}
 # userland/desktop/wayland/cloud-bar.c:1148
 msg	Files that could not be synced: {1}	Archivos sin sincronizar: {1}
 # userland/desktop/wayland/cloud-bar.c:1150, userland/desktop/wayland/cloud-bar.c:1151
