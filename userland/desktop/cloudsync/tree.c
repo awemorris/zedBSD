@@ -202,11 +202,12 @@ struct tree_obj {
 	uint32_t *cache;		/* the numbers of the listed children, in the order of their names */
 	size_t cache_count;
 	uint64_t changed;
-	int cache_dirty;		/* last, so that the only unused bytes are at the end */
+	int cache_dirty;
+	uint32_t object_hash;		/* rules others out on a chain without reading their text */
 };
 
-/* The objects are most of the tree's memory: on a 64-bit machine one is 384 bytes at most. */
-typedef char tree_obj_is_small[(sizeof(void *) != 8U || sizeof(struct tree_obj) <= 384U) ? 1 : -1];
+/* The objects are most of the tree's memory: on a 64-bit machine one is 368 bytes. */
+_Static_assert(sizeof(void *) != 8U || sizeof(struct tree_obj) == 368U, "a tree object keeps its size");
 
 /*
  * Complete visible cloud tree state, indexes, and identity mapping tables.
@@ -865,6 +866,7 @@ cl_tree_became(
 		tree_object_unlink(tree, obj_from);
 		cl_arena_drop(tree->arena, obj_from->object);
 		obj_from->object = new_object;
+		obj_from->object_hash = (uint32_t)tree_hash_str(final_to);
 		tree_object_link(tree, obj_from);
 		folder = tree_at(tree, obj_from->shown_parent);
 		tree_mark_folder_dirty(tree, folder, 1);
@@ -1608,6 +1610,7 @@ tree_test_object_chains(
 	size_t used;
 	uint32_t number;
 	uint32_t last;
+	uint32_t hash;
 
 	/* Walks every chain, stopping one that goes round or meets a record given back. */
 	seen = 0U;
@@ -1617,7 +1620,8 @@ tree_test_object_chains(
 			if (obj == NULL || obj->number != number)
 				return 1;
 			key = tree_text(tree, obj->object);
-			if (((size_t)tree_hash_str(key) & (tree->object_cap - 1U)) != idx)
+			hash = (uint32_t)tree_hash_str(key);
+			if (obj->object_hash != hash || ((size_t)hash & (tree->object_cap - 1U)) != idx)
 				return 1;
 			seen++;
 			if (seen > tree->object_count)
@@ -2003,7 +2007,6 @@ tree_object_grow(
 {
 	uint32_t *heads;
 	struct tree_obj *obj;
-	const char *key;
 	size_t cap;
 	size_t idx;
 	size_t pos;
@@ -2029,8 +2032,7 @@ tree_object_grow(
 		for (number = tree->object_heads[idx]; number != 0U; number = next) {
 			obj = tree_at(tree, number);
 			next = obj->object_next;
-			key = tree_text(tree, obj->object);
-			pos = (size_t)tree_hash_str(key) & (cap - 1U);
+			pos = (size_t)obj->object_hash & (cap - 1U);
 			obj->object_next = heads[pos];
 			heads[pos] = number;
 		}
@@ -2051,6 +2053,7 @@ tree_obj_find(
 	struct tree_obj *obj;
 	const char *held;
 	uint32_t number;
+	uint32_t hash;
 	size_t pos;
 	int differs;
 
@@ -2059,9 +2062,12 @@ tree_obj_find(
 		return NULL;
 
 	/* Walks the chain of the identifier. */
-	pos = (size_t)tree_hash_str(key) & (tree->object_cap - 1U);
+	hash = (uint32_t)tree_hash_str(key);
+	pos = (size_t)hash & (tree->object_cap - 1U);
 	for (number = tree->object_heads[pos]; number != 0U; number = obj->object_next) {
 		obj = tree_at(tree, number);
+		if (obj->object_hash != hash)
+			continue;
 		held = tree_text(tree, obj->object);
 		differs = strcmp(held, key);
 		if (differs == 0)
@@ -2078,7 +2084,6 @@ tree_object_link(
 	struct cl_tree *tree,
 	struct tree_obj *obj)
 {
-	const char *key;
 	size_t pos;
 
 	/* Widens the table so that there is no more than one object for each head. */
@@ -2086,16 +2091,15 @@ tree_object_link(
 		tree_object_grow(tree);
 
 	/* Puts the object at the head of its chain. */
-	key = tree_text(tree, obj->object);
-	pos = (size_t)tree_hash_str(key) & (tree->object_cap - 1U);
+	pos = (size_t)obj->object_hash & (tree->object_cap - 1U);
 	obj->object_next = tree->object_heads[pos];
 	tree->object_heads[pos] = obj->number;
 	tree->object_count++;
 }
 
 /*
- * Takes obj out of the chain of its identifier.  The identifier must still be
- * the one it was put in with, or its chain would not be found.
+ * Takes obj out of the chain of its identifier.  Its hash must still be the one
+ * it was put in with, or its chain would not be found.
  */
 static void
 tree_object_unlink(
@@ -2103,13 +2107,11 @@ tree_object_unlink(
 	struct tree_obj *obj)
 {
 	struct tree_obj *other;
-	const char *key;
 	uint32_t *link;
 	size_t pos;
 
 	/* Walks the chain to the link that leads to the object and joins past it. */
-	key = tree_text(tree, obj->object);
-	pos = (size_t)tree_hash_str(key) & (tree->object_cap - 1U);
+	pos = (size_t)obj->object_hash & (tree->object_cap - 1U);
 	link = &tree->object_heads[pos];
 	while (*link != 0U) {
 		if (*link == obj->number) {
@@ -2427,6 +2429,7 @@ tree_obj_new(
 		cl_arena_give(tree->arena, number);
 		return error;
 	}
+	obj->object_hash = (uint32_t)tree_hash_str(key);
 
 	/* Succeeded: the object is not in any table yet. */
 	*out = obj;

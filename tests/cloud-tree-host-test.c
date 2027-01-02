@@ -1279,7 +1279,7 @@ same_count(
 	return count;
 }
 
-/* Checks that the tree's chains of names are linked both ways. */
+/* Checks that the tree's chains of names, identifiers and node numbers are whole. */
 static void
 chains_check(
 	const struct cl_tree *tree,
@@ -1290,7 +1290,7 @@ chains_check(
 
 	broken = cl_tree_test_chains(tree);
 	if (broken != 0)
-		fail_msg(section, "a chain of names is broken");
+		fail_msg(section, "a chain of the tree is broken");
 #else
 	static int said;
 
