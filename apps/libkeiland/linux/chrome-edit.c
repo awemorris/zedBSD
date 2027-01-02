@@ -8,7 +8,7 @@
 /*
  * Editing a box of the title bar the layer for a plain Wayland compositor of
  * Linux draws (chrome.h): the box is pressed, or the program gives it the
- * keyboard (kl_titlebar_focus_control), and a field of the widgets (kl_field)
+ * keyboard (kl_titlebar_focus_control), and the bar's field (chrome-field.c)
  * takes its place, its whole text selected.  Enter and Esc end it, as does a
  * press anywhere else and the window losing the keyboard; the program hears
  * the text as it changes and how it ended.
@@ -27,6 +27,7 @@
 
 #include "apps/libkeiland/linux/chrome-private.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 /* The widget ids of the fields of the editings, from here up (apart from the bar's other widgets). */
@@ -50,15 +51,14 @@ static int edit_takes(uint32_t code, unsigned modifiers);
 static int edit_field_uses(uint32_t code, unsigned modifiers);
 static int edit_types(const struct keiui_chrome *chrome, const struct kl_window_event *event);
 static void edit_give_key(struct keiui_chrome *chrome, const struct kl_window_event *event);
-static void edit_erase_selection(struct kl_field *field);
 
 /*
  * Starts editing a box: a field with the box's text, all of it selected, so
  * that what is typed takes its place.  An editing under way, of the same box
  * too, is left first, as on zedBSD's compositor: a program that shows
  * another page's text in the box asks again, and what was typed for the page
- * before does not stay.  A text longer than the field holds is not cut into
- * it: the field starts empty, so that no cut text is sent.
+ * before does not stay.  The field holds the box's whole text (the bar takes
+ * no longer one).
  */
 void
 keiui_chrome_edit_begin(
@@ -68,7 +68,6 @@ keiui_chrome_edit_begin(
 	const struct chrome_control *control;
 	struct kl_window *window;
 	const char *text;
-	size_t length;
 
 	/* A box being edited is left first. */
 	window = chrome->window;
@@ -84,18 +83,21 @@ keiui_chrome_edit_begin(
 	if (control == NULL)
 		return;
 
-	/* Its text, or none when it is longer than the field. */
+	/* The field, made at the first editing; without memory the box is not edited. */
+	if (chrome->field == NULL) {
+		chrome->field = calloc(1, sizeof(*chrome->field));
+		if (chrome->field == NULL)
+			return;
+	}
+
+	/* The box's text, all of it selected. */
 	text = control->text;
 	if (text == NULL)
 		text = "";
-	length = strlen(text);
-	if (length >= KL_FIELD_MAX)
-		text = "";
-
-	/* The field, all of it selected. */
-	memset(&chrome->field, 0, sizeof(chrome->field));
-	kl_field_set(&chrome->field, text);
-	chrome->field.anchor = 0U;
+	keiui_chrome_text_set(&chrome->field->text, text);
+	keiui_chrome_text_select_all(&chrome->field->text);
+	chrome->field->scroll = 0;
+	chrome->field->pressed = 0;
 
 	/* What the program asks of the text input now, which is given back at the end. */
 	window->text_kept.wanted = window->text_wanted;
@@ -135,25 +137,31 @@ keiui_chrome_edit_end(
 	unsigned how)
 {
 	struct kl_titlebar *titlebar;
-	char text[KL_FIELD_MAX];
+	char *text;
 	uint32_t id;
 
 	/* Nothing being edited. */
 	if (!chrome->editing)
 		return;
 
-	/* The text typed, kept past the field's end. */
-	memcpy(text, chrome->field.text, chrome->field.length);
-	text[chrome->field.length] = '\0';
+	/* A copy of the text typed: what the program does on hearing it may start another editing. */
+	text = strdup(chrome->field->text.text);
 	id = chrome->edit_id;
 	titlebar = chrome->titlebar;
 
 	/* The field goes, and the text input is the program's again. */
 	edit_leave(chrome);
 
-	/* The program hears of it last, since it may change the controls and the text. */
-	if (titlebar != NULL)
-		keiui_titlebar_text_done(titlebar, id, text, how);
+	/* The program hears of it last, since it may change the controls and the text; without the copy, that it was given up. */
+	if (titlebar != NULL) {
+		if (text != NULL) {
+			keiui_titlebar_text_done(titlebar, id, text, how);
+		} else {
+			keiui_titlebar_text_done(titlebar, id, "", KL_TEXT_CANCELLED);
+		}
+	}
+
+	free(text);
 }
 
 /*
@@ -204,8 +212,7 @@ keiui_chrome_edit_at(
 
 /*
  * Draws the field of the box being edited into the bar's frame and carries
- * out its input.  A composed text shows in place of the selection, which is
- * kept, so that a composing given up leaves the text as it was.
+ * out its input.
  */
 void
 keiui_chrome_edit_field(
@@ -213,58 +220,9 @@ keiui_chrome_edit_field(
 	const struct kl_style *style,
 	const struct chrome_control *control)
 {
-	struct ka_compose_range range;
-	struct kl_field view;
-	struct kl_field before;
-	const char *preedit;
-	char typed[KL_FIELD_MAX];
-	size_t typed_length;
-	unsigned changes;
-	int focused;
-	int waiting;
-	int composing;
-	int differ;
-
-	/* What the field holds before its input, to tell whether it changed. */
-	typed_length = chrome->field.length;
-	memcpy(typed, chrome->field.text, typed_length);
+	/* The field's report is carried out once the frame is out. */
 	chrome->edit_drawn = 1;
-
-	/* Whether a composing is to replace the selection: a commit or a deletion waiting replaces it itself. */
-	composing = 0;
-	focused = kl_ui_has_focus(chrome->ui, chrome->edit_widget, 0U);
-	waiting = keiui_ui_text_waiting(chrome->ui);
-	if (focused && !waiting && chrome->field.anchor != chrome->field.caret) {
-		preedit = keiui_ui_preedit(chrome->ui, chrome->edit_widget, 0U, focused, &range);
-		if (preedit != NULL)
-			composing = 1;
-	}
-
-	/* The field as it is, else a copy of it without the selection for the composed text. */
-	if (!composing) {
-		changes = kl_field(chrome->ui, style, chrome->edit_widget, &control->place, &chrome->field, control->placeholder);
-	} else {
-		view = chrome->field;
-		edit_erase_selection(&view);
-		before = view;
-		changes = kl_field(chrome->ui, style, chrome->edit_widget, &control->place, &view, control->placeholder);
-
-		/* An input that changed the copy's text is the field's now. */
-		differ = 1;
-		if (view.length == before.length)
-			differ = memcmp(view.text, before.text, view.length);
-		if (differ != 0)
-			chrome->field = view;
-	}
-
-	/* What it reports, and whether the text is another, for after the frame is out. */
-	differ = 1;
-	if (chrome->field.length == typed_length)
-		differ = memcmp(typed, chrome->field.text, typed_length);
-	chrome->edit_changes = changes;
-	chrome->edit_typed = 0;
-	if (differ != 0)
-		chrome->edit_typed = 1;
+	chrome->edit_changes = keiui_chrome_field(chrome->ui, style, chrome->edit_widget, &control->place, chrome->field, control->placeholder);
 }
 
 /*
@@ -447,11 +405,10 @@ static void
 edit_after(
 	struct keiui_chrome *chrome)
 {
-	char text[KL_FIELD_MAX];
+	char *text;
 	unsigned changes;
 	unsigned how;
 	uint32_t widget;
-	int typed;
 	int ending;
 
 	/* A box the frame had no room for is left. */
@@ -462,10 +419,8 @@ edit_after(
 
 	/* The report, and whether the field asks to end. */
 	changes = chrome->edit_changes;
-	typed = chrome->edit_typed;
 	widget = chrome->edit_widget;
 	chrome->edit_changes = 0U;
-	chrome->edit_typed = 0;
 	chrome->edit_closing = 0;
 	ending = 0;
 	if ((changes & (KL_FIELD_SUBMITTED | KL_FIELD_CANCELLED)) != 0U)
@@ -475,11 +430,12 @@ edit_after(
 	if (!ending)
 		edit_text_input(chrome);
 
-	/* The program hears the new text. */
-	if (typed && chrome->titlebar != NULL) {
-		memcpy(text, chrome->field.text, chrome->field.length);
-		text[chrome->field.length] = '\0';
-		keiui_titlebar_text_changed(chrome->titlebar, chrome->edit_id, text);
+	/* The program hears the new text, from a copy, which stays as the program changes the box. */
+	if ((changes & KL_FIELD_CHANGED) != 0U && chrome->titlebar != NULL) {
+		text = strdup(chrome->field->text.text);
+		if (text != NULL)
+			keiui_titlebar_text_changed(chrome->titlebar, chrome->edit_id, text);
+		free(text);
 	}
 
 	/* Then the end, unless it took the box away or started another editing meanwhile. */
@@ -802,27 +758,4 @@ edit_give_key(
 	    event->code == KL_KEY_KPENTER ||
 	    event->code == KL_KEY_ESC)
 		chrome->edit_closing = 1;
-}
-
-/* Erases a field's selection, leaving the caret where it was. */
-static void
-edit_erase_selection(
-	struct kl_field *field)
-{
-	size_t start;
-	size_t end;
-
-	/* The selection's ends in order. */
-	start = field->anchor;
-	end = field->caret;
-	if (start > end) {
-		start = field->caret;
-		end = field->anchor;
-	}
-
-	/* The bytes after it close up, with the end's 0. */
-	memmove(field->text + start, field->text + end, field->length - end + 1U);
-	field->length -= end - start;
-	field->caret = start;
-	field->anchor = start;
 }

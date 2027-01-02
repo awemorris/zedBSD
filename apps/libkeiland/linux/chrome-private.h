@@ -16,6 +16,7 @@
 
 #include "userland/desktop/libkeiland/ui/window.h"
 
+#include "apps/libkeiland/linux/edit-text.h"
 #include "apps/libkeiland/linux/titlebar-place.h"
 
 /* The bar's height over the window, in logical units (a whole number of pixels at 1.25, 1.5, 1.75 and 2 times). */
@@ -31,7 +32,6 @@
 /* The most controls of one bar, the most bytes of a label or placeholder kept, and of a box's text. */
 #define KEIUI_CHROME_CONTROLS	16
 #define KEIUI_CHROME_LABEL	128
-#define KEIUI_CHROME_TEXT_MOST	8191U
 
 /* The most keys taken for the field whose release is taken too. */
 #define KEIUI_CHROME_TAKEN	8
@@ -67,6 +67,25 @@ struct chrome_field_text {
 	uint32_t index;
 	int secret;
 	int told;
+};
+
+/*
+ * The field of the box being edited (chrome-field.c), made at the first
+ * editing and kept as long as the bar: its text; how far it is scrolled
+ * across (units); where on the bar the button last went down on it, and
+ * whether that press is yet to be taken; and room for what does not go on
+ * the stack: the text before an input for the history, the clipboard's text
+ * (with room for the control characters taken out of it), and the text with
+ * what the input method composes.
+ */
+struct chrome_field {
+	struct chrome_text text;
+	int scroll;
+	double press_x;
+	int pressed;
+	char before[KEIUI_CHROME_TEXT_SIZE];
+	char pasted[2U * KEIUI_CHROME_TEXT_SIZE];
+	char shown[KEIUI_CHROME_TEXT_SIZE + KL_WINDOW_PREEDIT_MAX];
 };
 
 /*
@@ -162,13 +181,14 @@ struct keiui_chrome {
 	 * The box being edited (chrome-edit.c): whether one is, its control's
 	 * ID, the field that holds the text typed and its widget ID (a new one
 	 * for each editing, so that no input and no undo step of the last one
-	 * reaches it), and what kl_ui_window_text keeps for it.
+	 * reaches it), and what kl_ui_window_text keeps for it.  The field is
+	 * NULL until the first editing.
 	 */
 	int editing;
 	uint32_t edit_id;
 	uint32_t edit_widget;
 	uint32_t edit_count;
-	struct kl_field field;
+	struct chrome_field *field;
 	struct chrome_field_text field_text;
 
 	/*
@@ -185,11 +205,10 @@ struct keiui_chrome {
 	uint32_t taken[KEIUI_CHROME_TAKEN];
 	unsigned taken_count;
 
-	/* What the frame being drawn saw: the box pressed to be edited (0: none), whether it drew the field, what the field reported and whether its text changed. */
+	/* What the frame being drawn saw: the box pressed to be edited (0: none), whether it drew the field, and what the field reported. */
 	uint32_t box_clicked;
 	int edit_drawn;
 	unsigned edit_changes;
-	int edit_typed;
 
 	/* The next record of the process's bars (chrome.c's list). */
 	struct keiui_chrome *next;
@@ -236,6 +255,9 @@ void keiui_chrome_edit_drawn(struct keiui_chrome *chrome);
 
 /* Ends the editing when the window lost the keyboard or the bar is gone; before a draw (chrome-edit.c). */
 void keiui_chrome_edit_update(struct keiui_chrome *chrome);
+
+/* Draws the field of the box being edited in a rectangle and takes its input; reports KL_FIELD_* bits (chrome-field.c). */
+unsigned keiui_chrome_field(struct kl_ui *ui, const struct kl_style *style, uint32_t id, const struct kl_rect *rect, struct chrome_field *field, const char *placeholder);
 
 /* Draws the bar, or takes it down, when what it shows changed (chrome.c). */
 void keiui_chrome_draw(struct keiui_chrome *chrome);
