@@ -624,6 +624,10 @@ Group`.)
 
 ## Open Hardware and Project Hardware
 
+My goal is to provide $50 tablets and $30 SBCs to resource-limited
+areas to help achieve things like more efficient food production and
+lower transportation costs through autonomous driving.
+
 Code that runs on commercially available hardware (PCs, Raspberry Pi
 series, and other SBCs) is free for anyone to build and use.  That
 includes commercial use, modification, and redistribution under the
@@ -631,24 +635,18 @@ includes commercial use, modification, and redistribution under the
 use that part of the system, and that split is meant to stay.
 
 Some features can only be realized on hardware designed by this
-project.  Those features are still published as source, under the same
-license.  They are not a closed edition.  They depend on that
-hardware, so they do not run on a generic PC or Raspberry Pi.  The
-sold product is the computer, not a paid OS license.
-
-zedBSD stays under zlib as its long-term license.  Improvements to the
-open-hardware system stay freely usable.
+project. Those features are still published as source, under the same
+license. They are not a closed edition. They depend on that hardware,
+so they do not run on a generic PC or Raspberry Pi. The sold product
+is the computer, not a paid OS license. zedBSD stays under zlib as its
+long-term license. Improvements to the open-hardware system stay
+freely usable.
 
 Our hardware projects:
-- [Lumiere GPU](https://github.com/awemorris/lumiere-gpu)
+- [Moonphaser SoC](https://github.com/awemorris/moonphaser-soc)
 - [Sukuna RISC](https://github.com/awemorris/sukuna-risc)
-
-My goal is to provide $50 tablets and $30 SBCs to resource-limited
-areas to help achieve things like more efficient food production and
-lower transportation costs through autonomous driving.
-
-Of course, I'd love to provide the kind of high-end laptops that geeks
-swear by as well!
+- [Lumiere GPU](https://github.com/awemorris/lumiere-gpu)
+- [Ravenwood NPU](https://github.com/awemorris/ravenwoods-npu)
 
 ---
 
@@ -703,37 +701,13 @@ The following is our initial cost estimate:
 | H.264 (Via LA)                        | $0                 | $0                    | $0                     | $0                      |
 | AAC                                   | $0                 | $1                    | $1                     | $1                      |
 | Bluetooth (Bluetooth SIG)             | $30,000            | $0                    | $0                     | $0                      |
-| Commercial Fonts                      | $5,000             | $10                   | $10                    | $10                     |
 | Crypto Export Administration          | $3,300             | $0                    | $0                     | $0                      |
 
 So, the total initial cost is around $45,000.
 (The UNIX certification is 50% off, based on our software volume tier.)
 
-Estimated price per copy by lot size:
-
-| Lot                | Price per copy | 
-|--------------------|----------------|
-| Starting at 1000   | $56            |
-| Starting at 10000  | $16            |
-| Starting at 100000 | $12            |
-
-Even without the UNIX and Bluetooth licenses, the price at 10,000
-units wouldn't change much.
-
-| Lot                | Price per copy |
-|--------------------|----------------|
-| Starting at 1000   | $25            |
-| Starting at 10000  | $13            |
-| Starting at 100000 | $12            |
-
-Targeting an initial release of **10,000 copies** puts our effective
-cost at around $16, allowing a retail price of **$20–$30 per copy**,
-which is highly competitive and reasonable.
-
-**Conclusion:**
-To cover the initial costs, I would need to fund this project through crowdfunding by securing either:
-- **~10,000 backers at $5 each**, or
-- **~1,000 backers at $50 each**.
+Targeting an initial release of **10,000 copies** puts our effective cost at around $5,
+which is competitive and reasonable.
 
 ---
 
