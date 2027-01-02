@@ -141,6 +141,7 @@ struct cl_fetch {
 	uint64_t asked_bytes;		/* the sizes of the ones waiting, together */
 	int beginning;			/* 1 while one taken off the queue is being begun */
 	uint64_t beginning_bytes;	/* its size */
+	uint64_t begun;			/* counts the files begin was done with (cl_fetch_settle) */
 	uint64_t came;			/* files asked for that came since none waited */
 	uint64_t came_bytes;		/* their sizes */
 	int held;			/* none begins */
@@ -706,6 +707,33 @@ cl_fetch_rest(
 }
 
 /*
+ * Waits until the file that is being begun now has its want, so that its job is
+ * there to be stopped.  Files taken off the queue later are not waited for.
+ * Called with nothing held, and never on a thread of fetch.
+ */
+void
+cl_fetch_settle(
+	struct cl_fetch *fetch)
+{
+	struct cl_mount *mount;
+	uint64_t begun;
+
+	/* Without a fetcher nothing is being begun. */
+	if (fetch == NULL)
+		return;
+	mount = fetch->mount;
+
+	(void)pthread_mutex_lock(&mount->lock);
+
+	/* The one under way now is done once the count has moved on. */
+	begun = fetch->begun;
+	while (fetch->beginning != 0 && fetch->begun == begun)
+		(void)pthread_cond_wait(&fetch->work, &mount->lock);
+
+	(void)pthread_mutex_unlock(&mount->lock);
+}
+
+/*
  * A content is released.  One the user asked for goes on: its programs' wants
  * are taken from it and *job is set, for the caller to make it a job.  Any
  * other loses every want and its transfer is cancelled.  Called with
@@ -1168,7 +1196,10 @@ fetch_feed(
 
 		(void)pthread_mutex_lock(&mount->lock);
 
+		/* The file has its want, or never will: whoever waits for it goes on. */
 		fetch->beginning = 0;
+		fetch->begun++;
+		(void)pthread_cond_broadcast(&fetch->work);
 
 		/* No room for one more file now: this one waits first in line. */
 		if (error != ENOSPC && error != EMFILE && error != ENFILE)

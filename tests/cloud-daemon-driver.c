@@ -57,6 +57,8 @@ static int list_fails;		/* "fail-list": a folder cannot be listed, as without me
 static int disk_full;		/* "full": the store's writes fail with no space left */
 static int disk_low;		/* "low": the store sees no free space */
 static struct fake_file *held;	/* the file "hold" keeps open, in the daemon */
+static struct fake_file *held_other;	/* the same of "hold2" */
+static int unlink_ms;		/* "slow-unlink": the store's removals of files take this long */
 static pthread_mutex_t hook_lock = PTHREAD_MUTEX_INITIALIZER;
 static char stop_tag[64];	/* "stop": the daemon is killed where the store, the mount or local.c says this; with hook_lock */
 static char pause_tag[64];	/* "pause": it waits 2 s there, once or as often as said */
@@ -68,7 +70,8 @@ int __real_cl_tree_each(struct cl_tree *tree, const char *parent, size_t *at, st
 int __wrap_cl_tree_each(struct cl_tree *tree, const char *parent, size_t *at, struct cl_seen *seen);
 static int script_write(struct userfs_session *session, const char *path, const char *text);
 static int script_read(struct userfs_session *session, const char *path, char *text, size_t room);
-static int script_hold(struct userfs_session *session, const char *path, int writing);
+static int script_hold(struct userfs_session *session, const char *path, int writing, struct fake_file **slot);
+static int script_peek(struct fake_file *file, char *text, size_t room);
 static int script_fill(struct userfs_session *session, const char *path, unsigned mib);
 
 /*
@@ -856,6 +859,11 @@ int
 cl_store_test_unlink(
 	const char *path)
 {
+	int milliseconds;
+
+	milliseconds = __atomic_load_n(&unlink_ms, __ATOMIC_SEQ_CST);
+	if (milliseconds > 0)
+		sleep_ms(milliseconds);
 	return unlink(path);
 }
 
@@ -940,8 +948,20 @@ script_line(
 			used += (size_t)snprintf(text + used, sizeof(text) - used, "%s%s", used != 0U ? "," : "", entries[i].name);
 		}
 		free(entries);
+	} else if (error == 0 && strcmp(fields[0], "hold2") == 0) {
+		error = script_hold(session, fields[2], fields[3] != NULL && strcmp(fields[3], "write") == 0, &held_other);
+	} else if (error == 0 && strcmp(fields[0], "peek") == 0) {
+		error = script_peek(held, text, sizeof(text));
+	} else if (error == 0 && strcmp(fields[0], "peek2") == 0) {
+		error = script_peek(held_other, text, sizeof(text));
+	} else if (error == 0 && strcmp(fields[0], "drop2") == 0) {
+		if (held_other != NULL)
+			fake_close(held_other);
+		held_other = NULL;
+	} else if (error == 0 && strcmp(fields[0], "slow-unlink") == 0) {
+		__atomic_store_n(&unlink_ms, fields[2] != NULL ? atoi(fields[2]) : 0, __ATOMIC_SEQ_CST);
 	} else if (error == 0 && strcmp(fields[0], "hold") == 0) {
-		error = script_hold(session, fields[2], fields[3] != NULL && strcmp(fields[3], "write") == 0);
+		error = script_hold(session, fields[2], fields[3] != NULL && strcmp(fields[3], "write") == 0, &held);
 		if (error == 0 && fields[3] != NULL && strcmp(fields[3], "flush") == 0) {
 			/* The byte written and its pages sent to the file, then kept open. */
 			error = fake_write(held, 0U, "x", 1U);
@@ -1032,15 +1052,34 @@ static int
 script_hold(
 	struct userfs_session *session,
 	const char *path,
-	int writing)
+	int writing,
+	struct fake_file **slot)
 {
 	int error;
 
-	error = fake_open(session, path, 0U, &held);
+	error = fake_open(session, path, 0U, slot);
 	if (error != 0)
-		held = NULL;
+		*slot = NULL;
 	if (error == 0 && writing != 0)
-		error = fake_write(held, 0U, "x", 1U);
+		error = fake_write(*slot, 0U, "x", 1U);
+	return error;
+}
+
+/* The whole of a file kept open, as the program reads it now. */
+static int
+script_peek(
+	struct fake_file *file,
+	char *text,
+	size_t room)
+{
+	size_t got;
+	int error;
+
+	if (file == NULL)
+		return EBADF;
+	got = 0U;
+	error = fake_read(file, 0U, text, room - 1U, &got);
+	text[got] = '\0';
 	return error;
 }
 

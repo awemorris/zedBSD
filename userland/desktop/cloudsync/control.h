@@ -32,16 +32,17 @@ struct mj_value;
 struct ol_worker;
 
 /*
- * The answer to one of the operations above but MOUNTS and MOVE_LOCAL, on the
- * daemon's main thread and never waiting for the network.  Returns 0 with
+ * The answer to one of the operations above but MOUNTS and those of
+ * cl_control_command, on the daemon's main thread and never waiting for the
+ * network.  Returns 0 with
  * *answer set, or the errno value answered; ENOTSUP for another operation.
  */
 int cl_control(struct ol_worker *worker, unsigned op, struct mj_value *json, struct mj_value **answer);
 
 /*
- * The answer to DOWNLOAD and MOVE_LOCAL, which look at many files or copy them
- * and so run on the daemon's thread for commands, one at a time in the order
- * they came.  ENOTSUP for the rest.
+ * The answer to DOWNLOAD, FREE and MOVE_LOCAL, which look at many files, let
+ * them go or copy them and so run on the daemon's thread for commands, one at a
+ * time in the order they came.  ENOTSUP for the rest.
  */
 int cl_control_command(unsigned op, struct mj_value *json, struct mj_value **answer);
 
