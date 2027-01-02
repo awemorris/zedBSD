@@ -138,6 +138,11 @@ struct cl_fetch {
 	size_t asked_room;
 	int (*begin)(void *context, struct cl_fetch *fetch, const char *object);
 	char account[33];		/* what begin is given */
+	uint64_t asked_bytes;		/* the sizes of the ones waiting, together */
+	int beginning;			/* 1 while one taken off the queue is being begun */
+	uint64_t beginning_bytes;	/* its size */
+	uint64_t came;			/* files asked for that came since none waited */
+	uint64_t came_bytes;		/* their sizes */
 	int held;			/* none begins */
 	int64_t rest_until;		/* none begins before this (monotonic ms) */
 	uint64_t taken_back;		/* counts cl_fetch_unask: one taken off is not put back */
@@ -186,6 +191,10 @@ static int fetch_free_locked(const struct cl_open *open_content);
 static struct cl_fetch_want *fetch_first_locked(const struct cl_open *open_content, int whole);
 static int fetch_queue_locked(struct cl_fetch *fetch, struct cl_open *open_content, uint64_t offset, uint64_t length, int whole, void (*done)(void *context, int error), void *context);
 static struct cl_fetch_want *fetch_take_locked(struct cl_open *open_content, int error);
+static void fetch_count_locked(const struct cl_open *list, struct cl_fetch_batch *batch);
+static uint64_t fetch_here_locked(const struct cl_open *open_content, uint64_t length);
+static size_t fetch_rows_locked(const struct cl_open *list, struct cl_fetch_row *rows);
+static int fetch_row_compare(const void *left, const void *right);
 static int fetch_units_present(const struct cl_open *open_content, uint64_t first, uint64_t last);
 static void fetch_present(struct cl_mount *mount, const struct cl_open *open_content, const struct cl_fetch_want *want);
 static int fetch_step(struct fetch_worker *worker, struct cl_open *open_content, int *ahead);
@@ -617,8 +626,9 @@ cl_fetch_unask(
 
 	(void)pthread_mutex_lock(&mount->lock);
 
-	/* The others move to the front of the queue, in their order. */
+	/* The others move to the front of the queue, in their order, and their sizes are summed again. */
 	fetch->taken_back++;
+	fetch->asked_bytes = 0U;
 	kept = 0U;
 	for (at = 0U; at < fetch->asked_count && nodes != NULL; at++) {
 		item = &fetch->asked[fetch->asked_at + at];
@@ -631,6 +641,7 @@ cl_fetch_unask(
 		}
 		if (found != NULL)
 			continue;
+		fetch->asked_bytes += item->size;
 		fetch->asked[fetch->asked_at + kept] = *item;
 		kept++;
 	}
@@ -850,6 +861,107 @@ cl_fetch_state_free(
 	free(state);
 }
 
+/*
+ * Counts the files asked for with cl_fetch_whole: the ones that came since
+ * none waited, and the ones that still wait, in the queue too.  Once none
+ * waits the count starts over, and every number is 0.
+ */
+void
+cl_fetch_batch(
+	struct cl_fetch *fetch,
+	struct cl_fetch_batch *batch)
+{
+	struct cl_fetch_batch waiting;
+	struct cl_mount *mount;
+
+	/* Without a fetcher there is no batch. */
+	memset(batch, 0, sizeof(*batch));
+	if (fetch == NULL)
+		return;
+	mount = fetch->mount;
+	memset(&waiting, 0, sizeof(waiting));
+
+	(void)pthread_mutex_lock(&mount->lock);
+
+	/* The ones begun, each want walked; a failed or cancelled one is no longer there. */
+	fetch_count_locked(mount->opens, &waiting);
+	fetch_count_locked(mount->jobs, &waiting);
+
+	/* The queue can be very long, so its sum is kept beside it; and the one being begun. */
+	waiting.all += fetch->asked_count;
+	waiting.total += fetch->asked_bytes;
+	if (fetch->beginning != 0) {
+		waiting.all++;
+		waiting.total += fetch->beginning_bytes;
+	}
+
+	/* What came belongs to the batch only while something of it waits. */
+	if (waiting.all == 0U) {
+		fetch->came = 0U;
+		fetch->came_bytes = 0U;
+	} else {
+		batch->files = fetch->came;
+		batch->all = fetch->came + waiting.all;
+		batch->done = fetch->came_bytes + waiting.done;
+		batch->total = fetch->came_bytes + waiting.total;
+	}
+
+	(void)pthread_mutex_unlock(&mount->lock);
+}
+
+/*
+ * Lists the files asked for whose fetch has begun, one row a file, the
+ * earliest asked first.  The ones still in the queue have no row.
+ */
+int
+cl_fetch_rows(
+	struct cl_fetch *fetch,
+	struct cl_fetch_row **rows,
+	size_t *count)
+{
+	struct cl_mount *mount;
+	struct cl_fetch_row *made;
+	size_t found;
+
+	/* Refuses missing arguments. */
+	if (rows == NULL || count == NULL)
+		return EINVAL;
+	*rows = NULL;
+	*count = 0U;
+
+	/* Without a fetcher nothing is being fetched. */
+	if (fetch == NULL)
+		return 0;
+	mount = fetch->mount;
+
+	(void)pthread_mutex_lock(&mount->lock);
+
+	/* Counts them, then fills a list of that many while no one can change them. */
+	found = fetch_rows_locked(mount->opens, NULL);
+	found += fetch_rows_locked(mount->jobs, NULL);
+	made = NULL;
+	if (found != 0U)
+		made = malloc(found * sizeof(*made));
+	if (made != NULL) {
+		found = fetch_rows_locked(mount->opens, made);
+		found += fetch_rows_locked(mount->jobs, made + found);
+	}
+
+	(void)pthread_mutex_unlock(&mount->lock);
+
+	/* Nothing is being fetched. */
+	if (found == 0U)
+		return 0;
+	if (made == NULL)
+		return ENOMEM;
+	qsort(made, found, sizeof(*made), fetch_row_compare);
+	*rows = made;
+	*count = found;
+
+	/* Succeeded: the caller owns the rows. */
+	return 0;
+}
+
 /* Works on one chunk at a time until the fetcher closes. */
 static void *
 fetch_thread(
@@ -912,6 +1024,12 @@ fetch_thread(
 				*link = want->next;
 				want->next = finished;
 				finished = want;
+
+				/* A file the user asked for has come: the batch counts it from here on. */
+				if (want->whole != 0) {
+					fetch->came++;
+					fetch->came_bytes += want->length;
+				}
 			}
 		}
 		(void)pthread_mutex_unlock(&mount->lock);
@@ -1027,6 +1145,11 @@ fetch_feed(
 		ask = fetch->asked[fetch->asked_at];
 		fetch->asked_at++;
 		fetch->asked_count--;
+		fetch->asked_bytes -= ask.size;
+
+		/* Until begin has made its want it is in no list, so the batch counts it here. */
+		fetch->beginning = 1;
+		fetch->beginning_bytes = ask.size;
 		taken_back = fetch->taken_back;
 		begin = fetch->begin;
 		memcpy(account, fetch->account, sizeof(account));
@@ -1045,6 +1168,8 @@ fetch_feed(
 
 		(void)pthread_mutex_lock(&mount->lock);
 
+		fetch->beginning = 0;
+
 		/* No room for one more file now: this one waits first in line. */
 		if (error != ENOSPC && error != EMFILE && error != ENFILE)
 			continue;
@@ -1055,6 +1180,7 @@ fetch_feed(
 			fetch->asked_at--;
 			fetch->asked[fetch->asked_at] = ask;
 			fetch->asked_count++;
+			fetch->asked_bytes += ask.size;
 		} else {
 			(void)fetch_ask_append_locked(fetch, &ask, 1U);
 		}
@@ -1141,6 +1267,7 @@ fetch_ask_append_locked(
 			continue;
 		fetch->asked[fetch->asked_count] = asks[at];
 		fetch->asked_count++;
+		fetch->asked_bytes += asks[at].size;
 	}
 	free(waiting);
 
@@ -1322,6 +1449,95 @@ fetch_take_locked(
 	for (want = wants; want != NULL; want = want->next)
 		want->error = error;
 	return wants;
+}
+
+/* Adds the whole wants of a list of contents: how many, their bytes and the bytes here. */
+static void
+fetch_count_locked(
+	const struct cl_open *list,
+	struct cl_fetch_batch *batch)
+{
+	const struct cl_open *open_content;
+	const struct cl_fetch_want *want;
+
+	/* Every want for a whole file counts, also a second one of the same content. */
+	for (open_content = list; open_content != NULL; open_content = open_content->next) {
+		if (open_content->fetching == NULL)
+			continue;
+		for (want = open_content->fetching->wants; want != NULL; want = want->next) {
+			if (want->whole == 0)
+				continue;
+			batch->all++;
+			batch->total += want->length;
+			batch->done += fetch_here_locked(open_content, want->length);
+		}
+	}
+}
+
+/* How many of the first length bytes of a content are in its file, in whole units. */
+static uint64_t
+fetch_here_locked(
+	const struct cl_open *open_content,
+	uint64_t length)
+{
+	uint64_t here;
+
+	/* A whole content keeps no list of its parts. */
+	if (open_content->ranges.whole != 0U)
+		return length;
+
+	/* The last unit may reach past the end of the file. */
+	here = cl_ranges_units(&open_content->ranges) * USERFS_UNIT;
+	if (here > length)
+		here = length;
+	return here;
+}
+
+/* Makes the row of each content of a list that is asked for whole; with rows NULL only counts them. */
+static size_t
+fetch_rows_locked(
+	const struct cl_open *list,
+	struct cl_fetch_row *rows)
+{
+	const struct cl_open *open_content;
+	const struct cl_fetch_want *want;
+	size_t count;
+
+	/* The first whole want of a content is the earliest asked: one row a content. */
+	count = 0U;
+	for (open_content = list; open_content != NULL; open_content = open_content->next) {
+		if (open_content->fetching == NULL)
+			continue;
+		want = fetch_first_locked(open_content, 1);
+		if (want == NULL)
+			continue;
+		if (rows != NULL) {
+			rows[count].number = want->number;
+			rows[count].node = open_content->node;
+			rows[count].size = want->length;
+			rows[count].done = fetch_here_locked(open_content, want->length);
+		}
+		count++;
+	}
+
+	/* How many rows the list has. */
+	return count;
+}
+
+/* The order of two rows: by the number of their wants. */
+static int
+fetch_row_compare(
+	const void *left,
+	const void *right)
+{
+	const struct cl_fetch_row *one;
+	const struct cl_fetch_row *two;
+
+	one = left;
+	two = right;
+	if (one->number != two->number)
+		return one->number < two->number ? -1 : 1;
+	return 0;
 }
 
 /* Reports 1 when the units [first, last) of a content are in its file. */

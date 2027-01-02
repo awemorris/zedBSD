@@ -138,6 +138,8 @@ struct cl_model {
 	unsigned page_count;
 	unsigned cut_mid_hits;
 	unsigned read_count;		/* calls of read, whatever came of them */
+	int read_gate;			/* 1: a read waits before its first byte for a pass or a cancel */
+	unsigned read_passes;		/* how many of the held reads may go on */
 
 	int bump_before_last;
 	char bump_target_id[128];

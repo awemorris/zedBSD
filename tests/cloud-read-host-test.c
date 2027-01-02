@@ -22,6 +22,7 @@
 #include "userland/desktop/cloudsync/fetch.h"
 #include "userland/desktop/cloudsync/mount.h"
 #include "userland/desktop/cloudsync/order.h"
+#include "userland/desktop/cloudsync/mount-internal.h"
 #include "userland/desktop/cloudsync/store.h"
 #include "userland/desktop/cloudsync/tree.h"
 #include "userland/desktop/libonline/tls.h"
@@ -149,6 +150,22 @@ static void test_asked_many(const char *base);
 static void test_asked_queue(const char *base);
 static void test_asked_beside_program(const char *base);
 static void test_asked_closed(const char *base);
+static void gate_reads(struct cl_model *model, int gate);
+static void pass_reads(struct cl_model *model, unsigned count);
+static struct cl_fetch_batch batch_of(struct env *env);
+static void expect_batch(struct env *env, uint64_t files, uint64_t all, uint64_t total, int line);
+static void until_batch(struct env *env, uint64_t files, uint64_t all, uint64_t total, int line);
+static void expect_no_batch(struct env *env, int line);
+static size_t rows_of(struct env *env, struct cl_fetch_row **rows);
+static size_t row_count_of(struct env *env);
+static int until_calls(struct whole *wholes, unsigned count, int want);
+static uint64_t put_sized(struct cl_model *model, char letter, unsigned count, uint64_t step, char (*ids)[128], uint64_t *sizes);
+static uint64_t node_of(struct env *env, const char *id);
+static void test_batch_counts(const char *base);
+static void test_batch_denied(const char *base);
+static void test_batch_open(const char *base);
+static void test_batch_queue(const char *base);
+static void test_batch_flow(const char *base);
 
 /* The monotonic clock in milliseconds, ahead by what the tests added. */
 static int64_t
@@ -2297,6 +2314,597 @@ test_asked_closed(
 	cl_model_destroy(&model);
 }
 
+/* Holds the service's reads (1), or lets them all through (0). */
+static void
+gate_reads(
+	struct cl_model *model,
+	int gate)
+{
+	(void)pthread_mutex_lock(&model->lock);
+	model->read_gate = gate;
+	model->read_passes = 0U;
+	(void)pthread_mutex_unlock(&model->lock);
+}
+
+/* Lets so many of the held reads go on. */
+static void
+pass_reads(
+	struct cl_model *model,
+	unsigned count)
+{
+	(void)pthread_mutex_lock(&model->lock);
+	model->read_passes += count;
+	(void)pthread_mutex_unlock(&model->lock);
+}
+
+/* What the fetcher counts now. */
+static struct cl_fetch_batch
+batch_of(
+	struct env *env)
+{
+	struct cl_fetch_batch batch;
+
+	memset(&batch, 0xff, sizeof(batch));
+	cl_fetch_batch(env->fetch, &batch);
+	return batch;
+}
+
+/* The counts of files and the bytes of all are as given. */
+static void
+expect_batch(
+	struct env *env,
+	uint64_t files,
+	uint64_t all,
+	uint64_t total,
+	int line)
+{
+	struct cl_fetch_batch batch;
+
+	batch = batch_of(env);
+	if (batch.files != files || batch.all != all || batch.total != total || batch.done > batch.total) {
+		fprintf(stderr, "batch at line %d: files %llu all %llu done %llu total %llu (want %llu %llu - %llu)\n", line,
+			(unsigned long long)batch.files, (unsigned long long)batch.all,
+			(unsigned long long)batch.done, (unsigned long long)batch.total,
+			(unsigned long long)files, (unsigned long long)all, (unsigned long long)total);
+		exit(1);
+	}
+}
+
+/* Waits until the counts are as given: a file just taken off the queue may be counted twice for a moment. */
+static void
+until_batch(
+	struct env *env,
+	uint64_t files,
+	uint64_t all,
+	uint64_t total,
+	int line)
+{
+	struct cl_fetch_batch batch;
+	unsigned waited;
+
+	for (waited = 0U; waited < 3000U; waited++) {
+		batch = batch_of(env);
+		if (batch.files == files && batch.all == all)
+			break;
+		(void)usleep(10000U);
+	}
+	expect_batch(env, files, all, total, line);
+}
+
+/* No batch: every number is 0. */
+static void
+expect_no_batch(
+	struct env *env,
+	int line)
+{
+	struct cl_fetch_batch batch;
+
+	batch = batch_of(env);
+	if (batch.files != 0U || batch.all != 0U || batch.done != 0U || batch.total != 0U) {
+		fprintf(stderr, "batch at line %d: files %llu all %llu done %llu total %llu (want none)\n", line,
+			(unsigned long long)batch.files, (unsigned long long)batch.all,
+			(unsigned long long)batch.done, (unsigned long long)batch.total);
+		exit(1);
+	}
+}
+
+/* The rows of the files being fetched, the earliest asked first; the caller frees them. */
+static size_t
+rows_of(
+	struct env *env,
+	struct cl_fetch_row **rows)
+{
+	size_t count;
+	size_t at;
+
+	*rows = NULL;
+	count = 0U;
+	CHECK(cl_fetch_rows(env->fetch, rows, &count) == 0);
+	CHECK((count == 0U) == (*rows == NULL));
+	for (at = 1U; at < count; at++)
+		CHECK((*rows)[at - 1U].number < (*rows)[at].number);
+	return count;
+}
+
+/* How many rows there are. */
+static size_t
+row_count_of(
+	struct env *env)
+{
+	struct cl_fetch_row *rows;
+	size_t count;
+
+	count = rows_of(env, &rows);
+	free(rows);
+	return count;
+}
+
+/* Waits until the dones of wholes were called want times together. */
+static int
+until_calls(
+	struct whole *wholes,
+	unsigned count,
+	int want)
+{
+	unsigned waited;
+	unsigned i;
+	int calls;
+
+	calls = 0;
+	for (waited = 0U; waited < 3000U && calls < want; waited++) {
+		calls = 0;
+		for (i = 0U; i < count; i++)
+			calls += whole_calls(&wholes[i]);
+		if (calls < want)
+			(void)usleep(10000U);
+	}
+	return calls == want;
+}
+
+/* Files of different sizes at the top of the service; the sum of the sizes. */
+static uint64_t
+put_sized(
+	struct cl_model *model,
+	char letter,
+	unsigned count,
+	uint64_t step,
+	char (*ids)[128],
+	uint64_t *sizes)
+{
+	unsigned char *bytes;
+	char name[32];
+	uint64_t sum;
+	unsigned i;
+
+	sum = 0U;
+	for (i = 0U; i < count; i++) {
+		sizes[i] = step * (uint64_t)(i + 1U);
+		sum += sizes[i];
+		bytes = pattern(sizes[i], i + 1U);
+		(void)snprintf(name, sizeof(name), "%c%u.bin", letter, i);
+		CHECK(cl_model_put_file(model, model->root_id, name, bytes, (size_t)sizes[i], 1000, ids[i]) == 0);
+		free(bytes);
+	}
+	return sum;
+}
+
+/* A file's number in the tree. */
+static uint64_t
+node_of(
+	struct env *env,
+	const char *id)
+{
+	struct cl_seen seen;
+
+	cl_account_lock(env->account);
+	CHECK(cl_tree_get(env->account->tree, id, &seen) == 0);
+	cl_account_unlock(env->account);
+	return seen.node;
+}
+
+/* Eight files asked and let through one by one. */
+static void
+test_batch_counts(
+	const char *base)
+{
+	struct cl_model model;
+	struct env env;
+	struct cl_fetch_batch batch;
+	struct cl_fetch_row *rows;
+	struct whole wholes[8];
+	static char ids[8][128];
+	uint64_t sizes[8];
+	uint64_t nodes[8];
+	uint64_t sum;
+	uint64_t done;
+	size_t count;
+	size_t at;
+	unsigned i;
+
+	cl_model_init(&model, 'q', 0, 0, 0U);
+	sum = put_sized(&model, 'b', 8U, 70000U, ids, sizes);
+	env_open(&env, base, "batch_counts", &model);
+	env_round(&env);
+	for (i = 0U; i < 8U; i++)
+		nodes[i] = node_of(&env, ids[i]);
+	expect_no_batch(&env, __LINE__);
+	CHECK(row_count_of(&env) == 0U);
+
+	/* All asked and held: none came, and each has its row. */
+	gate_reads(&model, 1);
+	for (i = 0U; i < 8U; i++) {
+		whole_start(&wholes[i]);
+		CHECK(cl_fetch_whole(env.fetch, ids[i], whole_done, &wholes[i]) == 0);
+	}
+	expect_batch(&env, 0U, 8U, sum, __LINE__);
+	CHECK(batch_of(&env).done == 0U);
+	count = rows_of(&env, &rows);
+	CHECK(count == 8U);
+	for (at = 0U; at < count; at++) {
+		CHECK(rows[at].node == nodes[at]);
+		CHECK(rows[at].size == sizes[at]);
+		CHECK(rows[at].done == 0U);
+	}
+	free(rows);
+
+	/* One by one: one more file and more bytes each time, of the same eight. */
+	done = 0U;
+	for (i = 1U; i < 8U; i++) {
+		pass_reads(&model, 1U);
+		CHECK(until_calls(wholes, 8U, (int)i));
+		expect_batch(&env, i, 8U, sum, __LINE__);
+		batch = batch_of(&env);
+		CHECK(batch.done > done);
+		done = batch.done;
+		CHECK(row_count_of(&env) == 8U - i);
+	}
+
+	/* The last one ends the batch: the next look says none. */
+	pass_reads(&model, 1U);
+	CHECK(until_calls(wholes, 8U, 8));
+	expect_no_batch(&env, __LINE__);
+	CHECK(row_count_of(&env) == 0U);
+
+	env_close(&env);
+	cl_model_destroy(&model);
+}
+
+/* A file that fails leaves the batch; an empty one and one asked twice are counted. */
+static void
+test_batch_denied(
+	const char *base)
+{
+	struct cl_model model;
+	struct env env;
+	struct cl_fetch_row *rows;
+	struct cl_model_fault fault;
+	struct whole wholes[8];
+	struct whole held[3];
+	struct whole empty;
+	static char ids[8][128];
+	static char more[2][128];
+	uint64_t sizes[8];
+	uint64_t more_sizes[2];
+	uint64_t sum;
+	char empty_id[128];
+	unsigned i;
+
+	cl_model_init(&model, 'q', 0, 0, 0U);
+	sum = put_sized(&model, 'd', 8U, 1000U, ids, sizes);
+	(void)put_sized(&model, 'e', 2U, 1000U, more, more_sizes);
+	put_big(&model, "z.bin", NULL, 0ULL, empty_id);
+	env_open(&env, base, "batch_denied", &model);
+	env_round(&env);
+
+	/* The first one is refused while the others are held. */
+	memset(&fault, 0, sizeof(fault));
+	fault.active = 1;
+	fault.op_filter = 8;
+	(void)snprintf(fault.target_name, sizeof(fault.target_name), "d0.bin");
+	fault.kind = CL_MODEL_FAULT_OUTCOME;
+	fault.outcome_kind = OL_DENIED;
+	fault.sticky = 1;
+	cl_model_add_fault(&model, &fault);
+	gate_reads(&model, 1);
+	for (i = 0U; i < 8U; i++) {
+		whole_start(&wholes[i]);
+		CHECK(cl_fetch_whole(env.fetch, ids[i], whole_done, &wholes[i]) == 0);
+	}
+	CHECK(whole_end(&wholes[0]) != 0);
+	expect_batch(&env, 0U, 7U, sum - sizes[0], __LINE__);
+	gate_reads(&model, 0);
+	CHECK(until_calls(wholes, 8U, 8));
+	expect_no_batch(&env, __LINE__);
+	cl_model_clear_faults(&model);
+
+	/* With one thread held, an empty file comes at once and adds no byte. */
+	gate_reads(&model, 1);
+	whole_start(&held[0]);
+	CHECK(cl_fetch_whole(env.fetch, more[0], whole_done, &held[0]) == 0);
+	whole_start(&empty);
+	CHECK(cl_fetch_whole(env.fetch, empty_id, whole_done, &empty) == 0);
+	CHECK(whole_end(&empty) == 0);
+	expect_batch(&env, 1U, 2U, more_sizes[0], __LINE__);
+
+	/* Asked a second time, a file is two of the batch and one row, the earlier one. */
+	whole_start(&held[1]);
+	CHECK(cl_fetch_whole(env.fetch, more[1], whole_done, &held[1]) == 0);
+	whole_start(&held[2]);
+	CHECK(cl_fetch_whole(env.fetch, more[0], whole_done, &held[2]) == 0);
+	expect_batch(&env, 1U, 4U, 2U * more_sizes[0] + more_sizes[1], __LINE__);
+	CHECK(rows_of(&env, &rows) == 2U);
+	CHECK(rows[0].node == node_of(&env, more[0]));
+	CHECK(rows[1].node == node_of(&env, more[1]));
+	free(rows);
+
+	gate_reads(&model, 0);
+	CHECK(until_calls(held, 3U, 3));
+	expect_no_batch(&env, __LINE__);
+
+	env_close(&env);
+	cl_model_destroy(&model);
+}
+
+/*
+ * A program's reads are not counted; a file it has open is one file before and
+ * after it closes it; the bytes present are counted; closing ends it all.
+ */
+static void
+test_batch_open(
+	const char *base)
+{
+	struct cl_model model;
+	struct env env;
+	struct cl_fetch_batch batch;
+	struct cl_fetch_row *rows;
+	struct fake_file *file;
+	struct reading reading;
+	struct whole whole;
+	struct whole wholes[3];
+	static char ids[3][128];
+	uint64_t sizes[3];
+	unsigned char *big;
+	char big_id[128];
+	char read_id[128];
+	char part_id[128];
+	pthread_t reader;
+	unsigned reads;
+	unsigned waited;
+	unsigned i;
+	int open_left;
+
+	cl_model_init(&model, 'q', 0, 0, 0U);
+	big = pattern(BIG_SIZE, 11U);
+	put_big(&model, "o.bin", big, BIG_SIZE, big_id);
+	put_big(&model, "r.bin", big, BIG_SIZE, read_id);
+	put_big(&model, "s.bin", big, BIG_SIZE, part_id);
+	(void)put_sized(&model, 'c', 3U, 1000U, ids, sizes);
+	env_open(&env, base, "batch_open", &model);
+	env_round(&env);
+
+	/* A program that reads is not counted. */
+	CHECK(fake_open(env.session, "r.bin", 0U, &file) == 0);
+	gate_reads(&model, 1);
+	reads = reads_of(&model);
+	reading.file = file;
+	reading.want = big;
+	reading.error = -1;
+	CHECK(pthread_create(&reader, NULL, reader_thread, &reading) == 0);
+	for (waited = 0U; waited < 3000U && reads_of(&model) == reads; waited++)
+		(void)usleep(10000U);
+	CHECK(reads_of(&model) == reads + 1U);
+	expect_no_batch(&env, __LINE__);
+	CHECK(row_count_of(&env) == 0U);
+	gate_reads(&model, 0);
+	CHECK(pthread_join(reader, NULL) == 0);
+	CHECK(reading.error == 0);
+	fake_close(file);
+
+	/* Asked while a program has it open, then closed: one file throughout. */
+	CHECK(fake_open(env.session, "o.bin", 0U, &file) == 0);
+	gate_reads(&model, 1);
+	whole_start(&whole);
+	CHECK(cl_fetch_whole(env.fetch, big_id, whole_done, &whole) == 0);
+	expect_batch(&env, 0U, 1U, BIG_SIZE, __LINE__);
+	fake_close(file);
+	open_left = 1;
+	for (waited = 0U; waited < 3000U && open_left != 0; waited++) {
+		(void)pthread_mutex_lock(&env.mount->lock);
+		open_left = cl_mount_content_of_node_locked(env.mount, node_of(&env, big_id)) != NULL &&
+			cl_mount_content_of_node_locked(env.mount, node_of(&env, big_id))->content != 0U;
+		(void)pthread_mutex_unlock(&env.mount->lock);
+		if (open_left != 0)
+			(void)usleep(10000U);
+	}
+	CHECK(open_left == 0);
+	expect_batch(&env, 0U, 1U, BIG_SIZE, __LINE__);
+
+	gate_reads(&model, 0);
+	CHECK(whole_end(&whole) == 0);
+	expect_no_batch(&env, __LINE__);
+
+	/* A chunk that came counts before the file does. */
+	gate_reads(&model, 1);
+	whole_start(&whole);
+	CHECK(cl_fetch_whole(env.fetch, part_id, whole_done, &whole) == 0);
+	pass_reads(&model, 1U);
+	batch = batch_of(&env);
+	for (waited = 0U; waited < 3000U && batch.done == 0U; waited++) {
+		(void)usleep(10000U);
+		batch = batch_of(&env);
+	}
+	CHECK(batch.done == 8ULL * MEBIBYTE);
+	expect_batch(&env, 0U, 1U, BIG_SIZE, __LINE__);
+	CHECK(rows_of(&env, &rows) == 1U);
+	CHECK(rows[0].node == node_of(&env, part_id));
+	CHECK(rows[0].size == BIG_SIZE);
+	CHECK(rows[0].done == 8ULL * MEBIBYTE);
+	free(rows);
+	gate_reads(&model, 0);
+	CHECK(whole_end(&whole) == 0);
+	expect_no_batch(&env, __LINE__);
+
+	/* Closed in the middle of asks: every one is told, and nothing breaks. */
+	gate_reads(&model, 1);
+	for (i = 0U; i < 3U; i++) {
+		whole_start(&wholes[i]);
+		CHECK(cl_fetch_whole(env.fetch, ids[i], whole_done, &wholes[i]) == 0);
+	}
+	env_close(&env);
+	CHECK(until_calls(wholes, 3U, 3));
+	free(big);
+	cl_model_destroy(&model);
+}
+
+/* The files waiting in the queue are counted without a row. */
+static void
+test_batch_queue(
+	const char *base)
+{
+	struct cl_model model;
+	struct env env;
+	struct cl_fetch_row *rows;
+	struct cl_fetch_ask asks[20];
+	static char ids[20][128];
+	uint64_t sizes[20];
+	uint64_t gone[5];
+	uint64_t sum;
+	uint64_t first_eight;
+	uint64_t taken;
+	unsigned waited;
+	unsigned i;
+
+	cl_model_init(&model, 'q', 0, 0, 0U);
+	sum = put_sized(&model, 'q', 20U, 1000U, ids, sizes);
+	env_open(&env, base, "batch_queue", &model);
+	env_round(&env);
+	asks_of(&env, ids, 20U, asks);
+	asking_start();
+	first_eight = 0U;
+	for (i = 0U; i < 8U; i++)
+		first_eight += sizes[i];
+
+	/* Held: all wait, none has a row, and asked again they are no more. */
+	cl_fetch_hold(env.fetch, 1);
+	gate_reads(&model, 1);
+	CHECK(cl_fetch_ask(env.fetch, asks, 20U, asking_begin, "acct") == 0);
+	expect_batch(&env, 0U, 20U, sum, __LINE__);
+	CHECK(cl_fetch_ask(env.fetch, asks, 20U, asking_begin, "acct") == 0);
+	expect_batch(&env, 0U, 20U, sum, __LINE__);
+	CHECK(row_count_of(&env) == 0U);
+
+	/* Let go: eight have begun and have rows, the others are only counted. */
+	cl_fetch_hold(env.fetch, 0);
+	for (waited = 0U; waited < 3000U && row_count_of(&env) < CL_FETCH_ASKED_JOBS; waited++)
+		(void)usleep(10000U);
+	until_batch(&env, 0U, 20U, sum, __LINE__);
+	CHECK(batch_of(&env).done == 0U);
+	CHECK(rows_of(&env, &rows) == CL_FETCH_ASKED_JOBS);
+	for (i = 0U; i < CL_FETCH_ASKED_JOBS; i++) {
+		CHECK(rows[i].node == asks[i].node);
+		CHECK(rows[i].size == sizes[i]);
+	}
+	free(rows);
+
+	/* The ones that still wait, asked again, are no more. */
+	CHECK(cl_fetch_ask(env.fetch, asks + 8, 12U, asking_begin, "acct") == 0);
+	expect_batch(&env, 0U, 20U, sum, __LINE__);
+
+	/* Held again, the eight come and the count of all stays. */
+	cl_fetch_hold(env.fetch, 1);
+	pass_reads(&model, 8U);
+	CHECK(until_done(8U));
+	expect_batch(&env, 8U, 20U, sum, __LINE__);
+	CHECK(batch_of(&env).done == first_eight);
+	(void)usleep(300000U);
+	expect_batch(&env, 8U, 20U, sum, __LINE__);
+	CHECK(row_count_of(&env) == 0U);
+
+	/* Five taken off the queue leave the batch. */
+	taken = 0U;
+	for (i = 0U; i < 5U; i++) {
+		gone[i] = asks[15U + i].node;
+		taken += sizes[15U + i];
+	}
+	cl_fetch_unask(env.fetch, gone, 5U);
+	expect_batch(&env, 8U, 15U, sum - taken, __LINE__);
+
+	/* One that finds no room goes back to the queue: the counts stay. */
+	(void)pthread_mutex_lock(&asking.lock);
+	asking.refuse = 1;
+	(void)pthread_mutex_unlock(&asking.lock);
+	cl_fetch_hold(env.fetch, 0);
+	for (waited = 0U; waited < 3000U && asking_begun() < 9U; waited++)
+		(void)usleep(10000U);
+	CHECK(asking_begun() == 9U);
+	(void)usleep(300000U);
+	expect_batch(&env, 8U, 15U, sum - taken, __LINE__);
+	CHECK(row_count_of(&env) == 0U);
+
+	/* After the rest the others begin, and with them through the batch ends. */
+	test_advance(30001);
+	for (waited = 0U; waited < 3000U && row_count_of(&env) < 7U; waited++)
+		(void)usleep(10000U);
+	until_batch(&env, 8U, 15U, sum - taken, __LINE__);
+	gate_reads(&model, 0);
+	CHECK(until_done(15U));
+	expect_no_batch(&env, __LINE__);
+	CHECK(asking_failed() == 0U);
+
+	env_close(&env);
+	cl_model_destroy(&model);
+}
+
+/* While the files come one after another, no look counts fewer than were asked. */
+static void
+test_batch_flow(
+	const char *base)
+{
+	struct cl_model model;
+	struct env env;
+	struct cl_fetch_batch batch;
+	struct cl_fetch_ask asks[20];
+	static char ids[20][128];
+	uint64_t sizes[20];
+	uint64_t files;
+	unsigned reads;
+	unsigned looks;
+
+	cl_model_init(&model, 'q', 0, 0, 0U);
+	(void)put_sized(&model, 'f', 20U, 1000U, ids, sizes);
+	env_open(&env, base, "batch_flow", &model);
+	env_round(&env);
+	asks_of(&env, ids, 20U, asks);
+	asking_start();
+	reads = reads_of(&model);
+
+	gate_reads(&model, 1);
+	CHECK(cl_fetch_ask(env.fetch, asks, 20U, asking_begin, "acct") == 0);
+	files = 0U;
+	for (looks = 0U; looks < 300000U; looks++) {
+		batch = batch_of(&env);
+		if (batch.all == 0U)
+			break;
+		CHECK(batch.all >= 20U);
+		CHECK(batch.files >= files);
+		CHECK(batch.done <= batch.total);
+		files = batch.files;
+		if (looks % 20U == 0U)
+			pass_reads(&model, 1U);
+		(void)usleep(100U);
+	}
+
+	/* It ended only once every file had been read. */
+	CHECK(batch.all == 0U);
+	CHECK(reads_of(&model) - reads == 20U);
+	CHECK(until_done(20U));
+	expect_no_batch(&env, __LINE__);
+	CHECK(asking_failed() == 0U);
+
+	env_close(&env);
+	cl_model_destroy(&model);
+}
+
 int
 main(
 	int argc,
@@ -2352,6 +2960,16 @@ main(
 	printf("cloud-read: asked_beside_program ok\n");
 	test_asked_closed(base);
 	printf("cloud-read: asked_closed ok\n");
+	test_batch_counts(base);
+	printf("cloud-read: batch_counts ok\n");
+	test_batch_denied(base);
+	printf("cloud-read: batch_denied ok\n");
+	test_batch_open(base);
+	printf("cloud-read: batch_open ok\n");
+	test_batch_queue(base);
+	printf("cloud-read: batch_queue ok\n");
+	test_batch_flow(base);
+	printf("cloud-read: batch_flow ok\n");
 	run_alone(base, "gibibyte");
 	printf("cloud-read: one_gibibyte ok\n");
 	printf("cloud-read: PASS\n");
