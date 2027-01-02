@@ -708,6 +708,7 @@ static void list_layer_turn(struct list_walk *walk, const struct layout_stack_en
 static void list_replaced_turn(struct list_walk *walk, const struct layout_box *box);
 static void list_inline_turn(struct list_walk *walk, const struct layout_box *box);
 static void list_shown_enter(struct list_walk *walk, const struct layout_box *box);
+static void list_roll_shown(struct list_walk *walk, const struct layout_box *box);
 static void list_shown_measure(const struct layout_box *box);
 static int list_shown_past(const struct list_walk *walk, const struct layout_box *box);
 static int list_turn_past(struct list_walk *walk, const struct layout_box *box);
@@ -4896,6 +4897,7 @@ list_box_own(
 		rolled = 1;
 		pin_content = layout_roll_base(walk->source);
 		list_pin_set(walk, pin_content);
+		list_roll_shown(walk, box);
 	}
 
 	/* Paints an outside marker carried by a block that has no lines of its own (such as a list item wrapping a nested list or replaced block). */
@@ -4937,8 +4939,9 @@ list_box_own(
 
 /*
  * Enters the content of a box that clips it: when the box is a scroller, what stands farther out of its clip than
- * LIST_SHOWN_ROOM is left out of the list from here on.  The scroller and what its turn paints of its content move, turn
- * and scale together, and the list is painted again when the scroller scrolls.
+ * LIST_SHOWN_ROOM is left out of the list from here on (further above and below for the rolled scroller, as the tree
+ * says).  The scroller and what its turn paints of its content move, turn and scale together, and the list is painted
+ * again when the scroller scrolls.
  */
 static void
 list_shown_enter(
@@ -4947,6 +4950,8 @@ list_shown_enter(
 {
 	struct paint_item item;
 	layout_unit room;
+	layout_unit above;
+	layout_unit below;
 	layout_unit edge[4];
 	int index;
 
@@ -4960,13 +4965,23 @@ list_shown_enter(
 	if (box->style->overflow_y == CSS_OVERFLOW_VISIBLE || box->style->overflow_y == CSS_OVERFLOW_CLIP)
 		return;
 
+	/* The room above and below: more for the rolled scroller on the side the person moves it. */
+	room = LIST_SHOWN_ROOM * LAYOUT_UNIT;
+	above = room;
+	below = room;
+	if (walk->source != NULL && box == walk->source->roll_box) {
+		if (walk->source->roll_room[0] > above)
+			above = walk->source->roll_room[0];
+		if (walk->source->roll_room[1] > below)
+			below = walk->source->roll_room[1];
+	}
+
 	/* The clip, with the room around it. */
 	list_clip_item(box, &item);
-	room = LIST_SHOWN_ROOM * LAYOUT_UNIT;
 	edge[0] = list_pen_sub(item.x, room);
-	edge[1] = list_pen_sub(item.y, room);
+	edge[1] = list_pen_sub(item.y, above);
 	edge[2] = list_pen_add(list_pen_add(item.x, item.width), room);
-	edge[3] = list_pen_add(list_pen_add(item.y, item.height), room);
+	edge[3] = list_pen_add(list_pen_add(item.y, item.height), below);
 
 	/* Cut by what shows the scroller itself: the farther of the left and top edges, the nearer of the right and bottom ones. */
 	for (index = 0; index < 4; index++) {
@@ -4978,6 +4993,40 @@ list_shown_enter(
 
 	/* The content is painted for that part from here on. */
 	walk->shown_set = 1;
+}
+
+/*
+ * Notes in the list the places of the rolled scroller's scroll its content is
+ * painted for, from the box's clip and what is shown of it.
+ */
+static void
+list_roll_shown(
+	struct list_walk *walk,
+	const struct layout_box *box)
+{
+	struct paint_item item;
+	layout_unit rolled;
+	layout_unit low;
+	layout_unit high;
+	layout_unit reach;
+
+	/* Without a shown part, only where it was painted. */
+	rolled = walk->source->roll_pins[0].rolled;
+	low = rolled;
+	high = rolled;
+
+	/* Succeeded: as far back and on as the shown part reaches past the clip. */
+	if (walk->shown_set) {
+		list_clip_item(box, &item);
+		reach = list_pen_add(rolled, list_pen_sub(walk->shown[1], item.y));
+		if (reach < low)
+			low = reach;
+		reach = list_pen_add(rolled, list_pen_sub(walk->shown[3], list_pen_add(item.y, item.height)));
+		if (reach > high)
+			high = reach;
+	}
+	walk->list->roll_low = low;
+	walk->list->roll_high = high;
 }
 
 /*
