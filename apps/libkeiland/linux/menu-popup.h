@@ -8,8 +8,9 @@
 /*
  * The popups that show a context menu of the layer for a plain Wayland
  * compositor: one xdg_popup of shared memory for each level of the menu, the
- * records of them, and what the files that open (menu-popup.c), draw
- * (menu-paint.c) and drive them with the pointer (menu-input.c) share.  A
+ * records of them, and what the files that open a menu (menu-popup.c), make
+ * its surfaces (menu-surface.c), draw them (menu-paint.c) and drive them with
+ * the pointer (menu-input.c) share.  A
  * window's menu state is made at its first context menu and lives as long as
  * its title bar's record (chrome-private.h), which hands it the pointer's
  * events.  Only the window's thread touches it.
@@ -142,6 +143,14 @@ void keiui_menus_close(struct keiui_menus *menus, unsigned level);
 void keiui_menus_open_child(struct keiui_menus *menus, unsigned level, uint32_t id);
 struct kl_context_menu *keiui_menus_detach(struct keiui_menus *menus);
 void keiui_menus_finish(struct keiui_menus *menus);
+
+/* Measures the size the popup of a parent asks for (menu-popup.c). */
+void keiui_menus_size(const struct keiui_menus *menus, uint32_t parent, int *width, int *height);
+
+/* The surfaces (menu-surface.c): a popup opened at the next level (0 or an errno value) or taken down, and the closed ones' waits given up. */
+int keiui_menu_surface_open(struct keiui_menus *menus, uint32_t parent, struct xdg_surface *parent_role, const struct kl_rect *anchor, uint32_t serial);
+void keiui_menu_surface_close(struct keiui_menus *menus, struct menu_popup *popup);
+void keiui_menu_surface_forget(struct keiui_menus *menus);
 
 /* Draws a popup that is to be drawn again (menu-paint.c). */
 void keiui_menu_paint(struct menu_popup *popup);
