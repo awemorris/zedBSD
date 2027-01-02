@@ -1415,6 +1415,8 @@ struct dom_document {
 	unsigned user_states;
 	/* While a change of those states is told to change_scope: the ones that came or went. */
 	unsigned user_changing;
+	/* While a child's removal is told to change_scope: nonzero when it left with some of those states, which the page took from all in it before. */
+	unsigned user_left;
 	/* While a child's removal is recorded: the child, and the node that followed it (NULL for the last), which tell its place. */
 	struct dom_node *removing;
 	struct dom_node *removing_next;
