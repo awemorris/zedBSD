@@ -133,6 +133,8 @@ struct run_batch {
 	uint64_t finished;			/* bytes of the changes that left the queue done */
 	uint64_t files;				/* how many left the queue done */
 	int percent;				/* the highest percent of the batch; -1: none yet */
+	int down_percent;			/* the same of the files being fetched */
+	int both_percent;			/* the same of sent and fetched together, while both run */
 	int64_t done;				/* the last told */
 	int64_t total;
 	struct ol_work work;			/* the last told */
@@ -297,6 +299,7 @@ static void *run_retry(void *argument);
 static void *run_keep(void *argument);
 static void run_progress(struct cl_run *run, struct run_batch *batch);
 static int run_batch_look(struct cl_run *run, struct run_batch *batch);
+static void run_percent(uint64_t done, uint64_t total, int *highest);
 static int run_batch_put(struct run_batch *batch, uint64_t seq, uint64_t size);
 static size_t run_batch_find(const struct run_batch *batch, uint64_t seq);
 static void run_batch_drop(struct run_batch *batch, uint64_t seq);
@@ -2927,6 +2930,8 @@ run_keep(
 	run = argument;
 	memset(&batch, 0, sizeof(batch));
 	batch.percent = -1;
+	batch.down_percent = -1;
+	batch.both_percent = -1;
 	ol_work_clear(&batch.work);
 	now = ol_clock_ms();
 	room_due = now + run_scaled(RUN_ROOM_MS);
@@ -2983,10 +2988,11 @@ run_keep(
 }
 
 /*
- * The changes under way and the list of the service, as the daemon shows them:
- * how many changes were sent of how many, how many bytes of them the service
- * has, and how far a whole list is.  Told to the daemon when they change; the
- * sent counts start over once no change waits.
+ * The changes under way, the files being fetched and the list of the service,
+ * as the daemon shows them: how many changes were sent of how many, how many
+ * bytes of them the service has, how many of the files asked for came and how
+ * far a whole list is.  Told to the daemon when they change; the sent counts
+ * start over once no change waits, the fetched ones once no file does.
  */
 static void
 run_progress(
@@ -2994,11 +3000,11 @@ run_progress(
 	struct run_batch *batch)
 {
 	struct cl_list_state list;
+	struct cl_fetch_batch fetched;
 	struct ol_work work;
 	uint64_t confirmed;
 	uint64_t done;
 	uint64_t total;
-	uint64_t percent;
 	size_t at;
 	int same;
 	int error;
@@ -3007,6 +3013,13 @@ run_progress(
 	error = run_batch_look(run, batch);
 	if (error != 0)
 		return;
+
+	/* The files asked for, before the account is locked: the fetcher has its own lock.  One being taken away is not looked at. */
+	memset(&fetched, 0, sizeof(fetched));
+	(void)pthread_mutex_lock(&run_lock);
+	if (run->unfetched == 0)
+		cl_fetch_batch(run->fetch, &fetched);
+	(void)pthread_mutex_unlock(&run_lock);
 
 	/* The bytes of the changes, and the list, as they stand together. */
 	done = batch->finished;
@@ -3031,14 +3044,11 @@ run_progress(
 		total = 0U;
 	}
 
-	/* The percent of the bytes, which stays below 100 and does not go back within a batch. */
-	if (total > 0U) {
-		percent = done * 100U / total;
-		if (percent > 99U)
-			percent = 99U;
-		if ((int)percent > batch->percent)
-			batch->percent = (int)percent;
-	}
+	/* The percent of the bytes sent, and of the ones fetched, until nothing of a way waits. */
+	run_percent(done, total, &batch->percent);
+	if (fetched.all == 0U)
+		batch->down_percent = -1;
+	run_percent(fetched.done, fetched.total, &batch->down_percent);
 
 	/* The changes sent of all of the batch. */
 	ol_work_clear(&work);
@@ -3046,6 +3056,13 @@ run_progress(
 		work.up_files = (int64_t)batch->files;
 		work.up_all = (int64_t)(batch->files + batch->count);
 		work.up_percent = batch->percent;
+	}
+
+	/* The files that came of all asked for. */
+	if (fetched.all != 0U) {
+		work.down_files = (int64_t)fetched.files;
+		work.down_all = (int64_t)fetched.all;
+		work.down_percent = batch->down_percent;
 	}
 
 	/* The list, while a whole one is not through; a count past the last whole says nothing of it. */
@@ -3057,7 +3074,20 @@ run_progress(
 		if (list.total < 0)
 			work.first = 1;
 	}
-	work.percent = work.up_percent;
+
+	/* Both together: of their bytes while both ways run, else of the one that does. */
+	if (batch->count == 0U && fetched.all == 0U)
+		batch->both_percent = -1;
+	if (batch->count != 0U && fetched.all != 0U) {
+		run_percent(done + fetched.done, total + fetched.total, &batch->both_percent);
+		work.percent = batch->both_percent;
+	} else if (fetched.all != 0U) {
+		work.percent = work.down_percent;
+	} else {
+		work.percent = work.up_percent;
+	}
+
+	/* Whether a fetch has stopped for want of room. */
 	(void)pthread_mutex_lock(&run_lock);
 	work.no_room = run->no_room;
 	(void)pthread_mutex_unlock(&run_lock);
@@ -3074,6 +3104,30 @@ run_progress(
 	batch->work = work;
 	batch->told = 1;
 	ol_worker_work(run->worker, batch->done, batch->total, &batch->work);
+}
+
+/*
+ * Raises the highest percent of a batch to that of done of total, which stays
+ * below 100; without bytes it stays.
+ */
+static void
+run_percent(
+	uint64_t done,
+	uint64_t total,
+	int *highest)
+{
+	uint64_t percent;
+
+	/* Nothing to take a part of. */
+	if (total == 0U)
+		return;
+	percent = done * 100U / total;
+	if (percent > 99U)
+		percent = 99U;
+
+	/* It does not go back within a batch. */
+	if ((int)percent > *highest)
+		*highest = (int)percent;
 }
 
 /*
