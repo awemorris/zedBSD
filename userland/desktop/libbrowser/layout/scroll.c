@@ -345,6 +345,24 @@ layout_scroll_measure(
 	extent->height = scroll_clamp_unit((int64_t)bottom - top);
 }
 
+/* What a box and what is inside it cover where they stand, as what a container scrolls over counts it. */
+void
+layout_scroll_cover(
+	const struct layout_box *box,
+	layout_unit bounds[4])
+{
+	struct scroll_measure measure;
+
+	/* No side cuts it, and nothing moved it. */
+	memset(&measure, 0, sizeof(measure));
+	measure.first = box;
+	bounds[0] = INT32_MAX;
+	bounds[1] = INT32_MAX;
+	bounds[2] = INT32_MIN;
+	bounds[3] = INT32_MIN;
+	scroll_child(box, &measure, NULL, 0, 0, &bounds[0], &bounds[1], &bounds[2], &bounds[3]);
+}
+
 /* Widens a rectangle by the places a box's own lines and children take in its flow, where the scroll has moved them. */
 void
 layout_scroll_flow(

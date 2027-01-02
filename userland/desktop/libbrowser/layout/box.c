@@ -304,6 +304,7 @@ static void box_transform_offset(struct layout_box *box, layout_unit x, layout_u
 static void box_piece_place(const struct layout_box *block, struct layout_line *line, const struct layout_fragment *fragment);
 static int box_patch_colors(struct layout_tree *tree, struct layout_box *box, const struct css_style *from);
 static int box_transform_patchable(const struct layout_tree *tree, const struct layout_box *box, const struct css_style *from);
+static int box_transform_held(const struct layout_box *box, layout_unit dx, layout_unit dy, int turned);
 static int box_transform_contained(const struct layout_box *box, int still, int depth);
 static void box_transform_place(struct layout_box *box, layout_unit *moved_x, layout_unit *moved_y);
 static int box_styles_paint_same(const struct css_style *style, const struct css_style *with);
@@ -8824,6 +8825,7 @@ box_transform_patchable(
 	int scrolled;
 	int turns;
 	int turned;
+	int held;
 	int before;
 	int moved_before;
 	int in_3d;
@@ -8878,11 +8880,17 @@ box_transform_patchable(
 			scrolled = 1;
 	}
 
-	/* In a scrolled container, the box reaches as far down before a scale with the new transform (the container holds its scroll within what it covers). */
+	/*
+	 * In a scrolled container, which holds its scroll within what it covers, the box reaches as far down before a scale with
+	 * the new transform, or what is between it and the container holds it where it was and where it goes.
+	 */
 	if (scrolled) {
 		box_transform_translation(box, box->style, &old_x, &old_y);
 		box_transform_translation(box, from, &new_x, &new_y);
-		if (new_y != old_y)
+		turns = box_linear_part(box, box->style, &matrix);
+		turned = box_linear_part(NULL, from, &matrix);
+		held = new_y == old_y || box_transform_held(box, new_x - old_x, new_y - old_y, turns || turned);
+		if (!held)
 			return 0;
 	}
 
@@ -8930,6 +8938,60 @@ box_transform_patchable(
 			return 0;
 	}
 	return 1;
+}
+
+/*
+ * Tells whether a box that its new transform moves by dx and dy leaves what the scrolled container around it scrolls over as it is:
+ * a box below the container cuts what is outside it, or covers the box and what is inside it in both places (not told of one that
+ * is turned or scaled before or after, nor past a box that is).  A box out of the flow is cut and covered from its containing block up.
+ */
+static int
+box_transform_held(
+	const struct layout_box *box,
+	layout_unit dx,
+	layout_unit dy,
+	int turned)
+{
+	struct layout_paint_map map;
+	const struct layout_box *from;
+	const struct layout_box *up;
+	layout_unit bounds[4];
+	layout_unit right;
+	layout_unit bottom;
+	double scroll_x;
+	double scroll_y;
+	int cuts;
+
+	/* Both places. */
+	layout_scroll_cover(box, bounds);
+	bounds[0] += dx < 0 ? dx : 0;
+	bounds[1] += dy < 0 ? dy : 0;
+	bounds[2] += dx > 0 ? dx : 0;
+	bounds[3] += dy > 0 ? dy : 0;
+
+	/* Each box around it below the container that has an area. */
+	from = box->out_of_flow ? layout_containing_box(box) : box->parent;
+	for (up = from; up != NULL && !layout_scroll_offset(up, &scroll_x, &scroll_y); up = up->parent) {
+		if (up->kind != LAYOUT_BLOCK && up->kind != LAYOUT_ANONYMOUS_BLOCK)
+			continue;
+		right = up->x + up->border[CSS_LEFT] + up->padding[CSS_LEFT] + up->width + up->padding[CSS_RIGHT] + up->border[CSS_RIGHT];
+		bottom = up->y + up->border[CSS_TOP] + up->padding[CSS_TOP] + up->height + up->padding[CSS_BOTTOM] + up->border[CSS_BOTTOM];
+		if (right <= up->x || bottom <= up->y) {
+			turned |= layout_paint_map_own(up, &map);
+			continue;
+		}
+
+		/* It cuts both ways. */
+		cuts = up->style->overflow_y != CSS_OVERFLOW_VISIBLE && up->style->overflow_y != CSS_OVERFLOW_CLIP && layout_clips(up);
+		if (cuts)
+			return 1;
+
+		/* It covers both places. */
+		if (!turned && bounds[0] >= up->x && bounds[1] >= up->y && bounds[2] <= right && bounds[3] <= bottom)
+			return 1;
+		turned |= layout_paint_map_own(up, &map);
+	}
+	return 0;
 }
 
 /* Tells how far down a box out of the flow makes the document reach: the bottom of its margin box where it stands (its translation moved it there, its scale is painted). */
