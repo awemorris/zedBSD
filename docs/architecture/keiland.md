@@ -2566,6 +2566,9 @@ The titlebar is Keiland's most visible feature.
   runs short, controls fold into a "..." popup in a defined order.
 - **Floating and touchable.** The titlebar floats over the window as a
   rounded glass card, sized for a finger as well as a pointer.
+- **The focused window.** The floating titlebar of the focused window has a
+  tenth of the user's accent over its glass, in the light and the dark
+  appearance and in every look, so that it is told from the others.
 - **Docking into the system bar.** When a window is maximized, its titlebar
   merges into the system bar at the top of the screen. The window's menus
   and controls appear in the system bar's application zone, so a small
