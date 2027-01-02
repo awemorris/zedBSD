@@ -95,7 +95,7 @@ static const struct kwl_status_page_ops *const status_pages[KWL_STATUS_PAGES] = 
 	&kwl_status_wifi_page,
 	&kwl_status_bluetooth_page,
 	NULL,	/* the sound's */
-	NULL,	/* the display's */
+	&kwl_status_display_page,
 	&kwl_status_power_page
 };
 
