@@ -109,9 +109,17 @@
 #define WINDOW_XKB_KEYMAP_FORMAT_TEXT_V1	1U
 #define WINDOW_XKB_KEYMAP_OFFSET		8U
 
+/*
+ * The longest title sent, in bytes with its end.  A compositor may refuse a
+ * message over 4096 bytes and end the connection, and a page's title or
+ * address has no limit of its own.
+ */
+#define WINDOW_TITLE_SIZE	1024U
+
 static void window_global(void *data, struct wl_registry *registry, uint32_t name, const char *interface, uint32_t version);
 static void window_global_remove(void *data, struct wl_registry *registry, uint32_t name);
 static void window_ping(void *data, struct xdg_wm_base *shell, uint32_t serial);
+static void window_send_title(struct xdg_toplevel *toplevel, const char *title);
 static void window_configure(void *data, struct xdg_surface *surface, uint32_t serial);
 static void window_toplevel_configure(void *data, struct xdg_toplevel *toplevel, int32_t width, int32_t height, struct wl_array *states);
 static void window_toplevel_close(void *data, struct xdg_toplevel *toplevel);
@@ -919,7 +927,7 @@ kl_window_set_title(
 {
 	/* The request, sent with the next flush (a desktop surface has no title). */
 	if (window->toplevel != NULL)
-		xdg_toplevel_set_title(window->toplevel, title);
+		window_send_title(window->toplevel, title);
 
 	/* On a plain compositor the library draws the window's title bar with it. */
 	keiui_chrome_title(window, title);
@@ -2458,7 +2466,7 @@ window_setup_shared(
 
 	/* Its title, its application, its parent and its smallest size. */
 	if (options->title != NULL)
-		xdg_toplevel_set_title(window->toplevel, options->title);
+		window_send_title(window->toplevel, options->title);
 	if (options->application != NULL)
 		xdg_toplevel_set_app_id(window->toplevel, options->application);
 	if (parent != NULL)
@@ -2614,7 +2622,7 @@ window_surface(
 
 	/* The title the compositor shows and the application's identity. */
 	if (options->title != NULL)
-		xdg_toplevel_set_title(window->toplevel, options->title);
+		window_send_title(window->toplevel, options->title);
 	if (application != NULL)
 		xdg_toplevel_set_app_id(window->toplevel, application);
 
@@ -2822,6 +2830,27 @@ window_newest_motion(
 
 	/* Succeeded: the motion the new one moves. */
 	return input;
+}
+
+/*
+ * Sends a window's title, its start alone when it is longer than a message
+ * may be.
+ */
+static void
+window_send_title(
+	struct xdg_toplevel *toplevel,
+	const char *title)
+{
+	char part[WINDOW_TITLE_SIZE];
+	size_t cursor;
+	size_t length;
+
+	/* The start of the title, cut where a character starts. */
+	cursor = 0;
+	keiui_text_cut(title, &cursor, part, sizeof(part), &length);
+
+	/* The request, sent with the next flush. */
+	xdg_toplevel_set_title(toplevel, part);
 }
 
 /*
