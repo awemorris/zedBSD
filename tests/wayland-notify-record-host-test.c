@@ -320,7 +320,7 @@ post(
 	int error;
 
 	id = 0U;
-	error = kwl_notify_post(&model, 0U, 0U, 0U, "zedBSD", title, body, flags, &id, closed, &count);
+	error = kwl_notify_post(&model, 0U, 0U, 0U, "zedBSD", title, body, flags, 0, &id, closed, &count);
 	expect(error == 0, "posted");
 	return id;
 }
