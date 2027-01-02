@@ -1267,11 +1267,14 @@ struct layout_rect {
  * What the painting lays on a part of a text node's glyphs: a ground over
  * that part of one of its lines, and the glyphs drawn on it again in another
  * colour (the text an input method composes in an editing host, or the
- * character a kana input's caret covers there, which caret says).
+ * character a kana input's caret covers there, which caret says; middle is
+ * then the middle of that character across the page, as the caret may be
+ * wider than it).
  */
 struct layout_mark {
 	const struct dom_node *node;
 	struct layout_rect rect;
+	layout_unit middle;
 	uint32_t ground;
 	uint32_t ink;
 	int caret;
