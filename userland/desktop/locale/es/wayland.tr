@@ -39,9 +39,9 @@ msg	PDF Viewer	Visor de PDF
 msg	Installer	Instalador
 # userland/desktop/locale/wayland.keys:23
 msg	System Monitor	Monitor del sistema
-# userland/desktop/locale/wayland.keys:26, userland/desktop/wayland/status-panel.c:1171
+# userland/desktop/locale/wayland.keys:26, userland/desktop/wayland/status-panel.c:1171, userland/desktop/wayland/status-top.c:543
 msg	Network	Red
-# userland/desktop/locale/wayland.keys:27, userland/desktop/wayland/network.c:1148, userland/desktop/wayland/status-panel.c:1169
+# userland/desktop/locale/wayland.keys:27, userland/desktop/wayland/network.c:1171, userland/desktop/wayland/status-panel.c:1169
 msg	Wi-Fi	Wi-Fi
 # userland/desktop/locale/wayland.keys:28
 msg	Ethernet	Ethernet
@@ -51,7 +51,7 @@ msg	Interface	Interfaz
 msg	Status	Estado
 # userland/desktop/locale/wayland.keys:31, userland/desktop/wayland/bluetooth-bar.c:970
 msg	Connected	Conectado
-# userland/desktop/locale/wayland.keys:32, userland/desktop/wayland/network.c:1362
+# userland/desktop/locale/wayland.keys:32, userland/desktop/wayland/network.c:1385
 msg	Not connected	No conectado
 # userland/desktop/locale/wayland.keys:33
 msg	Network service not running	El servicio de red no está en ejecución
@@ -687,77 +687,77 @@ ctx	month	December	diciembre
 ctx	month	Dec	dic
 # userland/desktop/wayland/media.c:99
 msg	USB drive connected	Unidad USB conectada
-# userland/desktop/wayland/network.c:656, userland/desktop/wayland/network.c:1233
+# userland/desktop/wayland/network.c:656, userland/desktop/wayland/network.c:1256
 msg	Wired ({1}): connected	Cableado ({1}): conectado
-# userland/desktop/wayland/network.c:658, userland/desktop/wayland/network.c:1235
+# userland/desktop/wayland/network.c:658, userland/desktop/wayland/network.c:1258
 msg	Wired: not connected	Cableado: no conectado
-# userland/desktop/wayland/network.c:838
+# userland/desktop/wayland/network.c:861
 msg	Could not save the key of {1}	No se pudo guardar la clave de {1}
-# userland/desktop/wayland/network.c:840
+# userland/desktop/wayland/network.c:863
 msg	Could not join {1} ({2})	No se pudo unir a {1} ({2})
-# userland/desktop/wayland/network.c:1151, userland/desktop/wayland/network.c:1356
+# userland/desktop/wayland/network.c:1174, userland/desktop/wayland/network.c:1379
 msg	Connecting to {1}...	Conectando a {1}...
-# userland/desktop/wayland/network.c:1164
+# userland/desktop/wayland/network.c:1187
 msg	Looking for networks...	Buscando redes...
-# userland/desktop/wayland/network.c:1166
+# userland/desktop/wayland/network.c:1189
 msg	No networks found	No se encontraron redes
-# userland/desktop/wayland/network.c:1219
+# userland/desktop/wayland/network.c:1242
 msg	{1} more in Settings > Wi-Fi	{1} más en Ajustes > Wi-Fi
-# userland/desktop/wayland/network.c:1291
+# userland/desktop/wayland/network.c:1314
 msg	Key for {1}	Clave para {1}
-# userland/desktop/wayland/network.c:1296
+# userland/desktop/wayland/network.c:1319
 msg	Enter: join   Esc: cancel	Intro: unir   Esc: cancelar
-# userland/desktop/wayland/network.c:1334
+# userland/desktop/wayland/network.c:1357
 msg	Starting the service...	Iniciando el servicio...
-# userland/desktop/wayland/network.c:1340
+# userland/desktop/wayland/network.c:1363
 msg	Service not available	Servicio no disponible
-# userland/desktop/wayland/network.c:1347
+# userland/desktop/wayland/network.c:1370
 msg	No Wi-Fi hardware	Sin hardware Wi-Fi
-# userland/desktop/wayland/network.c:1350
+# userland/desktop/wayland/network.c:1373
 msg	Wi-Fi is off	Wi-Fi está desactivado
-# userland/desktop/wayland/network.c:1353
+# userland/desktop/wayland/network.c:1376
 msg	Looking for a network...	Buscando una red...
-# userland/desktop/wayland/network.c:1359
+# userland/desktop/wayland/network.c:1382
 msg	Connected to {1}	Conectado a {1}
-# userland/desktop/wayland/network.c:1465, userland/desktop/wayland/network.c:2357
+# userland/desktop/wayland/network.c:1488, userland/desktop/wayland/network.c:2380
 msg	Could not {1} ({2})	No se pudo {1} ({2})
-# userland/desktop/wayland/network.c:1806
+# userland/desktop/wayland/network.c:1829
 msg	Connecting...	Conectando...
-# userland/desktop/wayland/network.c:2038
+# userland/desktop/wayland/network.c:2061
 ctx	network request	scan	buscar
-# userland/desktop/wayland/network.c:2040
+# userland/desktop/wayland/network.c:2063
 ctx	network request	join	unirse
-# userland/desktop/wayland/network.c:2042
+# userland/desktop/wayland/network.c:2065
 ctx	network request	disconnect	desconectar
-# userland/desktop/wayland/network.c:2044
+# userland/desktop/wayland/network.c:2067
 ctx	network request	turn Wi-Fi on	activar Wi-Fi
-# userland/desktop/wayland/network.c:2046
+# userland/desktop/wayland/network.c:2069
 ctx	network request	turn Wi-Fi off	desactivar Wi-Fi
-# userland/desktop/wayland/network.c:2048
+# userland/desktop/wayland/network.c:2071
 ctx	network request	save the key	guardar la clave
-# userland/desktop/wayland/network.c:2050
+# userland/desktop/wayland/network.c:2073
 ctx	network request	configure wired	configurar cableado
-# userland/desktop/wayland/network.c:2056
+# userland/desktop/wayland/network.c:2079
 ctx	network request	do that	hacer eso
-# userland/desktop/wayland/network.c:2228
+# userland/desktop/wayland/network.c:2251
 msg	The key must be 8 to 63 characters	La clave debe tener de 8 a 63 caracteres
-# userland/desktop/wayland/network.c:2237
+# userland/desktop/wayland/network.c:2260
 msg	Could not save the key ({1})	No se pudo guardar la clave ({1})
-# userland/desktop/wayland/network.c:2267
+# userland/desktop/wayland/network.c:2290
 msg	Could not join {1}	No se pudo unir a {1}
-# userland/desktop/wayland/network.c:2331
-msg	Could not join {1}: no saved key	No se pudo unir a {1}: no hay clave guardada
-# userland/desktop/wayland/network.c:2336
-msg	Wi-Fi is off; turn it on to join	Wi-Fi está desactivado; actívelo para unirse
-# userland/desktop/wayland/network.c:2339
-msg	This account may not control Wi-Fi	Esta cuenta no puede controlar el Wi-Fi
-# userland/desktop/wayland/network.c:2348
-msg	{1} did not accept the key	{1} no aceptó la clave
-# userland/desktop/wayland/network.c:2350
-msg	{1} did not accept the key. The saved key was removed.	{1} no aceptó la clave. Se eliminó la clave guardada
 # userland/desktop/wayland/network.c:2354
+msg	Could not join {1}: no saved key	No se pudo unir a {1}: no hay clave guardada
+# userland/desktop/wayland/network.c:2359
+msg	Wi-Fi is off; turn it on to join	Wi-Fi está desactivado; actívelo para unirse
+# userland/desktop/wayland/network.c:2362
+msg	This account may not control Wi-Fi	Esta cuenta no puede controlar el Wi-Fi
+# userland/desktop/wayland/network.c:2371
+msg	{1} did not accept the key	{1} no aceptó la clave
+# userland/desktop/wayland/network.c:2373
+msg	{1} did not accept the key. The saved key was removed.	{1} no aceptó la clave. Se eliminó la clave guardada
+# userland/desktop/wayland/network.c:2377
 msg	The Wi-Fi device failed while joining {1}; the key was not checked and not saved	El dispositivo Wi-Fi falló al unirse a {1}; la clave no se comprobó ni se guardó
-# userland/desktop/wayland/notify-log.c:217, userland/desktop/wayland/status-panel.c:1221
+# userland/desktop/wayland/notify-log.c:217, userland/desktop/wayland/status-panel.c:1221, userland/desktop/wayland/status-top.c:1036
 msg	No notifications	No hay notificaciones
 # userland/desktop/wayland/notify-log.c:234
 msg	Clear all notifications	Borrar todas las notificaciones
@@ -795,7 +795,7 @@ msg	Could not restart	No se pudo reiniciar
 msg	Hold the power button to turn off. Recent changes may be lost.	Mantenga pulsado el botón de encendido. Puede perder cambios.
 # userland/desktop/wayland/power-dialog.c:630
 msg	Power Off	Apagar
-# userland/desktop/wayland/power-menu.c:494
+# userland/desktop/wayland/power-menu.c:494, userland/desktop/wayland/status-top.c:634
 msg	Power Mode	Modo de energía
 # userland/desktop/wayland/power-menu.c:502, userland/desktop/wayland/power-menu.c:597
 msg	Power Saving	Ahorro de energía
@@ -815,7 +815,7 @@ msg	This window is too large to record.	Esta ventana es demasiado grande para gr
 ctx	record	Start	Iniciar
 # userland/desktop/wayland/record-panel.c:1132
 msg	Full resolution ({1} × {2})	Resolución completa ({1} × {2})
-# userland/desktop/wayland/record-panel.c:1255, userland/desktop/wayland/status-panel.c:1248
+# userland/desktop/wayland/record-panel.c:1255, userland/desktop/wayland/status-panel.c:1248, userland/desktop/wayland/status-top.c:614
 msg	Screen Recording	Grabación de pantalla
 # userland/desktop/wayland/record-panel.c:1277
 msg	System sound	Sonido del sistema
@@ -925,11 +925,11 @@ msg	Sleep was cancelled: a network change is waiting to be confirmed.	Suspensió
 msg	Sleep was cancelled: Wi-Fi was busy.	Suspensión cancelada: el Wi-Fi estaba ocupado.
 # userland/desktop/wayland/sleep.c:800
 msg	Sleep	Suspender
-# userland/desktop/wayland/status-panel.c:1177
+# userland/desktop/wayland/status-panel.c:1177, userland/desktop/wayland/status-top.c:562
 msg	Bluetooth	Bluetooth
 # userland/desktop/wayland/status-panel.c:1192
 msg	Cloud Storage	Almacenamiento en la nube
-# userland/desktop/wayland/status-panel.c:1200, userland/desktop/wayland/volume.c:1701
+# userland/desktop/wayland/status-panel.c:1200, userland/desktop/wayland/status-top.c:607, userland/desktop/wayland/volume.c:1739
 msg	Input	Entrada
 # userland/desktop/wayland/status-panel.c:1201
 msg	Tap to switch the language	Toque para cambiar de idioma
@@ -939,38 +939,51 @@ msg	Battery	Batería
 msg	Charging	Cargando
 # userland/desktop/wayland/status-panel.c:1214
 msg	Plugged in	Conectado
-# userland/desktop/wayland/status-panel.c:1225
+# userland/desktop/wayland/status-panel.c:1225, userland/desktop/wayland/status-top.c:1027
 plural	{1} notification	{1} notifications	{1} notificación	{1} notificaciones
-# userland/desktop/wayland/status-panel.c:1227
+# userland/desktop/wayland/status-panel.c:1227, userland/desktop/wayland/status-top.c:416, userland/desktop/wayland/status-top.c:1024
 msg	Notifications	Notificaciones
 # userland/desktop/wayland/status-panel.c:1237
 msg	The microphone is in use	El micrófono está en uso
 # userland/desktop/wayland/status-panel.c:1241
 msg	The sound of this device is being recorded	Se está grabando el sonido del equipo
-# userland/desktop/wayland/status-panel.c:1252
+# userland/desktop/wayland/status-panel.c:1252, userland/desktop/wayland/status-top.c:621
 msg	Saving the recording…	Guardando la grabación…
 # userland/desktop/wayland/status-panel.c:1255
 msg	Stop Recording	Detener la grabación
-# userland/desktop/wayland/status-panel.c:1344, userland/desktop/wayland/volume.c:721, userland/desktop/wayland/volume.c:1557
+# userland/desktop/wayland/status-panel.c:1344, userland/desktop/wayland/volume.c:759, userland/desktop/wayland/volume.c:1595
 msg	Sound	Sonido
-# userland/desktop/wayland/status-panel.c:1347, userland/desktop/wayland/volume.c:726
+# userland/desktop/wayland/status-panel.c:1347, userland/desktop/wayland/status-top.c:917, userland/desktop/wayland/volume.c:764
 msg	Muted	Silenciado
-# userland/desktop/wayland/status-panel.c:1349
+# userland/desktop/wayland/status-panel.c:1349, userland/desktop/wayland/status-top.c:915
 msg	No sound	Sin sonido
+# userland/desktop/wayland/status-top.c:182
+msg	Controls	
+# userland/desktop/wayland/status-top.c:345
+msg	Cloud and Notifications	
+# userland/desktop/wayland/status-top.c:456
+msg	More	
+# userland/desktop/wayland/status-top.c:579, userland/desktop/wayland/status-top.c:1075
+msg	Cloud	
+# userland/desktop/wayland/status-top.c:608
+msg	Press to change	
+# userland/desktop/wayland/status-top.c:618
+msg	Press to start	
+# userland/desktop/wayland/status-top.c:625
+msg	Press to stop	
+# userland/desktop/wayland/status-top.c:934
+msg	Volume	
 # userland/desktop/wayland/system.c:1523
 msg	The PIN was set	Se ha establecido el PIN
 # userland/desktop/wayland/system.c:1526
 msg	If this was not you, look at Sign-in in Settings.	Si no fue usted, revise «Métodos de inicio de sesión» en Ajustes.
-# userland/desktop/wayland/volume.c:748
+# userland/desktop/wayland/volume.c:786
 msg	Mute	Silenciar
-# userland/desktop/wayland/volume.c:755, userland/desktop/wayland/volume.c:1556
+# userland/desktop/wayland/volume.c:793, userland/desktop/wayland/volume.c:1594
 msg	Sound service is not running	El servicio de sonido no está en ejecución
-# userland/desktop/wayland/volume.c:757, userland/desktop/wayland/volume.c:1554
+# userland/desktop/wayland/volume.c:795, userland/desktop/wayland/volume.c:1592
 msg	No sound output	Sin salida de audio
-# userland/desktop/wayland/volume.c:797
+# userland/desktop/wayland/volume.c:835
 msg	Sound Settings...	Ajustes de sonido...
-# userland/desktop/wayland/volume.c:1700
+# userland/desktop/wayland/volume.c:1738
 msg	Output	Salida
-
-# Not asked for by the source any more (kept for a text that comes back):
-# msg	This app is not installed.	Esta aplicación no está instalada.
