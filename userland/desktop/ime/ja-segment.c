@@ -17,7 +17,8 @@
  * found by dynamic programming from left to right, comparing the costs of
  * the ways to reach each place in this order: the fewest kana no dictionary
  * knows and one-kana nouns counted together (い 胃 and き 木 would otherwise
- * swallow kana), then the fewest segments, then the most kana in everyday
+ * swallow kana), then the fewest segments, then the fewest names of languages
+ * cut before their 語 (日本|ご入力 for 日本語|入力), then the most kana in everyday
  * words (the user's, the engine's own and the supplement's) and particles
  * together, then the most kana read as particles, then the most kana found
  * in a dictionary.
@@ -52,6 +53,7 @@ struct segment_cost {
 	unsigned int unknown;
 	unsigned int single;
 	unsigned int segments;
+	unsigned int cut_languages;
 	unsigned int everyday;
 	unsigned int particles;
 	unsigned int dictionary;
@@ -113,6 +115,7 @@ static bool segment_is_adnominal(const struct ja_lexicon *lexicon, const char *k
 static bool segment_headword_ends(const struct ja_lexicon *lexicon, const struct ja_text *text, const char *key, size_t stem_length, size_t stem_end, bool *ends, bool *everyday_ends);
 static void segment_entry_ends(const struct ja_lexicon *lexicon, const struct ja_dict_entry *entry, const struct ja_text *text, const char *key, size_t stem_length, size_t stem_end, bool *ends);
 static bool segment_candidate_fits(const struct ja_lexicon *lexicon, const struct ja_text *text, const char *key, size_t stem_length, size_t stem_end, enum ja_conjugation conjugation, size_t core_end);
+static bool segment_cuts_language(const struct ja_lexicon *lexicon, const struct ja_text *text, size_t previous, size_t start, size_t core_end);
 static bool segment_is_adjective(const struct ja_lexicon *lexicon, const char *stem, size_t length, char consonant);
 static uint32_t segment_code_at(const struct ja_text *text, size_t unit);
 static bool segment_is_loanword(const struct ja_text *text, size_t start, size_t end);
@@ -199,6 +202,7 @@ ja_segment_split(
 	unsigned int seg_everyday;
 	unsigned int seg_particles;
 	bool better;
+	bool cut;
 	bool truncated;
 
 	/* Nothing to split. */
@@ -234,6 +238,11 @@ ja_segment_split(
 			if (!valid[core_end])
 				continue;
 
+			/* An honorific ご may be the 語 of the segment before it. */
+			cut = false;
+			if (position > start)
+				cut = segment_cuts_language(lexicon, text, costs[position].previous, position, core_end);
+
 			for (end = core_end; end <= text->unit_count; end++) {
 				if (!particles[core_end * row + end])
 					continue;
@@ -247,6 +256,8 @@ ja_segment_split(
 				candidate.unknown += cores[core_end].unknown;
 				candidate.single += cores[core_end].single;
 				candidate.segments++;
+				if (cut)
+					candidate.cut_languages++;
 				candidate.everyday += cores[core_end].everyday;
 				candidate.particles += (unsigned int)(end - core_end);
 				candidate.dictionary += cores[core_end].dictionary;
@@ -631,6 +642,67 @@ segment_is_adnominal(
 }
 
 /*
+ * Tells whether the word from start to core_end begins with the honorific
+ * ご where the segment from previous to start would read as the name of a
+ * language with it (日本 before ご入力).  A word of a dictionary that writes
+ * the ご otherwise (五分, 誤解) is no honorific.
+ */
+static bool
+segment_cuts_language(
+	const struct ja_lexicon *lexicon,
+	const struct ja_text *text,
+	size_t previous,
+	size_t start,
+	size_t core_end)
+{
+	const struct ja_dict_entry *entry;
+	const char *word;
+	size_t word_length;
+	size_t position;
+	size_t i;
+	uint32_t first;
+	bool more;
+	bool same;
+	bool language;
+
+	first = segment_code_at(text, start);
+	if (first != SEGMENT_HONORIFIC_GO)
+		return false;
+
+	/* The word itself keeps its ご in kana. */
+	for (i = 0; i < lexicon->dict_count; i++) {
+		entry = ja_dict_find(lexicon->dicts[i], text->bytes + text->offsets[start], text->offsets[core_end] - text->offsets[start]);
+		if (entry == NULL)
+			continue;
+
+		position = 0;
+		more = ja_dict_next_candidate(entry, &position, &word, &word_length);
+		if (!more || word_length < strlen("ご"))
+			return false;
+
+		same = ja_bytes_equal(word, strlen("ご"), "ご", strlen("ご"));
+		if (!same)
+			return false;
+	}
+
+	/* The segment before it and the ご are a word that ends with 語. */
+	language = false;
+	for (i = 0; i < lexicon->dict_count && !language; i++) {
+		entry = ja_dict_find(lexicon->dicts[i], text->bytes + text->offsets[previous], text->offsets[start + 1U] - text->offsets[previous]);
+		if (entry == NULL)
+			continue;
+
+		position = 0;
+		more = ja_dict_next_candidate(entry, &position, &word, &word_length);
+		if (more && word_length > strlen("語"))
+			language = ja_bytes_equal(word + word_length - strlen("語"), strlen("語"), "語", strlen("語"));
+	}
+
+	/* Reports whether the name of a language is cut. */
+	return language;
+}
+
+/*
  * Marks where the okurigana of a verb's or an adjective's headword can end
  * after its stem, in every dictionary that has the headword, and apart
  * from them where it can end in a supplement (a dictionary before the
@@ -945,6 +1017,13 @@ segment_cost_better(
 	/* Then the fewest segments. */
 	if (left->segments != right->segments) {
 		if (left->segments < right->segments)
+			return true;
+		return false;
+	}
+
+	/* Then the fewest names of languages cut before their 語. */
+	if (left->cut_languages != right->cut_languages) {
+		if (left->cut_languages < right->cut_languages)
 			return true;
 		return false;
 	}
