@@ -42,6 +42,7 @@
 #include "userland/desktop/cloudsync/onedrive.h"
 #include "userland/desktop/cloudsync/remote.h"
 #include "userland/desktop/cloudsync/store.h"
+#include "userland/desktop/cloudsync/stream.h"
 #include "userland/desktop/libonline/tls.h"
 #include "userland/desktop/portable.h"
 #include "userland/base/libuserfs/userfs.h"
@@ -363,8 +364,10 @@ cl_run_begin(
 		run_close(run);
 		return error;
 	}
-	if (known == 0)
+	if (known == 0) {
+		(void)cl_stream_begin();
 		return 0;
+	}
 
 	/* The rest of the account; a busy mount is tried again from the rounds. */
 	error = run_assemble(run);
@@ -374,6 +377,9 @@ cl_run_begin(
 		run_close(run);
 		return error;
 	}
+
+	/* The port that reads without a copy, for all accounts; the account goes on without it. */
+	(void)cl_stream_begin();
 
 	/* Succeeded: the account is mounted, or waits for its mount. */
 	return 0;
