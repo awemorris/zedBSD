@@ -21686,18 +21686,20 @@ list_pin_moved(
 	const struct layout_pin *had;
 	uint32_t base;
 	int moving;
+	int differs;
 
 	/* A pin that does not move its box leaves its items where they are. */
 	*moved = 0;
 
-	/* The content of the rolled scroller stands where the list has it, laid out at the same place of its scroll. */
+	/* A roll's pin is the list's in every field (both are copies of zeroed tables), or the drawing would move the items by stale numbers. */
 	base = layout_roll_base(tree);
 	if (tree->roll_box != NULL && pin >= base && pin - base < tree->roll_count) {
 		if (pin >= list->pin_count)
 			return EAGAIN;
 		now = &tree->roll_pins[pin - base];
 		had = &list->pins[pin];
-		if (had->kind != now->kind || had->outer != now->outer || had->rolled != now->rolled)
+		differs = memcmp(had, now, sizeof(*now));
+		if (differs != 0)
 			return EAGAIN;
 		pin = now->outer;
 	}

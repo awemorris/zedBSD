@@ -25,6 +25,7 @@
 #include "paint/paint.h"
 #include "vm/vm.h"
 
+#include <errno.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -58,7 +59,12 @@ enum roll_shape {
 	SHAPE_LAYERS,
 	SHAPE_LINES,
 	SHAPE_REVERSE,
-	SHAPE_NESTED
+	SHAPE_NESTED,
+	/* A sticky box that is a child of the scroller itself, in a scroller low enough for its limits to be reached. */
+	SHAPE_DIRECT_TOP,
+	SHAPE_DIRECT_BOTTOM,
+	/* Sticky sections after a box whose height is changed between two layouts. */
+	SHAPE_GROWN
 };
 
 /* What a case is checked by: its pictures, a count of differing pixels that is only told, or the refusal flags. */
@@ -88,6 +94,8 @@ static const struct roll_case roll_cases[] = {
 	{ "sticky-end 300-500", SHAPE_STICKY_SECTIONS, 300.0, 500.0, 0.0, 0.0, CHECK_PICTURES },
 	{ "sticky-bottom 100-300", SHAPE_STICKY_BOTTOM, 100.0, 300.0, 0.0, 0.0, CHECK_PICTURES },
 	{ "sticky-bottom 2000-1800", SHAPE_STICKY_BOTTOM, 2000.0, 1800.0, 0.0, 0.0, CHECK_PICTURES },
+	{ "sticky-direct 200-420", SHAPE_DIRECT_TOP, 200.0, 420.0, 0.0, 0.0, CHECK_PICTURES },
+	{ "sticky-bottom-direct 2000-1800", SHAPE_DIRECT_BOTTOM, 2000.0, 1800.0, 0.0, 0.0, CHECK_PICTURES },
 	{ "round", SHAPE_ROUND, 100.0, 300.0, 0.0, 0.0, CHECK_PICTURES },
 	{ "round-in", SHAPE_ROUND_IN, 0.0, 150.0, 0.0, 0.0, CHECK_PICTURES },
 	{ "inner", SHAPE_INNER, 100.0, 300.0, 0.0, 0.0, CHECK_PICTURES },
@@ -124,6 +132,9 @@ static size_t pictures_differ(const struct paint_bitmap *first, const struct pai
 static size_t list_roll_items(const struct paint_list *list);
 static int case_run(const struct roll_case *test);
 static int case_refusal(void);
+static int page_restyle(struct page *page, const char *style);
+static int page_repaint_head(struct page *page, const struct paint_list *list);
+static int case_regions(void);
 
 /* Adds formatted text to a page's source. */
 static void
@@ -165,6 +176,7 @@ source_content(
 {
 	int index;
 	int inner;
+	int sections;
 
 	/* Lines of text only, with no box around them. */
 	if (shape == SHAPE_LINES) {
@@ -178,12 +190,22 @@ source_content(
 		source_add(source, "<div style=\"position:sticky;top:0;height:100px;background:#333\">"
 		    "<div style=\"position:sticky;top:5px;height:20px;background:#f00\"></div></div>");
 
+	/* A box that sticks to the scroller's top, a child of the scroller itself. */
+	if (shape == SHAPE_DIRECT_TOP)
+		source_add(source, "<div style=\"position:sticky;top:0;height:30px;background:#000;color:#fff\">head</div>");
+
+	/* A box above everything whose height may be changed. */
+	if (shape == SHAPE_GROWN)
+		source_add(source, "<div id=\"grow\" style=\"height:10px\"></div>");
+
 	/* The rows, one to a place, with what the case puts among them. */
+	sections = shape == SHAPE_STICKY_SECTIONS || shape == SHAPE_GROWN;
 	for (index = 0; index < 60; index++) {
-		if (shape == SHAPE_STICKY_SECTIONS && index % 10 == 0) {
+		if (sections && index % 10 == 0) {
 			if (index != 0)
 				source_add(source, "</section>");
-			source_add(source, "<section><div style=\"position:sticky;top:0;height:30px;background:#000;color:#fff\">head %d</div>", index / 10);
+			source_add(source, "<section><div id=\"head%d\" style=\"position:sticky;top:0;height:30px;background:#000;color:#fff\">head %d</div>",
+			    index / 10, index / 10);
 		}
 		if (shape == SHAPE_LAYERS && index == 9)
 			source_add(source, "<div style=\"opacity:.5\">");
@@ -210,11 +232,11 @@ source_content(
 			source_row(source, index, "", "");
 		}
 	}
-	if (shape == SHAPE_STICKY_SECTIONS)
+	if (sections)
 		source_add(source, "</section>");
 
 	/* A box that stays at the bottom of the scroller. */
-	if (shape == SHAPE_STICKY_BOTTOM)
+	if (shape == SHAPE_STICKY_BOTTOM || shape == SHAPE_DIRECT_BOTTOM)
 		source_add(source, "<div style=\"position:sticky;bottom:10px;height:50px;background:#840;color:#fff\">bottom</div>");
 }
 
@@ -226,6 +248,7 @@ source_page(
 {
 	const char *position;
 	const char *extra;
+	int height;
 
 	source->length = 0;
 	source->text[0] = '\0';
@@ -247,7 +270,13 @@ source_page(
 		extra = "border-radius:20px;box-shadow:0 0 12px #000;";
 	if (shape == SHAPE_REVERSE)
 		extra = "display:flex;flex-direction:column-reverse;";
-	source_add(source, "<div id=\"s\" style=\"%swidth:400px;height:300px;overflow:auto;border:4px solid #333;background:#eef;%s\">", position, extra);
+	/* The scroll stays where it is while content above grows, so that only the sticky boxes' places change. */
+	if (shape == SHAPE_GROWN)
+		extra = "overflow-anchor:none;";
+	height = 300;
+	if (shape == SHAPE_DIRECT_TOP || shape == SHAPE_DIRECT_BOTTOM)
+		height = 200;
+	source_add(source, "<div id=\"s\" style=\"%swidth:400px;height:%dpx;overflow:auto;border:4px solid #333;background:#eef;%s\">", position, height, extra);
 	source_content(source, shape);
 	source_add(source, "</div>");
 
@@ -572,6 +601,117 @@ case_refusal(void)
 	return failed;
 }
 
+/* Gives the box above the sections a style and lays the page out again, with the scroller rolled. */
+static int
+page_restyle(
+	struct page *page,
+	const char *style)
+{
+	struct dom_element *element;
+	struct vm_string *name;
+	struct vm_string *value;
+	int error;
+
+	error = dom_document_first_id(page->document, "grow", &element);
+	if (error != 0 || element == NULL)
+		return -1;
+
+	/* Atoms stay while the heap does not collect, which nothing here lets it do. */
+	name = vm_atom_from_ascii(page->heap, "style");
+	value = vm_atom_from_ascii(page->heap, style);
+	if (name == NULL || value == NULL)
+		return -1;
+	error = dom_element_set_attribute(element, name, value);
+	if (error != 0)
+		return error;
+	error = page_layout(page, TEST_WIDTH, TEST_HEIGHT);
+	if (error != 0)
+		return error;
+	return page_roll(page, 1, 0);
+}
+
+/* Paints again the run of the second section's head into a region of a list; returns what paint_regions_make says. */
+static int
+page_repaint_head(
+	struct page *page,
+	const struct paint_list *list)
+{
+	struct dom_element *element;
+	const struct layout_box *box;
+	struct paint_region **region;
+	struct wb_vector regions;
+	size_t index;
+	int error;
+
+	error = dom_document_first_id(page->document, "head1", &element);
+	if (error != 0 || element == NULL)
+		return -1;
+	box = layout_box_of(&page->layout, &element->node);
+	if (box == NULL)
+		return -1;
+	wb_vector_init(&regions, sizeof(struct paint_region *));
+	error = paint_regions_make(list, &page->layout, &box, 1U, &regions);
+	if (error == 0 && regions.count == 0)
+		error = -1;
+	for (index = 0; index < regions.count; index++) {
+		region = wb_vector_at(&regions, index);
+		paint_region_release(*region);
+	}
+	wb_vector_release(&regions);
+	return error;
+}
+
+/*
+ * A run is painted again into a list with a roll while the roll's pins are as
+ * the list has them, and the whole list is painted when a sticky box of the
+ * scroller moved in the content.
+ */
+static int
+case_regions(void)
+{
+	static struct roll_source source;
+	struct page *page;
+	struct paint_list list;
+	int same;
+	int moved;
+	int error;
+
+	source_page(&source, SHAPE_GROWN);
+	page = NULL;
+	error = page_make(&source, &page);
+	if (error == 0)
+		error = page_scrolled(page, SHAPE_GROWN, 100.0, 0.0);
+	if (error == 0)
+		error = page_roll(page, 1, 0);
+	if (error == 0)
+		error = paint_build(&list, &page->layout);
+	if (error != 0) {
+		printf("regions: FAIL: %d\n", error);
+		if (page != NULL)
+			page_destroy(page);
+		return 1;
+	}
+
+	/* A change that moves nothing is painted apart. */
+	same = page_restyle(page, "height:10px;background:#f00");
+	if (same == 0)
+		same = page_repaint_head(page, &list);
+
+	/* A box above that grows moves the sticky boxes in the content. */
+	moved = page_restyle(page, "height:50px;background:#f00");
+	if (moved == 0)
+		moved = page_repaint_head(page, &list);
+
+	paint_release(&list);
+	page_destroy(page);
+	if (same != 0 || moved != EAGAIN) {
+		printf("regions: FAIL: unmoved %d moved %d\n", same, moved);
+		return 1;
+	}
+	printf("regions: ok\n");
+	return 0;
+}
+
 int
 main(
 	int argc,
@@ -591,8 +731,9 @@ main(
 	for (index = 0; index < count; index++)
 		failures += (unsigned)case_run(&roll_cases[index]);
 	failures += (unsigned)case_refusal();
+	failures += (unsigned)case_regions();
 
-	printf("browser-roll-pin-host-test: %zu cases, %u failed\n", count + 1U, failures);
+	printf("browser-roll-pin-host-test: %zu cases, %u failed\n", count + 2U, failures);
 	if (failures != 0) {
 		printf("FAIL\n");
 		return 1;

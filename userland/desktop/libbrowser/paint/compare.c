@@ -511,6 +511,8 @@ compare_pin(
 		return "pin.outer";
 	else if (first->rolled != second->rolled)
 		return "pin.rolled";
+	else if (first->port_block != second->port_block)
+		return "pin.port_block";
 
 	/* Succeeded: the same pin. */
 	return NULL;

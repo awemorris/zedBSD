@@ -210,11 +210,14 @@ layout_pin_sticky(
 	pin->low = room_up;
 	pin->high = room_down;
 	pin->baked = 0;
+	pin->port_block = 0;
 }
 
 /*
  * The sticky pass's move of one axis for a pin at a scroll: the trail offset
  * first, so that the lead one wins, then the limits hold a box that moved.
+ * A box limited by its scroller itself (port_block) moves with the content
+ * while those limits stay, so its rooms change with the scroll.
  */
 static layout_unit
 pin_sticky_shift(
@@ -222,6 +225,20 @@ pin_sticky_shift(
 	layout_unit scroll)
 {
 	layout_unit moved;
+	layout_unit low;
+	layout_unit high;
+
+	/* How far back and on the limits let the box move at this scroll (never less than not at all). */
+	low = pin->low;
+	high = pin->high;
+	if (pin->port_block) {
+		low += scroll - pin->rolled;
+		high += scroll - pin->rolled;
+		if (low > 0)
+			low = 0;
+		if (high < 0)
+			high = 0;
+	}
 
 	/* The trail offset first, so that the lead one wins. */
 	moved = 0;
@@ -232,10 +249,10 @@ pin_sticky_shift(
 
 	/* The limits the containing block's content box gives hold a box that moved. */
 	if (moved != 0) {
-		if (moved > pin->high)
-			moved = pin->high;
-		if (moved < pin->low)
-			moved = pin->low;
+		if (moved > high)
+			moved = high;
+		if (moved < low)
+			moved = low;
 	}
 
 	/* Reports how far the box is moved. */

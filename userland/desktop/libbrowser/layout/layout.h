@@ -1436,6 +1436,8 @@ struct layout_pin {
 	/* For the two kinds of a rolled scroller: the tree's pin that moves the scroller itself (0: none), and the place of its scroll its content was laid out at. */
 	uint32_t outer;
 	layout_unit rolled;
+	/* Set for a LAYOUT_PIN_ROLL_STICKY pin whose box is limited by the scroller itself: that content box does not move with the content, so low and high are the rooms at rolled before they are cut at 0, and are moved and cut as the scroller scrolls. */
+	int port_block;
 };
 
 /*
@@ -2618,6 +2620,7 @@ int layout_try_remembers(void);
 int layout_sticky_build(struct layout_tree *tree);
 int layout_sticky_apply(struct layout_tree *tree, layout_unit scroll_x, layout_unit scroll_y);
 int layout_sticky_limits(const struct layout_box *box, int horizontal, struct layout_sticky_limits *limits);
+int layout_sticky_port_rooms(const struct layout_box *box, const struct layout_sticky_limits *limits, layout_unit *back, layout_unit *on);
 layout_unit layout_pin_shift(const struct layout_pin *pin, layout_unit scroll_y);
 layout_unit layout_whole_scroll(layout_unit scroll_y);
 int layout_pins_follow(const struct layout_pin *painted, const struct layout_pin *now, uint32_t count, layout_unit scroll_y);

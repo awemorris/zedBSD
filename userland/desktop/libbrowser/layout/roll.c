@@ -208,11 +208,14 @@ roll_sticky(
 	layout_unit port_top;
 	layout_unit port_bottom;
 	layout_unit rolled;
+	layout_unit back;
+	layout_unit on;
 	uint32_t base;
 	uint32_t upper;
 	int32_t up;
 	int held;
 	int limited;
+	int own;
 
 	/* Only a box the scroller's content holds. */
 	sticky = tree->sticky[index];
@@ -252,6 +255,14 @@ roll_sticky(
 	pin->trail = port_bottom - limits.trail - limits.end - rolled;
 	pin->low = limits.low;
 	pin->high = limits.high;
+
+	/* A box the scroller itself limits moves with the content while those limits stay: the rooms are kept before they are cut. */
+	own = layout_sticky_port_rooms(sticky, &limits, &back, &on);
+	if (own) {
+		pin->port_block = 1;
+		pin->low = back;
+		pin->high = on;
+	}
 	pin->baked = sticky->sticky_dy;
 	pin->rolled = rolled;
 	pin->outer = tree->roll_pins[0].outer;

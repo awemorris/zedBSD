@@ -128,15 +128,17 @@ compare(const char *what, layout_unit scroll, layout_unit start, layout_unit end
  * Compares a roll's sticky pin with the reference for one box in a scroller:
  * the box and its containing block stand at start and limit_start when the
  * content was laid out at rolled, and move up with the content at another
- * scroll.
+ * scroll.  With port_block the containing block is the scroller itself,
+ * whose content box stays where it is.
  */
 static void
-compare_rolled(layout_unit rolled, layout_unit at, layout_unit port_top, layout_unit port_height, layout_unit start, layout_unit end,
+compare_rolled(int port_block, layout_unit rolled, layout_unit at, layout_unit port_top, layout_unit port_height, layout_unit start, layout_unit end,
     int has_lead, layout_unit lead_inset, int has_trail, layout_unit trail_inset, layout_unit limit_start, layout_unit limit_end)
 {
 	struct layout_pin pin;
 	layout_unit port_bottom;
 	layout_unit on;
+	layout_unit limit_on;
 	layout_unit expected;
 	layout_unit got;
 
@@ -148,8 +150,13 @@ compare_rolled(layout_unit rolled, layout_unit at, layout_unit port_top, layout_
 	pin.has_trail = has_trail;
 	pin.lead = port_top + lead_inset - start - rolled;
 	pin.trail = port_bottom - trail_inset - end - rolled;
-	pin.low = limit_start - start < 0 ? limit_start - start : 0;
-	pin.high = limit_end - end > 0 ? limit_end - end : 0;
+	pin.port_block = port_block;
+	pin.low = limit_start - start;
+	pin.high = limit_end - end;
+	if (!port_block && pin.low > 0)
+		pin.low = 0;
+	if (!port_block && pin.high < 0)
+		pin.high = 0;
 	pin.rolled = rolled;
 	pin.baked = reference_axis(start, end, port_top, port_bottom, has_lead, lead_inset, has_trail, trail_inset, limit_start, limit_end);
 
@@ -163,8 +170,9 @@ compare_rolled(layout_unit rolled, layout_unit at, layout_unit port_top, layout_
 
 	/* Where the pass puts the box at the other scroll, and where the pin moves the painted one. */
 	on = at - rolled;
+	limit_on = port_block ? 0 : on;
 	expected = start - on + reference_axis(start - on, end - on, port_top, port_bottom, has_lead, lead_inset, has_trail, trail_inset,
-	    limit_start - on, limit_end - on);
+	    limit_start - limit_on, limit_end - limit_on);
 	got = start + pin.baked - layout_pin_rolled(&pin, at);
 	checks++;
 	if (got != expected) {
@@ -287,7 +295,7 @@ main(void)
 		limit_end = end + random_between(-RANGE_LIMIT, RANGE_LIMIT);
 		has_lead = (int)(run & 1U);
 		has_trail = (int)((run >> 1) & 1U);
-		compare_rolled(scroll, scroll + random_between(-RANGE_LIMIT, RANGE_LIMIT), random_between(-RANGE_INSET, RANGE_INSET), viewport,
+		compare_rolled((int)((run >> 2) & 1U), scroll, scroll + random_between(-RANGE_LIMIT, RANGE_LIMIT), random_between(-RANGE_INSET, RANGE_INSET), viewport,
 		    start, end, has_lead, lead_inset, has_trail, trail_inset, limit_start, limit_end);
 	}
 
