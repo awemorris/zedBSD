@@ -26,6 +26,10 @@
 #define TEST_PERF_ITEMS		300000U
 #define TEST_PERF_BIG_FOLDER	50000U
 #define TEST_PERF_CHANGES	100000U
+#define TEST_REFUSE_ITEMS	30000U
+#define TEST_REFUSE_FOLDERS	50U
+#define TEST_REFUSE_NAME	140U
+#define TEST_REFUSE_PIECE	(1024U * 1024U)
 
 /*
  * Simulated object state used by the slow rebuild-from-scratch reference model.
@@ -84,6 +88,16 @@ struct ref_world {
  */
 static int test_failures;
 
+#ifdef CL_ARENA_TEST_HOOKS
+/* The request for a new piece to refuse, counted from 1; 0: none. */
+static unsigned long test_refuse_piece;
+
+/* How many times the tree has asked for a new piece. */
+static unsigned long test_piece_calls;
+
+int cl_arena_test_piece(void);
+#endif
+
 static void fail_msg(const char *section, const char *detail);
 static uint64_t rng_next(uint64_t *state);
 static double monotonic_sec(void);
@@ -96,6 +110,15 @@ static int ref_find_idx(const struct ref_world *w, const char *id);
 static void ref_compute_overlay_one(const struct ref_world *w, struct ref_obj *o);
 static void ref_solve_world(struct ref_world *w);
 static void test_tree_rules(void);
+static void test_tree_texts(void);
+static void expect_named(struct cl_tree *tree, const char *object, const char *name, const char *section);
+#ifdef CL_ARENA_TEST_HOOKS
+static void refuse_name(char *name, unsigned number);
+static int refuse_put(struct cl_tree *tree, unsigned number);
+static void refuse_check(struct cl_tree *tree, unsigned count, unsigned long *refused_gets);
+static void test_tree_refusal(void);
+static void test_tree_reuse(void);
+#endif
 static void test_tree_named_scenarios(void);
 static void test_tree_fuzz(uint64_t *rng);
 static void test_order_join_table(void);
@@ -126,6 +149,11 @@ main(
 	/* Executes unit, named-scenario, randomized, simulation, and scale tests. */
 	test_failures = 0;
 	test_tree_rules();
+	test_tree_texts();
+#ifdef CL_ARENA_TEST_HOOKS
+	test_tree_refusal();
+	test_tree_reuse();
+#endif
 	test_tree_named_scenarios();
 	test_tree_fuzz(&rng);
 	test_order_join_table();
@@ -871,6 +899,451 @@ test_tree_rules(void)
 
 	cl_tree_free(tree);
 }
+
+/* Expects the object and the shown name in the top folder to answer with that name. */
+static void
+expect_named(
+	struct cl_tree *tree,
+	const char *object,
+	const char *name,
+	const char *section)
+{
+	struct cl_seen seen;
+	int error;
+	int differs;
+
+	/* The object is found by its id and carries the name. */
+	error = cl_tree_get(tree, object, &seen);
+	if (error != 0) {
+		fail_msg(section, "the object is not there");
+		return;
+	}
+	differs = strcmp(seen.name, name);
+	if (differs != 0)
+		fail_msg(section, "the object is shown under another name");
+
+	/* The top folder finds the same object by that name. */
+	error = cl_tree_find(tree, "root", name, &seen);
+	if (error != 0) {
+		fail_msg(section, "the name is not found in the folder");
+		return;
+	}
+	differs = strcmp(seen.object, object);
+	if (differs != 0)
+		fail_msg(section, "the name leads to another object");
+}
+
+/* Tests the texts a tree keeps: names shared with the shown ones, versions and URLs. */
+static void
+test_tree_texts(void)
+{
+	struct cl_tree *tree;
+	struct cl_item item;
+	struct cl_item other;
+	struct cl_edit ed;
+	struct cl_change ch;
+	struct cl_seen seen;
+	int error;
+	int differs;
+
+	error = cl_tree_new("root", 1ULL, &tree);
+	if (error != 0) {
+		fail_msg("texts", "tree_new failed");
+		return;
+	}
+
+	/* A local rename onto the stored name, so that the shown name is the stored one's text. */
+	memset(&item, 0, sizeof(item));
+	item.parent = "root";
+	item.name = "shared-name.txt";
+	item.kind = CL_FILE;
+	item.version = "v1";
+	memset(&ed, 0, sizeof(ed));
+	ed.op = CL_MOVE;
+	ed.name = "shared-name.txt";
+	memset(&ch, 0, sizeof(ch));
+	ch.seq = 1ULL;
+	ch.object = "one";
+	ch.edit = &ed;
+	(void)cl_tree_put(tree, "one", &item, &ch, 1U, NULL);
+	expect_named(tree, "one", "shared-name.txt", "texts");
+
+	/*
+	 * The service renames it while the local rename still hides that: the shown
+	 * name does not change, and the text it shows must not be given back.  A
+	 * later name of the same length would take a place given back wrongly.
+	 */
+	item.name = "another-name.tx";
+	(void)cl_tree_put(tree, "one", &item, &ch, 1U, NULL);
+	memset(&other, 0, sizeof(other));
+	other.parent = "missing";
+	other.name = "overwriter-name";
+	other.kind = CL_FILE;
+	(void)cl_tree_put(tree, "two", &other, NULL, 0U, NULL);
+	expect_named(tree, "one", "shared-name.txt", "texts");
+
+	/* Back to the stored name again, then a rebuild of the folder. */
+	item.name = "shared-name.txt";
+	(void)cl_tree_put(tree, "one", &item, &ch, 1U, NULL);
+	other.parent = "root";
+	(void)cl_tree_put(tree, "two", &other, NULL, 0U, NULL);
+	expect_named(tree, "one", "shared-name.txt", "texts");
+	expect_named(tree, "two", "overwriter-name", "texts");
+
+	/* The local rename goes: the stored name shows. */
+	item.name = "another-name.tx";
+	(void)cl_tree_put(tree, "one", &item, NULL, 0U, NULL);
+	expect_named(tree, "one", "another-name.tx", "texts");
+
+	/* A local content change keeps the name when the service drops the item. */
+	memset(&ed, 0, sizeof(ed));
+	ed.op = CL_CONTENT;
+	ed.version = "v1";
+	ed.parent = "root";
+	ed.name = "another-name.tx";
+	(void)cl_tree_put(tree, "one", &item, &ch, 1U, NULL);
+	expect_named(tree, "one", "another-name.tx", "texts");
+	(void)cl_tree_put(tree, "one", NULL, &ch, 1U, NULL);
+	item.name = "overwriter-name";
+	item.parent = "missing";
+	(void)cl_tree_put(tree, "three", &item, NULL, 0U, NULL);
+	expect_named(tree, "one", "another-name.tx", "texts");
+
+	/* No version and an empty version stay different. */
+	memset(&item, 0, sizeof(item));
+	item.parent = "root";
+	item.name = "plain";
+	item.kind = CL_FILE;
+	(void)cl_tree_put(tree, "plain", &item, NULL, 0U, NULL);
+	error = cl_tree_get(tree, "plain", &seen);
+	if (error != 0 || seen.version != NULL)
+		fail_msg("texts", "no version is not NULL");
+	item.version = "";
+	(void)cl_tree_put(tree, "plain", &item, NULL, 0U, NULL);
+	error = cl_tree_get(tree, "plain", &seen);
+	if (error != 0 || seen.version == NULL || seen.version[0] != '\0')
+		fail_msg("texts", "an empty version is not empty");
+
+	/* A service gives a page for every file; only a link's is kept. */
+	item.version = NULL;
+	item.url = "https://example.com/page";
+	(void)cl_tree_put(tree, "plain", &item, NULL, 0U, NULL);
+	error = cl_tree_get(tree, "plain", &seen);
+	if (error != 0 || seen.url != NULL)
+		fail_msg("texts", "a file has a URL");
+	item.name = "folder";
+	item.kind = CL_FOLDER;
+	(void)cl_tree_put(tree, "folder", &item, NULL, 0U, NULL);
+	error = cl_tree_get(tree, "folder", &seen);
+	if (error != 0 || seen.url != NULL)
+		fail_msg("texts", "a folder has a URL");
+	item.name = "document";
+	item.kind = CL_DOCUMENT;
+	(void)cl_tree_put(tree, "document", &item, NULL, 0U, NULL);
+	error = cl_tree_get(tree, "document", &seen);
+	if (error != 0 || seen.url == NULL) {
+		fail_msg("texts", "a document has no URL");
+	} else {
+		differs = strcmp(seen.url, "https://example.com/page");
+		if (differs != 0)
+			fail_msg("texts", "a document has another URL");
+	}
+	item.name = "shortcut";
+	item.kind = CL_SHORTCUT;
+	(void)cl_tree_put(tree, "shortcut", &item, NULL, 0U, NULL);
+	error = cl_tree_get(tree, "shortcut", &seen);
+	if (error != 0 || seen.url == NULL)
+		fail_msg("texts", "a shortcut has no URL");
+
+	/* A file that becomes a document gets its URL. */
+	item.name = "plain";
+	item.kind = CL_DOCUMENT;
+	(void)cl_tree_put(tree, "plain", &item, NULL, 0U, NULL);
+	error = cl_tree_get(tree, "plain", &seen);
+	if (error != 0 || seen.url == NULL)
+		fail_msg("texts", "a file become a document has no URL");
+	cl_tree_free(tree);
+}
+
+#ifdef CL_ARENA_TEST_HOOKS
+/*
+ * Refuses the tree the one new piece the test chose, and counts the requests.
+ */
+int
+cl_arena_test_piece(void)
+{
+	/* Counts the request whether it is refused or not. */
+	test_piece_calls++;
+
+	/* Reports whether this request is the one to refuse. */
+	if (test_refuse_piece != 0UL && test_piece_calls == test_refuse_piece)
+		return 1;
+	return 0;
+}
+
+/* Writes the long stored name of item number; two items in a row share one name. */
+static void
+refuse_name(
+	char *name,
+	unsigned number)
+{
+	size_t i;
+
+	/* The same name for each pair of items makes the second one need a numbered name. */
+	snprintf(name, 16U, "n%08u-", number / 2U);
+	for (i = strlen(name); i < TEST_REFUSE_NAME; i++)
+		name[i] = 'x';
+	name[TEST_REFUSE_NAME] = '\0';
+}
+
+/* Puts item number into the folder it belongs to. */
+static int
+refuse_put(
+	struct cl_tree *tree,
+	unsigned number)
+{
+	struct cl_item item;
+	char id[32];
+	char parent[32];
+	char version[32];
+	char name[TEST_REFUSE_NAME + 1U];
+	int error;
+
+	/* Pairs share a folder, and every other item of them is a document. */
+	refuse_name(name, number);
+	snprintf(id, sizeof(id), "i%08u", number);
+	snprintf(parent, sizeof(parent), "dir-%02u", (number / 2U) % TEST_REFUSE_FOLDERS);
+	snprintf(version, sizeof(version), "v%08u", number);
+	memset(&item, 0, sizeof(item));
+	item.parent = parent;
+	item.name = name;
+	item.version = version;
+	item.kind = CL_FILE;
+	item.created = (int64_t)number;
+	if (number % 2U == 1U) {
+		item.kind = CL_DOCUMENT;
+		item.url = "https://example.com/doc";
+	}
+	error = cl_tree_put(tree, id, &item, NULL, 0U, NULL);
+	return error;
+}
+
+/* Checks the answers for the first count items, retrying a get the arena refused. */
+static void
+refuse_check(
+	struct cl_tree *tree,
+	unsigned count,
+	unsigned long *refused_gets)
+{
+	struct cl_seen seen;
+	char id[32];
+	char version[32];
+	char name[TEST_REFUSE_NAME + 1U];
+	unsigned number;
+	int error;
+	int differs;
+
+	/* Asks about each item put so far. */
+	for (number = 0U; number < count; number++) {
+		snprintf(id, sizeof(id), "i%08u", number);
+		error = cl_tree_get(tree, id, &seen);
+		if (error == ENOMEM) {
+			(*refused_gets)++;
+			error = cl_tree_get(tree, id, &seen);
+		}
+		if (error != 0) {
+			fail_msg("refusal", "a put item is not there");
+			return;
+		}
+
+		/* The first of a pair keeps the stored name; the second differs from it. */
+		refuse_name(name, number);
+		differs = strcmp(seen.name, name);
+		if (number % 2U == 0U && differs != 0) {
+			fail_msg("refusal", "a stored name changed");
+			return;
+		}
+		if (number % 2U == 1U && differs == 0) {
+			fail_msg("refusal", "a second name of a pair is not numbered");
+			return;
+		}
+		snprintf(version, sizeof(version), "v%08u", number);
+		differs = strcmp(seen.version, version);
+		if (differs != 0) {
+			fail_msg("refusal", "a version changed");
+			return;
+		}
+	}
+}
+
+/* Refuses each new piece in turn while a tree fills; what was there stays as it was. */
+static void
+test_tree_refusal(void)
+{
+	struct cl_tree *tree;
+	struct cl_item item;
+	struct cl_seen seen;
+	static char huge[TEST_REFUSE_PIECE];
+	unsigned long refused_puts;
+	unsigned long refused_gets;
+	unsigned long refused_new;
+	unsigned long at;
+	char parent[32];
+	unsigned number;
+	unsigned count;
+	int error;
+	int differs;
+
+	refused_puts = 0UL;
+	refused_gets = 0UL;
+	refused_new = 0UL;
+
+	/* Refuses the first piece, then the second, until a run asks for no more. */
+	for (at = 1UL; test_failures == 0; at++) {
+		test_piece_calls = 0UL;
+		test_refuse_piece = at;
+		error = cl_tree_new("root", 1ULL, &tree);
+		if (error == ENOMEM) {
+			refused_new++;
+			continue;
+		}
+		if (error != 0) {
+			fail_msg("refusal", "tree_new failed");
+			break;
+		}
+
+		/* Makes the folders, then fills them until a put is refused. */
+		memset(&item, 0, sizeof(item));
+		item.parent = "root";
+		item.kind = CL_FOLDER;
+		for (number = 0U; number < TEST_REFUSE_FOLDERS; number++) {
+			snprintf(parent, sizeof(parent), "dir-%02u", number);
+			item.name = parent;
+			error = cl_tree_put(tree, parent, &item, NULL, 0U, NULL);
+			if (error == ENOMEM) {
+				refused_puts++;
+				error = cl_tree_put(tree, parent, &item, NULL, 0U, NULL);
+			}
+		}
+		count = 0U;
+		for (number = 0U; number < TEST_REFUSE_ITEMS; number++) {
+			error = refuse_put(tree, number);
+			if (error != 0)
+				break;
+			count = number + 1U;
+		}
+		if (error == ENOMEM)
+			refused_puts++;
+		else if (error != 0)
+			fail_msg("refusal", "a put failed with another error");
+
+		/* Everything put before the refusal answers as it did. */
+		refuse_check(tree, count, &refused_gets);
+		cl_tree_free(tree);
+
+		/* A run that asked for fewer pieces than the one refused ends the series. */
+		if (test_piece_calls < at)
+			break;
+	}
+	test_refuse_piece = 0UL;
+	printf("cloud-tree: refused pieces in new %lu, put %lu, get %lu\n", refused_new, refused_puts, refused_gets);
+	if (refused_new == 0UL || refused_puts == 0UL || refused_gets == 0UL)
+		fail_msg("refusal", "not every kind of call was refused");
+
+	/* A put refused for a name that needs a piece of its own leaves the object as it was. */
+	error = cl_tree_new("root", 1ULL, &tree);
+	if (error != 0) {
+		fail_msg("refusal", "tree_new failed");
+		return;
+	}
+	memset(&item, 0, sizeof(item));
+	item.parent = "root";
+	item.name = "short.txt";
+	item.version = "v1";
+	item.kind = CL_FILE;
+	(void)cl_tree_put(tree, "kept", &item, NULL, 0U, NULL);
+	memset(huge, 'h', sizeof(huge) - 1U);
+	huge[sizeof(huge) - 1U] = '\0';
+	item.name = huge;
+	item.version = "v2";
+	test_piece_calls = 0UL;
+	test_refuse_piece = 1UL;
+	error = cl_tree_put(tree, "kept", &item, NULL, 0U, NULL);
+	test_refuse_piece = 0UL;
+	if (error != ENOMEM)
+		fail_msg("refusal", "a refused long name is not ENOMEM");
+	error = cl_tree_get(tree, "kept", &seen);
+	if (error != 0) {
+		fail_msg("refusal", "the object went with a refused put");
+	} else {
+		differs = strcmp(seen.name, "short.txt");
+		if (differs != 0)
+			fail_msg("refusal", "a refused put changed the name");
+		differs = strcmp(seen.version, "v1");
+		if (differs != 0)
+			fail_msg("refusal", "a refused put changed the version");
+	}
+	cl_tree_free(tree);
+}
+
+/* Checks that objects put after others went take their places, with no new piece. */
+static void
+test_tree_reuse(void)
+{
+	struct cl_tree *tree;
+	struct cl_item item;
+	struct cl_seen seen;
+	unsigned long calls;
+	unsigned long first_calls;
+	unsigned number;
+	unsigned round;
+	char id[32];
+	char name[32];
+	int error;
+
+	error = cl_tree_new("root", 1ULL, &tree);
+	if (error != 0) {
+		fail_msg("reuse", "tree_new failed");
+		return;
+	}
+
+	/* Fills, empties and fills again with other ids and names of the same lengths. */
+	test_piece_calls = 0UL;
+	first_calls = 0UL;
+	for (round = 0U; round < 3U; round++) {
+		cl_tree_again(tree);
+		for (number = 0U; number < 20000U; number++) {
+			snprintf(id, sizeof(id), "r%u-%08u", round, number);
+			snprintf(name, sizeof(name), "r%u-%08u.bin", round, number);
+			memset(&item, 0, sizeof(item));
+			item.parent = "root";
+			item.name = name;
+			item.version = id;
+			item.kind = CL_FILE;
+			error = cl_tree_put(tree, id, &item, NULL, 0U, NULL);
+			if (error != 0) {
+				fail_msg("reuse", "put failed");
+				cl_tree_free(tree);
+				return;
+			}
+		}
+		error = cl_tree_again_end(tree);
+		if (error != 0)
+			fail_msg("reuse", "again_end failed");
+		error = cl_tree_get(tree, id, &seen);
+		if (error != 0)
+			fail_msg("reuse", "the last item is not there");
+
+		/* The second round holds both sets until the first is dropped; the third needs nothing new. */
+		calls = test_piece_calls;
+		if (round == 1U)
+			first_calls = calls;
+		if (round == 2U && calls != first_calls)
+			fail_msg("reuse", "places given back were not used again");
+	}
+	cl_tree_free(tree);
+}
+#endif
 
 /* Tests folder_became_real, forked_keeps_both, folder_given_up, removed_there_while_written, and rings. */
 static void
