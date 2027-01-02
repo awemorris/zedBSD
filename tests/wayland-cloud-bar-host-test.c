@@ -776,7 +776,7 @@ srv_thread_fn(void *arg)
 
 /* Publishes the daemon's state: the first account as given, the second idle and never synced. */
 static void
-srv_set_account(const char *phase, int64_t last, unsigned pending, const char *error, int paused)
+srv_set_account(const char *phase, int64_t last, unsigned pending, unsigned blocked, const char *error, int paused)
 {
 	struct ol_status_account accounts[2];
 	char *json;
@@ -785,6 +785,7 @@ srv_set_account(const char *phase, int64_t last, unsigned pending, const char *e
 	memset(accounts, 0, sizeof(accounts));
 	accounts[0].last = last;
 	accounts[0].pending = pending;
+	accounts[0].blocked = blocked;
 	accounts[0].paused = paused;
 	(void)snprintf(accounts[0].error, sizeof(accounts[0].error), "%s", error);
 	(void)snprintf(accounts[0].id, sizeof(accounts[0].id), "a1");
@@ -810,7 +811,7 @@ srv_set_account(const char *phase, int64_t last, unsigned pending, const char *e
 static void
 srv_set_status(void)
 {
-	srv_set_account("idle", 0, 0U, "", 0);
+	srv_set_account("idle", 0, 0U, 0U, "", 0);
 }
 
 static void
@@ -1512,21 +1513,24 @@ test_states(struct kwl_server *server)
 		const char *error;
 		int paused;
 		const char *says;
+		unsigned blocked;
 	} cases[] = {
-		{ "waiting", 0, 0U, "", 0, "Getting ready" },
-		{ "syncing", 0, 0U, "", 0, "Syncing..." },
-		{ "syncing", 1, 2U, "", 0, "Syncing 2 items" },
-		{ "idle", 0, 0U, "", 0, "Up to date" },
-		{ "idle", 1, 0U, "", 0, "Up to date \xc2\xb7 Last synced " },
-		{ "waiting", 1, 0U, "", 0, "Up to date \xc2\xb7 Last synced " },
-		{ "idle", 2, 0U, "", 0, "Up to date \xc2\xb7 Last synced 2001-09-0" },
-		{ "paused", 1, 0U, "", 1, "Off" },
-		{ "paused", 0, 3U, "", 1, "Off - 3 changes waiting" },
-		{ "paused", 1, 0U, "service", 1, "Off" },
-		{ "waiting", 0, 0U, "service", 0, "The service is having trouble." },
-		{ "offline", 1, 0U, "offline", 0, "Offline." },
-		{ "sign_in", 1, 0U, "sign_in", 0, "Sign in again" },
-		{ "held", 1, 0U, "", 0, "Getting ready to remove" }
+		{ "waiting", 0, 0U, "", 0, "Getting ready", 0U },
+		{ "syncing", 0, 0U, "", 0, "Syncing...", 0U },
+		{ "syncing", 1, 2U, "", 0, "Syncing 2 items", 0U },
+		{ "idle", 0, 0U, "", 0, "Up to date", 0U },
+		{ "idle", 1, 0U, "", 0, "Up to date \xc2\xb7 Last synced ", 0U },
+		{ "waiting", 1, 0U, "", 0, "Up to date \xc2\xb7 Last synced ", 0U },
+		{ "idle", 2, 0U, "", 0, "Up to date \xc2\xb7 Last synced 2001-09-0", 0U },
+		{ "paused", 1, 0U, "", 1, "Off", 0U },
+		{ "paused", 0, 3U, "", 1, "Off - 3 changes waiting", 0U },
+		{ "paused", 1, 0U, "service", 1, "Off", 0U },
+		{ "waiting", 0, 0U, "service", 0, "The service is having trouble.", 0U },
+		{ "offline", 1, 0U, "offline", 0, "Offline.", 0U },
+		{ "sign_in", 1, 0U, "sign_in", 0, "Sign in again", 0U },
+		{ "held", 1, 0U, "", 0, "Getting ready to remove", 0U },
+		{ "idle", 1, 2U, "", 0, "2 items could not be synced", 2U },
+		{ "syncing", 1, 5U, "", 0, "Syncing 3 items", 2U }
 	};
 	static const unsigned screens[][2] = { { 1024U, 600U }, { 1280U, 800U }, { 1920U, 1080U } };
 	struct tm parts;
@@ -1554,7 +1558,7 @@ test_states(struct kwl_server *server)
 		if (strncmp(expected, "Up to date \xc2\xb7", 13U) == 0 && cases[index].synced == 1)
 			(void)snprintf(expected, sizeof(expected), "%s%s", cases[index].says, clock_text);
 
-		srv_set_account(cases[index].phase, (int64_t)last, cases[index].pending, cases[index].error, cases[index].paused);
+		srv_set_account(cases[index].phase, (int64_t)last, cases[index].pending, cases[index].blocked, cases[index].error, cases[index].paused);
 		for (screen = 0U; screen < 3U; screen++) {
 			screen_width = screens[screen][0];
 			screen_height = screens[screen][1];

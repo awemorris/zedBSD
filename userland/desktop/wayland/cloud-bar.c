@@ -2137,6 +2137,7 @@ cloud_account_state(
 	char number[16];
 	char today[16];
 	char when[16];
+	uint32_t waiting;
 	int same;
 
 	/* The daemon has not taken the account up, or still reads its own record of it. */
@@ -2151,6 +2152,11 @@ cloud_account_state(
 		return;
 	}
 
+	/* The daemon counts the stopped changes among the pending ones; these do not wait to be sent. */
+	waiting = 0U;
+	if (info->pending > info->blocked)
+		waiting = info->pending - info->blocked;
+
 	/* Stopped, with what waits for it, or under way. */
 	(void)snprintf(number, sizeof(number), "%u", info->pending);
 	if (info->paused != 0 || strcmp(info->phase, "paused") == 0) {
@@ -2159,8 +2165,16 @@ cloud_account_state(
 			(void)kl_tr_format(text, room, kl_tr("Off - {1} changes waiting"), number, (const char *)NULL);
 		return;
 	}
-	if (info->pending > 0U) {
+	if (waiting > 0U) {
+		(void)snprintf(number, sizeof(number), "%u", waiting);
 		(void)kl_tr_format(text, room, kl_tr("Syncing {1} items"), number, (const char *)NULL);
+		return;
+	}
+
+	/* Only changes that the service refused are left. */
+	if (info->blocked > 0U) {
+		(void)snprintf(number, sizeof(number), "%u", info->blocked);
+		(void)kl_tr_format(text, room, kl_tr("{1} items could not be synced"), number, (const char *)NULL);
 		return;
 	}
 	if (strcmp(info->phase, "syncing") == 0) {
