@@ -36,6 +36,28 @@
 /* The most keys taken for the field whose release is taken too. */
 #define KEIUI_CHROME_TAKEN	8
 
+/* The width of the strips round a floating window that take a resize, and how far from a corner a press resizes both edges, in logical units. */
+#define KEIUI_CHROME_MARGIN	12
+#define KEIUI_CHROME_CORNER	16
+
+/* The four strips, and their places in keiui_chrome's edges. */
+#define KEIUI_CHROME_EDGES	4
+#define KEIUI_STRIP_TOP		0
+#define KEIUI_STRIP_BOTTOM	1
+#define KEIUI_STRIP_LEFT	2
+#define KEIUI_STRIP_RIGHT	3
+
+/* Values referenced: xdg-shell's toplevel resize edges (xdg_toplevel.resize), added for a corner. */
+#define KEIUI_EDGE_NONE		0U
+#define KEIUI_EDGE_TOP		1U
+#define KEIUI_EDGE_BOTTOM	2U
+#define KEIUI_EDGE_LEFT		4U
+#define KEIUI_EDGE_RIGHT	8U
+
+/* The smallest page a floating window is resized to, unless the window has a smallest size of its own. */
+#define KEIUI_CHROME_MIN_WIDTH	360
+#define KEIUI_CHROME_MIN_HEIGHT	120
+
 /*
  * One control of a window's title bar, as the program declared it through
  * kl_titlebar_*: its id, role and priority, what it says and whether it
@@ -89,6 +111,27 @@ struct chrome_field {
 };
 
 /*
+ * One of the four strips round a floating window (chrome-edge.c): its surface
+ * outside the window, the pictures it is drawn into, and what was last shown
+ * of it (place and size in the window's units, the size of the picture
+ * attached and the focus it was drawn for), so that only a change is sent.
+ */
+struct chrome_edge {
+	struct wl_surface *surface;
+	struct wl_subsurface *subsurface;
+	struct wp_viewport *viewport;
+	struct keiui_shm_buffer buffers[KEIUI_CHROME_BUFFERS];
+	int shown;
+	int x;
+	int y;
+	int width;
+	int height;
+	int buffer_width;
+	int buffer_height;
+	int active;
+};
+
+/*
  * The title bar of one window, from keiui_chrome_open to keiui_chrome_close:
  * its surface above the window's, what is drawn on it, and what it was last
  * told about the window.  Only the window's thread touches it.
@@ -109,18 +152,30 @@ struct keiui_chrome {
 	struct kl_text text;
 	char title[KEIUI_CHROME_TITLE];
 
-	/* The window: framed by the compositor (no bar then), focused, and tiled to an edge. */
+	/* The window: framed by the compositor (no bar then), focused, tiled to an edge, and being resized. */
 	int server;
 	int active;
 	int tiled;
+	int resizing;
 
-	/* The bar's own pointer and its cursor shape, the surface of the bar's the pointer is over (NULL: none), where on it, and the serial of that enter. */
+	/* The strips round a floating window, made when first shown. */
+	struct chrome_edge edges[KEIUI_CHROME_EDGES];
+
+	/* The bar's own pointer and its cursor shape, the surface of the bar's or of a strip the pointer is over (NULL: none), where on it, the serial of that enter, and the shape last asked for. */
 	struct wl_pointer *pointer;
 	struct wp_cursor_shape_device_v1 *cursor_device;
 	struct wl_surface *over;
 	double pointer_x;
 	double pointer_y;
 	uint32_t enter_serial;
+	uint32_t shape;
+
+	/* The bar's own touch screen, and the one finger on the bar that it follows: whether one is down, its number and where it is. */
+	struct wl_touch *touch;
+	int finger_down;
+	int32_t finger;
+	double finger_x;
+	double finger_y;
 
 	/*
 	 * The left button, held on a widget or on the bare bar (a move begins
@@ -162,6 +217,9 @@ struct keiui_chrome {
 	/* The size the window floated at last (0: none yet), for a configure that leaves it to the window. */
 	uint32_t float_width;
 	uint32_t float_height;
+
+	/* The bar's height the smallest size last sent to the compositor counts (0: none sent). */
+	uint32_t min_top;
 
 	/*
 	 * The window's title bar as the program declares it (NULL: none): the
@@ -259,13 +317,46 @@ void keiui_chrome_edit_update(struct keiui_chrome *chrome);
 /* Draws the field of the box being edited in a rectangle and takes its input; reports KL_FIELD_* bits (chrome-field.c). */
 unsigned keiui_chrome_field(struct kl_ui *ui, const struct kl_style *style, uint32_t id, const struct kl_rect *rect, struct chrome_field *field, const char *placeholder);
 
-/* Draws the bar, or takes it down, when what it shows changed (chrome.c). */
+/* Draws the bar, or takes it down, when what it shows changed, and the strips round the window (chrome.c). */
 void keiui_chrome_draw(struct keiui_chrome *chrome);
+
+/* Finds a buffer of a set that the compositor has given back, remade at the size when it differs (chrome.c). */
+struct keiui_shm_buffer *keiui_chrome_buffer(struct keiui_chrome *chrome, struct keiui_shm_buffer *buffers, int width, int height);
+
+/* Shows, moves, redraws or takes down the strips round the window (chrome-edge.c). */
+void keiui_chrome_edges_draw(struct keiui_chrome *chrome);
+
+/* Gives every strip's objects back (chrome-edge.c). */
+void keiui_chrome_edges_drop(struct keiui_chrome *chrome);
+
+/* Reports whether a surface is one of the window's strips (chrome-edge.c). */
+int keiui_chrome_edge_owns(const struct keiui_chrome *chrome, const struct wl_surface *surface);
+
+/* Reports the resize edges (KEIUI_EDGE_*) at a point of a strip, none for another surface (chrome-edge.c). */
+unsigned keiui_chrome_edge_at(const struct keiui_chrome *chrome, const struct wl_surface *surface, double x, double y);
 
 /* Listens to the bar's pointer, once it has one (chrome-pointer.c). */
 void keiui_chrome_pointer_listen(struct keiui_chrome *chrome);
 
 /* Gives the bar's pointer and its cursor shape back, and forgets what it held (chrome-pointer.c). */
 void keiui_chrome_pointer_drop(struct keiui_chrome *chrome);
+
+/* A press at a point of the bar by the button (KL_BUTTON_*) with its serial, the pointer's or a finger's (chrome-pointer.c). */
+void keiui_chrome_press(struct keiui_chrome *chrome, double x, double y, uint32_t serial, uint32_t button);
+
+/* Moves the window once what holds the bare bar has gone far enough (chrome-pointer.c). */
+void keiui_chrome_drag(struct keiui_chrome *chrome, double x, double y, double distance_squared);
+
+/* Lets go of what the left button or a finger holds, clicking a widget held where it is (chrome-pointer.c). */
+void keiui_chrome_release(struct keiui_chrome *chrome);
+
+/* Lets go of what the left button or a finger holds without a click (chrome-pointer.c). */
+void keiui_chrome_cancel(struct keiui_chrome *chrome);
+
+/* Listens to the bar's touch screen, once it has one (chrome-touch.c). */
+void keiui_chrome_touch_listen(struct keiui_chrome *chrome);
+
+/* Gives the bar's touch screen back and forgets the finger it follows (chrome-touch.c). */
+void keiui_chrome_touch_drop(struct keiui_chrome *chrome);
 
 #endif

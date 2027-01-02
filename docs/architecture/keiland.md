@@ -1325,9 +1325,11 @@ which gives the window and the input from the system and fills in the rest:
   returns `NULL`, any other value returns 0, and a `void` function does
   nothing. The Windows and Linux layers' `unsupported.c` is generated from
   the public headers and not edited by hand, so every function of the API has a
-  definition; the Android layer's is made from the Windows one. The Keiland-only window features (the titlebar presentation,
-  application menus, glass, the keyboard inset and the settings) and every
-  `kl_system_*` call are among them.
+  definition; the Android layer's is made from the Windows one. The
+  Keiland-only window features that a layer does not implement (application
+  menus, glass, the keyboard inset and the settings) and every `kl_system_*`
+  call are among them. The title bar is not among them: each layer provides its
+  own.
 
 The layers that exist are in [apps/libkeiland](../../apps/libkeiland/README.md):
 `win32/` (used by the Windows terminal and browser), `android/` (used by the
@@ -1338,8 +1340,13 @@ written once against the API; what it can do on a given system is what that
 system's layer implements, and a program that uses a device area checks the
 result of the call (or the capabilities where they exist) instead of assuming it.
 
-The Linux layer differs from the other two in that it needs no window code of
-its own. Its appearance comes from the environment (`KEILAND_APPEARANCE`,
+The Linux layer differs from the other two in that it keeps libkeiland's own
+window code and adds to it. Where the compositor frames no window, it draws the
+title bar as a sub-surface above the window, with the controls a program
+declares and the window's buttons, moves the window by a drag on the bar, and
+resizes it from a shadow round a floating window; where the compositor frames
+the window, the bar holds the program's controls alone. It does not show tabs.
+Its appearance comes from the environment (`KEILAND_APPEARANCE`,
 `KEILAND_ACCENT`) and is not watched, and its sound is the process's own
 (`KEILAND_AUDIO` chooses where it goes).
 

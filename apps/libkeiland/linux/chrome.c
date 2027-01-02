@@ -16,7 +16,9 @@
  * surface (synchronized), any other on its own, no faster than the
  * compositor takes them.  At its right end are the window's buttons
  * (minimize, maximize or give the size back, close); what the pointer does
- * on the bar is in chrome-pointer.c.
+ * on the bar is in chrome-pointer.c, what a finger does in chrome-touch.c,
+ * and the shadow round a floating window, by which it is resized, in
+ * chrome-edge.c.
  *
  * A program's controls (kl_titlebar_*, titlebar.c) take the title's place:
  * the navigation, a box with the location and its load, and buttons with
@@ -107,8 +109,8 @@ static void chrome_list_remove(struct keiui_chrome *chrome);
 static int chrome_subcompositor(struct keiui_chrome *chrome);
 static void chrome_destroy(struct keiui_chrome *chrome);
 static int chrome_surface(struct keiui_chrome *chrome);
+static void chrome_min_size(struct keiui_chrome *chrome, uint32_t top);
 static unsigned chrome_scale(const struct keiui_chrome *chrome);
-static struct keiui_shm_buffer *chrome_buffer(struct keiui_chrome *chrome, int width, int height);
 static int chrome_paint(struct keiui_chrome *chrome, struct keiui_shm_buffer *buffer, unsigned scale, enum chrome_button *clicked, uint32_t *pressed);
 static void chrome_buttons(struct keiui_chrome *chrome, struct kl_canvas *canvas, const struct kl_theme *theme, int width, enum chrome_button *clicked);
 static void chrome_button_icon(struct kl_canvas *canvas, enum chrome_button button, int maximized, float x, float y, kl_color ink);
@@ -370,14 +372,19 @@ keiui_chrome_configure(
 	if (chrome == NULL)
 		return;
 
-	/* Focused, and tiled to any edge. */
+	/* Focused, tiled to any edge, and being resized. */
 	chrome->active = 0;
 	chrome->tiled = 0;
+	chrome->resizing = 0;
 	state = states->data;
 	count = states->size / sizeof(uint32_t);
 	for (index = 0; index < count; index++) {
 		if (state[index] == XDG_TOPLEVEL_STATE_ACTIVATED)
 			chrome->active = 1;
+
+		/* A resize under way stretches the strips at the sides. */
+		if (state[index] == XDG_TOPLEVEL_STATE_RESIZING)
+			chrome->resizing = 1;
 
 		/* A tiled edge squares the bar's corners. */
 		if (state[index] >= CHROME_STATE_TILED_FIRST && state[index] <= CHROME_STATE_TILED_LAST)
@@ -435,6 +442,10 @@ keiui_chrome_geometry(
 	chrome->geometry_width = window->width;
 	chrome->geometry_height = window->height;
 	chrome->geometry_top = top;
+
+	/* The smallest size the compositor resizes it to counts the bar too. */
+	if (top != chrome->min_top)
+		chrome_min_size(chrome, top);
 }
 
 /*
@@ -461,8 +472,8 @@ keiui_chrome_decoration(
 }
 
 /*
- * Takes a pointer of the bar's own when the seat has one, and gives it back
- * when the seat no longer does.
+ * Takes a pointer and a touch screen of the bar's own when the seat has them,
+ * and gives them back when the seat no longer does.
  */
 void
 keiui_chrome_seat(
@@ -477,41 +488,47 @@ keiui_chrome_seat(
 	if (chrome == NULL)
 		return;
 
-	/* A seat without a pointer takes the bar's back. */
+	/* The pointer, made once and heard from the start, apart from the window's. */
 	if ((capabilities & WL_SEAT_CAPABILITY_POINTER) == 0U) {
 		keiui_chrome_pointer_drop(chrome);
-		return;
+	} else if (chrome->pointer == NULL) {
+		chrome->pointer = wl_seat_get_pointer(seat);
+		if (chrome->pointer != NULL)
+			keiui_chrome_pointer_listen(chrome);
 	}
 
-	/* Made once, and heard from the start. */
-	if (chrome->pointer != NULL)
-		return;
-
-	/* The bar's own, apart from the window's. */
-	chrome->pointer = wl_seat_get_pointer(seat);
-	if (chrome->pointer != NULL)
-		keiui_chrome_pointer_listen(chrome);
+	/* So is the touch screen. */
+	if ((capabilities & WL_SEAT_CAPABILITY_TOUCH) == 0U) {
+		keiui_chrome_touch_drop(chrome);
+	} else if (chrome->touch == NULL) {
+		chrome->touch = wl_seat_get_touch(seat);
+		if (chrome->touch != NULL)
+			keiui_chrome_touch_listen(chrome);
+	}
 }
 
 /*
- * Reports whether a surface is the window's bar, which a compositor may give
- * the keys and the text input.
+ * Reports whether a surface is the window's bar or a strip round it, which a
+ * compositor may give the keys and the text input.
  */
 int
 keiui_chrome_owns(
 	struct kl_window *window,
 	const struct wl_surface *surface)
 {
-	/* No bar, no surface, or another's. */
+	int strip;
+
+	/* No bar, no surface. */
 	if (window->chrome == NULL || surface == NULL)
 		return 0;
 
-	/* Another surface of the window's. */
-	if (surface != window->chrome->surface)
-		return 0;
-
 	/* The bar's. */
-	return 1;
+	if (surface == window->chrome->surface)
+		return 1;
+
+	/* A strip's, or another's. */
+	strip = keiui_chrome_edge_owns(window->chrome, surface);
+	return strip;
 }
 
 /*
@@ -570,6 +587,45 @@ keiui_chrome_update(
 }
 
 /*
+ * Finds a buffer of a set that the compositor has given back, remade at the
+ * size when it differs; NULL when none is free or none can be made.
+ */
+struct keiui_shm_buffer *
+keiui_chrome_buffer(
+	struct keiui_chrome *chrome,
+	struct keiui_shm_buffer *buffers,
+	int width,
+	int height)
+{
+	struct keiui_shm_buffer *buffer;
+	int index;
+	int error;
+
+	/* The first free one. */
+	for (index = 0; index < KEIUI_CHROME_BUFFERS; index++) {
+		buffer = &buffers[index];
+		if (buffer->busy)
+			continue;
+
+		/* Of the size already. */
+		if (buffer->buffer != NULL && buffer->width == width && buffer->height == height)
+			return buffer;
+
+		/* Remade at the size. */
+		keiui_shm_free(buffer);
+		error = keiui_shm_make(chrome->window, buffer, width, height);
+		if (error != 0)
+			return NULL;
+
+		/* Reports the new one. */
+		return buffer;
+	}
+
+	/* All are the compositor's still. */
+	return NULL;
+}
+
+/*
  * Reports the height the bar takes over the window: none without a bar, in
  * full screen, or when the compositor frames the window and the program has
  * no controls.
@@ -616,9 +672,16 @@ keiui_chrome_draw(
 	int error;
 	int status;
 
-	/* Something to draw, for a window with a size, and no change of the controls half made. */
+	/* For a window with a size, and no change of the controls half made. */
 	window = chrome->window;
-	if (!chrome->dirty || window->width == 0U || chrome->updating)
+	if (window->width == 0U || chrome->updating)
+		return;
+
+	/* The strips round a floating window follow it, whether the bar is drawn or not. */
+	keiui_chrome_edges_draw(chrome);
+
+	/* Something to draw. */
+	if (!chrome->dirty)
 		return;
 
 	/* No bar now: one shown before goes with the window's next frame. */
@@ -645,7 +708,7 @@ keiui_chrome_draw(
 	/* A change made while it is drawn is drawn after. */
 	chrome->dirty = 0;
 	scale = chrome_scale(chrome);
-	buffer = chrome_buffer(chrome, (int)keiui_scale_pixels(window->width, scale), (int)keiui_scale_pixels(top, scale));
+	buffer = keiui_chrome_buffer(chrome, chrome->buffers, (int)keiui_scale_pixels(window->width, scale), (int)keiui_scale_pixels(top, scale));
 	if (buffer == NULL) {
 		chrome->dirty = 1;
 		return;
@@ -808,8 +871,12 @@ chrome_destroy(
 	/* The process's list no longer finds it. */
 	chrome_list_remove(chrome);
 
-	/* The pointer, whose events name the surface. */
+	/* The pointer and the touch screen, whose events name the surfaces. */
 	keiui_chrome_pointer_drop(chrome);
+	keiui_chrome_touch_drop(chrome);
+
+	/* The strips round the window. */
+	keiui_chrome_edges_drop(chrome);
 
 	/* The surface's objects, then the surface and the buffers. */
 	if (chrome->frame != NULL)
@@ -842,6 +909,32 @@ chrome_destroy(
 	kl_ui_destroy(chrome->ui);
 	kl_text_close(&chrome->text);
 	free(chrome);
+}
+
+/*
+ * Tells the compositor the smallest size it may resize the window to: the
+ * window's own smallest size of its page, or the layer's, with the bar.
+ */
+static void
+chrome_min_size(
+	struct keiui_chrome *chrome,
+	uint32_t top)
+{
+	struct kl_window *window;
+	uint32_t width;
+	uint32_t height;
+
+	/* The page's smallest, then the bar's height on it. */
+	window = chrome->window;
+	width = window->min_width;
+	if (width == 0U)
+		width = KEIUI_CHROME_MIN_WIDTH;
+	height = window->min_height;
+	if (height == 0U)
+		height = KEIUI_CHROME_MIN_HEIGHT;
+
+	xdg_toplevel_set_min_size(window->toplevel, (int32_t)width, (int32_t)(height + top));
+	chrome->min_top = top;
 }
 
 /* Makes the bar's surface above the window's, once; 0 or an errno value. */
@@ -927,41 +1020,6 @@ chrome_scale(
 	/* Reports the screen's whole scale. */
 	scale = keiui_scale_taken((uint32_t)screen->scale * KEIUI_SCALE_ONE);
 	return scale;
-}
-
-/* Finds a buffer of the bar the compositor has given back, remade at the size when it differs; NULL when none is free or none can be made. */
-static struct keiui_shm_buffer *
-chrome_buffer(
-	struct keiui_chrome *chrome,
-	int width,
-	int height)
-{
-	struct keiui_shm_buffer *buffer;
-	int index;
-	int error;
-
-	/* The first free one. */
-	for (index = 0; index < KEIUI_CHROME_BUFFERS; index++) {
-		buffer = &chrome->buffers[index];
-		if (buffer->busy)
-			continue;
-
-		/* Of the size already. */
-		if (buffer->buffer != NULL && buffer->width == width && buffer->height == height)
-			return buffer;
-
-		/* Remade at the size. */
-		keiui_shm_free(buffer);
-		error = keiui_shm_make(chrome->window, buffer, width, height);
-		if (error != 0)
-			return NULL;
-
-		/* Reports the new one. */
-		return buffer;
-	}
-
-	/* All are the compositor's still. */
-	return NULL;
 }
 
 /*

@@ -63,7 +63,8 @@ zedBSD.  Both are described in "Where libkeiland runs" of the architecture docum
 Unlike `win32/` and `android/`, the layer does not replace the window code.  The window,
 input and presentation files of `userland/desktop/libkeiland/ui/` are already a client of
 the standard protocols, so the layer takes them as they are and adds only what an
-ordinary compositor does not give.  `linux.mk` lists the files, by name:
+ordinary compositor does not give, such as a title bar.  `linux.mk` lists the files, by
+name:
 
 - The files every layer shares and the generic Wayland client files of
   `userland/desktop/libkeiland/`.
@@ -72,6 +73,9 @@ ordinary compositor does not give.  `linux.mk` lists the files, by name:
   (the default) or `dark`, and `KEILAND_ACCENT` is one of `blue` (the default), `purple`,
   `pink`, `red`, `orange`, `yellow`, `green` and `graphite`.  It is read once; a watch
   of the appearance never calls back.
+- `chrome.c`, `chrome-pointer.c`, `chrome-touch.c`, `chrome-edge.c`, `chrome-edit.c`,
+  `chrome-field.c`, `edit-text.c`, `titlebar.c` and `titlebar-place.c`: the window's
+  title bar (below).
 - `audio-local.c`, `audio-sink.c` and `audio-clock.c`: sound (below).
 - `unsupported.c`: the stubs, generated.
 - Two files of `apps/keiland/linux/backend/`, which the layer compiles as they are: the
@@ -85,6 +89,8 @@ What works is what the standard protocols carry:
 - Windows (`xdg-shell`, with `zxdg_decoration_manager_v1` when the compositor has it),
   pointer, keyboard and touch input, drawing into `wl_shm` buffers, and drawing with
   Vulkan.
+- A title bar, with the controls a program declares (`kl_titlebar_*` in the menu and
+  controls modes; below).
 - The clipboard, drag and drop, and the primary selection (`wl_data_device_manager`,
   `zwp_primary_selection_device_manager_v1`).
 - Text input (`zwp_text_input_v3`) and tablets (`zwp_tablet_manager_v2`).  What the keys
@@ -103,9 +109,11 @@ compositor, is a stub.  The stub of a function that returns `int` returns `ENOTS
 function that returns a pointer returns `NULL`, any other value returns 0, and a `void`
 function does nothing.  A program must check the result.  The stubbed areas are:
 
-- the title bar (`kl_titlebar_*`), menus (`kl_menu_*`, `kl_window_menu_*`,
-  `kl_context_menu_*`), glass (`kl_glass_*`), the desktop surface (`kl_desktop_*`), the
-  keyboard inset (`kl_keyboard_inset_*`) and the edit operations (`kl_edit_*`);
+- the title bar's tabs and suggestions (`kl_titlebar_add_tab`, `_remove_tab`,
+  `_set_tab`, `_set_tabs_options`, `_set_suggestions`), menus (`kl_menu_*`,
+  `kl_window_menu_*`, `kl_context_menu_*`), glass (`kl_glass_*`), the desktop surface
+  (`kl_desktop_*`), the keyboard inset (`kl_keyboard_inset_*`) and the edit operations
+  (`kl_edit_*`);
 - the desktop's settings (`kl_settings_*`);
 - every system call (`kl_system_*`): Wi-Fi, Bluetooth, the phone, power, printers,
   notifications, mail and the rest.  That includes the system's audio controls
@@ -116,6 +124,36 @@ does not define is a stub and not a link error:
 
     /usr/bin/python3 -I apps/libkeiland/tools/stubs.py --layer=linux          # writes it
     /usr/bin/python3 -I apps/libkeiland/tools/stubs.py --layer=linux --check  # fails when it differs
+
+### The title bar
+
+A compositor that frames no window (GNOME, weston and the like) leaves the title bar
+to the program.  The layer draws it, as a sub-surface above the window's surface, and
+counts it in the window geometry; the program's surface and drawing stay as they are.
+
+- The bar shows the title, or the controls the program declares (navigation, a box with
+  the location and its load, buttons with labels), and at its right end the buttons that
+  minimize, maximize and close.  A box pressed is edited in place, with the clipboard
+  and the input method.
+- A drag on the bare bar moves the window, a second press soon after the first
+  maximizes it or gives its size back, and the right button asks for the compositor's
+  window menu.
+- A finger does the same on the bar: a tap presses a control or edits the box, a second
+  tap on the bare bar maximizes, and a drag of more than 10 units moves the window.
+  Fingers do not resize.
+- A floating window has a soft shadow, fainter when it is not focused.  The pointer
+  resizes the window from the 12 logical units outside it, both edges within 16 units
+  of a corner, with the matching cursor shape where the compositor offers
+  `wp_cursor_shape_manager_v1`.  The shadow is outside the window geometry.  A
+  maximized or tiled window has neither.
+- The smallest size asked of the compositor keeps a page of 360 x 120 logical units,
+  or the window's own smallest size.  It is a hint (`xdg_toplevel.set_min_size`):
+  weston's desktop shell lets a drag go below it.
+- Where the compositor frames the window (KDE, through `zxdg_decoration_manager_v1`),
+  its frame moves and resizes the window; the layer's bar holds the program's controls
+  alone, without a shadow, and there is no bar while the program declares none.
+- A full-screen window has no bar, and under Keiland's compositor, which draws the
+  title bar itself, the layer draws none.
 
 ### Building
 
