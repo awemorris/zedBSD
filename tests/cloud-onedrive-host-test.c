@@ -63,6 +63,9 @@ struct sink_buf {
 	size_t len;
 	size_t cap;
 	uint64_t expected_base;
+	unsigned heard;		/* how often the line told of bytes */
+	unsigned heard_first;	/* and how often before the sink's first bytes */
+	uint64_t heard_done;	/* the last it told */
 };
 
 struct od_env {
@@ -579,6 +582,8 @@ sink_collect(
 	size_t rel;
 
 	sb = (struct sink_buf *)context;
+	if (sb->len == 0U)
+		sb->heard_first = sb->heard;
 	CHECK(offset >= sb->expected_base);
 	rel = (size_t)(offset - sb->expected_base);
 	if (rel + length > sb->cap) {
@@ -594,6 +599,21 @@ sink_collect(
 	if (rel + length > sb->len)
 		sb->len = rel + length;
 	return 0;
+}
+
+/* Counts what a line tells while bytes arrive. */
+static void
+sink_hear(
+	void *context,
+	uint64_t done,
+	uint64_t total)
+{
+	struct sink_buf *sb;
+
+	(void)total;
+	sb = (struct sink_buf *)context;
+	sb->heard++;
+	sb->heard_done = done;
 }
 
 static void
@@ -1401,6 +1421,32 @@ test_read_faults_and_auth_isolation(void)
 
 	ctrl_call("POST", "/change", "{\"op\":\"config\",\"omit_dl\":false}", NULL);
 	ctrl_call("POST", "/plan", "[]", NULL);
+
+	/* 4l. The line tells of the bytes as they arrive, before the sink gets them all at once. */
+	{
+		static char put[300000];
+		struct cl_item large;
+		int length;
+
+		length = snprintf(put, sizeof(put), "{\"op\":\"put\",\"id\":\"RL1\",\"parent\":\"R1\",\"name\":\"large.bin\",\"kind\":\"file\",\"content\":\"%0262144d\"}", 0);
+		CHECK(length > 0 && (size_t)length < sizeof(put));
+		ctrl_call("POST", "/change", put, NULL);
+		env_round_ok(&env);
+		read_db_item(env.db, "RL1", &large);
+		CHECK(large.size == 262144ULL);
+		memset(&sb, 0, sizeof(sb));
+		memset(&out, 0, sizeof(out));
+		env.line.progress = sink_hear;
+		env.line.progress_context = &sb;
+		cl_onedrive_remote()->read(env.od, &env.line, "RL1", &large, 0ULL, large.size, sink_collect, &sb, &out);
+		env.line.progress = NULL;
+		CHECK(out.kind == OL_DONE && sb.len == 262144U);
+		CHECK(sb.heard_first >= 2U && sb.heard_done == large.size);
+		free(sb.data);
+		ol_outcome_clear(&out);
+		cl_item_clear(&large);
+	}
+
 	cl_item_clear(&ci);
 	od_env_close(&env);
 	check_zero_auth_leaks();

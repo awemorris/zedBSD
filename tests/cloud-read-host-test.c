@@ -119,6 +119,8 @@ static void send_changes(struct env *env);
 static void write_change(struct env *env, const char *id, const char *name, const unsigned char *bytes, uint64_t size);
 static void expect_not_a_payload(struct env *env, struct fake_file *file);
 static void test_read_ways(const char *base);
+static void trickle_reads(struct cl_model *model, int64_t trickle_ms, int delay_ms);
+static void test_slow_line(const char *base);
 static void test_changed_while_fetching(const char *base);
 static void test_wrong_bytes(const char *base);
 static void test_sending_and_read(const char *base);
@@ -1302,6 +1304,80 @@ test_read_ways(
 
 	free(big);
 	free(other);
+	env_close(&env);
+	cl_model_destroy(&model);
+}
+
+/* The next read's bytes come slowly, for so long on the clock, and then none for delay_ms. */
+static void
+trickle_reads(
+	struct cl_model *model,
+	int64_t trickle_ms,
+	int delay_ms)
+{
+	struct cl_model_fault fault;
+
+	memset(&fault, 0, sizeof(fault));
+	fault.active = 1;
+	fault.op_filter = 8;
+	fault.trickle_ms = trickle_ms;
+	fault.delay_ms = delay_ms;
+	cl_model_add_fault(model, &fault);
+}
+
+/* A line that brings a chunk in more than a minute is no stall while bytes come. */
+static void
+test_slow_line(
+	const char *base)
+{
+	struct cl_model model;
+	struct env env;
+	struct fake_file *file;
+	struct reading reading;
+	pthread_t thread;
+	unsigned char *bytes;
+	char id[128];
+	int64_t before;
+	int64_t now;
+
+	cl_model_init(&model, 'q', 0, 0, 0U);
+	bytes = pattern(MEBIBYTE, 3U);
+	put_big(&model, "steady.bin", bytes, MEBIBYTE, id);
+	put_big(&model, "dried.bin", bytes, MEBIBYTE, id);
+	env_open(&env, base, "slowly", &model);
+	env_round(&env);
+
+	/* Two minutes, some bytes every half a minute: one transfer brings them. */
+	CHECK(fake_open(env.session, "steady.bin", 0U, &file) == 0);
+	trickle_reads(&model, 120000LL, 0);
+	CHECK(read_all(file, bytes) == 0);
+	CHECK(model.read_count == 1U);
+	CHECK(fetch_word(&env, "stalled") == 0);
+	fake_close(file);
+
+	/* Bytes for two minutes, then none for a minute: the transfer is cancelled. */
+	CHECK(fake_open(env.session, "dried.bin", 0U, &file) == 0);
+	trickle_reads(&model, 120000LL, 20000);
+	reading.file = file;
+	reading.want = bytes;
+	before = test_mono();
+	CHECK(pthread_create(&thread, NULL, reader_thread, &reading) == 0);
+	do {
+		(void)usleep(10000U);
+		now = test_mono();
+	} while (now - before < 120000LL);
+	(void)usleep(500000U);
+	test_advance(61000LL);
+	CHECK(pthread_join(thread, NULL) == 0);
+	CHECK(reading.error == ETIMEDOUT);
+	CHECK(fetch_word(&env, "stalled") == 1);
+
+	/* The next read brings the file. */
+	CHECK(read_all(file, bytes) == 0);
+	CHECK(fetch_word(&env, "stalled") == 0);
+	fake_close(file);
+
+	free(bytes);
 	env_close(&env);
 	cl_model_destroy(&model);
 }
@@ -2996,6 +3072,7 @@ main(
 	printf("cloud-read: release_and_open_cross ok\n");
 	test_read_ways(base);
 	printf("cloud-read: read_ways ok\n");
+	test_slow_line(base);
 	test_changed_while_fetching(base);
 	printf("cloud-read: changed_while_fetching ok\n");
 	test_wrong_bytes(base);

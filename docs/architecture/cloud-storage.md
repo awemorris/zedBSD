@@ -321,7 +321,8 @@ the user asked for (`cl_fetch_whole`) and read ahead.  A request that goes on
 from the last request, or from the end of the last chunk, gets the following
 chunk read ahead.  Chunks of a `source` content come from the payload, with no
 network.  Other chunks look the item up (at most once a minute) and fail when
-its version is no longer the one opened.
+its version is no longer the one opened.  A chunk may take as long as its bytes
+keep coming (`cl_line.progress`); only a minute without one ends it.
 
 **Files asked for.**  DOWNLOAD leaves out the files already here whole (same
 size and version).  A folder, a file asked while eight or more are being
@@ -367,7 +368,7 @@ file is not left partial.
 
 **Failures** answer `ENETUNREACH` (offline; not recorded), `EACCES` (signed out,
 denied, or bytes the service does not hand over), `ENOSPC` (no room after
-evicting copies), `ETIMEDOUT` (no byte for 60 seconds; the transfer is
+evicting copies), `ETIMEDOUT` (no byte for a minute; the transfer is
 cancelled) and `EIO` otherwise, and are kept in the account's list of failed
 downloads.
 
