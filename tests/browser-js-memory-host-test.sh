@@ -27,6 +27,10 @@ check() {
 check shapes js.shape.bytes 500000 4000000
 check code js.code.bytes 3000000 6400000
 check paths mem.heap.bytes 1000000 30000000
+# Shapes made again for each change of an attribute go before the run ends, so they show in the number of collections and not in the bytes left.
+check attributes js.gc.count 1 10
+check reactive js.gc.count 1 10
+check layout js.shape.bytes 400000 1000000
 if [ "$failed" -ne 0 ]; then
 	echo "browser-js-memory-host-test: FAIL"
 	exit 1

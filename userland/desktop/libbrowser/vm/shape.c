@@ -19,7 +19,8 @@
  * transition does not hold the shape it leads to.  So a layout that no object
  * has any more is freed by the next collection that may free fixed cells,
  * which takes the transitions to it away and has the inline caches forget it
- * (vm_shapes_prune).  The older heap never frees a shape: its transitions hold.
+ * (vm_shapes_prune).  The older heap never frees a shape of the tree, which its
+ * transitions hold; no own layout (below), on no transition, is made there.
  * Keys are values: an atom, a symbol, or an int32 index.
  *
  * Deleting a key from an object of many slots adds a mark rather than

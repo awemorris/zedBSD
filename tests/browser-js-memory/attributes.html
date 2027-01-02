@@ -1,0 +1,9 @@
+<!doctype html><script>
+/* The attributes of a large object's properties change one after the other: the object keeps one shape, not one made again for each change. */
+var o = {}, i, n = 3000;
+for (i = 0; i < n; i++)
+	o["k" + i] = i;
+for (i = 0; i < n; i++)
+	Object.defineProperty(o, "k" + i, { enumerable: false });
+console.log("attributes: done " + Object.keys(o).length + " " + Object.getOwnPropertyNames(o).length);
+</script>

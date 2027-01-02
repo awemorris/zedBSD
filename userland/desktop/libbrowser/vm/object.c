@@ -22,6 +22,11 @@
  * accessor's getter or setter needs the interpreter, so a
  * get reports an accessor's cell and a set refuses to write through one.
  *
+ * Objects made the same way share a shape.  A large ordinary object whose
+ * properties change in place takes a layout of its own instead
+ * (object_takes_own), which changes where it is (vm/shape.c), so that the
+ * change takes no longer for an object of many properties.
+ *
  * What may collect here is making an object, replacing one by a larger one
  * (object_grow_slots, object_grow_elements, vm_object_replace), a native object's own
  * operations and the maker of a lazy value.  The common ways through the
@@ -33,9 +38,9 @@
  * it does (it starts no collection there, or leaves what the C stack holds
  * where it is), and the functions here rely on it that hold an object or a
  * value over the making of a shape, a symbol or a key with no pin:
- * vm_symbol_create, object_reshape, object_mark_deleted, vm_object_order_keys,
- * vm_object_map_attributes, vm_object_add_lazy_accessors (before its pin) and
- * those that call object_reshape.
+ * vm_symbol_create, object_reshape, object_make_own, object_mark_deleted,
+ * vm_object_order_keys, vm_object_map_attributes, vm_object_add_lazy_accessors
+ * (before its pin) and those that call object_reshape.
  */
 
 #define VM_SLOT_API 1
@@ -64,6 +69,13 @@ struct object_room {
 
 /* The fewest slots an object's shape lays out before a delete marks the key instead of making the path again. */
 #define OBJECT_DELETE_MARK_MIN	32U
+
+/*
+ * The fewest slots an ordinary object's shape lays out for a change of its
+ * properties to give it a layout of its own: more than OBJECT_DELETE_MARK_MIN,
+ * and enough that a library's prototypes, of a few tens, go on sharing theirs.
+ */
+#define OBJECT_OWN_MIN		64U
 
 /* What a test that replaces every object leaves in the old one's fields. */
 #define OBJECT_STALE_FILL	0x5A5A5A5AU
@@ -122,6 +134,9 @@ static int object_grow_elements(struct vm_heap *heap, const vm_value *owner, uin
 static int object_reshape(struct vm_heap *heap, struct vm_object *object, vm_value skip, vm_value change, uint32_t attributes);
 static int object_mark_deleted(struct vm_heap *heap, struct vm_object *object, vm_value key, uint32_t slot);
 static int object_pack_slots(struct vm_heap *heap, struct vm_object *object);
+static int object_takes_own(const struct vm_object *object);
+static int object_make_own(struct vm_heap *heap, struct vm_object *object, vm_value skip, vm_value change, uint32_t attributes);
+static void object_take_layout(struct vm_heap *heap, struct vm_object *object, struct vm_shape *shape, const vm_value *values, uint32_t count);
 static int object_make_found(struct vm_object *object, vm_key key, struct vm_property *property);
 static struct vm_object *object_chain_at(const vm_value *object, uint32_t depth);
 static int object_lazy_settle(struct vm_object *object, vm_key key, struct vm_property *property);
@@ -2886,7 +2901,9 @@ object_grow_elements(
 /*
  * Makes an object's shape again from the root: without the key skip, and
  * with the key change given new attributes (VM_VALUE_EMPTY for neither),
- * moving the values to their new slots.
+ * moving the values to their new slots.  An own layout takes new attributes
+ * where it is, and a large ordinary object takes a layout of its own rather
+ * than a path from the root.
  */
 static int
 object_reshape(
@@ -2905,7 +2922,28 @@ object_reshape(
 	uint32_t kept;
 	uint32_t index;
 	uint32_t wanted;
+	int is_own;
+	int takes_own;
 	int error;
+
+	/* A layout of one object alone takes new attributes where it is: no value moves. */
+	is_own = vm_shape_is_own(object->shape);
+	if (is_own && skip == VM_VALUE_EMPTY && change != VM_VALUE_EMPTY) {
+		shape = vm_shape_set_attributes(heap, object->shape, change, attributes);
+		if (shape == NULL)
+			return ENOMEM;
+		object->shape = shape;
+		return 0;
+	}
+
+	/* A large ordinary object whose property changes takes a layout of its own (the packing before freezing and ordering changes none, and goes on to a path from the root). */
+	takes_own = object_takes_own(object);
+	if (takes_own && (skip != VM_VALUE_EMPTY || change != VM_VALUE_EMPTY)) {
+		error = object_make_own(heap, object, skip, change, attributes);
+		if (error != 0)
+			return error;
+		return 0;
+	}
 
 	/* The old layout, and the values in the order they were added. */
 	count = vm_shape_count(object->shape);
@@ -2965,14 +3003,151 @@ object_reshape(
 	}
 
 	/* The values in their new places, of which there are no more than before, and the shape that names them. */
-	memcpy(vm_object_slots(object), slots, (size_t)kept * sizeof(*slots));
-	for (index = kept; index < object_slot_capacity(object); index++)
-		vm_object_slots(object)[index] = VM_VALUE_EMPTY;
-	object->shape = shape;
-	vm_write_range(heap, object, vm_object_slots(object), kept);
+	object_take_layout(heap, object, shape, slots, kept);
 	free(slots);
 
 	/* Succeeded: the object has its new layout. */
+	return 0;
+}
+
+/* Writes an object's values at their new slots, count of them, empties the rest and takes the shape that names them. */
+static void
+object_take_layout(
+	struct vm_heap *heap,
+	struct vm_object *object,
+	struct vm_shape *shape,
+	const vm_value *values,
+	uint32_t count)
+{
+	uint32_t capacity;
+	uint32_t index;
+
+	/* The values, then no value in the slots past them. */
+	memcpy(vm_object_slots(object), values, (size_t)count * sizeof(*values));
+	capacity = object_slot_capacity(object);
+	for (index = count; index < capacity; index++)
+		vm_object_slots(object)[index] = VM_VALUE_EMPTY;
+
+	/* The shape that names them. */
+	object->shape = shape;
+
+	/* The values were copied in bulk: the owner is remembered if it is old and may refer to a young cell. */
+	vm_write_range(heap, object, vm_object_slots(object), count);
+}
+
+/*
+ * Reports whether an object is to keep a layout of its own when its
+ * properties change in place: an ordinary object of at least OBJECT_OWN_MIN
+ * slots, with no native view of its properties and no value made later.
+ */
+static int
+object_takes_own(
+	const struct vm_object *object)
+{
+#if VM_HEAP_NEW
+	uint32_t slot_count;
+
+	/* An array, a function, a Proxy and the like share their layouts. */
+	if (object->cell.type != &vm_object_type || object->kind != VM_KIND_OBJECT)
+		return 0;
+
+	/* So do an object that answers for its properties itself and one with values made later. */
+	if (object->native_operations != NULL || (object->flags & VM_OBJECT_LAZY_SLOTS) != 0U)
+		return 0;
+
+	/* A few slots are cheap to make again, and shared. */
+	slot_count = vm_shape_slot_count(object->shape);
+	if (slot_count < OBJECT_OWN_MIN)
+		return 0;
+
+	/* Succeeded: the object takes a layout of its own. */
+	return 1;
+#else
+	/* The older heap's inline caches forget no dead shape, which an own layout, on no transition, would be: none is made there. */
+	UNUSED_PARAMETER(object);
+	return 0;
+#endif
+}
+
+/*
+ * Gives an object a layout of its own, without the key skip and with the key
+ * change given new attributes (VM_VALUE_EMPTY for neither), moving the values
+ * together.  ENOMEM leaves the object as it was.
+ */
+static int
+object_make_own(
+	struct vm_heap *heap,
+	struct vm_object *object,
+	vm_value skip,
+	vm_value change,
+	uint32_t attributes)
+{
+	struct vm_shape *shape;
+	vm_value *keys;
+	vm_value *slots;
+	uint32_t *old_slots;
+	uint32_t *old_attributes;
+	uint32_t count;
+	uint32_t kept;
+	uint32_t index;
+
+	/* The old layout, and the values in the order they were added. */
+	count = vm_shape_count(object->shape);
+	keys = calloc(count + 1U, sizeof(*keys));
+	old_slots = calloc(count + 1U, sizeof(*old_slots));
+	old_attributes = calloc(count + 1U, sizeof(*old_attributes));
+	slots = calloc(count + 1U, sizeof(*slots));
+	if (keys == NULL ||
+	    old_slots == NULL ||
+	    old_attributes == NULL ||
+	    slots == NULL) {
+		free(keys);
+		free(old_slots);
+		free(old_attributes);
+		free(slots);
+		return ENOMEM;
+	}
+
+	/* Fills them from the shape. */
+	vm_shape_keys(object->shape, keys, old_slots, old_attributes);
+
+	/* The keys that stay, packed in their order, with the attributes each is to have. */
+	kept = 0;
+	for (index = 0; index < count; index++) {
+		/* The key deleted is left out. */
+		if (keys[index] == skip)
+			continue;
+
+		/* The key keeps its old slot's number, from which its value is read. */
+		keys[kept] = keys[index];
+		old_slots[kept] = old_slots[index];
+		old_attributes[kept] = old_attributes[index];
+		if (keys[kept] == change)
+			old_attributes[kept] = attributes;
+		kept++;
+	}
+
+	/* The layout (nothing collects while it is made: the object and its shape, which keeps the keys, stay as they are). */
+	shape = vm_shape_own_make(heap, object->shape, keys, old_attributes, kept);
+	if (shape != NULL) {
+		for (index = 0; index < kept; index++)
+			slots[index] = vm_object_slots(object)[old_slots[index]];
+	}
+
+	/* The lists of the old layout are no longer needed. */
+	free(keys);
+	free(old_slots);
+	free(old_attributes);
+	if (shape == NULL) {
+		free(slots);
+		return ENOMEM;
+	}
+
+	/* The values in their new places, of which there are no more than before, and the shape that names them. */
+	object_take_layout(heap, object, shape, slots, kept);
+	free(slots);
+
+	/* Succeeded: the object has a layout of its own. */
 	return 0;
 }
 
@@ -3366,6 +3541,9 @@ object_lazy_layout_make(
 	uint32_t found_attributes;
 	int is_index;
 	int error;
+
+	/* The shape the layout starts from is kept for every object of it, so it is no object's alone. */
+	assert(!vm_shape_is_own(from));
 
 	/* Every number fits a lazy value, and every value fits the layout. */
 	if (count > VM_VALUE_LAZY_MAX - first)

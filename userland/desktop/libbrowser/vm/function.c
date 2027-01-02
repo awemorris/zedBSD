@@ -1981,6 +1981,8 @@ function_define_first(
 	error = vm_property_put_own(heap, object, key, value, attributes);
 	if (error != 0)
 		return error;
+	/* The next function is given this shape, so it is no object's alone (a function takes no layout of its own). */
+	assert(!vm_shape_is_own(vm_object_of(*object)->shape));
 	heap->first_shapes[which] = vm_object_of(*object)->shape;
 
 	/* Succeeded: the property is there and its shape is remembered. */
