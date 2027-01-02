@@ -56,6 +56,15 @@
 #define UI_TEXT_ORDINARY	1
 #define UI_TEXT_SECRET		2
 
+/*
+ * What a waiting input is to a widget that edits text (ui_press_typed): an
+ * input taken as it is, a key whose keymap's text is committed, and a key
+ * that types nothing with that keymap.
+ */
+#define UI_TYPED_AS_IS		0U
+#define UI_TYPED_TEXT		1U
+#define UI_TYPED_NOTHING	2U
+
 /* The evdev code of Tab, which moves the focus. */
 #define UI_KEY_TAB		15U
 
@@ -172,12 +181,18 @@ struct ui_key {
  * keyboard sent for that widget (kind): text to put in place of the
  * selection, or bytes to delete around it.  Keys and texts wait in one
  * queue so that a text field carries them out in the order they came.
+ *
+ * A key is mapped when it carries the text the compositor's keymap gives it
+ * (keiui_ui_key_mapped): text then holds that text, empty for a key that
+ * types nothing, and a text widget types it in place of the US layout's
+ * character.
  */
 struct ui_press {
 	unsigned kind;
 	uint32_t code;
 	unsigned modifiers;
 	char text[KL_WINDOW_TEXT_MAX];
+	int mapped;
 	uint32_t before;
 	uint32_t after;
 	struct ui_key target;
@@ -408,6 +423,7 @@ static void ui_drag_step(struct kl_ui *ui, uint64_t now_us);
 static void ui_content(const struct kl_ui *ui, double x, double y, double *content_x, double *content_y);
 static void ui_record(struct kl_ui *ui, enum ui_kind kind, uint32_t id, uint32_t index, unsigned flags, const struct kl_rect *rect, struct kl_scroll *scroll, struct kl_text_touch *touch);
 static void ui_focus_press(struct kl_ui *ui, const struct ui_record *record, double x, double y);
+static unsigned ui_press_typed(const struct ui_press *press);
 static void ui_focus_commit_preedit(struct kl_ui *ui, int next_valid, uint32_t next_id, uint32_t next_index);
 static void ui_keep_preedit(struct kl_ui *ui, const struct kl_window_event *event);
 static size_t ui_text_fit(const char *text, size_t length, size_t size);
@@ -1570,10 +1586,52 @@ kl_ui_key(
 	ui->keys[ui->key_count].target = ui->focus;
 	ui->keys[ui->key_count].taken = 0;
 	ui->keys[ui->key_count].from_bar = 0;
+	ui->keys[ui->key_count].mapped = 0;
+	ui->keys[ui->key_count].text[0] = '\0';
 	ui->key_count++;
 
 	/* Succeeded: the next frame carries it out. */
 	return 1;
+}
+
+/*
+ * Gives a key with the text the compositor's keymap gives it (a
+ * KL_WINDOW_KEY input of a window whose keymap is in use), as kl_ui_key
+ * does.
+ *
+ * A key that waits for the focused widget keeps the text, which a text
+ * widget types (keiui_ui_take_input); the other widgets and the application
+ * see the key.  Returns what kl_ui_key returns.
+ */
+int
+keiui_ui_key_mapped(
+	struct kl_ui *ui,
+	const struct kl_window_event *event)
+{
+	struct ui_press *press;
+	unsigned count;
+	int redraw;
+
+	/* The key, as one without a text. */
+	count = ui->key_count;
+	redraw = kl_ui_key(ui, event->code, event->pressed, event->modifiers);
+
+	/* A key that moved the focus, or went to the application at once, waits for no widget. */
+	if (ui->key_count == count)
+		return redraw;
+
+	/* A Tab that moved the focus may have queued the text being composed instead, which keeps its own text. */
+	press = &ui->keys[ui->key_count - 1U];
+	if (press->kind != KEIUI_INPUT_KEY)
+		return redraw;
+
+	/* The keymap's text waits with the key. */
+	press->mapped = 1;
+	memcpy(press->text, event->text, sizeof(press->text));
+	press->text[sizeof(press->text) - 1U] = '\0';
+
+	/* Succeeded: what the key did. */
+	return redraw;
 }
 
 /*
@@ -2213,6 +2271,15 @@ keiui_ui_set_window(
 	ui->paste = paste;
 }
 
+/* Reports the window the widgets' input is tied to, NULL before one is. */
+struct kl_window *
+keiui_ui_window(
+	const struct kl_ui *ui)
+{
+	/* The window keiui_ui_set_window tied. */
+	return ui->window;
+}
+
 /*
  * Reports the widget with the focus.  Returns 1 with its id and index, 0
  * when no widget has it.
@@ -2252,6 +2319,10 @@ keiui_ui_focus_ring(
  * came while it had the focus: a key it wants, a text to commit, or bytes
  * to delete.  Returns 1 with it, 0 when none is left for it (a key it does
  * not want stops it: the application has it first, in order).
+ *
+ * A key that types a text by the compositor's keymap is taken as that text
+ * to commit, and one that only the US layout would type is taken and
+ * dropped.
  */
 int
 keiui_ui_take_input(
@@ -2263,6 +2334,7 @@ keiui_ui_take_input(
 {
 	struct ui_press *press;
 	unsigned slot;
+	unsigned typed;
 	int wanted;
 	int same;
 
@@ -2279,8 +2351,15 @@ keiui_ui_take_input(
 		if (!same)
 			continue;
 
-		/* A key it does not want stops it. */
-		if (press->kind == KEIUI_INPUT_KEY) {
+		/* A dead key, and one composing a character with it, types nothing: it goes no further. */
+		typed = ui_press_typed(press);
+		if (typed == UI_TYPED_NOTHING) {
+			press->taken = 1;
+			continue;
+		}
+
+		/* A key it does not want stops it (one that types the keymap's text is not asked: the US layout may not have it). */
+		if (press->kind == KEIUI_INPUT_KEY && typed != UI_TYPED_TEXT) {
 			wanted = wants(press->code, press->modifiers);
 			if (!wanted)
 				return 0;
@@ -2295,6 +2374,13 @@ keiui_ui_take_input(
 		input->before = press->before;
 		input->after = press->after;
 		input->from_bar = press->from_bar;
+
+		/* The keymap's text goes in as a text to commit; a key has no bytes to delete. */
+		if (typed == UI_TYPED_TEXT) {
+			input->kind = KEIUI_INPUT_COMMIT;
+			input->before = 0U;
+			input->after = 0U;
+		}
 
 		/* Succeeded: one input for the widget. */
 		return 1;
@@ -3655,6 +3741,36 @@ ui_focus_press(
 	/* Anything else: no widget keeps the keyboard. */
 	ui_focus_commit_preedit(ui, 0, 0U, 0U);
 	ui->focus.valid = 0;
+}
+
+/* Tells what a waiting input is to a widget that edits text (UI_TYPED_*). */
+static unsigned
+ui_press_typed(
+	const struct ui_press *press)
+{
+	uint32_t character;
+	unsigned char first;
+
+	/* A text, a deletion, and a key without the keymap's text are taken as they are. */
+	if (press->kind != KEIUI_INPUT_KEY || !press->mapped)
+		return UI_TYPED_AS_IS;
+
+	/* So is a command's key. */
+	if ((press->modifiers & (KL_MOD_CTRL | KL_MOD_ALT | KL_MOD_SUPER)) != 0U)
+		return UI_TYPED_AS_IS;
+
+	/* A key that types a character by the keymap (a control character is Enter's or Tab's, not a typed one). */
+	first = (unsigned char)press->text[0];
+	if (first >= 0x20U && first != 0x7fU)
+		return UI_TYPED_TEXT;
+
+	/* One only the US layout would type (a dead key) types nothing. */
+	character = kl_key_character(press->code, press->modifiers);
+	if (character != 0U)
+		return UI_TYPED_NOTHING;
+
+	/* Succeeded: an editing key, as it is. */
+	return UI_TYPED_AS_IS;
 }
 
 /* Commits any active composition to its widget before focus moves elsewhere or clears. */

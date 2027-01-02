@@ -625,6 +625,7 @@ find_key(
 	struct shell_find *find,
 	const struct shell_event *event)
 {
+	struct kl_window_event input;
 	uint32_t key;
 	int step;
 	int ctrl;
@@ -654,7 +655,15 @@ find_key(
 	} else if ((key == KL_KEY_ENTER || key == KL_KEY_KPENTER) && !find->composing && field) {
 		find->steps += step;
 	} else {
-		(void)kl_ui_key(find->ui, key, 1, event->modifiers);
+		/* The widgets take it as the window's key, with the text the compositor's keymap gives it. */
+		memset(&input, 0, sizeof(input));
+		input.kind = KL_WINDOW_KEY;
+		input.code = key;
+		input.pressed = 1;
+		input.modifiers = event->modifiers;
+		memcpy(input.text, event->text, sizeof(input.text));
+		input.text[sizeof(input.text) - 1U] = '\0';
+		(void)kl_ui_window_input(find->ui, &input);
 	}
 
 	/* Succeeded: taken. */
