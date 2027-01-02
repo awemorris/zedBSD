@@ -9,6 +9,7 @@ include $(dir $(lastword $(MAKEFILE_LIST)))../package.mk
 # data is expanded with libz.
 UNZIP_SOURCES := \
 	userland/base/unzip/main.c \
+	userland/base/unzip/open.c \
 	userland/base/unzip/end.c \
 	userland/base/unzip/directory.c \
 	userland/base/unzip/names.c \

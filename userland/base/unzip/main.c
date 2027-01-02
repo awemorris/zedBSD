@@ -95,6 +95,7 @@ main(
 	}
 	status = unzip_names(&archive, run.charset);
 	if (status != UNZIP_SUCCESS) {
+		unzip_report("names", "out of memory");
 		unzip_close(&archive);
 		return status;
 	}
