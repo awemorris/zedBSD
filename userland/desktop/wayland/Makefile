@@ -207,6 +207,7 @@ KEILAND_SOURCES := \
 	userland/desktop/wayland/bluetooth-bar.c \
 	userland/desktop/wayland/status-draw.c \
 	userland/desktop/wayland/status-frame.c \
+	userland/desktop/wayland/status-input.c \
 	userland/desktop/wayland/status-panel.c \
 	userland/desktop/wayland/status-rules.c \
 	userland/desktop/wayland/status-top.c \

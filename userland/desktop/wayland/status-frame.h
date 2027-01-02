@@ -6,9 +6,16 @@
  */
 
 /*
- * The view of the system indicator's popup, shared by the frame's two parts:
- * status-panel.c, which opens and closes the popup, lays it out and takes
- * its input, and status-frame.c, which draws it.  Private to these two.
+ * The view of the system indicator's popup, shared by the frame's three parts.
+ * Private to them.
+ *
+ * status-panel.c holds the view, opens and closes the popup, lays it out and
+ * takes the button's presses, drags and releases.
+ * status-input.c takes the wheel, a touch pad and the keys, and has what
+ * scrolls the panes, turns the pages and moves the keyboard's focus.
+ * status-frame.c draws the popup and only reads the view.
+ *
+ * The view is written by status-panel.c and status-input.c alone.
  */
 
 #ifndef KWL_STATUS_FRAME_H
@@ -125,6 +132,8 @@ void kwl_status_fill_place(struct kwl_status_place *place, unsigned pane, const 
 int kwl_status_same_place(const struct kwl_status_place *first, const struct kwl_status_place *second);
 void kwl_status_act(struct kwl_server *server, const struct kwl_status_place *place, const struct kwl_status_item *item, int32_t x);
 int kwl_status_pane_on(int32_t x, int32_t y, unsigned *pane);
+
+/* status-input.c: what the frame asks of the ways in. */
 void kwl_status_scroll_to(struct kwl_server *server, unsigned pane, int32_t value);
 void kwl_status_go_step(struct kwl_server *server, int step, const char *via);
 unsigned kwl_status_focus_number(void);

@@ -1,7 +1,8 @@
 #!/bin/sh
 # Builds and runs the host check of the bar's popups and of the frame of the
 # system indicator's popup (userland/desktop/wayland/status-panel.c, with its
-# drawing, its rules, its drawn parts and its top pages), under the sanitizers.
+# other ways in, its drawing, its rules, its drawn parts and its top pages),
+# under the sanitizers.
 #
 #   sh tests/bar-popups-host-test.sh OUTDIR
 #
@@ -32,6 +33,7 @@ ${CC:-cc} -std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror \
 	userland/desktop/wayland/status-rules.c \
 	userland/desktop/wayland/status-draw.c \
 	userland/desktop/wayland/status-frame.c \
+	userland/desktop/wayland/status-input.c \
 	userland/desktop/wayland/status-top.c \
 	userland/desktop/wayland/plane.c \
 	-lm -o "$out/bar-popups"
