@@ -62,6 +62,7 @@ static void account_touched_clear(struct account_touched_list *list);
 static int account_tree_has_name_locked(const struct cl_account *account, const char *parent, const char *name);
 static void account_fork_uuid(const char *from, uint64_t file, char out[64]);
 static int account_became_locked(struct cl_account *account, const char *from, const char *to);
+static int account_write_of_locked(struct cl_account *account, const char *object, struct cl_write *write, int *there);
 static int account_refresh_object_locked(struct cl_account *account, const char *object, int check_renumber, int check_forget);
 static int account_apply_q_key_locked(struct cl_account *account, const char *qkey, struct account_touched_list *touched, int *wake_out);
 static int account_apply_kw_key_locked(struct cl_account *account, const char *kwkey, struct account_touched_list *touched);
@@ -1372,8 +1373,14 @@ account_became_locked(
 	/* Splits from's active write first when both from and to already have k/w. */
 	memset(&wr_from, 0, sizeof(wr_from));
 	memset(&wr_to, 0, sizeof(wr_to));
-	has_wr_from = (cl_store_write_of(account->store, from, &wr_from) == 0) ? 1 : 0;
-	has_wr_to = (cl_store_write_of(account->store, to, &wr_to) == 0) ? 1 : 0;
+	error = account_write_of_locked(account, from, &wr_from, &has_wr_from);
+	if (error != 0)
+		return error;
+	error = account_write_of_locked(account, to, &wr_to, &has_wr_to);
+	if (error != 0) {
+		cl_write_clear(&wr_from);
+		return error;
+	}
 	if (has_wr_from != 0 && has_wr_to != 0) {
 		account_fork_uuid(from, wr_from.file, fresh);
 		fork_parent = (wr_from.parent != NULL && wr_from.parent[0] != '\0') ? wr_from.parent : account->root_id;
@@ -1460,6 +1467,36 @@ account_became_locked(
 }
 
 /*
+ * Reads the active write of object and tells whether there is one.  A record
+ * that cannot be read is none; any other failure is returned, so that what
+ * the user is writing is not taken to be gone.
+ */
+static int
+account_write_of_locked(
+	struct cl_account *account,
+	const char *object,
+	struct cl_write *write,
+	int *there)
+{
+	int error;
+
+	/* Nothing is there until it has been read. */
+	memset(write, 0, sizeof(*write));
+	*there = 0;
+
+	/* None, or one that is damaged. */
+	error = cl_store_write_of(account->store, object, write);
+	if (error == ENOENT || error == EINVAL)
+		return 0;
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the caller clears the write. */
+	*there = 1;
+	return 0;
+}
+
+/*
  * Pushes the latest item, order changes, and active write for object into tree,
  * renumbering open changed files and forgetting stale unreferenced copies.
  */
@@ -1519,9 +1556,17 @@ account_refresh_object_locked(
 		gone = 0;
 		error = ol_item_get(account->db, ikey, &raw, &raw_len, &gone);
 		if (error == 0) {
-			if (gone == 0 && cl_item_read(raw, raw_len, &ci) == 0)
-				has_item = 1;
+			if (gone == 0)
+				error = cl_item_read(raw, raw_len, &ci);
 			free(raw);
+
+			/* A record that cannot be read is no item; one not read for another reason is not known to be none. */
+			if (error == 0 && gone == 0)
+				has_item = 1;
+			if (error != 0 && error != EINVAL) {
+				free(old_seen_ver);
+				return error;
+			}
 		} else if (error != ENOENT) {
 			free(old_seen_ver);
 			return error;
@@ -1554,8 +1599,13 @@ account_refresh_object_locked(
 	}
 
 	/* Reads any active k/w record for object. */
-	memset(&wr, 0, sizeof(wr));
-	has_write = (cl_store_write_of(account->store, object, &wr) == 0) ? 1 : 0;
+	error = account_write_of_locked(account, object, &wr, &has_write);
+	if (error != 0) {
+		free(changes);
+		cl_item_clear(&ci);
+		free(old_seen_ver);
+		return error;
+	}
 
 	/* Updates the visible tree, treating the 500k cap as crowded state. */
 	error = cl_tree_put(account->tree,
@@ -1883,11 +1933,16 @@ account_rebuild_locked(
 		(void)snprintf(cursor, sizeof(cursor), "%s", key);
 		has_cursor = 1;
 
-		if (account_resolve_a_target(account->db, key + 2, to_id, sizeof(to_id)) == 0) {
-			error = account_became_locked(account, key + 2, to_id);
-			if (error != 0)
-				break;
+		/* A target that is gone or cannot be read is passed over; one not read for another reason is not. */
+		error = account_resolve_a_target(account->db, key + 2, to_id, sizeof(to_id));
+		if (error == ENOENT || error == EINVAL || error == EMSGSIZE) {
+			error = 0;
+			continue;
 		}
+		if (error == 0)
+			error = account_became_locked(account, key + 2, to_id);
+		if (error != 0)
+			break;
 	}
 
 	/* Second: loads all q/ changes into cl_order. */
