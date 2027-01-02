@@ -661,6 +661,29 @@ kwl_network_panel_state(
 	}
 }
 
+/*
+ * Gives the words of the network's state without the words round its name:
+ * the joined network's name alone, and in any other state what
+ * kwl_network_panel_state says.
+ */
+void
+kwl_network_tile_words(
+	char *text,
+	size_t size)
+{
+	unsigned usable;
+	unsigned on;
+
+	/* A joined network is named by its name alone. */
+	if (network_view.state.reachable && network_view.state.wifi == KL_BACKEND_WIFI_CONNECTED) {
+		(void)snprintf(text, size, "%s", network_view.state.ssid);
+		return;
+	}
+
+	/* Anything else reads as the line beside the switch. */
+	kwl_network_panel_state(&usable, &on, text, size);
+}
+
 /* Turns the Wi-Fi on or off from the status panel, as the menu's switch does. */
 void
 kwl_network_panel_switch(

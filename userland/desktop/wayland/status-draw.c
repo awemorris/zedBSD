@@ -24,7 +24,6 @@
 
 #include "glass.h"
 #include "status-page.h"
-#include <keiland/keiland.h>
 
 #include <errno.h>
 #include <stddef.h>

@@ -3738,9 +3738,11 @@ void kwl_volume_panel_state(unsigned *value, unsigned *muted, int *sound);
 void kwl_volume_panel_slide(struct kwl_server *server, unsigned value, unsigned final);
 void kwl_volume_panel_mute(struct kwl_server *server);
 void kwl_volume_panel_open(struct kwl_server *server, unsigned slot);
+int kwl_volume_output_name(char *text, size_t size);	/* ENOENT without a chosen output */
 void kwl_network_panel_state(unsigned *usable, unsigned *on, char *text, size_t size);
 void kwl_network_panel_switch(struct kwl_server *server);
 void kwl_network_panel_open(struct kwl_server *server, unsigned slot);
+void kwl_network_tile_words(char *text, size_t size);	/* the network's state without the words round its name */
 void kwl_network_dismiss(struct kwl_server *server, const char *via);
 unsigned kwl_network_open_output(void);
 

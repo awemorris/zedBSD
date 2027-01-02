@@ -542,6 +542,44 @@ kwl_volume_audio_endpoints(
 }
 
 /*
+ * Gives the name of the chosen media output.  Returns 0, or ENOENT with an
+ * empty text when no output is chosen or the service does not list it.
+ */
+int
+kwl_volume_output_name(
+	char *text,
+	size_t size)
+{
+	const struct kl_backend_audio_endpoint *endpoint;
+	size_t index;
+
+	/* The text is empty unless the output is found. */
+	if (size > 0U)
+		text[0] = '\0';
+
+	/* No output is chosen. */
+	if (volume_view.state.output_id == 0U)
+		return ENOENT;
+
+	/* Looks for the output with the chosen number; an input may share it. */
+	for (index = 0U; index < volume_view.endpoint_count; index++) {
+		endpoint = &volume_view.endpoints[index];
+		if (endpoint->kind == KL_BACKEND_AUDIO_KIND_OUTPUT && endpoint->id == volume_view.state.output_id)
+			break;
+	}
+
+	/* The service does not list it. */
+	if (index == volume_view.endpoint_count)
+		return ENOENT;
+
+	/* Copies its name. */
+	(void)snprintf(text, size, "%s", volume_view.endpoints[index].name);
+
+	/* Succeeded: the chosen output is named. */
+	return 0;
+}
+
+/*
  * Sets the active media output and input endpoints a client asked for.
  */
 int

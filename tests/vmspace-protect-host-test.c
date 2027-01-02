@@ -44,6 +44,10 @@
  * A page is charged as dirty once, before an entry lets a store through, and
  * only the thread of a user's store is held back, with nothing held.
  *
+ * The uncounted cases change the protection of a mapping of a file the writer
+ * does not serve, where the entry alone tells of a store: the page must be
+ * marked before the entry, or the right to store, goes.
+ *
  * Each case runs in its own process, named by the argument, because a case
  * that fails may stop the kernel code under it.  A case that passes prints
  * "<name>: PASS".
@@ -292,6 +296,9 @@ static int charged_before_store;
 /* The address whose next protection change fails. */
 static uintptr_t fail_prot_address;
 
+/* Whether the file's first page has to be marked dirty before its entry changes. */
+static int marked_first;
+
 static struct fake_pte *pte_find(hal_space_t space, uintptr_t address);
 static struct fake_pte *pte_add(hal_space_t space, uintptr_t address);
 static void call_record(enum hal_call call, hal_space_t space, void *address, size_t size, uint32_t prot);
@@ -391,6 +398,22 @@ static void run_counted_hole(void);
 static void run_counted_neighbour(void);
 static void run_uncounted_neighbour(void);
 static void run_revoke_stored(void);
+static void run_uncounted_no_access_sync(void);
+static void run_uncounted_no_access_unmap(void);
+static void run_uncounted_no_access_exit(void);
+static void run_uncounted_read_only_unmap(void);
+static void run_uncounted_read_only_exit(void);
+static void run_uncounted_large(void);
+static void run_uncounted_store_kept(void);
+static void run_uncounted_never_storing(void);
+static void run_uncounted_marked_first(void);
+static void run_uncounted_take_fails(void);
+static void run_uncounted_give_fails(void);
+static void run_counted_loses_store(void);
+static struct vmspace *uncounted_stored(uint32_t prot);
+static struct vmspace *uncounted_new(uint32_t prot);
+static void protect(struct vmspace *vm, size_t size, uint32_t prot);
+static void file_page_expect(int dirty);
 
 /* The cases by the name the command line gives. */
 static const struct test_case cases[] = {
@@ -450,6 +473,18 @@ static const struct test_case cases[] = {
 	{ "counted-neighbour", run_counted_neighbour },
 	{ "uncounted-neighbour", run_uncounted_neighbour },
 	{ "revoke-stored", run_revoke_stored },
+	{ "uncounted-no-access-sync", run_uncounted_no_access_sync },
+	{ "uncounted-no-access-unmap", run_uncounted_no_access_unmap },
+	{ "uncounted-no-access-exit", run_uncounted_no_access_exit },
+	{ "uncounted-read-only-unmap", run_uncounted_read_only_unmap },
+	{ "uncounted-read-only-exit", run_uncounted_read_only_exit },
+	{ "uncounted-large", run_uncounted_large },
+	{ "uncounted-store-kept", run_uncounted_store_kept },
+	{ "uncounted-never-storing", run_uncounted_never_storing },
+	{ "uncounted-marked-first", run_uncounted_marked_first },
+	{ "uncounted-take-fails", run_uncounted_take_fails },
+	{ "uncounted-give-fails", run_uncounted_give_fails },
+	{ "counted-loses-store", run_counted_loses_store },
 	{ "stored-as-before", run_stored_as_before },
 };
 
@@ -612,6 +647,8 @@ hal_space_unmap(
 	size_t offset;
 
 	call_record(CALL_UNMAP, space, address, size, 0);
+	if (marked_first)
+		file_page_expect(1);
 	if (fail_unmap_address != 0 &&
 	    space == fail_unmap_space &&
 	    (uintptr_t)address == fail_unmap_address) {
@@ -649,6 +686,8 @@ hal_space_prot_query(
 		call_record(CALL_QUERY, space, address, size, attributes);
 	else
 		call_record(CALL_PROT, space, address, size, attributes);
+	if (marked_first)
+		file_page_expect(1);
 	if ((attributes & RIGHTS) == 0) {
 		zero_refused++;
 		return HAL_ERR_INVALID;
@@ -3937,6 +3976,287 @@ run_revoke_stored(
 	file_page.writeback_budget = NULL;
 	file_page.flags &= ~(VM_OBJECT_PAGE_BUSY | VM_OBJECT_PAGE_DIRTY | VM_OBJECT_PAGE_STORED);
 	store_clean_check();
+}
+
+/* A sync writes a store that came before all access was taken from its mapping. */
+static void
+run_uncounted_no_access_sync(
+	void)
+{
+	struct vmspace *vm;
+	uint32_t observed;
+	int error;
+
+	vm = uncounted_stored(0);
+
+	/* What a sync goes by: what the mapping tells, and the page's own mark. */
+	file_page.flags |= VM_OBJECT_PAGE_BUSY;
+	error = vmspace_object_page_write_protect(&file_page, &observed);
+	CHECK(error == 0);
+	file_page.flags &= ~VM_OBJECT_PAGE_BUSY;
+	if ((observed & HAL_SPACE_PAGE_DIRTY) == 0)
+		file_page_expect(1);
+	CHECK(vm->regions != NULL);
+}
+
+/* A store is on record when its mapping is unmapped after all access was taken from it. */
+static void
+run_uncounted_no_access_unmap(
+	void)
+{
+	struct vmspace *vm;
+	int error;
+
+	vm = uncounted_stored(0);
+	error = vmspace_unmap(vm, BASE, 2 * PAGE_SIZE);
+	CHECK(error == 0);
+	CHECK(file_page.mapping_count == 0);
+	file_page_expect(1);
+}
+
+/* A store is on record when its space ends after all access was taken from its mapping. */
+static void
+run_uncounted_no_access_exit(
+	void)
+{
+	struct vmspace *vm;
+
+	vm = uncounted_stored(0);
+	vmspace_put(vm);
+	CHECK(file_page.mapping_count == 0);
+	file_page_expect(1);
+}
+
+/* A store is on record when its mapping is unmapped after write was taken from it. */
+static void
+run_uncounted_read_only_unmap(
+	void)
+{
+	struct vmspace *vm;
+	int error;
+
+	vm = uncounted_stored(HAL_SPACE_READ);
+	error = vmspace_unmap(vm, BASE, 2 * PAGE_SIZE);
+	CHECK(error == 0);
+	CHECK(file_page.mapping_count == 0);
+	file_page_expect(1);
+}
+
+/* A store is on record when its space ends after write was taken from its mapping. */
+static void
+run_uncounted_read_only_exit(
+	void)
+{
+	struct vmspace *vm;
+
+	vm = uncounted_stored(HAL_SPACE_READ);
+	vmspace_put(vm);
+	CHECK(file_page.mapping_count == 0);
+	file_page_expect(1);
+}
+
+/* A mapping too large to be changed in runs records its stores the same way. */
+static void
+run_uncounted_large(
+	void)
+{
+	struct vmspace *vm;
+	struct vm_region *region;
+	int error;
+
+	vm = uncounted_new(HAL_SPACE_READ);
+	error = vmspace_unmap(vm, BASE, 2 * PAGE_SIZE);
+	CHECK(error == 0);
+	error = vmspace_map_file_shared(vm, BASE, 65U * PAGE_SIZE, HAL_SPACE_READ, &fake_file, 0, 65U * PAGE_SIZE, &region);
+	CHECK(error == 0);
+	region->max_prot |= HAL_SPACE_WRITE;
+	region->prot = HAL_SPACE_READ | HAL_SPACE_WRITE;
+	fault(vm, BASE, HAL_SPACE_READ);
+	user_store(vm, BASE, 7);
+	protect(vm, 65U * PAGE_SIZE, HAL_SPACE_READ);
+	error = vmspace_unmap(vm, BASE, 65U * PAGE_SIZE);
+	CHECK(error == 0);
+	file_page_expect(1);
+}
+
+/* A change that leaves the right to store records nothing yet: the entry still tells. */
+static void
+run_uncounted_store_kept(
+	void)
+{
+	struct vmspace *vm;
+	int error;
+
+	vm = uncounted_stored(HAL_SPACE_WRITE);
+	file_page_expect(0);
+	error = vmspace_unmap(vm, BASE, 2 * PAGE_SIZE);
+	CHECK(error == 0);
+	file_page_expect(1);
+}
+
+/* A mapping that could not store leaves its page clean. */
+static void
+run_uncounted_never_storing(
+	void)
+{
+	struct vmspace *vm;
+
+	/* A region without write. */
+	vm = uncounted_new(HAL_SPACE_READ);
+	fault(vm, BASE, HAL_SPACE_READ);
+	protect(vm, 2 * PAGE_SIZE, 0);
+	file_page_expect(0);
+
+	/* A page whose first store would still fault. */
+	protect(vm, 2 * PAGE_SIZE, HAL_SPACE_READ | HAL_SPACE_WRITE);
+	mark_cow(vm, BASE);
+	protect(vm, 2 * PAGE_SIZE, 0);
+	file_page_expect(0);
+}
+
+/* The page is marked before its entry changes, so that a store in between is covered. */
+static void
+run_uncounted_marked_first(
+	void)
+{
+	struct vmspace *vm;
+
+	vm = uncounted_new(HAL_SPACE_READ | HAL_SPACE_WRITE);
+	fault(vm, BASE, HAL_SPACE_READ);
+	marked_first = 1;
+	protect(vm, 2 * PAGE_SIZE, HAL_SPACE_READ);
+
+	/* The same when the entry goes. */
+	marked_first = 0;
+	protect(vm, 2 * PAGE_SIZE, HAL_SPACE_READ | HAL_SPACE_WRITE);
+	file_page.flags &= ~VM_OBJECT_PAGE_DIRTY;
+	marked_first = 1;
+	protect(vm, 2 * PAGE_SIZE, 0);
+	marked_first = 0;
+}
+
+/* A change that fails while it takes write leaves the mapping as it was, and no store unrecorded. */
+static void
+run_uncounted_take_fails(
+	void)
+{
+	struct vmspace *vm;
+	uint32_t prot;
+	int error;
+
+	vm = uncounted_new(HAL_SPACE_READ | HAL_SPACE_WRITE);
+	fault(vm, BASE, HAL_SPACE_READ);
+	user_store(vm, BASE, 7);
+	fail_prot_address = BASE;
+	error = vmspace_protect(vm, BASE, 2 * PAGE_SIZE, HAL_SPACE_READ);
+	CHECK(error != 0);
+	prot = pte_prot(vm, BASE);
+	CHECK(prot == (HAL_SPACE_READ | HAL_SPACE_WRITE));
+	vmspace_put(vm);
+	file_page_expect(1);
+}
+
+/* A change that fails after it gave write to a page records what may have been stored meanwhile. */
+static void
+run_uncounted_give_fails(
+	void)
+{
+	struct vmspace *vm;
+	struct fake_pte *pte;
+	int error;
+
+	/* Two pages mapped for reading and then without access: the change maps both again. */
+	vm = uncounted_new(HAL_SPACE_READ);
+	fault(vm, BASE + PAGE_SIZE, HAL_SPACE_READ);
+	fault(vm, BASE, HAL_SPACE_READ);
+	protect(vm, 2 * PAGE_SIZE, 0);
+	file_page_expect(0);
+
+	/* The file's first page comes first in the region and takes write, and the second is refused. */
+	CHECK(page_of(vm, BASE) == region_of(vm, BASE)->pages);
+	fail_map_address = BASE + PAGE_SIZE;
+	error = vmspace_protect(vm, BASE, 2 * PAGE_SIZE, HAL_SPACE_READ | HAL_SPACE_WRITE);
+	CHECK(error == ENOMEM);
+	pte = pte_find(vm->space, BASE);
+	CHECK(pte == NULL);
+	file_page_expect(1);
+	CHECK((object_page_at(&file_object, (off_t)PAGE_SIZE)->flags & VM_OBJECT_PAGE_DIRTY) == 0);
+}
+
+/* A page the writer counts is charged once however its mapping loses write. */
+static void
+run_counted_loses_store(
+	void)
+{
+	struct vmspace *vm;
+	int error;
+
+	vm = counted_new();
+	fault(vm, BASE, HAL_SPACE_WRITE);
+	CHECK(store_charges == 1);
+	protect(vm, 2 * PAGE_SIZE, HAL_SPACE_READ);
+	protect(vm, 2 * PAGE_SIZE, 0);
+	protect(vm, 2 * PAGE_SIZE, HAL_SPACE_READ | HAL_SPACE_WRITE);
+	fault(vm, BASE, HAL_SPACE_WRITE);
+	error = vmspace_unmap(vm, BASE, 2 * PAGE_SIZE);
+	CHECK(error == 0);
+	CHECK(store_charges == 1);
+	CHECK(file_page.writeback_budget == &store_budget);
+	file_page_expect(1);
+	store_clean_check();
+}
+
+/* Stores into the file's first page through a mapping nothing counts, which then gets a protection. */
+static struct vmspace *
+uncounted_stored(
+	uint32_t prot)
+{
+	struct vmspace *vm;
+
+	vm = uncounted_new(HAL_SPACE_READ | HAL_SPACE_WRITE);
+	fault(vm, BASE, HAL_SPACE_READ);
+	user_store(vm, BASE, 7);
+	file_page_expect(0);
+	protect(vm, 2 * PAGE_SIZE, prot);
+	return vm;
+}
+
+/* Maps two pages of the fake file, with their storage, on a mount the writer does not serve. */
+static struct vmspace *
+uncounted_new(
+	uint32_t prot)
+{
+	struct vmspace *vm;
+
+	vm = hole_new(prot);
+	hole_pages[0] = 0;
+	hole_pages[1] = 0;
+	stores_counted = 0;
+	return vm;
+}
+
+/* Changes the protection of a range at BASE, which must succeed. */
+static void
+protect(
+	struct vmspace *vm,
+	size_t size,
+	uint32_t prot)
+{
+	int error;
+
+	error = vmspace_protect(vm, BASE, size, prot);
+	CHECK(error == 0);
+}
+
+/* Checks whether the file's first page is marked to be written back. */
+static void
+file_page_expect(
+	int dirty)
+{
+	int marked;
+
+	marked = (file_page.flags & VM_OBJECT_PAGE_DIRTY) != 0;
+	CHECK(marked == dirty);
 }
 
 /* Maps two pages of the fake file, with their storage, on a mount the writer serves. */
