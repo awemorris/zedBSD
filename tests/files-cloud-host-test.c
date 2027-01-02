@@ -7,7 +7,8 @@
 
 /*
  * Host tests for Files' cloud storage badges, sidebar cloud places,
- * away-file read suppression, mark priority, and download requests.
+ * away-file read suppression, mark priority, download requests, and many
+ * download and free-space requests asked at once.
  */
 
 #include "files.h"
@@ -43,6 +44,12 @@
 #define TEST_OP_DOWNLOAD	262U
 #define TEST_OP_FREE		263U
 
+/* The most DOWNLOAD and FREE requests Files has out at once. */
+#define TEST_OP_SENT_MAX	16U
+
+/* How many numbered requests the fake server keeps the arrival of. */
+#define TEST_SEEN_MAX		128U
+
 /* Canvas dimensions for rendering tests. */
 #define TEST_WIDTH		1120
 #define TEST_HEIGHT		720
@@ -64,6 +71,15 @@ struct test_sha256 {
 	uint64_t bits;
 	uint8_t buf[64];
 	size_t used;
+};
+
+/*
+ * A DOWNLOAD or FREE request the fake server has taken and not yet answered.
+ */
+struct held_op {
+	uint64_t client_id;
+	uint32_t request;
+	unsigned op;
 };
 
 /*
@@ -102,6 +118,15 @@ struct fake_server {
 	char last_download_path[FM_PATH_MAX];
 	char last_free_path[FM_PATH_MAX];
 	int64_t marks_times[16];
+	/* While hold_ops is set, DOWNLOAD and FREE are kept; release_count lets that many go. */
+	int hold_ops;
+	struct held_op held[TEST_SEEN_MAX];
+	unsigned held_count;
+	unsigned release_count;
+	char held_free_reply[128];
+	/* The numbers of the paths named q-N, in the order they arrived. */
+	unsigned op_seen[TEST_SEEN_MAX];
+	unsigned op_seen_count;
 };
 
 /* Cumulative check and failure counters. */
@@ -115,6 +140,11 @@ static struct kl_canvas test_canvas;
 static struct kl_canvas test_ref_canvas;
 static uint32_t *test_pixels;
 static uint32_t *test_ref_pixels;
+
+/* What the window's status pill has said since the last hear_reset. */
+static unsigned heard_count;
+static unsigned heard_offline;
+static char heard_last[512];
 
 /* Open-call interception state for away_is_never_read. */
 static pthread_mutex_t open_watch_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -163,6 +193,9 @@ static int mkdir_p(const char *path);
 static int make_sparse_file(const char *path, off_t size);
 static int make_filled_file(const char *path, const char *content);
 static int write_cached_thumb(const char *cache_root, const char *file_path, const struct stat *st);
+static void server_record_op(const struct ol_control_request *req);
+static void server_hold_op(const struct ol_control_request *req);
+static void server_release_ops(void);
 static void *server_thread(void *arg);
 static int server_start(const char *home_dir, const char *mounts_json, const char *marks_json);
 static void server_stop(void);
@@ -191,6 +224,18 @@ static void send_status(const char *first, const char *second);
 static void wait_status(const char *first);
 static void check_group_row(const char *name, const char *label, unsigned mark, int quiet);
 static void test_cloud_group(struct kl_text *text, const char *work_dir);
+static void hear_reset(void);
+static void hear(void);
+static void hear_for(unsigned ms);
+static unsigned seen_now(void);
+static void hear_until_seen(unsigned count);
+static void hear_until_said(void);
+static void hold_ops(const char *free_reply);
+static void release_ops(unsigned count);
+static void answer_ops(void);
+static void ask_numbered(const char *folder, unsigned count, int download);
+static int seen_in_order(unsigned count);
+static void test_queued_requests(struct kl_text *text, const char *work_dir);
 
 /* Intercepts open() calls inside the watched cloud folder. */
 int
@@ -678,6 +723,85 @@ write_cached_thumb(
 	return 0;
 }
 
+/* Records the number of a request whose path is named q-N, in arrival order; the lock is held. */
+static void
+server_record_op(
+	const struct ol_control_request *req)
+{
+	struct mj_value *root;
+	const char *path_arg;
+	const char *name;
+	unsigned number;
+	int error;
+	int taken;
+
+	/* A request without JSON has no path. */
+	if (req->json == NULL)
+		return;
+
+	/* Reads the request's JSON. */
+	root = NULL;
+	error = ol_json_parse(req->json, req->length, &root);
+	if (error != 0)
+		return;
+
+	/* Finds the number in the last part of the path. */
+	path_arg = ol_json_text(root, "path");
+	name = NULL;
+	if (path_arg != NULL)
+		name = strrchr(path_arg, '/');
+	number = 0U;
+	taken = 0;
+	if (name != NULL)
+		taken = sscanf(name + 1, "q-%u", &number);
+
+	/* Keeps the number of a numbered path. */
+	if (taken == 1 && test_server.op_seen_count < TEST_SEEN_MAX) {
+		test_server.op_seen[test_server.op_seen_count] = number;
+		test_server.op_seen_count++;
+	}
+	mj_free(root);
+}
+
+/* Keeps a request to be answered when released; the lock is held. */
+static void
+server_hold_op(
+	const struct ol_control_request *req)
+{
+	/* A request past the room is left unanswered, which the checks would show. */
+	if (test_server.held_count >= TEST_SEEN_MAX)
+		return;
+
+	/* Keeps what the reply needs. */
+	test_server.held[test_server.held_count].client_id = req->client_id;
+	test_server.held[test_server.held_count].request = req->request;
+	test_server.held[test_server.held_count].op = req->op;
+	test_server.held_count++;
+}
+
+/* Answers as many kept requests as were released, oldest first; the lock is held. */
+static void
+server_release_ops(void)
+{
+	const struct held_op *held;
+
+	/* Answers and drops the oldest, one release at a time. */
+	while (test_server.release_count > 0U && test_server.held_count > 0U) {
+		held = &test_server.held[0];
+
+		/* FREE gets the reply set for it; DOWNLOAD succeeds. */
+		if (held->op == TEST_OP_FREE) {
+			(void)ol_control_server_reply(test_server.server, held->client_id, OL_OP_RESULT, held->request,
+						      test_server.held_free_reply, strlen(test_server.held_free_reply));
+		} else {
+			(void)ol_control_server_reply_error(test_server.server, held->client_id, held->request, 0);
+		}
+		test_server.held_count--;
+		test_server.release_count--;
+		memmove(&test_server.held[0], &test_server.held[1], test_server.held_count * sizeof(test_server.held[0]));
+	}
+}
+
 /* Runs the fake cloudsync control server poll loop on a background thread. */
 static void *
 server_thread(
@@ -731,9 +855,17 @@ server_thread(
 		now_ms = test_now_ms();
 		(void)ol_control_server_step(test_server.server, fds, nfds, now_ms, status_json, strlen(status_json));
 
+		(void)pthread_mutex_lock(&test_server.lock);
+		server_release_ops();
+		(void)pthread_mutex_unlock(&test_server.lock);
+
 		while (ol_control_server_take(test_server.server, &req) != 0) {
 			(void)pthread_mutex_lock(&test_server.lock);
-			if (req.op == TEST_OP_MOUNTS) {
+			if (req.op == TEST_OP_DOWNLOAD || req.op == TEST_OP_FREE)
+				server_record_op(&req);
+			if (test_server.hold_ops != 0 && (req.op == TEST_OP_DOWNLOAD || req.op == TEST_OP_FREE)) {
+				server_hold_op(&req);
+			} else if (req.op == TEST_OP_MOUNTS) {
 				test_server.mounts_calls++;
 				(void)ol_control_server_reply(test_server.server, req.client_id, OL_OP_RESULT, req.request,
 							      test_server.mounts_json, strlen(test_server.mounts_json));
@@ -899,6 +1031,11 @@ server_start(
 	test_server.download_silent = 0;
 	test_server.last_download_path[0] = '\0';
 	test_server.last_free_path[0] = '\0';
+	test_server.hold_ops = 0;
+	test_server.held_count = 0U;
+	test_server.release_count = 0U;
+	test_server.held_free_reply[0] = '\0';
+	test_server.op_seen_count = 0U;
 	snprintf(test_server.status_json, sizeof(test_server.status_json), "{\"kind\":\"cloud\",\"accounts\":[]}");
 	test_server.status_pending = 0;
 	snprintf(test_server.mounts_json, sizeof(test_server.mounts_json), "%s", mounts_json);
@@ -2959,6 +3096,363 @@ test_cloud_group(
 	fm_app_release(&test_app);
 }
 
+/* Forgets what the status pill has said. */
+static void
+hear_reset(void)
+{
+	heard_count = 0U;
+	heard_offline = 0U;
+	heard_last[0] = '\0';
+	test_app.message[0] = '\0';
+}
+
+/* Takes the words on the status pill, if any, and clears them so the next are counted. */
+static void
+hear(void)
+{
+	int differs;
+
+	/* Nothing is shown. */
+	if (test_app.message[0] == '\0')
+		return;
+	heard_count++;
+
+	/* The offline words are counted apart. */
+	differs = strcmp(test_app.message, "You are offline.");
+	if (differs == 0)
+		heard_offline++;
+
+	/* Keeps the words and clears the pill. */
+	snprintf(heard_last, sizeof(heard_last), "%s", test_app.message);
+	test_app.message[0] = '\0';
+}
+
+/* Ticks for ms milliseconds, hearing after each tick. */
+static void
+hear_for(
+	unsigned ms)
+{
+	uint64_t start;
+	uint64_t now;
+
+	/* Ticks until the time has passed, once at least. */
+	start = (uint64_t)test_now_ms();
+	for (;;) {
+		now = (uint64_t)test_now_ms();
+		fm_ui_tick(&test_app, now);
+		hear();
+		if (now - start >= ms)
+			break;
+		sleep_ms(5U);
+	}
+}
+
+/* Reads how many numbered requests the server has taken. */
+static unsigned
+seen_now(void)
+{
+	unsigned count;
+
+	(void)pthread_mutex_lock(&test_server.lock);
+	count = test_server.op_seen_count;
+	(void)pthread_mutex_unlock(&test_server.lock);
+	return count;
+}
+
+/* Ticks until the server has taken count numbered requests, or for five seconds. */
+static void
+hear_until_seen(
+	unsigned count)
+{
+	uint64_t deadline;
+	unsigned seen;
+
+	/* Ticks in short steps until the count or the time is reached. */
+	deadline = (uint64_t)test_now_ms() + 5000U;
+	seen = seen_now();
+	while ((uint64_t)test_now_ms() < deadline && seen < count) {
+		hear_for(5U);
+		seen = seen_now();
+	}
+}
+
+/* Ticks until the status pill has said something, or for five seconds. */
+static void
+hear_until_said(void)
+{
+	uint64_t deadline;
+
+	/* Ticks in short steps until words come or the time is up. */
+	deadline = (uint64_t)test_now_ms() + 5000U;
+	while ((uint64_t)test_now_ms() < deadline && heard_count == 0U)
+		hear_for(5U);
+}
+
+/* Makes the server keep DOWNLOAD and FREE, answering FREE with free_reply when released. */
+static void
+hold_ops(
+	const char *free_reply)
+{
+	(void)pthread_mutex_lock(&test_server.lock);
+	test_server.hold_ops = 1;
+	snprintf(test_server.held_free_reply, sizeof(test_server.held_free_reply), "%s", free_reply);
+	(void)pthread_mutex_unlock(&test_server.lock);
+}
+
+/* Lets the server answer count of the requests it keeps. */
+static void
+release_ops(
+	unsigned count)
+{
+	(void)pthread_mutex_lock(&test_server.lock);
+	test_server.release_count += count;
+	(void)pthread_mutex_unlock(&test_server.lock);
+}
+
+/* Answers all kept requests and every later one as it comes. */
+static void
+answer_ops(void)
+{
+	(void)pthread_mutex_lock(&test_server.lock);
+	test_server.hold_ops = 0;
+	test_server.release_count = TEST_SEEN_MAX;
+	(void)pthread_mutex_unlock(&test_server.lock);
+}
+
+/* Asks to download or free folder/q-000 onward, count of them, with no tick between. */
+static void
+ask_numbered(
+	const char *folder,
+	unsigned count,
+	int download)
+{
+	char path[FM_PATH_MAX];
+	unsigned i;
+
+	/* Asks one after another, hearing what each one says at once. */
+	for (i = 0U; i < count; i++) {
+		snprintf(path, sizeof(path), "%s/q-%03u", folder, i);
+
+		/* The kind of request asked. */
+		if (download != 0)
+			(void)fm_cloud_download(&test_app, path);
+		else
+			(void)fm_cloud_free(&test_app, path);
+		hear();
+	}
+}
+
+/* Tells whether the server took exactly q-000 onward, count of them, once each and in order. */
+static int
+seen_in_order(
+	unsigned count)
+{
+	unsigned i;
+	int in_order;
+
+	(void)pthread_mutex_lock(&test_server.lock);
+
+	/* As many as asked must have arrived. */
+	in_order = 0;
+	if (test_server.op_seen_count == count)
+		in_order = 1;
+
+	/* Each stands at its own place. */
+	for (i = 0U; in_order != 0 && i < count; i++) {
+		/* One out of place fails the whole. */
+		if (test_server.op_seen[i] != i)
+			in_order = 0;
+	}
+
+	(void)pthread_mutex_unlock(&test_server.lock);
+	return in_order;
+}
+
+/*
+ * Test 12: more DOWNLOAD and FREE requests than the send queue takes are kept
+ * and sent in order as replies come, the other requests still go, and a
+ * daemon that stops drops those waiting.
+ */
+static void
+test_queued_requests(
+	struct kl_text *text,
+	const char *work_dir)
+{
+	static const char *const none_here = "Nothing here takes up space on this computer.";
+	static const char *const nothing_freed = "{\"error\":0,\"count\":0,\"busy\":0}";
+	char home_dir[FM_PATH_MAX];
+	char onedrive[FM_PATH_MAX];
+	char local_dir[FM_PATH_MAX];
+	char p_file[FM_PATH_MAX];
+	char mounts_json[2048];
+	struct fm_location location;
+	uint64_t deadline;
+	unsigned i;
+	unsigned mounts;
+	int early;
+	int index;
+	int marked;
+
+	snprintf(home_dir, sizeof(home_dir), "%s/12", work_dir);
+	snprintf(onedrive, sizeof(onedrive), "%s/Cloud/OneDrive", home_dir);
+	snprintf(local_dir, sizeof(local_dir), "%s/Local", home_dir);
+	snprintf(p_file, sizeof(p_file), "%s/a.txt", onedrive);
+	check("t12_mkdir", mkdir_p(onedrive) == 0 && mkdir_p(local_dir) == 0);
+	check("t12_file", make_filled_file(p_file, "aaaa") == 0);
+	setenv("HOME", home_dir, 1);
+	snprintf(mounts_json, sizeof(mounts_json),
+		 "{\"mounts\":[{\"account\":\"a1\",\"service\":\"OneDrive\",\"path\":\"%s\"}]}", onedrive);
+
+	/* Forty FREE: all arrive once, in order, and the sum speaks once at the end. */
+	check("t12_free_srv", server_start(home_dir, mounts_json, "{\"moving\":[],\"failed\":[]}") == 0);
+	check("t12_free_app", fm_app_init(&test_app, text, onedrive) == 0);
+	wait_cloud_ready(&test_app);
+	hold_ops(nothing_freed);
+	hear_reset();
+	ask_numbered(onedrive, 40U, 0);
+	hear_until_seen(TEST_OP_SENT_MAX);
+	hear_for(200U);
+	check("t12_free_16_out", seen_now() == TEST_OP_SENT_MAX);
+	early = 0;
+	for (i = 0U; i < 39U; i++) {
+		release_ops(1U);
+		if (i + TEST_OP_SENT_MAX < 40U)
+			hear_until_seen(i + TEST_OP_SENT_MAX + 1U);
+		else
+			hear_for(40U);
+		if (heard_count != 0U)
+			early = 1;
+	}
+	check("t12_free_silent_before_last", early == 0);
+	release_ops(1U);
+	hear_until_said();
+	hear_for(200U);
+	check("t12_free_40_in_order", seen_in_order(40U) != 0);
+	check("t12_free_said_once", heard_count == 1U && strcmp(heard_last, none_here) == 0);
+	check("t12_free_not_offline", heard_offline == 0U);
+	server_stop();
+	fm_app_release(&test_app);
+
+	/* A hundred DOWNLOAD: sixteen out at once, each reply letting one more go. */
+	check("t12_down_srv", server_start(home_dir, mounts_json, "{\"moving\":[],\"failed\":[]}") == 0);
+	check("t12_down_app", fm_app_init(&test_app, text, onedrive) == 0);
+	wait_cloud_ready(&test_app);
+	hold_ops(nothing_freed);
+	hear_reset();
+	ask_numbered(onedrive, 100U, 1);
+	hear_until_seen(TEST_OP_SENT_MAX);
+	hear_for(300U);
+	check("t12_down_16_out", seen_now() == TEST_OP_SENT_MAX);
+	release_ops(4U);
+	hear_until_seen(TEST_OP_SENT_MAX + 4U);
+	hear_for(300U);
+	check("t12_down_4_more", seen_now() == TEST_OP_SENT_MAX + 4U);
+	answer_ops();
+	hear_until_seen(100U);
+	hear_for(200U);
+	check("t12_down_100_in_order", seen_in_order(100U) != 0);
+	check("t12_down_quiet", heard_count == 0U);
+	server_stop();
+	fm_app_release(&test_app);
+
+	/* With forty FREE waiting, MARKS still goes and its reply is taken. */
+	check("t12_marks_srv", server_start(home_dir, mounts_json, "{\"moving\":[],\"failed\":[]}") == 0);
+	check("t12_marks_app", fm_app_init(&test_app, text, onedrive) == 0);
+	wait_cloud_ready(&test_app);
+	hear_for(100U);
+	hold_ops(nothing_freed);
+	ask_numbered(onedrive, 40U, 0);
+	hear_until_seen(TEST_OP_SENT_MAX);
+	(void)pthread_mutex_lock(&test_server.lock);
+	snprintf(test_server.marks_json, sizeof(test_server.marks_json), "{\"moving\":[],\"failed\":[\"a.txt\"]}");
+	snprintf(test_server.notify_account, sizeof(test_server.notify_account), "%s", "a1");
+	test_server.notify_seq = 20U;
+	test_server.notify_pending = 1;
+	(void)pthread_mutex_unlock(&test_server.lock);
+	marked = 0;
+	deadline = (uint64_t)test_now_ms() + 4000U;
+	while ((uint64_t)test_now_ms() < deadline && marked == 0) {
+		hear_for(10U);
+		index = find_entry_index(&test_app, "a.txt");
+		if (index >= 0 && fm_cloud_mark(&test_app, &test_app.tabs[0]->listing.entries[index]) == FM_CLOUD_FAILED)
+			marked = 1;
+	}
+	check("t12_marks_answered_while_waiting", marked != 0 && seen_now() == TEST_OP_SENT_MAX);
+	answer_ops();
+	hear_until_seen(40U);
+	check("t12_marks_rest_follows", seen_in_order(40U) != 0);
+	server_stop();
+	fm_app_release(&test_app);
+
+	/* The daemon stops with requests waiting: told once, and none of them goes to the next. */
+	check("t12_stop_srv", server_start(home_dir, mounts_json, "{\"moving\":[],\"failed\":[]}") == 0);
+	check("t12_stop_app", fm_app_init(&test_app, text, onedrive) == 0);
+	wait_cloud_ready(&test_app);
+	hold_ops("{\"error\":0,\"count\":3,\"busy\":1}");
+	hear_reset();
+	ask_numbered(onedrive, 40U, 0);
+	hear_until_seen(TEST_OP_SENT_MAX);
+	release_ops(3U);
+	hear_until_seen(TEST_OP_SENT_MAX + 3U);
+	hear_for(100U);
+	server_stop();
+	hear_until_said();
+	hear_for(300U);
+	check("t12_stop_offline_once", heard_count == 1U && heard_offline == 1U);
+	check("t12_stop_srv_again", server_start(home_dir, mounts_json, "{\"moving\":[],\"failed\":[]}") == 0);
+	mounts = 0U;
+	deadline = (uint64_t)test_now_ms() + 12000U;
+	while ((uint64_t)test_now_ms() < deadline && mounts == 0U) {
+		hear_for(10U);
+		(void)pthread_mutex_lock(&test_server.lock);
+		mounts = test_server.mounts_calls;
+		(void)pthread_mutex_unlock(&test_server.lock);
+	}
+	hear_for(500U);
+	check("t12_stop_reconnected", mounts != 0U);
+	check("t12_stop_old_not_sent", seen_now() == 0U);
+	hold_ops(nothing_freed);
+	hear_reset();
+	ask_numbered(onedrive, 1U, 0);
+	hear_until_seen(1U);
+	release_ops(1U);
+	hear_until_said();
+	check("t12_stop_sum_anew", heard_count == 1U && strcmp(heard_last, none_here) == 0);
+	server_stop();
+	fm_app_release(&test_app);
+
+	/* The window leaves the cloud right after asking: the rest is still sent. */
+	check("t12_leave_srv", server_start(home_dir, mounts_json, "{\"moving\":[],\"failed\":[]}") == 0);
+	check("t12_leave_app", fm_app_init(&test_app, text, onedrive) == 0);
+	wait_cloud_ready(&test_app);
+	hold_ops(nothing_freed);
+	hear_reset();
+	ask_numbered(onedrive, 40U, 0);
+	memset(&location, 0, sizeof(location));
+	location.kind = FM_LOCATION_FOLDER;
+	snprintf(location.path, sizeof(location.path), "%s", local_dir);
+	fm_ui_go(&test_app, &location);
+	hear_for(100U);
+	answer_ops();
+	hear_until_seen(40U);
+	hear_for(200U);
+	check("t12_leave_all_sent", seen_in_order(40U) != 0);
+	check("t12_leave_offline_never", heard_offline == 0U);
+	server_stop();
+	fm_app_release(&test_app);
+
+	/* Closing with requests waiting frees them (the leak check is the sanitizer's). */
+	check("t12_end_srv", server_start(home_dir, mounts_json, "{\"moving\":[],\"failed\":[]}") == 0);
+	check("t12_end_app", fm_app_init(&test_app, text, onedrive) == 0);
+	wait_cloud_ready(&test_app);
+	hold_ops(nothing_freed);
+	ask_numbered(onedrive, 40U, 0);
+	hear_until_seen(TEST_OP_SENT_MAX);
+	check("t12_end_waiting", seen_now() == TEST_OP_SENT_MAX);
+	fm_app_release(&test_app);
+	server_stop();
+}
+
 /* Entry point for the cloud files host tests. */
 int
 main(
@@ -3003,6 +3497,7 @@ main(
 	test_context_menu_combinations(&text, argv[3]);
 	test_folder_actions(&text, argv[3]);
 	test_cloud_group(&text, argv[3]);
+	test_queued_requests(&text, argv[3]);
 
 	kl_text_close(&text);
 	kl_canvas_release(&test_canvas);

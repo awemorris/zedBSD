@@ -38,6 +38,12 @@
 #define CLOUD_TRASH_BATCH_MAX		64U
 #define CLOUD_TRASH_BYTES_MAX		32768U
 
+/*
+ * Download and free-space requests out at once: half of the watcher's send
+ * queue, whose other half is left to MOUNTS, MARKS, FRONT and TRASH.
+ */
+#define CLOUD_OP_SENT_MAX		16U
+
 /* Limits and timing intervals in milliseconds. */
 #define CLOUD_MARKS_MAX			512U
 #define CLOUD_MARKS_INTERVAL_MS		1000LL
@@ -57,13 +63,14 @@
 #define CLOUD_COLOR_BORDER		KL_RGBA(0x0f1a33, 55)
 
 /*
- * In-flight single-path control request (download or free space).
+ * A single-path request (download or free space), kept from its asking to its
+ * reply in fm_cloud's op_reqs, which owns it.
  */
 struct cloud_op_req {
-	uint32_t request;
+	uint32_t request;		/* the number it was sent with; 0: not sent yet */
 	unsigned op;
 	int folder;			/* 1: path was a folder of the listing when it was asked */
-	char path[FM_PATH_MAX];
+	char *path;
 	struct cloud_op_req *next;
 };
 
@@ -101,11 +108,17 @@ struct fm_cloud {
 	size_t moving_count;
 	char *failed[CLOUD_MARKS_MAX];
 	size_t failed_count;
-	uint32_t download_req;
 	char download_path[FM_PATH_MAX];
 	char download_error[160];
 	int mounts_dirty;
+	/*
+	 * The single-path requests in the order asked, those sent before those
+	 * waiting.  op_reqs_tail is the link the next one goes into, and
+	 * op_sent counts those sent and not yet answered.
+	 */
 	struct cloud_op_req *op_reqs;
+	struct cloud_op_req **op_reqs_tail;
+	unsigned op_sent;
 	/*
 	 * What the FREE requests still in op_reqs and those already answered
 	 * with them have freed and kept, and whether one of them told an error.
@@ -160,9 +173,14 @@ static int cloud_is_folder(const struct fm_app *app, const char *path);
 static void cloud_parse_trash(struct fm_app *app, struct cloud_trash_batch *batch, const char *json);
 static const char *cloud_mount_service(const struct fm_cloud *cloud, const char *path);
 static void cloud_reload_active(struct fm_app *app);
-static void cloud_add_op_req(struct fm_cloud *cloud, uint32_t request, unsigned op, int folder, const char *path);
+static int cloud_ask(struct fm_cloud *cloud, unsigned op, int folder, const char *path);
+static void cloud_send_op_reqs(struct fm_app *app, struct fm_cloud *cloud);
+static int cloud_send_op_req(struct fm_cloud *cloud, const struct cloud_op_req *node, uint32_t *request);
+static void cloud_finish_op_req(struct fm_app *app, struct fm_cloud *cloud, struct cloud_op_req *node, const char *json);
+static struct cloud_op_req *cloud_unlink_op_req(struct fm_cloud *cloud, struct cloud_op_req **link);
 static struct cloud_op_req *cloud_take_op_req(struct fm_cloud *cloud, uint32_t request);
 static void cloud_free_op_reqs(struct fm_cloud *cloud);
+static void cloud_free_op_req(struct cloud_op_req *node);
 static void cloud_free_trash_batch(struct cloud_trash_batch *batch);
 static void cloud_drain_trash_fallback(struct fm_app *app, struct fm_cloud *cloud);
 static void cloud_free_trash_reqs(struct fm_cloud *cloud);
@@ -203,6 +221,11 @@ fm_cloud_begin(
 	cloud = calloc(1, sizeof(*cloud));
 	if (cloud == NULL)
 		return ENOMEM;
+
+	/* The first request asked goes into the empty list's head. */
+	cloud->op_reqs_tail = &cloud->op_reqs;
+
+	/* Gives the window its cloud state and what asks of it. */
 	app->cloud = cloud;
 	app->cloud_inside = fm_cloud_inside;
 	app->cloud_trash = fm_cloud_trash;
@@ -476,6 +499,9 @@ fm_cloud_tick(
 		free(answer_json);
 	}
 
+	/* Sends requests still waiting into the room the replies made, whatever folder is shown. */
+	cloud_send_op_reqs(app, cloud);
+
 	/* Tracks the single visible folder for MARKS and 45-second FRONT updates. */
 	location = cloud_visible_location(app);
 	inside = 0;
@@ -647,9 +673,11 @@ fm_cloud_path_away(
 }
 
 /*
- * Sends a download request for path to the cloud sync daemon.
+ * Sends a download request for path to the cloud sync daemon, or keeps it to
+ * be sent after those asked before it.
  *
- * Returns 0 if queued, ENOTCONN if no daemon is connected, or an errno value.
+ * Returns 0 if sent or waiting, ENOTCONN if no daemon is connected, or an
+ * errno value.
  */
 int
 fm_cloud_download(
@@ -657,11 +685,7 @@ fm_cloud_download(
 	const char *path)
 {
 	struct fm_cloud *cloud;
-	struct mj_value *root;
 	const char *words;
-	char *payload;
-	size_t length;
-	uint32_t request;
 	int folder;
 	int error;
 
@@ -681,41 +705,28 @@ fm_cloud_download(
 		return ENOTCONN;
 	}
 
-	/* Formats the download request JSON safely. */
-	root = mj_new(MJ_OBJECT);
-	if (root == NULL)
-		return ENOMEM;
-	error = ol_json_set_text(root, "path", path);
-	if (error != 0) {
-		mj_free(root);
-		return error;
-	}
-	payload = NULL;
-	length = 0U;
-	error = ol_json_write(root, &payload, &length);
-	mj_free(root);
-	if (error != 0)
-		return error;
-
-	/* Queues op 262 to the cloud daemon. */
-	request = 0U;
-	error = ol_watch_send(cloud->watch, 0U, CLOUD_OP_DOWNLOAD, payload, &request);
-	free(payload);
+	/* Keeps the request behind those asked before it. */
+	error = cloud_ask(cloud, CLOUD_OP_DOWNLOAD, folder, path);
 	if (error != 0) {
 		snprintf(cloud->download_error, sizeof(cloud->download_error), "%s", words);
 		app->dirty = 1;
 		return error;
 	}
-	cloud->download_req = request;
-	cloud_add_op_req(cloud, request, CLOUD_OP_DOWNLOAD, folder, path);
+
+	/* Sends what there is room for; the rest goes as replies come. */
+	cloud_send_op_reqs(app, cloud);
 	app->dirty = 1;
 
-	/* Succeeded: download request queued. */
+	/* Succeeded: the download request is sent or waits its turn. */
 	return 0;
 }
 
 /*
- * Sends a free-space request for path (op 263) to the cloud sync daemon.
+ * Sends a free-space request for path (op 263) to the cloud sync daemon, or
+ * keeps it to be sent after those asked before it.
+ *
+ * Returns 0 if sent or waiting, ENOTCONN if no daemon is connected, or an
+ * errno value.
  */
 int
 fm_cloud_free(
@@ -723,10 +734,6 @@ fm_cloud_free(
 	const char *path)
 {
 	struct fm_cloud *cloud;
-	struct mj_value *root;
-	char *payload;
-	size_t length;
-	uint32_t request;
 	int folder;
 	int pending;
 	int error;
@@ -740,41 +747,25 @@ fm_cloud_free(
 		return ENOTCONN;
 	}
 
-	/* Formats {"path": path}. */
-	root = mj_new(MJ_OBJECT);
-	if (root == NULL)
-		return ENOMEM;
-	error = ol_json_set_text(root, "path", path);
-	if (error != 0) {
-		mj_free(root);
-		return error;
-	}
-	payload = NULL;
-	length = 0U;
-	error = ol_json_write(root, &payload, &length);
-	mj_free(root);
-	if (error != 0)
-		return error;
+	/* The reply is told as a folder's or as a file's. */
+	folder = cloud_is_folder(app, path);
 
-	/* Queues op 263 asynchronously and handles errors upon reply. */
-	request = 0U;
-	error = ol_watch_send(cloud->watch, 0U, CLOUD_OP_FREE, payload, &request);
-	free(payload);
+	/* Keeps the request behind those asked before it. */
+	error = cloud_ask(cloud, CLOUD_OP_FREE, folder, path);
 	if (error != 0) {
 		/* These words stay over the sum of the requests still out. */
 		pending = cloud_free_pending(cloud);
 		if (pending != 0)
 			cloud->free_failed = 1;
-		fm_ui_message(app, kl_tr("You are offline."));
+		fm_ui_message(app, kl_tr("Could not free up space."));
 		return error;
 	}
 
-	/* The reply is told as a folder's or as a file's. */
-	folder = cloud_is_folder(app, path);
-	cloud_add_op_req(cloud, request, CLOUD_OP_FREE, folder, path);
+	/* Sends what there is room for; the rest goes as replies come. */
+	cloud_send_op_reqs(app, cloud);
 	app->dirty = 1;
 
-	/* Succeeded: free request queued. */
+	/* Succeeded: the free request is sent or waits its turn. */
 	return 0;
 }
 
@@ -1324,7 +1315,6 @@ cloud_handle_answer(
 	struct cloud_op_req *op_req;
 	struct cloud_trash_batch **prev;
 	struct cloud_trash_batch *batch;
-	int folder;
 
 	/* Matches reply request IDs against outstanding requests. */
 	if (request == cloud->mounts_req) {
@@ -1341,20 +1331,7 @@ cloud_handle_answer(
 	/* Dispatches per-request download/free operations cleanly even when several are queued. */
 	op_req = cloud_take_op_req(cloud, request);
 	if (op_req != NULL) {
-		if (request == cloud->download_req)
-			cloud->download_req = 0U;
-		if (op_req->op == CLOUD_OP_DOWNLOAD)
-			cloud_parse_download(app, cloud, op_req->path, op_req->folder, json);
-		else if (op_req->op == CLOUD_OP_FREE)
-			cloud_parse_free(app, cloud, op_req->folder, json);
-		free(op_req);
-		return;
-	}
-
-	if (request == cloud->download_req) {
-		cloud->download_req = 0U;
-		folder = cloud_is_folder(app, cloud->download_path);
-		cloud_parse_download(app, cloud, cloud->download_path, folder, json);
+		cloud_finish_op_req(app, cloud, op_req, json);
 		return;
 	}
 
@@ -1965,61 +1942,228 @@ cloud_reload_active(
 		fm_ui_reload(app, app->tabs[app->tab_index]);
 }
 
-/* Tracks a pending single-path download or free-space request ID. */
-static void
-cloud_add_op_req(
+/* Puts a download or free-space request, not yet sent, at the end of the list. */
+static int
+cloud_ask(
 	struct fm_cloud *cloud,
-	uint32_t request,
 	unsigned op,
 	int folder,
 	const char *path)
 {
 	struct cloud_op_req *node;
 
+	/* Allocates the request. */
 	node = calloc(1, sizeof(*node));
 	if (node == NULL)
-		return;
-	node->request = request;
+		return ENOMEM;
+
+	/* Copies the path, which the listing may drop before the request is sent. */
+	node->path = strdup(path);
+	if (node->path == NULL) {
+		free(node);
+		return ENOMEM;
+	}
+
+	/* Records what is asked. */
 	node->op = op;
 	node->folder = folder;
-	snprintf(node->path, sizeof(node->path), "%s", path);
-	node->next = cloud->op_reqs;
-	cloud->op_reqs = node;
+
+	/* Appends it, so that requests go in the order asked. */
+	*cloud->op_reqs_tail = node;
+	cloud->op_reqs_tail = &node->next;
+
+	/* Succeeded: the list owns the request. */
+	return 0;
 }
 
-/* Removes and returns the matching pending single-path request node, if tracked. */
+/*
+ * Sends the waiting requests in the order asked while there is room for them.
+ * One that cannot be sent at all is told as one no reply came for.
+ */
+static void
+cloud_send_op_reqs(
+	struct fm_app *app,
+	struct fm_cloud *cloud)
+{
+	struct cloud_op_req **link;
+	struct cloud_op_req *node;
+	uint32_t request;
+	int error;
+
+	/* Nothing goes out without a daemon. */
+	if (cloud->watch == NULL || cloud->running == 0)
+		return;
+
+	/* Walks from the head past those sent to those waiting. */
+	link = &cloud->op_reqs;
+	while (*link != NULL && cloud->op_sent < CLOUD_OP_SENT_MAX) {
+		/* A request with a number is out already. */
+		node = *link;
+		if (node->request != 0U) {
+			link = &node->next;
+			continue;
+		}
+
+		/* Sends it; a full send queue is tried again at a later tick, in the same order. */
+		request = 0U;
+		error = cloud_send_op_req(cloud, node, &request);
+		if (error == EAGAIN)
+			return;
+
+		/* A sent request waits for the reply with its number. */
+		if (error == 0) {
+			node->request = request;
+			cloud->op_sent++;
+			link = &node->next;
+			continue;
+		}
+
+		/*
+		 * Takes it out before its failure is told, as the sum of FREE looks
+		 * at the list, and walks it from the head again afterwards.
+		 */
+		node = cloud_unlink_op_req(cloud, link);
+		cloud_finish_op_req(app, cloud, node, NULL);
+		link = &cloud->op_reqs;
+	}
+}
+
+/* Sends one request as {"path": path} and gives the number it was queued with. */
+static int
+cloud_send_op_req(
+	struct fm_cloud *cloud,
+	const struct cloud_op_req *node,
+	uint32_t *request)
+{
+	struct mj_value *root;
+	char *payload;
+	size_t length;
+	int error;
+
+	/* Builds the object with the path. */
+	root = mj_new(MJ_OBJECT);
+	if (root == NULL)
+		return ENOMEM;
+	error = ol_json_set_text(root, "path", node->path);
+	if (error != 0) {
+		mj_free(root);
+		return error;
+	}
+
+	/* Writes it out as text. */
+	payload = NULL;
+	length = 0U;
+	error = ol_json_write(root, &payload, &length);
+	mj_free(root);
+	if (error != 0)
+		return error;
+
+	/* Queues it to the cloud daemon. */
+	error = ol_watch_send(cloud->watch, 0U, node->op, payload, request);
+	free(payload);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the request is on its way. */
+	return 0;
+}
+
+/* Tells the reply of a request taken out of the list (NULL: none came) and frees it. */
+static void
+cloud_finish_op_req(
+	struct fm_app *app,
+	struct fm_cloud *cloud,
+	struct cloud_op_req *node,
+	const char *json)
+{
+	/* A download and a free-space request have their own words. */
+	if (node->op == CLOUD_OP_DOWNLOAD)
+		cloud_parse_download(app, cloud, node->path, node->folder, json);
+	else if (node->op == CLOUD_OP_FREE)
+		cloud_parse_free(app, cloud, node->folder, json);
+
+	/* The request is over. */
+	cloud_free_op_req(node);
+}
+
+/* Takes the request at link out of the list and returns it. */
+static struct cloud_op_req *
+cloud_unlink_op_req(
+	struct fm_cloud *cloud,
+	struct cloud_op_req **link)
+{
+	struct cloud_op_req *node;
+
+	/* Joins the list over the request. */
+	node = *link;
+	*link = node->next;
+
+	/* The list ends earlier when the last one went. */
+	if (node->next == NULL)
+		cloud->op_reqs_tail = link;
+
+	/* Cuts the request loose from those after it. */
+	node->next = NULL;
+
+	/* Succeeded: the caller owns the request. */
+	return node;
+}
+
+/* Removes and returns the sent request the reply numbered request answers, if tracked. */
 static struct cloud_op_req *
 cloud_take_op_req(
 	struct fm_cloud *cloud,
 	uint32_t request)
 {
-	struct cloud_op_req **prev;
+	struct cloud_op_req **link;
 	struct cloud_op_req *node;
 
-	for (prev = &cloud->op_reqs; *prev != NULL; prev = &(*prev)->next) {
-		node = *prev;
-		if (node->request == request) {
-			*prev = node->next;
-			node->next = NULL;
+	/* No reply answers a request not sent yet, whose number is zero. */
+	if (request == 0U)
+		return NULL;
+
+	/* Looks for the request with that number. */
+	for (link = &cloud->op_reqs; *link != NULL; link = &(*link)->next) {
+		/* Takes the one sent with the reply's number. */
+		if ((*link)->request == request) {
+			node = cloud_unlink_op_req(cloud, link);
+
+			/* An answered request leaves room for a waiting one. */
+			cloud->op_sent--;
 			return node;
 		}
 	}
+
+	/* The reply is of another kind of request. */
 	return NULL;
 }
 
-/* Frees all pending single-path requests, and with them the sum of their FREE replies. */
+/* Frees all single-path requests, sent and waiting, and with them the sum of their FREE replies. */
 static void
 cloud_free_op_reqs(
 	struct fm_cloud *cloud)
 {
-	struct cloud_op_req *next;
+	struct cloud_op_req *node;
 
+	/* Drops each request from the head. */
 	while (cloud->op_reqs != NULL) {
-		next = cloud->op_reqs->next;
-		free(cloud->op_reqs);
-		cloud->op_reqs = next;
+		node = cloud_unlink_op_req(cloud, &cloud->op_reqs);
+		cloud_free_op_req(node);
 	}
+
+	/* No request is out any more, and the sum starts anew. */
+	cloud->op_sent = 0U;
 	cloud_free_forget(cloud);
+}
+
+/* Frees one request and its copied path. */
+static void
+cloud_free_op_req(
+	struct cloud_op_req *node)
+{
+	/* Releases the path before the request that holds it. */
+	free(node->path);
+	free(node);
 }
 
 /* Frees one trash batch record and its copied paths. */

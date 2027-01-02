@@ -679,7 +679,7 @@ static const struct wl_message xdg_positioner_requests[] = {
 
 /* Exposes the immutable selected xdg_positioner protocol description. */
 const struct wl_interface xdg_positioner_interface = {
-	"xdg_positioner", 3, 10, xdg_positioner_requests,
+	"xdg_positioner", 4, 10, xdg_positioner_requests,
 	0, NULL
 };
 
@@ -871,7 +871,7 @@ static const struct wl_message xdg_popup_events[] = {
 
 /* Exposes the immutable selected xdg_popup protocol description. */
 const struct wl_interface xdg_popup_interface = {
-	"xdg_popup", 3, 3, xdg_popup_requests,
+	"xdg_popup", 4, 3, xdg_popup_requests,
 	3, xdg_popup_events
 };
 

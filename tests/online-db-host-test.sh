@@ -29,9 +29,10 @@ TSAN_FLAGS="$BASE_FLAGS -fsanitize=thread -fno-sanitize-recover=all"
 	"$ROOT/userland/desktop/libonline/db.c" \
 	-o "$OUT/online-db-asan" -pthread
 
-# Test-hook build under ASan+UBSan for compaction SIGKILL and ENOSPC/EIO injection.
+# Test-hook build under ASan+UBSan for compaction SIGKILL and ENOSPC/EIO injection,
+# and for the key packs the churn scenario counts and refuses.
 # shellcheck disable=SC2086
-"$CC" $ASAN_FLAGS -DOL_DB_TEST_HOOKS -I"$ROOT" \
+"$CC" $ASAN_FLAGS -DOL_DB_TEST_HOOKS -DOL_DB_TEST_PACK_HOOK -I"$ROOT" \
 	"$ROOT/tests/online-db-host-test.c" \
 	"$ROOT/userland/desktop/libonline/db.c" \
 	-o "$OUT/online-db-hooks" -pthread
@@ -91,6 +92,7 @@ run_case "$OUT/online-db-smallmax" file_max       file_max
 run_case "$OUT/online-db-oom"      oom            oom
 run_case "$OUT/online-db-hooks"    compact_kill   compact_kill
 run_case "$OUT/online-db-hooks"    faults         faults
+run_case "$OUT/online-db-hooks"    churn          churn
 run_case "$OUT/online-db-asan"     concurrent     concurrent
 run_case "$OUT/online-db-tsan"     tsan           tsan
 # Performance printout is informational and does not affect pass/fail.

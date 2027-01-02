@@ -22,6 +22,9 @@
  *   concurrent     - 10-second multi-process writer and reader across compactions
  *   tsan           - 4-thread concurrent access on shared writer and reader handles
  *   perf           - 100,000-entry throughput and reopen latency measurements
+ *   churn          - ten rounds of 50,000 puts, deletion of half and 50,000 more puts,
+ *                    checked against a model on the writer, a refreshing reader and a
+ *                    freshly opened one
  *   compact_kill   - SIGKILL at every compaction stage (test-hook build)
  *   faults         - injected ENOSPC/EIO on pwrite, fsync and ftruncate (test-hook build)
  */
@@ -40,6 +43,14 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+
+/* The size of the churn scenario, and the byte counts its keys take in an index. */
+#define CHURN_ROUNDS		10U
+#define CHURN_BATCH		50000U
+#define CHURN_KEYS		(2U * CHURN_ROUNDS * CHURN_BATCH)
+#define CHURN_LETTERS		26U
+#define CHURN_KEY_EXTRA		3U
+#define CHURN_PACK_FLOOR	65536U
 
 /*
  * Shared state passed to worker threads in the multi-thread concurrency scenario.
@@ -64,6 +75,26 @@ struct broken_watch_ctx {
 };
 
 /*
+ * What the churn scenario believes the table holds.
+ *
+ * Numbered keys are never reused, so one flag per number says whether the key
+ * is live; each one-letter key remembers the round that last put it.  used and
+ * waste count the key bytes the writer's index should hold, from the rule that
+ * each key takes two bytes of length, its bytes and a NUL.
+ */
+struct churn_model {
+	unsigned char *alive;
+	unsigned next;
+	int letters[CHURN_LETTERS];
+	size_t used;
+	size_t waste;
+	unsigned packs;
+	unsigned refusals;	/* packs refused so far */
+	unsigned first_round;	/* the round of the first pack */
+	int denied;		/* the next pack due is to be refused */
+};
+
+/*
  * Fault-injection state used only in the test-hook build.
  *
  * Accessed only on the single thread of the compact_kill and faults scenarios.
@@ -80,6 +111,18 @@ static int hook_fsync_calls;
 static int hook_fsync_noop;
 static int hook_ftruncate_fail;
 static int hook_rename_calls;
+#endif
+
+#ifdef OL_DB_TEST_PACK_HOOK
+/*
+ * The packs the database has asked to make: how many, the key bytes the last
+ * one saw, and whether the next is to be refused for lack of memory.  Only the
+ * single-threaded churn scenario touches these.
+ */
+static unsigned churn_pack_calls;
+static size_t churn_pack_used;
+static size_t churn_pack_waste;
+static int churn_pack_deny;
 #endif
 
 #ifdef OL_DB_WRAP_ALLOC
@@ -116,6 +159,17 @@ static void *tsan_refresh_worker(void *arg);
 static void *tsan_writer_worker(void *arg);
 static int scenario_tsan(const char *dir);
 static int scenario_perf(const char *dir);
+static size_t churn_key(unsigned number, char *key);
+static int churn_put_new(struct churn_model *model, struct ol_batch *batch, unsigned count);
+static int churn_put_letters(struct churn_model *model, struct ol_batch *batch, unsigned round);
+static int churn_delete_half(struct churn_model *model, struct ol_batch *batch);
+static int churn_commit(struct churn_model *model, struct ol_db *writer, struct ol_db *reader, struct ol_batch *batch);
+static int churn_verify(struct ol_db *db, const struct churn_model *model);
+static int churn_verify_one(struct ol_db *db, const char *after, char *key, size_t room, const char *expected, const char *value);
+static int scenario_churn(const char *dir);
+#ifdef OL_DB_TEST_PACK_HOOK
+int ol_db_test_pack(size_t used, size_t waste);
+#endif
 #ifdef OL_DB_TEST_HOOKS
 extern uint32_t ol_db_test_crc32_update(uint32_t crc, const unsigned char *data, size_t length);
 static int copy_file(const char *src, const char *dst);
@@ -378,6 +432,11 @@ main(
 	cmp = strcmp(name, "perf");
 	if (cmp == 0) {
 		result = scenario_perf(dir);
+		return result;
+	}
+	cmp = strcmp(name, "churn");
+	if (cmp == 0) {
+		result = scenario_churn(dir);
 		return result;
 	}
 #ifdef OL_DB_TEST_HOOKS
@@ -2618,6 +2677,457 @@ scenario_perf(
 	       (unsigned long long)single_ms);
 	return 0;
 }
+
+/* Writes the name of numbered key number and returns its length, now and then the longest allowed. */
+static size_t
+churn_key(
+	unsigned number,
+	char *key)
+{
+	size_t length;
+	size_t wanted;
+
+	/* Starts with the number at a fixed width, so the keys sort by number. */
+	(void)snprintf(key, OL_DB_KEY_MAX + 1U, "k%07u", number);
+	length = strlen(key);
+
+	/* Pads the name to a varying length, and every thousandth or so to the limit. */
+	wanted = length + number % 23U;
+	if (number % 1009U == 5U)
+		wanted = OL_DB_KEY_MAX;
+	memset(key + length, 'x', wanted - length);
+	key[wanted] = '\0';
+
+	/* The length of the name. */
+	return wanted;
+}
+
+/* Queues puts of the next count numbered keys. */
+static int
+churn_put_new(
+	struct churn_model *model,
+	struct ol_batch *batch,
+	unsigned count)
+{
+	char key[OL_DB_KEY_MAX + 1U];
+	char value[16];
+	size_t length;
+	unsigned i;
+	unsigned number;
+	int error;
+
+	/* Gives out new numbers and records each as live. */
+	for (i = 0U; i < count; i++) {
+		number = model->next;
+		length = churn_key(number, key);
+		(void)snprintf(value, sizeof(value), "n%u", number);
+		error = ol_batch_put(batch, key, value, strlen(value));
+		if (error != 0)
+			return error;
+		model->alive[number] = 1U;
+		model->used += length + CHURN_KEY_EXTRA;
+		model->next++;
+	}
+
+	/* Succeeded: the puts are queued. */
+	return 0;
+}
+
+/* Queues puts of every one-letter key, with the round as the value. */
+static int
+churn_put_letters(
+	struct churn_model *model,
+	struct ol_batch *batch,
+	unsigned round)
+{
+	char key[2];
+	char value[16];
+	unsigned i;
+	int error;
+
+	/* Puts each letter, which takes room anew only when it was absent. */
+	(void)snprintf(value, sizeof(value), "r%u", round);
+	for (i = 0U; i < CHURN_LETTERS; i++) {
+		key[0] = (char)('A' + (int)i);
+		key[1] = '\0';
+		error = ol_batch_put(batch, key, value, strlen(value));
+		if (error != 0)
+			return error;
+		if (model->letters[i] < 0)
+			model->used += 1U + CHURN_KEY_EXTRA;
+		model->letters[i] = (int)round;
+	}
+
+	/* Succeeded: the puts are queued. */
+	return 0;
+}
+
+/* Queues the deletion of every other live numbered key and of every other letter. */
+static int
+churn_delete_half(
+	struct churn_model *model,
+	struct ol_batch *batch)
+{
+	char key[OL_DB_KEY_MAX + 1U];
+	size_t length;
+	unsigned seen;
+	unsigned number;
+	unsigned i;
+	int error;
+
+	/* Deletes the first, third, fifth and so on of the live numbered keys. */
+	seen = 0U;
+	for (number = 0U; number < model->next; number++) {
+		if (model->alive[number] == 0U)
+			continue;
+		seen++;
+		if (seen % 2U == 0U)
+			continue;
+		length = churn_key(number, key);
+		error = ol_batch_delete(batch, key);
+		if (error != 0)
+			return error;
+		model->alive[number] = 0U;
+		model->waste += length + CHURN_KEY_EXTRA;
+	}
+
+	/* Deletes every other letter. */
+	for (i = 1U; i < CHURN_LETTERS; i += 2U) {
+		if (model->letters[i] < 0)
+			continue;
+		key[0] = (char)('A' + (int)i);
+		key[1] = '\0';
+		error = ol_batch_delete(batch, key);
+		if (error != 0)
+			return error;
+		model->letters[i] = -1;
+		model->waste += 1U + CHURN_KEY_EXTRA;
+	}
+
+	/* Succeeded: the deletions are queued. */
+	return 0;
+}
+
+/*
+ * Commits a batch on the writer, checks that it packed its keys exactly when
+ * the dead bytes passed both bounds, and brings the reader up to date.
+ */
+static int
+churn_commit(
+	struct churn_model *model,
+	struct ol_db *writer,
+	struct ol_db *reader,
+	struct ol_batch *batch)
+{
+	unsigned changed;
+	unsigned calls;
+	int due;
+	int error;
+
+	/* Commits, counting only the packs of the writer's own commit. */
+	calls = 0U;
+#ifdef OL_DB_TEST_PACK_HOOK
+	calls = churn_pack_calls;
+#endif
+	error = ol_db_commit(writer, batch);
+	if (error != 0) {
+		fprintf(stderr, "churn: commit failed: %d\n", error);
+		return 1;
+	}
+
+	/* A pack is due once the dead bytes are more than half of those used and more than 64 KB. */
+	due = 0;
+	if (model->waste > model->used / 2U && model->waste > CHURN_PACK_FLOOR)
+		due = 1;
+
+#ifdef OL_DB_TEST_PACK_HOOK
+	/* The database must have asked to pack exactly then, seeing the bytes the model counts. */
+	if (churn_pack_calls - calls != (unsigned)due) {
+		fprintf(stderr, "churn: %u packs for one commit, %d due (used %zu, dead %zu)\n",
+			churn_pack_calls - calls, due, model->used, model->waste);
+		return 1;
+	}
+	if (due != 0) {
+		if (churn_pack_used != model->used || churn_pack_waste != model->waste) {
+			fprintf(stderr, "churn: pack saw %zu/%zu, expected %zu/%zu\n",
+				churn_pack_waste, churn_pack_used, model->waste, model->used);
+			return 1;
+		}
+	}
+#else
+	(void)calls;
+#endif
+
+	/* A pack that was refused leaves the dead bytes for a later commit. */
+	if (due != 0) {
+		if (model->denied != 0) {
+			model->denied = 0;
+			model->refusals++;
+		} else {
+			model->used -= model->waste;
+			model->waste = 0U;
+			model->packs++;
+		}
+	}
+
+	/* Takes the commit into the reader, which merges it or reopens a compacted file. */
+	error = ol_db_refresh(reader, &changed);
+	if (error != 0) {
+		fprintf(stderr, "churn: refresh failed: %d\n", error);
+		return 1;
+	}
+
+	/* Succeeded: writer and model agree on the packs. */
+	return 0;
+}
+
+/* Checks that the next key after a cursor is the expected one, with its value. */
+static int
+churn_verify_one(
+	struct ol_db *db,
+	const char *after,
+	char *key,
+	size_t room,
+	const char *expected,
+	const char *value)
+{
+	void *got;
+	size_t got_len;
+	int cmp;
+	int error;
+
+	/* Steps to the next key in order. */
+	error = ol_db_next(db, NULL, after, key, room);
+	if (error != 0)
+		return 1;
+	cmp = strcmp(key, expected);
+	if (cmp != 0)
+		return 1;
+
+	/* Reads its value through the index. */
+	got = NULL;
+	got_len = 0U;
+	error = ol_db_get(db, key, &got, &got_len);
+	if (error != 0)
+		return 1;
+	cmp = strcmp(got, value);
+	free(got);
+	if (cmp != 0)
+		return 1;
+
+	/* Succeeded: key and value are as expected. */
+	return 0;
+}
+
+/* Walks every key of the table and compares it and its value with the model. */
+static int
+churn_verify(
+	struct ol_db *db,
+	const struct churn_model *model)
+{
+	char expected[OL_DB_KEY_MAX + 1U];
+	char key[OL_DB_KEY_MAX + 1U];
+	char previous[OL_DB_KEY_MAX + 1U];
+	char value[16];
+	const char *after;
+	size_t live;
+	unsigned number;
+	unsigned i;
+	int error;
+
+	/* Walks the letters, which sort ahead of the numbered keys. */
+	live = 0U;
+	after = NULL;
+	for (i = 0U; i < CHURN_LETTERS; i++) {
+		if (model->letters[i] < 0)
+			continue;
+		expected[0] = (char)('A' + (int)i);
+		expected[1] = '\0';
+		(void)snprintf(value, sizeof(value), "r%d", model->letters[i]);
+		error = churn_verify_one(db, after, key, sizeof(key), expected, value);
+		if (error != 0)
+			return 1;
+		memcpy(previous, key, strlen(key) + 1U);
+		after = previous;
+		live++;
+	}
+
+	/* Walks the numbered keys in order. */
+	for (number = 0U; number < model->next; number++) {
+		if (model->alive[number] == 0U)
+			continue;
+		(void)churn_key(number, expected);
+		(void)snprintf(value, sizeof(value), "n%u", number);
+		error = churn_verify_one(db, after, key, sizeof(key), expected, value);
+		if (error != 0)
+			return 1;
+		memcpy(previous, key, strlen(key) + 1U);
+		after = previous;
+		live++;
+	}
+
+	/* Nothing may follow the last key, and the count agrees. */
+	error = ol_db_next(db, NULL, after, key, sizeof(key));
+	if (error != ENOENT)
+		return 1;
+	if (ol_db_count(db, NULL) != live)
+		return 1;
+
+	/* Succeeded: the table holds exactly what the model does. */
+	return 0;
+}
+
+/*
+ * Ten rounds of putting 50,000 keys, deleting half of what is live and putting
+ * 50,000 more, with keys from one byte to the longest, checked after each
+ * round on the writer, on a reader that refreshes and on a new reader.
+ */
+static int
+scenario_churn(
+	const char *dir)
+{
+	char path[512];
+	struct churn_model model;
+	struct ol_db *writer;
+	struct ol_db *reader;
+	struct ol_db *fresh;
+	struct ol_batch *batch;
+	unsigned damaged;
+	unsigned round;
+	unsigned step;
+	unsigned packs;
+	unsigned i;
+	int failed;
+	int error;
+
+	/* Starts from an empty model. */
+	memset(&model, 0, sizeof(model));
+	for (i = 0U; i < CHURN_LETTERS; i++)
+		model.letters[i] = -1;
+	model.alive = calloc(CHURN_KEYS, sizeof(*model.alive));
+	if (model.alive == NULL)
+		return 1;
+
+	/* Opens the writer on an empty table and a reader beside it. */
+	(void)snprintf(path, sizeof(path), "%s/churn.db", dir);
+	writer = NULL;
+	reader = NULL;
+	failed = 1;
+	error = ol_db_open(path, OL_DB_WRITE, &writer, &damaged);
+	if (error != 0)
+		goto done;
+	error = ol_db_open(path, 0U, &reader, &damaged);
+	if (error != 0)
+		goto done;
+
+	/* Runs the rounds: new keys, then deletion of half, then new keys again. */
+	for (round = 0U; round < CHURN_ROUNDS; round++) {
+		for (step = 0U; step < 3U; step++) {
+			error = ol_batch_new(&batch);
+			if (error != 0)
+				goto done;
+			if (step == 1U) {
+				error = churn_delete_half(&model, batch);
+			} else {
+				error = churn_put_new(&model, batch, CHURN_BATCH);
+				if (error == 0 && step == 0U)
+					error = churn_put_letters(&model, batch, round);
+			}
+#ifdef OL_DB_TEST_PACK_HOOK
+			/* Refuses the memory of the first pack, so a later commit has to try again. */
+			if (error == 0 && model.refusals == 0U && model.waste > model.used / 2U && model.waste > CHURN_PACK_FLOOR) {
+				churn_pack_deny = 1;
+				model.denied = 1;
+			}
+#endif
+			packs = model.packs;
+			if (error == 0)
+				error = churn_commit(&model, writer, reader, batch);
+			if (model.packs != packs && packs == 0U)
+				model.first_round = round;
+			ol_batch_free(batch);
+			if (error != 0) {
+				fprintf(stderr, "churn: round %u step %u failed\n", round, step);
+				goto done;
+			}
+		}
+
+		/* The writer, the refreshed reader and a new reader all agree with the model. */
+		error = churn_verify(writer, &model);
+		if (error != 0) {
+			fprintf(stderr, "churn: writer differs after round %u\n", round);
+			goto done;
+		}
+		error = churn_verify(reader, &model);
+		if (error != 0) {
+			fprintf(stderr, "churn: refreshed reader differs after round %u\n", round);
+			goto done;
+		}
+		fresh = NULL;
+		error = ol_db_open(path, 0U, &fresh, &damaged);
+		if (error != 0)
+			goto done;
+		error = churn_verify(fresh, &model);
+		ol_db_close(fresh);
+		if (error != 0) {
+			fprintf(stderr, "churn: new reader differs after round %u\n", round);
+			goto done;
+		}
+	}
+
+	/* A writer opened again reads the same table. */
+	ol_db_close(writer);
+	writer = NULL;
+	error = ol_db_open(path, OL_DB_WRITE, &writer, &damaged);
+	if (error != 0 || damaged != 0U)
+		goto done;
+	error = churn_verify(writer, &model);
+	if (error != 0) {
+		fprintf(stderr, "churn: reopened writer differs\n");
+		goto done;
+	}
+
+#ifdef OL_DB_TEST_PACK_HOOK
+	/* One pack was refused, and the keys were packed at least once all the same. */
+	if (model.refusals != 1U || model.packs == 0U) {
+		fprintf(stderr, "churn: %u packs refused, %u made\n", model.refusals, model.packs);
+		goto done;
+	}
+	printf("churn: %u packs (the first in round %u, one refused before), %u keys given out\n",
+	       model.packs, model.first_round, model.next);
+#endif
+	failed = 0;
+
+done:
+	ol_db_close(reader);
+	ol_db_close(writer);
+	free(model.alive);
+
+	/* Reports whether every check held. */
+	return failed;
+}
+
+#ifdef OL_DB_TEST_PACK_HOOK
+/* Records a pack the database is about to make, and refuses it once when asked to. */
+int
+ol_db_test_pack(
+	size_t used,
+	size_t waste)
+{
+	churn_pack_calls++;
+	churn_pack_used = used;
+	churn_pack_waste = waste;
+
+	/* Refuses the one pack the scenario marked, as if its memory were not there. */
+	if (churn_pack_deny != 0) {
+		churn_pack_deny = 0;
+		return 1;
+	}
+
+	/* Lets the pack go on. */
+	return 0;
+}
+#endif
 
 #ifdef OL_DB_TEST_HOOKS
 

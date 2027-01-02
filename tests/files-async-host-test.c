@@ -1614,6 +1614,19 @@ test_typed_moves(
 	check("menu: the window asks nothing of it", gate_window_calls == 0U);
 	gate_open();
 	settle(app);
+
+	/* The desktop folder of that home, which its own configuration does not name, the same way. */
+	go_folder(app, test_fast);
+	settle(app);
+	gate_close();
+	gate_reset_calls();
+	fm_ui_action(app, FM_ACTION_GO_DESKTOP);
+	snprintf(path, sizeof(path), "%s/Desktop", gate_slow);
+	tab = fm_ui_tab(app);
+	check("menu: a server's desktop folder is gone to at once", strcmp(tab->history[tab->history_index].location.path, path) == 0 && !gate_window_waits);
+	check("menu: the window asks nothing of the desktop folder", gate_window_calls == 0U);
+	gate_open();
+	settle(app);
 	snprintf(app->home, sizeof(app->home), "%s", home);
 	go_folder(app, test_fast);
 	settle(app);

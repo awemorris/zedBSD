@@ -17,6 +17,7 @@
  */
 
 #include "chooser.h"
+#include "userland/desktop/user-dirs.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -1212,6 +1213,7 @@ model_places(
 	size_t index;
 	int folder;
 	int root;
+	int error;
 
 	/* Recent files, which only Open can choose from. */
 	chooser->place_count = 0;
@@ -1225,9 +1227,17 @@ model_places(
 	if (folder && root != 0) {
 		model_add_place(chooser, "Home", home, KL_ICON_HOME);
 
-		/* Its usual folders that exist. */
+		/* Its usual folders that exist; the Desktop (the first) is the user's desktop folder (user-dirs.h). */
 		for (index = 0; index < sizeof(names) / sizeof(names[0]); index++) {
-			model_join(home, names[index], path, sizeof(path));
+			if (index == 0U) {
+				error = user_dirs_desktop(home, path, sizeof(path));
+				if (error != 0)
+					continue;
+			} else {
+				model_join(home, names[index], path, sizeof(path));
+			}
+
+			/* One that is not there has no row. */
 			folder = model_is_folder(path);
 			if (folder)
 				model_add_place(chooser, names[index], path, icons[index]);

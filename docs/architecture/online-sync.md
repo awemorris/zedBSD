@@ -179,11 +179,20 @@ returns `0`.
   (`EIO`) until reopened.  There is no un-flushed commit mode because the
   pending-change queue relies on `0` meaning durable on disk, and power loss
   can then only ever affect the final unacknowledged frame.
-- **In-memory index**: keys are kept in a sorted array storing each key and its
-  value's file offset and length; values are never held in memory and are read
-  with `pread` without re-verifying CRC on lookup.  Opening loads all records
-  and sorts once; each commit merges the sorted batch with the existing array
-  in one linear pass.
+- **In-memory index**: a sorted array holds one 16-byte entry per live key: the
+  value's file offset and length, and the position of the key in one buffer
+  that holds all the keys (two bytes of length, the key, a NUL), so no key is
+  allocated on its own.  Values are never held in memory and are read with
+  `pread` without re-verifying CRC on lookup.  Opening loads all records and
+  sorts once; each commit merges the sorted batch with the existing array in one
+  linear pass.  The buffer grows by an eighth or by what is needed, and its
+  positions are 32 bits.  Bytes of keys that no entry names any more (deleted,
+  or shadowed by a later record at load) stay until they are more than half of
+  the buffer and more than 64 KB; then the live keys are copied into a new
+  buffer.  All the memory a commit needs, the room for new keys included, is
+  taken before anything is written, so `ENOMEM` leaves the file and the index as
+  they were; a pack that cannot get its memory changes nothing and is tried
+  again by a later commit.
 - **Compaction**: after a commit, when dead bytes exceed half the file size and
   the file exceeds 4 MiB, compaction first re-verifies every existing frame from
   the header to `file_size` with `db_read_valid_frame` so silent on-disk

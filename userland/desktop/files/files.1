@@ -38,7 +38,7 @@ A picture to show behind the window of the desktop.
 A name written in the lines of the log.
 .TP
 \fB\-\-desktop\fR
-Show \fB~/Desktop\fR as the desktop of the compositor (started by it; the compositor gives the program a token in \fBKEILAND_DESKTOP_TOKEN\fR).
+Show the user's desktop folder (\fBXDG_DESKTOP_DIR\fR of \fB~/.config/user-dirs.dirs\fR, \fB~/Desktop\fR by default) as the desktop of the compositor (started by it; the compositor gives the program a token in \fBKEILAND_DESKTOP_TOKEN\fR).
 .TP
 \fB\-\-devices\fR
 Start on the devices (started from the media icon of the bar; new devices blink).
@@ -52,7 +52,7 @@ On Today, the arrows move a ring over the folders' cards, the devices and the re
 .SH ENVIRONMENT
 .TP
 XDG_CONFIG_HOME
-The configuration is kept in \fBfiles\fR in it (default \fB~/.config/files\fR).
+The configuration is kept in \fBfiles\fR in it (default \fB~/.config/files\fR), and \fBuser-dirs.dirs\fR, which names the desktop folder, is read from it (default \fB~/.config\fR).
 .TP
 XDG_DATA_HOME
 The place of the Trash.

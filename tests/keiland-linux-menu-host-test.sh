@@ -1,0 +1,40 @@
+#!/bin/sh
+# Builds and runs tests/keiland-linux-menu-host-test.c, the menus' trees, rows and
+# shortcuts of the layer for a plain Wayland compositor (menu-model.c,
+# menu-rows.c and menu-keys.c of apps/libkeiland/linux/), under ASan+UBSan, from
+# the top of the tree.  The test takes calloc and realloc over (--wrap) to run
+# out of memory on demand.  Last line: PASS or FAIL.
+#
+#   sh tests/keiland-linux-menu-host-test.sh [WORKDIR]
+#
+# Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
+set -eu
+ROOT=$(cd "$(dirname -- "$0")/.." && pwd)
+CC=${CC:-cc}
+name=keiland-linux-menu-host-test
+
+mkdir -p "$ROOT/build/tmp"
+if [ $# -ge 1 ]; then
+	WORK=$1
+	mkdir -p "$WORK"
+else
+	WORK=$(mktemp -d "$ROOT/build/tmp/keiland-linux-menu.XXXXXX")
+fi
+
+cd "$ROOT"
+
+FLAGS="-std=gnu17 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror \
+    -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -I. -Iapps/keiland/include"
+
+if ! $CC $FLAGS -Wl,--wrap=calloc -Wl,--wrap=realloc \
+    "tests/$name.c" apps/libkeiland/linux/menu-model.c apps/libkeiland/linux/menu-rows.c apps/libkeiland/linux/menu-keys.c \
+    -o "$WORK/test"; then
+	echo "$name: FAIL (build)"
+	exit 1
+fi
+
+if ! timeout 120 "$WORK/test"; then
+	echo "$name: FAIL"
+	exit 1
+fi
