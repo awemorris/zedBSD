@@ -263,6 +263,8 @@ int kwl_network_is_open(void) { return 0; }
 
 /* The Wi-Fi page is the network's and is not opened here. */
 const struct kwl_status_page_ops kwl_status_wifi_page;
+const struct kwl_status_page_ops kwl_status_bluetooth_page;
+const struct kwl_status_page_ops kwl_status_power_page;
 int kwl_bluetooth_is_open(void) { return 0; }
 int kwl_volume_is_open(void) { return 0; }
 int kwl_power_menu_is_open(void) { return 0; }

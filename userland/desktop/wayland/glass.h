@@ -24,8 +24,9 @@ struct kwl_line_span;
 
 /*
  * The atlas's indices of the check mark and the single right angle quote
- * (the System Menu's checked items and submenu arrows).  A font without
- * them leaves them empty: glass_glyph_advance reports 0.
+ * (the System Menu's checked items and submenu arrows).  A check the font
+ * lacks is taken from another font; the quote is left empty then, and
+ * glass_glyph_advance reports 0.
  */
 #define GLASS_CHECK_GLYPH	96U
 #define GLASS_ARROW_GLYPH	97U

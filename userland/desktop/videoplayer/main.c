@@ -2129,8 +2129,14 @@ vp_draw_bar(
 	if (state == VP_EMPTY)
 		return;
 
-	/* The time now and the length. */
+	/*
+	 * The time now and the length.  The clock runs past the length while the
+	 * last pictures, decoded late, still come: the time and the position stop
+	 * at the length.
+	 */
 	clock = vp_media_clock(&player->media);
+	if (duration > 0.0 && clock > duration)
+		clock = duration;
 	vp_time_text(clock, now_text, sizeof(now_text));
 	vp_time_text(duration, length_text, sizeof(length_text));
 	(void)snprintf(times, sizeof(times), "%s / %s", now_text, length_text);
