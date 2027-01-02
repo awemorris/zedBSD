@@ -9,6 +9,7 @@ cd "$(dirname -- "$0")/.."
 root=${1:-build/keiland-linux-ikvf-verify}
 mp1_out=${2:-}
 no_comp=${3:-}
+jobs=${JOBS:-4}
 
 mkdir -p "$root/tmp" "$root/logs"
 export ZEDBSD_DIRECT_PYTHON=1
@@ -26,7 +27,7 @@ pass_check "source and package lists match upstream Makefiles"
 
 # 2. x86_64 glibc build, no-op rebuild, warning check, GNU_STACK and ldd.
 x86_build="$root/x86"
-make -j4 -f apps/keiland/linux-ikvf/Makefile \
+make -j"$jobs" -f apps/keiland/linux-ikvf/Makefile \
 	KEILAND_LINUX_BUILD="$x86_build" all >"$root/logs/x86-1.log" 2>&1
 if grep -i 'warning:' "$root/logs/x86-1.log" >/dev/null; then
 	echo "FAIL: x86_64 build emitted warnings"
@@ -35,7 +36,7 @@ if grep -i 'warning:' "$root/logs/x86-1.log" >/dev/null; then
 fi
 pass_check "x86_64 glibc build rc=0 warnings=0"
 
-make -j4 -f apps/keiland/linux-ikvf/Makefile \
+make -j"$jobs" -f apps/keiland/linux-ikvf/Makefile \
 	KEILAND_LINUX_BUILD="$x86_build" all >"$root/logs/x86-2.log" 2>&1
 if ! grep -F "Nothing to be done for 'all'" "$root/logs/x86-2.log" >/dev/null; then
 	echo "FAIL: x86_64 second build was not a no-op"
@@ -59,6 +60,7 @@ progs = [
 	"bin/wltest", "bin/mview", "bin/terminal", "bin/files",
 	"bin/settings", "bin/notes", "bin/monitor", "bin/textedit",
 	"bin/imageview", "bin/pdfviewer", "bin/kuidemo", "bin/printtest",
+	"bin/calculator", "libexec/keiland-pdf",
 	"libexec/keiland-preview", "libexec/keiland-ime", "libexec/keiland-printd",
 	"sbin/passkey",
 ]
@@ -92,7 +94,7 @@ for rel in expected:
 	if "not found" in ldd:
 		raise SystemExit(f"FAIL: x86_64 ldd unresolved in {rel}:\n{ldd}")
 PY
-pass_check "x86_64 all 29 ELFs set GNU_STACK=0x100000 and resolve under ldd"
+pass_check "x86_64 all 31 ELFs set GNU_STACK=0x100000 and resolve under ldd"
 
 if [ -z "$mp1_out" ]; then
 	echo "keiland-linux-ikvf-rv64-test: OK ($checks checks, x86_64 only)"
@@ -107,7 +109,7 @@ rv64_b="$root/rv64-second-dir"
 rv64_opt_a="-O2 -g -ffile-prefix-map=$rv64_a=out -ffile-prefix-map=$tree_abs=."
 rv64_opt_b="-O2 -g -ffile-prefix-map=$rv64_b=out -ffile-prefix-map=$tree_abs=."
 
-make -j4 -f apps/keiland/linux-ikvf/Makefile \
+make -j"$jobs" -f apps/keiland/linux-ikvf/Makefile \
 	KEILAND_LINUX_BUILD="$rv64_a" \
 	KEILAND_LINUX_OPT="$rv64_opt_a" \
 	CC="$rv64_cc" AR=riscv64-linux-gnu-ar \
@@ -119,7 +121,7 @@ if grep -i 'warning:' "$root/logs/rv64-a-1.log" >/dev/null; then
 fi
 pass_check "RV64G musl build A rc=0 warnings=0"
 
-make -j4 -f apps/keiland/linux-ikvf/Makefile \
+make -j"$jobs" -f apps/keiland/linux-ikvf/Makefile \
 	KEILAND_LINUX_BUILD="$rv64_a" \
 	KEILAND_LINUX_OPT="$rv64_opt_a" \
 	CC="$rv64_cc" AR=riscv64-linux-gnu-ar \
@@ -158,6 +160,7 @@ progs = [
 	"bin/wltest", "bin/mview", "bin/terminal", "bin/files",
 	"bin/settings", "bin/notes", "bin/monitor", "bin/textedit",
 	"bin/imageview", "bin/pdfviewer", "bin/kuidemo", "bin/printtest",
+	"bin/calculator", "libexec/keiland-pdf",
 	"libexec/keiland-preview", "libexec/keiland-ime", "libexec/keiland-printd",
 	"sbin/passkey",
 ]
@@ -235,10 +238,10 @@ for rel in all_elfs:
 	if re.search(r"not found|Error relocating", res.stdout):
 		raise SystemExit(f"FAIL: loader --list unresolved on {rel}:\n{res.stdout}")
 PY
-pass_check "RV64G all 29 ELFs passed GNU_STACK, PT_INTERP, RUNPATH, visibility, no-compressed, and loader --list"
+pass_check "RV64G all 31 ELFs passed GNU_STACK, PT_INTERP, RUNPATH, visibility, no-compressed, and loader --list"
 
 # 5. Reproducibility: build into a second directory with different path length and compare stripped ELFs.
-make -j4 -f apps/keiland/linux-ikvf/Makefile \
+make -j"$jobs" -f apps/keiland/linux-ikvf/Makefile \
 	KEILAND_LINUX_BUILD="$rv64_b" \
 	KEILAND_LINUX_OPT="$rv64_opt_b" \
 	CC="$rv64_cc" AR=riscv64-linux-gnu-ar \
@@ -271,8 +274,8 @@ for sub in ("bin", "libexec", "sbin", "lib"):
 			if fh.read(4) == b"\x7fELF":
 				elfs.append(f"{sub}/{name}")
 
-if len(elfs) != 29:
-	raise SystemExit(f"FAIL: expected 29 ELFs, found {len(elfs)}")
+if len(elfs) != 31:
+	raise SystemExit(f"FAIL: expected 31 ELFs, found {len(elfs)}")
 
 diffs = []
 for rel in elfs:
@@ -290,6 +293,6 @@ for rel in elfs:
 if diffs:
 	raise SystemExit(f"FAIL: stripped ELF mismatch in {diffs}")
 PY
-pass_check "RV64G reproducibility: all 29 ELFs byte-identical after strip --strip-unneeded"
+pass_check "RV64G reproducibility: all 31 ELFs byte-identical after strip --strip-unneeded"
 
 echo "keiland-linux-ikvf-rv64-test: OK ($checks checks)"

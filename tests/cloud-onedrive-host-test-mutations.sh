@@ -110,7 +110,7 @@ mutate() {
 mutate M1 'userland/desktop/libonline/sync.c' 's/mark\.retry_at = 0;\n\t\t\terror = sync_commit_mark_only\(db, mark_key, &mark\);/mark.retry_at = 0; (void)ol_sync_forget(db, stream); error = sync_commit_mark_only(db, mark_key, &mark);/'
 
 # M2: Treat package items as folders instead of CL_DOCUMENT.
-mutate M2 'userland/desktop/cloudsync/onedrive.c' 's/if \(pkg_val != NULL\) \{\n\t\tparsed\.kind = CL_DOCUMENT;/if (pkg_val != NULL) { parsed.kind = CL_FOLDER; if (0) {/'
+mutate M2 'userland/desktop/cloudsync/onedrive.c' 's/if \(pkg_val != NULL\) \{\n\t\tparsed\.kind = CL_DOCUMENT;/if (pkg_val != NULL) { parsed.kind = CL_FOLDER;/'
 
 # M3: Skip unknown-facet items as invalid instead of showing them as CL_DOCUMENT.
 mutate M3 'userland/desktop/cloudsync/onedrive.c' 's/\} else \{\n\t\tparsed\.kind = CL_DOCUMENT;\n\t\tchosen_url = onedrive_pick_web_url\(ol_json_text\(obj, "webUrl"\), NULL\);/} else { cl_item_clear(&parsed); *invalid_out = 1; return 0; } if (0) {/'
