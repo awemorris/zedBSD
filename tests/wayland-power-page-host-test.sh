@@ -30,7 +30,7 @@ ${CC:-cc} -std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror \
 	userland/desktop/wayland/text-wrap.c \
 	-lm -o "$out/power-page"
 
-# The preferences go under the test's own HOME.
-home=$out/home
-mkdir -p "$home"
+# The preferences go under a HOME of this run's own: one left by an earlier
+# run would be read and change what the check starts from.
+home=$(mktemp -d "$out/home.XXXXXX")
 HOME="$home" timeout 60 "$out/power-page" "$out/power-page.log"
