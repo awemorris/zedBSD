@@ -4744,6 +4744,212 @@ test_group15_copy_worked_on(const char *base)
 	}
 }
 
+/* The list counts seen before each page of the model is fetched, and the page call that fails. */
+static struct cl_account *g_list_account;
+static void (*g_list_page)(void *remote, struct cl_line *line, const char *mark, int whole, struct ol_page *page, struct ol_outcome *outcome);
+static struct cl_list_state g_list_seen[8];
+static unsigned g_list_calls;
+static unsigned g_list_fail_at;		/* the call that fails, from 1; 0: none */
+
+static void
+list_page(
+	void *remote,
+	struct cl_line *line,
+	const char *mark,
+	int whole,
+	struct ol_page *page,
+	struct ol_outcome *outcome)
+{
+	CHECK(g_list_calls < sizeof(g_list_seen) / sizeof(g_list_seen[0]));
+	cl_account_lock(g_list_account);
+	cl_engine_list(g_list_account, &g_list_seen[g_list_calls]);
+	cl_account_unlock(g_list_account);
+	g_list_calls++;
+	if (g_list_calls == g_list_fail_at) {
+		outcome->kind = OL_SERVER;
+		return;
+	}
+	g_list_page(remote, line, mark, whole, page, outcome);
+}
+
+/* Runs one round, whose page call fail_at fails (0: none does). */
+static void
+list_round(
+	struct test_env *env,
+	unsigned fail_at)
+{
+	struct ol_outcome out;
+	int again;
+
+	g_list_account = env->acct;
+	g_list_calls = 0U;
+	g_list_fail_at = fail_at;
+	memset(g_list_seen, 0, sizeof(g_list_seen));
+	memset(&out, 0, sizeof(out));
+	again = 0;
+	CHECK(cl_engine_round(env->acct, NULL, &again, &out) == 0);
+	CHECK(fail_at != 0U ? out.kind == OL_SERVER : out.kind == OL_DONE);
+	ol_outcome_clear(&out);
+}
+
+static void
+list_check(
+	const struct cl_list_state *list,
+	int open,
+	int64_t done,
+	int64_t total,
+	int line)
+{
+	if (list->open != open || list->done != done || list->total != total) {
+		printf("list at line %d: open %d done %lld total %lld, not %d %lld %lld\n", line,
+		       list->open, (long long)list->done, (long long)list->total,
+		       open, (long long)done, (long long)total);
+		CHECK(0);
+	}
+}
+
+/* The account's own view and the table's record say the same. */
+static void
+list_check_both(
+	struct test_env *env,
+	int open,
+	int64_t done,
+	int64_t total,
+	int line)
+{
+	struct cl_list_state list;
+	struct mj_value *root;
+	void *value;
+	size_t length;
+	int64_t number;
+
+	cl_account_lock(env->acct);
+	cl_engine_list(env->acct, &list);
+	cl_account_unlock(env->acct);
+	list_check(&list, open, done, total, line);
+
+	value = NULL;
+	length = 0U;
+	root = NULL;
+	CHECK(ol_db_get(env->db, "k/list", &value, &length) == 0);
+	CHECK(value != NULL && ol_json_parse(value, length, &root) == 0);
+	number = -2;
+	CHECK(ol_json_integer(root, "open", &number) == 0 && number == open);
+	CHECK(ol_json_integer(root, "done", &number) == 0 && number == done);
+	CHECK(ol_json_integer(root, "total", &number) == 0 && number == total);
+	mj_free(root);
+	free(value);
+}
+
+static void
+list_put_files(
+	struct cl_model *model,
+	unsigned first,
+	unsigned count)
+{
+	char name[32];
+	char id[128];
+	unsigned i;
+
+	for (i = 0U; i < count; i++) {
+		(void)snprintf(name, sizeof(name), "f%u.txt", first + i);
+		CHECK(cl_model_put_file(model, "R1", name, "x", 1U, 100, id) == 0);
+	}
+}
+
+/*
+ * Test 16: the counts of a whole list, page by page, kept over a stop and a
+ * fetch of everything again; a check for changes does not count.
+ */
+static void
+test_group16_list_counts(const char *base)
+{
+	struct cl_model model;
+	struct test_env env;
+	struct cl_list_state list;
+	struct ol_batch *batch;
+	void *before;
+	void *after;
+	size_t before_length;
+	size_t after_length;
+
+	/* A first fetch of 120 items (the root is one) in pages of 50. */
+	cl_model_init(&model, 'q', 1, 0, CL_NAMES_ONEDRIVE);
+	model.now_wall = fake_wall_now;
+	list_put_files(&model, 0U, 119U);
+	CHECK(model.item_count == 120U);
+	g_list_page = model.vtable.page;
+	model.vtable.page = list_page;
+	env_open(&env, base, "g16a", &model, 1, 0);
+	list_round(&env, 0U);
+	CHECK(g_list_calls == 3U);
+	list_check(&g_list_seen[1], 1, 50, -1, __LINE__);
+	list_check(&g_list_seen[2], 1, 100, -1, __LINE__);
+	list_check_both(&env, 0, 120, -1, __LINE__);
+
+	/* Everything again: the whole is what the list before had. */
+	CHECK(ol_sync_reset(env.db, "drive") == 0);
+	list_round(&env, 0U);
+	list_check(&g_list_seen[1], 1, 50, 120, __LINE__);
+	list_check_both(&env, 0, 120, 120, __LINE__);
+
+	/* More items than before: the count goes past the whole. */
+	list_put_files(&model, 200U, 30U);
+	CHECK(ol_sync_reset(env.db, "drive") == 0);
+	list_round(&env, 0U);
+	list_check(&g_list_seen[2], 1, 100, 120, __LINE__);
+	list_check_both(&env, 0, 150, 120, __LINE__);
+
+	/* A check for changes leaves the record as it was. */
+	list_put_files(&model, 300U, 1U);
+	before = NULL;
+	CHECK(ol_db_get(env.db, "k/list", &before, &before_length) == 0);
+	list_round(&env, 0U);
+	after = NULL;
+	CHECK(ol_db_get(env.db, "k/list", &after, &after_length) == 0);
+	CHECK(before != NULL && after != NULL && before_length == after_length && memcmp(before, after, before_length) == 0);
+	free(before);
+	free(after);
+	list_check_both(&env, 0, 150, 120, __LINE__);
+	env_close(&env);
+	cl_model_destroy(&model);
+
+	/* A first fetch stopped after two pages goes on from there after a restart. */
+	cl_model_init(&model, 'q', 1, 0, CL_NAMES_ONEDRIVE);
+	model.now_wall = fake_wall_now;
+	list_put_files(&model, 0U, 119U);
+	model.vtable.page = list_page;
+	env_open(&env, base, "g16b", &model, 1, 0);
+	list_round(&env, 3U);
+	list_check_both(&env, 1, 100, -1, __LINE__);
+	env_close(&env);
+	env_open(&env, base, "g16b", &model, 1, 0);
+	CHECK(cl_engine_list_load(env.acct) == 0);
+	list_check_both(&env, 1, 100, -1, __LINE__);
+	list_round(&env, 0U);
+	list_check_both(&env, 0, 120, -1, __LINE__);
+	env_close(&env);
+
+	/* A list under way without its record starts from the items held, its whole unknown. */
+	env_open(&env, base, "g16c", &model, 1, 0);
+	CHECK(cl_engine_list_load(env.acct) == 0);
+	cl_account_lock(env.acct);
+	cl_engine_list(env.acct, &list);
+	cl_account_unlock(env.acct);
+	list_check(&list, 0, 0, -1, __LINE__);
+	list_round(&env, 2U);
+	batch = NULL;
+	CHECK(ol_batch_new(&batch) == 0);
+	CHECK(ol_batch_delete(batch, "k/list") == 0);
+	CHECK(ol_db_commit(env.db, batch) == 0);
+	ol_batch_free(batch);
+	list_round(&env, 0U);
+	list_check(&g_list_seen[1], 1, 100, -1, __LINE__);
+	list_check_both(&env, 0, 120, -1, __LINE__);
+	env_close(&env);
+	cl_model_destroy(&model);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -4783,6 +4989,7 @@ main(int argc, char **argv)
 		test_group15_copy_worked_on(base);
 		test_group13_two_machines(base);
 		test_binned_target_stays_away(base);
+		test_group16_list_counts(base);
 		printf("cloud-engine (all): PASS\n");
 	} else if (strcmp(mode, "tsan") == 0) {
 		test_tsan(base);

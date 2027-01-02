@@ -45,6 +45,7 @@
 #define ENGINE_HOST_MAX		64U
 #define ENGINE_FNV_OFFSET	14695981039346656037ULL
 #define ENGINE_FNV_PRIME	1099511628211ULL
+#define ENGINE_LIST_KEY		"k/list"	/* the table's record of how far a whole list is */
 
 #ifdef CL_ENGINE_TEST_HOOKS
 extern void cl_engine_test_stop_hook(const char *tag);
@@ -72,6 +73,7 @@ struct engine_state {
 	struct engine_stall_entry *stalls;
 	size_t stall_count;
 	size_t stall_cap;
+	struct cl_list_state list;	/* how far a whole list is; under lock */
 };
 
 /*
@@ -99,6 +101,7 @@ struct engine_fetch_ctx {
 	size_t added_live;
 	struct ol_page last_page;
 	int has_last_page;
+	struct engine_state *state;	/* taken before the pages, which must not lock the account; NULL: none */
 };
 
 static pthread_once_t engine_line_once = PTHREAD_ONCE_INIT;
@@ -119,6 +122,8 @@ static int engine_resolve_id(struct ol_db *db, const char *id, char *out, size_t
 static int engine_parent_exists_in_queue(struct cl_account *account, const char *parent_id);
 static int engine_resolve_parent(struct cl_account *account, const char *parent, char *out, size_t room, struct ol_outcome *outcome);
 static void engine_page_clear(struct ol_page *page);
+static int engine_list_read(struct ol_db *db, struct cl_list_state *list);
+static void engine_list_count(struct engine_fetch_ctx *ctx, const char *mark, struct ol_page *page);
 static void engine_copy_outcome(struct ol_outcome *dst, struct ol_outcome *src);
 static int engine_remove_replaced(struct cl_account *account, const char *object);
 static int engine_remove_target(struct cl_account *account, const struct cl_edit *from);
@@ -389,6 +394,7 @@ cl_engine_round(
 	ctx.account = account;
 	ctx.line = &local_line;
 	ctx.base_db_count = ol_db_count(account->db, "i/drive/");
+	ctx.state = engine_get_state(account);
 
 	error = ol_sync_run(account->db,
 			    account->queue,
@@ -404,6 +410,9 @@ cl_engine_round(
 		engine_page_clear(&ctx.last_page);
 		ctx.has_last_page = 0;
 	}
+
+	/* The list counts go back to the table's: a page counted may not have been committed. */
+	(void)cl_engine_list_load(account);
 
 	/* Syncs committed page changes into account tree and order on completion. */
 	cl_account_lock(account);
@@ -578,6 +587,70 @@ cl_engine_confirmed(
 
 	/* Succeeded: what the service has of it. */
 	return confirmed;
+}
+
+/*
+ * Reads the table's record of a whole list into the engine's state, once the
+ * account is open and after each round; an account without one has no list
+ * under way.  Returns 0 or an errno value.
+ */
+int
+cl_engine_list_load(
+	struct cl_account *account)
+{
+	struct engine_state *st;
+	struct cl_list_state list;
+	int error;
+
+	/* An account without its table has nothing to read. */
+	if (account == NULL || account->db == NULL)
+		return EINVAL;
+	st = engine_get_state(account);
+	if (st == NULL)
+		return ENOMEM;
+
+	/* No record means that no whole list was begun. */
+	memset(&list, 0, sizeof(list));
+	error = engine_list_read(account->db, &list);
+	if (error == ENOENT) {
+		list.open = 0;
+		list.done = 0;
+		list.total = -1;
+	} else if (error != 0) {
+		return error;
+	}
+
+	/* The screens read it through cl_engine_list. */
+	(void)pthread_mutex_lock(&st->lock);
+	st->list = list;
+	(void)pthread_mutex_unlock(&st->lock);
+
+	/* Succeeded: the state says what the table says. */
+	return 0;
+}
+
+/*
+ * Reports how far a whole list of the service is, as the pages last counted it
+ * or the table last said.  The account is locked, which keeps the engine's
+ * state.
+ */
+void
+cl_engine_list(
+	const struct cl_account *account,
+	struct cl_list_state *list)
+{
+	struct engine_state *st;
+
+	/* Before anything was counted there is no list. */
+	memset(list, 0, sizeof(*list));
+	list->total = -1;
+	if (account == NULL || account->engine_state == NULL)
+		return;
+	st = (struct engine_state *)account->engine_state;
+
+	(void)pthread_mutex_lock(&st->lock);
+	*list = st->list;
+	(void)pthread_mutex_unlock(&st->lock);
 }
 
 /*
@@ -798,6 +871,7 @@ engine_get_state(
 				free(st);
 				st = NULL;
 			} else {
+				st->list.total = -1;
 				account->engine_state = st;
 				account->engine_free = engine_state_free;
 			}
@@ -1125,6 +1199,139 @@ engine_page_clear(
 	memset(page, 0, sizeof(*page));
 }
 
+/* Reads the record of a whole list; ENOENT without one, or with one that does not read, as the counts are only shown. */
+static int
+engine_list_read(
+	struct ol_db *db,
+	struct cl_list_state *list)
+{
+	struct mj_value *root;
+	void *value;
+	size_t length;
+	int64_t open;
+	int64_t done;
+	int64_t total;
+	int open_error;
+	int done_error;
+	int total_error;
+	int error;
+
+	/* Reads the record from the table. */
+	value = NULL;
+	length = 0U;
+	error = ol_db_get(db, ENGINE_LIST_KEY, &value, &length);
+	if (error != 0)
+		return error;
+
+	/* A record that does not parse counts as none. */
+	root = NULL;
+	error = ol_json_parse(value, length, &root);
+	free(value);
+	if (error != 0)
+		return ENOENT;
+
+	/* The three members, all of which every record has. */
+	open_error = ol_json_integer(root, "open", &open);
+	done_error = ol_json_integer(root, "done", &done);
+	total_error = ol_json_integer(root, "total", &total);
+	mj_free(root);
+	if (open_error != 0 || done_error != 0 || total_error != 0 || done < 0)
+		return ENOENT;
+
+	list->open = open != 0 ? 1 : 0;
+	list->done = done;
+	list->total = total < 0 ? -1 : total;
+
+	/* Succeeded: the list as committed. */
+	return 0;
+}
+
+/*
+ * Counts a page of a whole list into the record that ol_sync_run commits with
+ * the page.  The count starts from the table, so a page fetched again is not
+ * counted twice.  A failure leaves the page as it is.
+ */
+static void
+engine_list_count(
+	struct engine_fetch_ctx *ctx,
+	const char *mark,
+	struct ol_page *page)
+{
+	struct cl_list_state old;
+	struct cl_list_state list;
+	char record[128];
+	int64_t live;
+	size_t at;
+	int found;
+	int made;
+	int error;
+
+	/* What the pages before said. */
+	memset(&old, 0, sizeof(old));
+	error = engine_list_read(ctx->account->db, &old);
+	found = 0;
+	if (error == 0)
+		found = 1;
+
+	/* The items of this page that are at the service. */
+	live = 0;
+	for (at = 0U; at < page->count; at++) {
+		if (page->items[at].gone == 0)
+			live++;
+	}
+
+	/* A list from the beginning, or the next page of one. */
+	memset(&list, 0, sizeof(list));
+	if (mark == NULL) {
+		if (found == 0) {
+			/* A first list: the items held are the only guess of the whole. */
+			list.total = ctx->base_db_count > 0U ? (int64_t)ctx->base_db_count : -1;
+		} else if (old.open == 0) {
+			/* Everything again: the whole is what the last list had. */
+			list.total = old.done;
+		} else {
+			/* Begun again before it was through: the whole stays. */
+			list.total = old.total;
+		}
+		list.done = live;
+	} else if (found != 0 && old.open != 0) {
+		list.total = old.total;
+		list.done = old.done + live;
+	} else {
+		/* A list under way that has no record: counted from the items held. */
+		list.total = -1;
+		list.done = (int64_t)ctx->base_db_count + live;
+	}
+	if (page->next != NULL && page->next[0] != '\0')
+		list.open = 1;
+
+	/* The record goes in the same commit as the page. */
+	made = 0;
+	if (page->extra == NULL) {
+		error = ol_batch_new(&page->extra);
+		if (error != 0)
+			return;
+		made = 1;
+	}
+	(void)snprintf(record, sizeof(record), "{\"open\":%d,\"done\":%lld,\"total\":%lld}", list.open, (long long)list.done, (long long)list.total);
+	error = ol_batch_put(page->extra, ENGINE_LIST_KEY, record, strlen(record));
+	if (error != 0) {
+		if (made != 0) {
+			ol_batch_free(page->extra);
+			page->extra = NULL;
+		}
+		return;
+	}
+
+	/* The screens see it while the page is committed. */
+	if (ctx->state == NULL)
+		return;
+
+	(void)pthread_mutex_lock(&ctx->state->lock);
+	ctx->state->list = list;
+	(void)pthread_mutex_unlock(&ctx->state->lock);
+}
+
 /* Moves src outcome into dst safely. */
 static void
 engine_copy_outcome(
@@ -1344,6 +1551,10 @@ engine_fetch_page(
 		}
 		cl_item_clear(&ci);
 	}
+
+	/* A whole list is counted; a check for changes is not. */
+	if (whole != 0)
+		engine_list_count(ctx, mark, page);
 	ctx->last_page = *page;
 }
 
