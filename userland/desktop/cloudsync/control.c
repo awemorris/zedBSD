@@ -2629,6 +2629,7 @@ control_want_add(
 		wants->items = grown;
 		wants->room = room;
 	}
+
 	/* Counted before the copies are checked, so that a failed one is freed too. */
 	want = &wants->items[wants->count];
 	want->node = seen->node;

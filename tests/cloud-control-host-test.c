@@ -89,6 +89,9 @@ static int status_has(struct stage *stage, const char *text);
 static int wait_status(struct stage *stage, const char *text, int wanted_there);
 static void test_many(int folder);
 static void test_room(void);
+static unsigned asked_of_service(void);
+static void note_copies(const struct stage *stage, char (*names)[32], unsigned *count, unsigned room);
+static void test_midway(void);
 static void test_paused(void);
 static void test_offline(void);
 static void test_two(void);
@@ -150,6 +153,8 @@ main(
 	}
 	if (wanted(only, "room"))
 		test_room();
+	if (wanted(only, "midway"))
+		test_midway();
 	if (wanted(only, "paused"))
 		test_paused();
 	if (wanted(only, "offline"))
@@ -1353,6 +1358,128 @@ test_room(void)
 	CHECK(path_op(&stage, OP_DOWNLOAD, "zq-many", NULL) == 0);
 	CHECK(wait_status(&stage, "no_room", 0));
 	CHECK(wait_filled(&stage, 30U, 30000, 0L, NULL, NULL) == 30U);
+	finish(&stage);
+}
+
+/* How many of the small files the fake OneDrive was asked for. */
+static unsigned
+asked_of_service(void)
+{
+	const char *at;
+	char *answer;
+	unsigned count;
+
+	answer = ctrl_http(graph_ctrl, "GET", "/stats", NULL);
+	CHECK(answer != NULL);
+	if (answer == NULL)
+		return 0U;
+	count = 0U;
+	for (at = strstr(answer, "\"GET /dl/M"); at != NULL; at = strstr(at + 1, "\"GET /dl/M"))
+		count++;
+	free(answer);
+	return count;
+}
+
+/*
+ * Adds the names of the store's whole small copies not seen before: a copy
+ * that is freed again later stays counted.
+ */
+static void
+note_copies(
+	const struct stage *stage,
+	char (*names)[32],
+	unsigned *count,
+	unsigned room)
+{
+	struct dirent *entry;
+	struct stat status;
+	char directory[700];
+	char path[1000];
+	DIR *list;
+	unsigned i;
+
+	(void)snprintf(directory, sizeof(directory), "%s/.local/share/keiland/cloud/" ID_A "/cache", stage->place.home);
+	list = opendir(directory);
+	if (list == NULL)
+		return;
+	while ((entry = readdir(list)) != NULL) {
+		(void)snprintf(path, sizeof(path), "%s/%s", directory, entry->d_name);
+		if (stat(path, &status) != 0 || !S_ISREG(status.st_mode) || status.st_size != 5 || status.st_blocks == 0)
+			continue;
+		for (i = 0U; i < *count && strcmp(names[i], entry->d_name) != 0; i++)
+			;
+		if (i == *count && *count < room) {
+			(void)snprintf(names[i], 32U, "%.31s", entry->d_name);
+			(*count)++;
+		}
+	}
+	(void)closedir(list);
+}
+
+/*
+ * The disk runs short while a folder is coming: nothing more is asked of the
+ * service or written, the queue empties, the disk shows, and a file a program
+ * holds open is still read.
+ */
+static void
+test_midway(void)
+{
+	struct stage stage;
+	struct mj_value *answer;
+	char text[64];
+	char names[64][32];
+	unsigned asked;
+	unsigned count;
+	unsigned before;
+	int64_t total;
+	int error;
+	int i;
+
+	printf("== test_midway\n");
+	begin_many(&stage, 30U);
+	expect_cat(&stage.child, stage.place.mount, "zq-b.txt", "beta");
+	CHECK(command(&stage.child, NULL, 0U, "hold\t%s\tzq-b.txt", stage.place.mount) == 0);
+
+	/* Each file takes a second, so that most still wait when the disk runs short. */
+	plan("{\"method\":\"GET\",\"path\":\"^/dl/M\",\"count\":null,\"do\":{\"delay_ms\":1000}}");
+	CHECK(path_op(&stage, OP_DOWNLOAD, "zq-many", NULL) == 0);
+	CHECK(wait_filled(&stage, 3U, 30000, 0L, NULL, NULL) >= 3U);
+	CHECK(command(&stage.child, NULL, 0U, "low\t%s\t1", stage.place.mount) == 0);
+	asked = asked_of_service();
+	count = 0U;
+	note_copies(&stage, names, &count, 64U);
+	before = count;
+
+	/* The held file is read while the fetches stop; every copy that appears is noted. */
+	expect_cat(&stage.child, stage.place.mount, "zq-b.txt", "beta");
+	for (i = 0; i < 40; i++) {
+		note_copies(&stage, names, &count, 64U);
+		sleep_ms(100);
+	}
+	CHECK(wait_status(&stage, "\"no_room\": 1", 1));
+
+	/* At most the two under way finish; nothing else is asked for or written. */
+	CHECK(asked_of_service() <= asked + 2U);
+	CHECK(count <= before + 2U);
+	answer = files(&stage, "failed", NULL);
+	total = number_of(answer, "total");
+	CHECK(total >= 1 && total <= 8);
+	for (i = 0; i < row_count(answer); i++)
+		CHECK(strcmp(text_of(row_at(answer, i), "word"), "disk") == 0);
+	mj_free(answer);
+	expect_cat(&stage.child, stage.place.mount, "zq-b.txt", "beta");
+
+	/* What a read that has to fetch answers meanwhile, for the record. */
+	memset(text, 0, sizeof(text));
+	error = command(&stage.child, text, sizeof(text), "cat\t%s\tzq-a.txt", stage.place.mount);
+	printf("a read that has to fetch while short: error %d\n", error);
+
+	/* With room again nothing more comes: the queue is empty. */
+	CHECK(command(&stage.child, NULL, 0U, "low\t%s\t0", stage.place.mount) == 0);
+	asked = asked_of_service();
+	sleep_ms(3000);
+	CHECK(asked_of_service() == asked);
+	CHECK(command(&stage.child, NULL, 0U, "drop\t%s", stage.place.mount) == 0);
 	finish(&stage);
 }
 
