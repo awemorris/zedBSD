@@ -226,12 +226,17 @@ kwl_plain_bar_draw(
 
 	/* The one pill behind the status and the clock: from the status's left (the clock's without a status) to the clock's right (the status's without a clock). */
 	if (layout.status_shown || layout.clock_shown) {
+		/* Its left edge: the status's, or the clock's without a status. */
 		island_x = layout.clock_pill_x;
 		if (layout.status_shown)
 			island_x = layout.status_x;
+
+		/* Its right edge: the clock's, or the status's without a clock. */
 		island_right = layout.status_x + layout.status_width;
 		if (layout.clock_shown)
 			island_right = layout.clock_pill_x + layout.clock_pill_width;
+
+		/* The pill itself. */
 		glass_draw_solid(server, command, (float)island_x, (float)(KWL_PLAIN_BAR_MIDDLE - KWL_PLAIN_GROUP_HEIGHT / 2), (float)(island_right - island_x), (float)KWL_PLAIN_GROUP_HEIGHT, (float)(KWL_PLAIN_GROUP_HEIGHT / 2), colours.fill);
 
 		/* Where the pill is, which a press opens the control panel from, and the island a press on the bar's other parts closes the panel by (status-panel.c). */
@@ -354,6 +359,7 @@ kwl_plain_bar_press(
 
 	/* The status pill opens the status panel (anywhere on it), the clock's part included. */
 	if (hit == KWL_PLAIN_HIT_STATUS || hit == KWL_PLAIN_HIT_CLOCK) {
+		/* The log says which part of the pill was pressed. */
 		if (hit == KWL_PLAIN_HIT_CLOCK)
 			printf("KWL PLAIN press hit=clock\n");
 		else
