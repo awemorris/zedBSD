@@ -1992,6 +1992,13 @@ asking_begin(
 	if (refuse != 0)
 		return ENOSPC;
 	error = cl_fetch_whole(fetch, object, asking_ended, NULL);
+
+	/* One that did not start, as when the fetcher closes meanwhile, is told no end. */
+	if (error != 0) {
+		(void)pthread_mutex_lock(&asking.lock);
+		asking.begun--;
+		(void)pthread_mutex_unlock(&asking.lock);
+	}
 	return error;
 }
 
