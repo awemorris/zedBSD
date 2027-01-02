@@ -766,10 +766,13 @@ check_waiting(void)
 		look(&app);
 		draw(&app);
 		check("gone: the words again", drawn("Getting the OneDrive desktop ready..."));
+		advance(&app, 130U);
+		check("gone: a turn asked for", app.damage_pending != 0);
 		table_add("acc", "Cloud/OneDrive");
 		advance(&app, 100U);
 		settle(&app);
 		draw(&app);
+		check("back: a turn asked for before it came is not drawn again and again", app.damage_pending == 0);
 		check("back: the account's place", !app.desk.waiting && place_of(&app, "cloud-b.txt", 2, 1));
 	}
 	check("the account's places are as saved", file_is(".config/keiland/desktop-layout-acc", "cloud-b.txt\t2\t1\n"));

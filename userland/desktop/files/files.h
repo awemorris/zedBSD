@@ -1881,6 +1881,10 @@ void fm_panes_drawn(struct fm_app *app, uint64_t started_us, uint64_t ended_us, 
 
 /* The desktop's icons and their input (ui-desktop.c). */
 void fm_desktop_draw(struct fm_app *app, struct kl_canvas *canvas);
+void fm_desktop_repaint(struct fm_desktop *desk);
+void fm_desktop_event(struct fm_app *app, const struct fm_event *event);
+void fm_desktop_open_selected(struct fm_app *app);
+int fm_desktop_item_at(struct fm_app *app, int x, int y);
 
 /* The desktop's folder followed from the user's directories' file, and the wait for an account's folder (desktop-folder.c). */
 void fm_desktop_folder_begin(struct fm_app *app);	/* desktop: once, after app->desktop is set */
@@ -1888,10 +1892,6 @@ void fm_desktop_folder_tick(struct fm_app *app, int look);	/* look: 1 at the two
 uint64_t fm_desktop_folder_due(const struct fm_app *app);	/* UINT64_MAX: nothing timed */
 int fm_desktop_folder_draw(struct fm_app *app, struct kl_canvas *canvas);	/* 1: the folder is waited for, and the frame is done but for the overlay */
 int fm_desktop_folder_event(struct fm_app *app, const struct fm_event *event);	/* 1: taken, the folder is waited for */
-void fm_desktop_repaint(struct fm_desktop *desk);
-void fm_desktop_event(struct fm_app *app, const struct fm_event *event);
-void fm_desktop_open_selected(struct fm_app *app);
-int fm_desktop_item_at(struct fm_app *app, int x, int y);
 
 /* The desktop's drag of items and the drops on it (ui-desktop-drag.c). */
 void fm_desktop_drag_press(struct fm_app *app, int index, int x, int y);

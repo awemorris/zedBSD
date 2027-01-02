@@ -576,6 +576,9 @@ folder_switch(
 	folder_service(app);
 	app->dirty = 1;
 
+	/* A turn of the mark asked for and not drawn yet goes with the frame drawn whole. */
+	app->damage_pending = 0;
+
 	/* A folder that cannot be shown yet is waited for, with nothing of it read. */
 	available = folder_available(app);
 	if (!available) {
