@@ -181,6 +181,8 @@ static void ref_solve_world(struct ref_world *w);
 static void test_tree_rules(void);
 static void test_tree_texts(void);
 static void test_tree_given_back(void);
+static void loop_put(struct cl_tree *tree, const char *object, const char *parent, unsigned op, uint64_t seq, int stored);
+static void test_tree_loop_became(unsigned op);
 static void same_name(char *name, const char *base, unsigned number);
 static unsigned same_count(struct cl_tree *tree, const char *name, unsigned char *found);
 static void same_check(struct cl_tree *tree, unsigned renamed, unsigned dropped, const char *section);
@@ -253,6 +255,8 @@ main(
 	test_tree_rules();
 	test_tree_texts();
 	test_tree_given_back();
+	test_tree_loop_became(CL_MOVE);
+	test_tree_loop_became(CL_MAKE);
 	test_service_same_names();
 	test_service_lists();
 	test_service_narrow();
@@ -1086,6 +1090,114 @@ test_tree_given_back(void)
 	(void)cl_tree_put(tree, "four", &item, NULL, 0U, NULL);
 	expect_named(tree, "three", third, "given back");
 	expect_named(tree, "four", fourth, "given back");
+	cl_tree_free(tree);
+}
+
+/* Puts a folder that a change made here has in parent; stored: the service has it too, in the top. */
+static void
+loop_put(
+	struct cl_tree *tree,
+	const char *object,
+	const char *parent,
+	unsigned op,
+	uint64_t seq,
+	int stored)
+{
+	struct cl_item item;
+	struct cl_edit edits[2];
+	struct cl_change changes[2];
+	size_t count;
+	int error;
+
+	/* What the service has. */
+	memset(&item, 0, sizeof(item));
+	item.parent = "root";
+	item.name = (char *)object;
+	item.kind = CL_FOLDER;
+	item.version = "v1";
+
+	/* A folder the service does not have is made here first. */
+	memset(edits, 0, sizeof(edits));
+	memset(changes, 0, sizeof(changes));
+	count = 0U;
+	if (stored == 0) {
+		edits[count].op = CL_MAKE;
+		edits[count].folder = 1;
+		edits[count].parent = op == CL_MAKE ? (char *)parent : "root";
+		edits[count].name = (char *)object;
+		edits[count].modified = -1;
+		changes[count].seq = seq;
+		count++;
+	}
+
+	/* A move is a change of its own, after the making. */
+	if (op == CL_MOVE) {
+		edits[count].op = CL_MOVE;
+		edits[count].parent = (char *)parent;
+		edits[count].modified = -1;
+		changes[count].seq = seq + 1U;
+		count++;
+	}
+	changes[0].object = object;
+	changes[0].edit = &edits[0];
+	changes[1].object = object;
+	changes[1].edit = &edits[1];
+	error = cl_tree_put(tree, object, stored != 0 ? &item : NULL, changes, count, NULL);
+	if (error != 0)
+		fail_msg("loop became", "put failed");
+}
+
+/*
+ * Checks a folder made here that lies in a loop of folders when it turns out to
+ * be one the service has already told of.  The tree remembers the folders of a
+ * loop to look at them again, and must not remember the one that is gone.
+ */
+static void
+test_tree_loop_became(
+	unsigned op)
+{
+	struct cl_tree *tree;
+	struct cl_item item;
+	struct cl_seen seen;
+	int error;
+
+	error = cl_tree_new("root", 1ULL, &tree);
+	if (error != 0) {
+		fail_msg("loop became", "tree_new failed");
+		return;
+	}
+
+	/* Two folders lie in each other, the one that will go by the later change. */
+	loop_put(tree, "new-other", "new-gone", op, 10ULL, 0);
+	loop_put(tree, "new-gone", "new-other", op, 20ULL, 0);
+
+	/* The service tells of the folder before its making is answered. */
+	memset(&item, 0, sizeof(item));
+	item.parent = "root";
+	item.name = "real";
+	item.kind = CL_FOLDER;
+	item.version = "v1";
+	error = cl_tree_put(tree, "real", &item, NULL, 0U, NULL);
+	if (error != 0)
+		fail_msg("loop became", "put of the real folder failed");
+	error = cl_tree_became(tree, "new-gone", "real");
+	if (error != 0)
+		fail_msg("loop became", "the merge failed");
+	chains_check(tree, "loop became");
+
+	/* A folder that comes next may take the place of the one that is gone. */
+	loop_put(tree, "next", "real", CL_MOVE, 30ULL, 1);
+	loop_put(tree, "last", "next", CL_MOVE, 40ULL, 1);
+	chains_check(tree, "loop after");
+
+	/* The loop is open: the other folder lies in the real one, which is in the top. */
+	expect_named(tree, "real", "real", "loop became");
+	error = cl_tree_get(tree, "new-other", &seen);
+	if (error != 0 || strcmp(seen.parent, "real") != 0)
+		fail_msg("loop became", "the other folder is not in the real one");
+	error = cl_tree_get(tree, "last", &seen);
+	if (error != 0 || strcmp(seen.parent, "next") != 0)
+		fail_msg("loop became", "a later folder is not where it was moved");
 	cl_tree_free(tree);
 }
 

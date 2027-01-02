@@ -296,6 +296,7 @@ static void tree_shown_detach(struct cl_tree *tree, struct tree_obj *child);
 static void tree_mark_folder_dirty(struct cl_tree *tree, struct tree_obj *folder, int bump_changed);
 static void tree_compute_overlay(struct cl_tree *tree, struct tree_obj *obj, struct tree_obj **old_eff_parent_out, struct tree_obj **old_repl_out, int *repl_changed_out);
 static int tree_add_suppressed(struct cl_tree *tree, struct tree_obj *obj);
+static size_t tree_drop_listed(struct tree_obj **list, size_t count, const struct tree_obj *obj);
 static int tree_add_ring(struct cl_tree *tree, struct tree_obj *obj);
 static int tree_resolve_cycles_from(struct cl_tree *tree, struct tree_obj *start_obj, struct tree_obj ***touched, size_t *touched_count, size_t *touched_cap, uint64_t wgen);
 static int tree_push_work(struct tree_obj ***list, size_t *count, size_t *cap, struct tree_obj *obj);
@@ -931,6 +932,10 @@ cl_tree_became(
 	tree_eff_detach(tree, obj_from);
 	tree_repl_detach(tree, obj_from);
 	tree_object_unlink(tree, obj_from);
+
+	/* The objects to look at again must not lead to the one that goes. */
+	tree->suppressed_count = tree_drop_listed(tree->suppressed_objs, tree->suppressed_count, obj_from);
+	tree->ring_count = tree_drop_listed(tree->ring_objs, tree->ring_count, obj_from);
 	tree_free_obj(tree, obj_from);
 
 	/* Recomputes placement across obj_to's updated subtree. */
@@ -3074,6 +3079,27 @@ tree_add_suppressed(
 		return error;
 	obj->in_suppressed_list = 1;
 	return 0;
+}
+
+/* Takes obj out of a list of objects, keeping the order of the others, and gives how many are left. */
+static size_t
+tree_drop_listed(
+	struct tree_obj **list,
+	size_t count,
+	const struct tree_obj *obj)
+{
+	size_t idx;
+	size_t kept;
+
+	/* Moves every other object down over the places of obj. */
+	kept = 0U;
+	for (idx = 0U; idx < count; idx++) {
+		if (list[idx] == obj)
+			continue;
+		list[kept] = list[idx];
+		kept++;
+	}
+	return kept;
 }
 
 /* Appends obj to tree->ring_objs if not already tracked there. */
