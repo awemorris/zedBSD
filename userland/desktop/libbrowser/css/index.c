@@ -1958,16 +1958,35 @@ index_user_names(
 	return states;
 }
 
-/* The bit that stands for an attribute's name (an atom) among what the S of an :nth-child(of S) reads: one of those above CASCADE_NTH_*. */
+/*
+ * The two bits that stand for an attribute's name (an atom) among what the
+ * S of an :nth-child(of S) reads, above CASCADE_NTH_*.
+ *
+ * They are made from the characters of the name, so that they are the same
+ * in every run; other names may share them.
+ */
 uint64_t
 css_index_nth_name(
 	const struct vm_string *name)
 {
 	uint64_t hash;
+	size_t index;
+	unsigned first;
+	unsigned second;
 
-	/* The atom's address, mixed. */
-	hash = ((uint64_t)(uintptr_t)name >> 4) * 0x9e3779b97f4a7c15ULL;
-	return (uint64_t)1 << (3U + (unsigned)((hash >> 32) % 61U));
+	/* Mixes each character of the name (the atom has the case the selectors ask by). */
+	hash = 0xcbf29ce484222325ULL;
+	for (index = 0; index < name->length; index++)
+		hash = (hash ^ vm_string_at(name, index)) * 0x100000001b3ULL;
+
+	/* Two places among the 61, which differ. */
+	first = (unsigned)(hash % 61U);
+	second = (unsigned)((hash >> 32) % 60U);
+	if (second >= first)
+		second++;
+
+	/* Succeeded: both bits of the name. */
+	return ((uint64_t)1 << (3U + first)) | ((uint64_t)1 << (3U + second));
 }
 
 /* What the S of each :nth-child(of S) in a selector reads (css_sheet.nth_reads); inside tells that the selector is in one. */

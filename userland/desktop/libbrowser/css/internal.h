@@ -1928,7 +1928,7 @@ uint32_t css_index_name_hash(const struct vm_string *name);
 uint32_t css_index_value_hash(const struct vm_string *name, const struct vm_string *value);
 unsigned css_index_user_state(int pseudo);
 
-/* The bit that stands for an attribute's name (an atom) in css_sheet.nth_reads: others may share it. */
+/* The two bits that stand for an attribute's name (an atom) in css_sheet.nth_reads, the same in every run: other names may share them. */
 uint64_t css_index_nth_name(const struct vm_string *name);
 
 /* Writes a math function as style values are written (anchor.c); handled 0 when it is as it was. */

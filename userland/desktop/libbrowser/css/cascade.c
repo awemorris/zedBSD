@@ -25792,6 +25792,7 @@ cascade_counted_reads(
 {
 	struct vm_string *name;
 	uint64_t reads;
+	uint64_t bits;
 
 	/* What no name tells. */
 	reads = CASCADE_NTH_OTHER;
@@ -25800,14 +25801,21 @@ cascade_counted_reads(
 		if (attribute == NULL || cascade_folded_atom(engine, attribute, &name) != 0)
 			return 1;
 
-		/* Its name as the selectors have it (none: no selector names it), and a class or an id. */
-		if (name != NULL)
-			reads |= css_index_nth_name(name);
+		/* A class or an id. */
 		if (name == engine->atom_class)
 			reads |= CASCADE_NTH_CLASS;
 		if (name == engine->atom_id)
 			reads |= CASCADE_NTH_ID;
+
+		/* Its name as the selectors have it (none: no selector names it): it is read only when both of its bits are there. */
+		if (name != NULL) {
+			bits = css_index_nth_name(name);
+			if ((engine->nth_reads & bits) == bits)
+				return 1;
+		}
 	}
+
+	/* Any one of the other marks is enough. */
 	return (engine->nth_reads & reads) != 0U;
 }
 
