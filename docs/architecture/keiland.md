@@ -2638,6 +2638,14 @@ way to the cloud page of Settings. A failed file's page (with "Back") starts it
 over, renames it, moves it to a local folder or discards the change; discarding
 asks first, says what is lost, and is never done by Enter.
 
+- How far the work has come is counted by `cloudsync`, which tells it at most
+  once a second in the `work` of each account of its STATUS: a list of the
+  service under way, and the files being sent and fetched. No screen works it
+  out again, so the status panel, the popup and the Cloud page of Settings say
+  the same numbers. The whole of a list under way is the count of the items of
+  the last list that was finished; without one no percent is said. The percent
+  of the files is of bytes and does not go back while there is work. A check
+  that ends within two seconds is not shown in the bar.
 - The lists come from the daemon through the backend
   (`kl_backend_online_files_request` and `kl_backend_online_files_get`), which
   parses the replies on its own thread into bounded structures, so drawing
