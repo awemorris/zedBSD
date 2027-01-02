@@ -42,10 +42,13 @@ build asan "-fsanitize=address,undefined -fno-sanitize-recover=all"
 build tsan "-fsanitize=thread"
 
 mkdir -p "$ROOT/build/tmp"
+# The control socket's path must fit a socket's name however long the tree's
+# is, so the test runs beside the homes and names them through the current
+# directory.
+cd "$ROOT/build/tmp"
 failed=0
 for kind in asan tsan; do
-	# The control socket's path has to be short.
-	RUN=$(mktemp -d "$ROOT/build/tmp/r.XXX")
+	RUN=/proc/self/cwd/$(mktemp -d r.XXX)
 	if ! TSAN_OPTIONS=halt_on_error=1 timeout 300 "$OUT/remote-daemon-$kind" "$RUN"; then
 		failed=$((failed + 1))
 	fi

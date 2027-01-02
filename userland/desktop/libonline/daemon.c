@@ -451,6 +451,10 @@ ol_daemon_main(
 	}
 	error = ol_control_server_open(sock_path, kind->name, &d.control);
 	if (error != 0) {
+		if (error == ENAMETOOLONG)
+			syslog(LOG_ERR, "the daemon ends: the home's path is too long for its control socket");
+		else
+			syslog(LOG_ERR, "the daemon ends: its control socket could not be opened: errno=%d", error);
 		(void)close(d.lock_fd);
 		(void)pthread_mutex_destroy(&d.state_lock);
 		return 78;
