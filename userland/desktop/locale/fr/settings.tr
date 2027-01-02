@@ -82,7 +82,7 @@ msg	Accounts on this computer.	Comptes sur cet ordinateur.
 # userland/desktop/locale/settings.keys:45
 msg	The accounts you use for mail, calendars and files.	Les comptes utilisés pour le courrier, les agendas et les fichiers.
 # userland/desktop/locale/settings.keys:46
-msg	Online Accounts	Comptes en ligne
+msg	Cloud	Cloud
 # userland/desktop/locale/settings.keys:47
 msg	Updates	Mises à jour
 # userland/desktop/locale/settings.keys:48
@@ -132,7 +132,7 @@ msg	The time for everyone on this computer.	L'heure pour tous ceux qui utilisent
 # userland/desktop/locale/settings.keys:73
 msg	Add your accounts	Ajoutez vos comptes
 # userland/desktop/locale/settings.keys:74
-msg	Use your mail, calendars and files here. You can also add accounts later, under Online Accounts in Settings.	Utilisez ici votre courrier, vos agendas et vos fichiers. Vous pourrez aussi ajouter des comptes plus tard, sous « Comptes en ligne » dans Paramètres.
+msg	Use your mail, calendars and files here. You can also add accounts later, under Cloud in Settings.	Utilisez ici votre courrier, vos agendas et vos fichiers. Vous pourrez aussi ajouter des comptes plus tard, sous « Cloud » dans Paramètres.
 # userland/desktop/locale/settings.keys:75
 msg	Keys to know	Raccourcis utiles
 # userland/desktop/locale/settings.keys:76
@@ -1588,9 +1588,9 @@ msg	Log in with	Se connecter avec
 # userland/desktop/settings/page-sharing.c:121
 msg	Cloud storage	Stockage cloud
 # userland/desktop/settings/page-sharing.c:122
-msg	The cloud accounts are under Online Accounts.	Les comptes cloud se trouvent sous « Comptes en ligne ».
+msg	The cloud accounts are on the Cloud page.	Les comptes cloud se trouvent sur la page « Cloud ».
 # userland/desktop/settings/page-sharing.c:123
-msg	Open Online Accounts	Ouvrir Comptes en ligne
+msg	Open Cloud	Ouvrir « Cloud »
 # userland/desktop/settings/page-sharing.c:160, userland/desktop/settings/page-sharing.c:240
 msg	This desktop cannot change Remote Login.	Ce bureau ne peut pas modifier la connexion à distance.
 # userland/desktop/settings/page-sharing.c:234

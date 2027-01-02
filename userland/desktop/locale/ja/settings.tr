@@ -82,7 +82,7 @@ msg	Accounts on this computer.	このコンピュータのアカウント。
 # userland/desktop/locale/settings.keys:45
 msg	The accounts you use for mail, calendars and files.	メール、カレンダー、ストレージで使うアカウントです。
 # userland/desktop/locale/settings.keys:46
-msg	Online Accounts	外部アカウント
+msg	Cloud	クラウド
 # userland/desktop/locale/settings.keys:47
 msg	Updates	アップデート
 # userland/desktop/locale/settings.keys:48
@@ -132,7 +132,7 @@ msg	The time for everyone on this computer.	このコンピュータを使う全
 # userland/desktop/locale/settings.keys:73
 msg	Add your accounts	アカウントを追加
 # userland/desktop/locale/settings.keys:74
-msg	Use your mail, calendars and files here. You can also add accounts later, under Online Accounts in Settings.	お使いのメール、カレンダー、ストレージをここで使えるようにします。あとで「設定」の「外部アカウント」からも追加できます。
+msg	Use your mail, calendars and files here. You can also add accounts later, under Cloud in Settings.	お使いのメール、カレンダー、ストレージをここで使えるようにします。あとで「設定」の「クラウド」からも追加できます。
 # userland/desktop/locale/settings.keys:75
 msg	Keys to know	覚えておきたいキー
 # userland/desktop/locale/settings.keys:76
@@ -1588,9 +1588,9 @@ msg	Log in with	ログイン方法
 # userland/desktop/settings/page-sharing.c:121
 msg	Cloud storage	クラウドストレージ
 # userland/desktop/settings/page-sharing.c:122
-msg	The cloud accounts are under Online Accounts.	クラウドのアカウントは「外部アカウント」のページにあります。
+msg	The cloud accounts are on the Cloud page.	クラウドのアカウントは「クラウド」のページにあります。
 # userland/desktop/settings/page-sharing.c:123
-msg	Open Online Accounts	外部アカウントを開く
+msg	Open Cloud	「クラウド」を開く
 # userland/desktop/settings/page-sharing.c:160, userland/desktop/settings/page-sharing.c:240
 msg	This desktop cannot change Remote Login.	このデスクトップではリモートログインを変更できません。
 # userland/desktop/settings/page-sharing.c:234

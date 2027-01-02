@@ -185,7 +185,7 @@ msg	{1} and {2} more: no saved passwords. Enter them in Edit Account.	{1} ほか
 # Adding and editing an account (view.c, services.c, main.c).
 msg	Add an Account	アカウントを追加
 msg	Choose the mail you use.	お使いのメールを選んでください。
-msg	The others sign in under Online Accounts in Settings. The account then appears here.	ほかは「設定」の「外部アカウント」でサインインすると、ここに表示されます。
+msg	The others sign in under Cloud in Settings. The account then appears here.	ほかは「設定」の「クラウド」でサインインすると、ここに表示されます。
 msg	Finish signing in in Settings. The account appears here by itself.	「設定」でサインインを終えてください。アカウントは自動的にここに表示されます。
 msg	{1} is signed in. Turn on Mail in Settings.	{1} はサインイン済みです。「設定」でメールをオンにしてください。
 msg	Work or school account	会社や学校のアカウント

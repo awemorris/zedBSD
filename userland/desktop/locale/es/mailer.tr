@@ -185,7 +185,7 @@ msg	{1} and {2} more: no saved passwords. Enter them in Edit Account.	{1} y {2} 
 # Adding and editing an account (view.c, services.c, main.c).
 msg	Add an Account	Añadir una cuenta
 msg	Choose the mail you use.	Elija el correo que usa.
-msg	The others sign in under Online Accounts in Settings. The account then appears here.	En las demás se inicia sesión en Ajustes, en «Cuentas en línea». La cuenta aparecerá aquí.
+msg	The others sign in under Cloud in Settings. The account then appears here.	En las demás se inicia sesión en Ajustes, en «Nube». La cuenta aparecerá aquí.
 msg	Finish signing in in Settings. The account appears here by itself.	Termine de iniciar sesión en Ajustes. La cuenta aparecerá aquí sola.
 msg	{1} is signed in. Turn on Mail in Settings.	{1} ha iniciado sesión. Active Correo en Ajustes.
 msg	Work or school account	Cuenta profesional o educativa

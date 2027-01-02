@@ -610,10 +610,9 @@ sequence split between `keep.[ch]` (CORE), `leave.[ch]` (NET) and `daemon.[ch]`:
   deletions and restores interrupted `purge-<id>/` directories before
   reconciliation and adoption run.
 
-## Settings' Online Accounts page
+## Settings' Cloud page
 
-Settings follows the daemons with `ol_watch` while its Online Accounts page (the
-Cloud page in the code and below) is open
+Settings follows the daemons with `ol_watch` while its Cloud page is open
 (`userland/desktop/settings/cloud.c`), only those whose program is installed.
 Under an account's switches, each use turned on has one line, the first of
 these that holds (`se_cloud_sync_line`): none for an account that waits for a
