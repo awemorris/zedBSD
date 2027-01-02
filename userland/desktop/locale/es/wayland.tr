@@ -39,7 +39,7 @@ msg	PDF Viewer	Visor de PDF
 msg	Installer	Instalador
 # userland/desktop/locale/wayland.keys:23
 msg	System Monitor	Monitor del sistema
-# userland/desktop/locale/wayland.keys:26, userland/desktop/wayland/network.c:3213, userland/desktop/wayland/status-top.c:551
+# userland/desktop/locale/wayland.keys:26, userland/desktop/wayland/network.c:3213, userland/desktop/wayland/status-top.c:562
 msg	Network	Red
 # userland/desktop/locale/wayland.keys:27, userland/desktop/wayland/network.c:1311, userland/desktop/wayland/network.c:3216
 msg	Wi-Fi	Wi-Fi
@@ -359,7 +359,7 @@ msg	Connected Devices
 msg	Nothing connected	
 # userland/desktop/wayland/bluetooth-bar.c:1252
 msg	No other devices	
-# userland/desktop/wayland/bluetooth-bar.c:1341, userland/desktop/wayland/status-top.c:568
+# userland/desktop/wayland/bluetooth-bar.c:1341, userland/desktop/wayland/status-top.c:579
 msg	Bluetooth	Bluetooth
 # userland/desktop/wayland/cloud-bar.c:1014, userland/desktop/wayland/cloud-bar.c:2133, userland/desktop/wayland/online-bar.c:600
 msg	Sync is not running	La sincronización no está en ejecución
@@ -487,6 +487,10 @@ msg	Listing {1} items	Obteniendo la lista: {1} elementos
 msg	Listing items ({1}%)	Obteniendo la lista ({1} %)
 # userland/desktop/wayland/cloud-words.c:175
 msg	Listing {1} of about {2} items ({3}%)	Lista: {1} de unos {2} elementos ({3} %)
+# userland/desktop/wayland/displays-shell.c:1100
+msg	Built-in display	
+# userland/desktop/wayland/displays-shell.c:1124
+msg	Network Display	
 # userland/desktop/wayland/greeter.c:913, userland/desktop/wayland/greeter.c:1835, userland/desktop/wayland/power-dialog.c:632
 msg	Restart	Reiniciar
 # userland/desktop/wayland/greeter.c:914, userland/desktop/wayland/greeter.c:1838
@@ -775,7 +779,7 @@ msg	Other Networks
 msg	Networks	
 # userland/desktop/wayland/network.c:3456
 msg	Saved	
-# userland/desktop/wayland/notify-log.c:217, userland/desktop/wayland/status-top.c:1072
+# userland/desktop/wayland/notify-log.c:217, userland/desktop/wayland/status-top.c:1089
 msg	No notifications	No hay notificaciones
 # userland/desktop/wayland/notify-log.c:234
 msg	Clear all notifications	Borrar todas las notificaciones
@@ -847,7 +851,7 @@ msg	This window is too large to record.	Esta ventana es demasiado grande para gr
 ctx	record	Start	Iniciar
 # userland/desktop/wayland/record-panel.c:1132
 msg	Full resolution ({1} × {2})	Resolución completa ({1} × {2})
-# userland/desktop/wayland/record-panel.c:1255, userland/desktop/wayland/status-top.c:628
+# userland/desktop/wayland/record-panel.c:1255, userland/desktop/wayland/status-top.c:644
 msg	Screen Recording	Grabación de pantalla
 # userland/desktop/wayland/record-panel.c:1277
 msg	System sound	Sonido del sistema
@@ -957,37 +961,57 @@ msg	Sleep was cancelled: a network change is waiting to be confirmed.	Suspensió
 msg	Sleep was cancelled: Wi-Fi was busy.	Suspensión cancelada: el Wi-Fi estaba ocupado.
 # userland/desktop/wayland/sleep.c:800
 msg	Sleep	Suspender
+# userland/desktop/wayland/status-display.c:185, userland/desktop/wayland/status-display.c:429, userland/desktop/wayland/status-display.c:524
+msg	Display	
+# userland/desktop/wayland/status-display.c:187
+msg	Scale {1}%	
+# userland/desktop/wayland/status-display.c:312, userland/desktop/wayland/status-display.c:789
+msg	Brightness	
+# userland/desktop/wayland/status-display.c:552, userland/desktop/wayland/status-display.c:754
+msg	The brightness of this display cannot be changed here.	
+# userland/desktop/wayland/status-display.c:818
+msg	Scale	
+# userland/desktop/wayland/status-display.c:829
+msg	The scale could not be changed.	
+# userland/desktop/wayland/status-display.c:950
+msg	This display only supports 100% scale.	
+# userland/desktop/wayland/status-display.c:952
+msg	Scale is controlled by the primary display while mirroring.	
+# userland/desktop/wayland/status-display.c:954
+msg	The scale cannot be changed while a mode change or game is active.	
+# userland/desktop/wayland/status-display.c:957
+msg	This display is not currently shown.	
 # userland/desktop/wayland/status-frame.c:176
 msg	The microphone is in use	El micrófono está en uso
 # userland/desktop/wayland/status-frame.c:177
 msg	The sound of this device is being recorded	Se está grabando el sonido del equipo
 # userland/desktop/wayland/status-top.c:182
 msg	Controls	
-# userland/desktop/wayland/status-top.c:351
+# userland/desktop/wayland/status-top.c:362
 msg	Cloud and Notifications	
-# userland/desktop/wayland/status-top.c:422, userland/desktop/wayland/status-top.c:1060
+# userland/desktop/wayland/status-top.c:433, userland/desktop/wayland/status-top.c:1077
 msg	Notifications	Notificaciones
-# userland/desktop/wayland/status-top.c:462
+# userland/desktop/wayland/status-top.c:473
 msg	More	
-# userland/desktop/wayland/status-top.c:585, userland/desktop/wayland/status-top.c:1111
+# userland/desktop/wayland/status-top.c:596, userland/desktop/wayland/status-top.c:1128
 msg	Cloud	
-# userland/desktop/wayland/status-top.c:621, userland/desktop/wayland/volume.c:1739
+# userland/desktop/wayland/status-top.c:637, userland/desktop/wayland/volume.c:1739
 msg	Input	Entrada
-# userland/desktop/wayland/status-top.c:622
+# userland/desktop/wayland/status-top.c:638
 msg	Press to change	
-# userland/desktop/wayland/status-top.c:632
+# userland/desktop/wayland/status-top.c:648
 msg	Press to start	
-# userland/desktop/wayland/status-top.c:635
+# userland/desktop/wayland/status-top.c:651
 msg	Saving the recording…	Guardando la grabación…
-# userland/desktop/wayland/status-top.c:639
+# userland/desktop/wayland/status-top.c:655
 msg	Press to stop	
-# userland/desktop/wayland/status-top.c:947
+# userland/desktop/wayland/status-top.c:964
 msg	No sound	Sin sonido
-# userland/desktop/wayland/status-top.c:949, userland/desktop/wayland/volume.c:764
+# userland/desktop/wayland/status-top.c:966, userland/desktop/wayland/volume.c:764
 msg	Muted	Silenciado
-# userland/desktop/wayland/status-top.c:968
+# userland/desktop/wayland/status-top.c:985
 msg	Volume	
-# userland/desktop/wayland/status-top.c:1063
+# userland/desktop/wayland/status-top.c:1080
 plural	{1} notification	{1} notifications	{1} notificación	{1} notificaciones
 # userland/desktop/wayland/system.c:1523
 msg	The PIN was set	Se ha establecido el PIN
