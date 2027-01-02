@@ -17,6 +17,12 @@
  * compositor takes them.  At its right end are the window's buttons
  * (minimize, maximize or give the size back, close); what the pointer does
  * on the bar is in chrome-pointer.c.
+ *
+ * A program's controls (kl_titlebar_*, titlebar.c) take the title's place:
+ * the navigation, a box with the location and its load, and buttons with
+ * labels, placed by titlebar-place.c.  A compositor that frames the window
+ * has its own title bar; the bar under it then has the controls alone, and
+ * there is no bar while the program has none.
  */
 
 #include "apps/libkeiland/linux/chrome-private.h"
@@ -25,6 +31,7 @@
 #include "userland/desktop/libwayland/viewporter-client-protocol.h"
 
 #include <errno.h>
+#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -46,8 +53,19 @@
 #define CHROME_BUTTON_EDGE	8
 #define CHROME_BUTTON_GROUND	14.0f
 
-/* The id the window's buttons have among the bar's widgets. */
+/* The room the window's buttons take at the bar's right end, with the gaps between them. */
+#define CHROME_BUTTONS_WIDTH	(CHROME_BUTTONS * CHROME_BUTTON_SIDE + (CHROME_BUTTONS - 1) * CHROME_BUTTON_GAP)
+
+/* The ids the window's buttons, the picture controls and the controls with labels have among the bar's widgets (a control's own id tells its apart). */
 #define CHROME_ID_BUTTONS	1U
+#define CHROME_ID_PICTURES	2U
+#define CHROME_ID_LABELS	3U
+
+/* The picture's side on a control, the size a label is measured at, and the box's text size and its room at each side. */
+#define CHROME_PICTURE_SIZE	16
+#define CHROME_LABEL_SIZE	13U
+#define CHROME_BOX_SIZE		14U
+#define CHROME_BOX_INSET	12
 
 /* Values referenced: wayland-protocols xdg-decoration (mode server_side) and xdg-shell (toplevel states tiled_left to tiled_bottom). */
 #define CHROME_DECORATION_SERVER	2U
@@ -66,13 +84,30 @@ enum chrome_button {
 	CHROME_BUTTONS
 };
 
+/*
+ * The bars of the process's windows, linked through their next members from
+ * keiui_chrome_open to their destruction, so that a toplevel given to
+ * kl_titlebar_create can be told to be a window of this library's.  Windows
+ * of several threads share it, under chrome_list_lock.
+ */
+static struct keiui_chrome *chrome_list;
+
+/* Guards chrome_list and the records' next members; held only to walk or change the list. */
+static pthread_mutex_t chrome_list_lock = PTHREAD_MUTEX_INITIALIZER;
+
 static int chrome_keiland(struct kl_window *window);
+static int chrome_controls_shown(const struct keiui_chrome *chrome);
+static void chrome_controls(struct keiui_chrome *chrome, struct kl_style *style, int width, uint32_t *pressed);
+static void chrome_box(struct keiui_chrome *chrome, struct kl_canvas *canvas, const struct kl_theme *theme, const struct chrome_control *control);
+static void chrome_control_button(struct keiui_chrome *chrome, struct kl_style *style, const struct chrome_control *control, uint32_t *pressed);
+static void chrome_title_draw(struct keiui_chrome *chrome, struct kl_canvas *canvas, int width, kl_color ink);
+static void chrome_list_remove(struct keiui_chrome *chrome);
 static int chrome_subcompositor(struct keiui_chrome *chrome);
 static void chrome_destroy(struct keiui_chrome *chrome);
 static int chrome_surface(struct keiui_chrome *chrome);
 static unsigned chrome_scale(const struct keiui_chrome *chrome);
 static struct keiui_shm_buffer *chrome_buffer(struct keiui_chrome *chrome, int width, int height);
-static int chrome_paint(struct keiui_chrome *chrome, struct keiui_shm_buffer *buffer, unsigned scale, enum chrome_button *clicked);
+static int chrome_paint(struct keiui_chrome *chrome, struct keiui_shm_buffer *buffer, unsigned scale, enum chrome_button *clicked, uint32_t *pressed);
 static void chrome_buttons(struct keiui_chrome *chrome, struct kl_canvas *canvas, const struct kl_theme *theme, int width, enum chrome_button *clicked);
 static void chrome_button_icon(struct kl_canvas *canvas, enum chrome_button button, int maximized, float x, float y, kl_color ink);
 static int chrome_buttons_left(int width);
@@ -146,6 +181,14 @@ keiui_chrome_open(
 	/* The window has its record. */
 	window->chrome = chrome;
 
+	/* And the process's list has it. */
+	(void)pthread_mutex_lock(&chrome_list_lock);
+
+	chrome->next = chrome_list;
+	chrome_list = chrome;
+
+	(void)pthread_mutex_unlock(&chrome_list_lock);
+
 	/* Its title from the start. */
 	keiui_chrome_title(window, title);
 	chrome->dirty = 1;
@@ -164,6 +207,53 @@ keiui_chrome_close(
 
 	chrome_destroy(window->chrome);
 	window->chrome = NULL;
+}
+
+/*
+ * Finds the bar of the window a toplevel is.  The toplevel's data is only
+ * compared with the windows of the list until one matches, so another
+ * library's toplevel is not looked into.
+ */
+struct keiui_chrome *
+keiui_chrome_find(
+	struct xdg_toplevel *toplevel)
+{
+	struct keiui_chrome *chrome;
+	const void *data;
+
+	/* What the toplevel keeps, a window of ours if it is one. */
+	data = xdg_toplevel_get_user_data(toplevel);
+
+	/* The bar whose window it is. */
+	(void)pthread_mutex_lock(&chrome_list_lock);
+
+	for (chrome = chrome_list; chrome != NULL; chrome = chrome->next) {
+		if ((const void *)chrome->window == data && chrome->window->toplevel == toplevel)
+			break;
+	}
+
+	(void)pthread_mutex_unlock(&chrome_list_lock);
+
+	/* NULL when none is. */
+	return chrome;
+}
+
+/*
+ * Takes every control away, with its text, and shows the menu mode again.
+ */
+void
+keiui_chrome_controls_clear(
+	struct keiui_chrome *chrome)
+{
+	unsigned index;
+
+	/* Each control's copy of its text. */
+	for (index = 0U; index < chrome->control_count; index++)
+		free(chrome->controls[index].text);
+
+	/* None left. */
+	chrome->control_count = 0U;
+	chrome->controls_mode = KL_TITLEBAR_MENU;
 }
 
 /*
@@ -446,11 +536,12 @@ keiui_chrome_update(
 	uint32_t top;
 	uint32_t outer;
 	uint32_t height;
+	uint32_t floated;
 	unsigned scale;
 
-	/* A window with a bar that has had its first configure. */
+	/* A window with a bar that has had its first configure, not in the middle of a change of its controls. */
 	chrome = window->chrome;
-	if (chrome == NULL || !window->configured)
+	if (chrome == NULL || !window->configured || chrome->updating)
 		return;
 
 	/* A bar that came or went without a configure: the window keeps its outer size. */
@@ -460,6 +551,14 @@ keiui_chrome_update(
 		height = 1U;
 		if (outer > top)
 			height = outer - top;
+
+		/* So does the height it floats at, for a later configure that leaves the size to it. */
+		if (chrome->float_height > 0U) {
+			floated = chrome->float_height + chrome->content_top;
+			chrome->float_height = 1U;
+			if (floated > top)
+				chrome->float_height = floated - top;
+		}
 
 		/* The page takes the new height. */
 		chrome->content_top = top;
@@ -492,17 +591,25 @@ keiui_chrome_held(
 
 /*
  * Reports the height the bar takes over the window: none without a bar, in
- * full screen, or when the compositor frames the window.
+ * full screen, or when the compositor frames the window and the program has
+ * no controls.
  */
 uint32_t
 keiui_chrome_top(
 	const struct kl_window *window)
 {
+	int shown;
+
 	/* No bar for these. */
-	if (window->chrome == NULL ||
-	    window->fullscreen ||
-	    window->chrome->server)
+	if (window->chrome == NULL || window->fullscreen)
 		return 0U;
+
+	/* Under the compositor's frame the bar is for the controls alone. */
+	if (window->chrome->server) {
+		shown = chrome_controls_shown(window->chrome);
+		if (!shown)
+			return 0U;
+	}
 
 	/* The bar's height. */
 	return KEIUI_CHROME_HEIGHT;
@@ -522,15 +629,16 @@ keiui_chrome_draw(
 	struct kl_window *window;
 	struct keiui_shm_buffer *buffer;
 	enum chrome_button clicked;
+	uint32_t pressed;
 	uint32_t top;
 	unsigned scale;
 	int resized;
 	int error;
 	int status;
 
-	/* Something to draw, for a window with a size. */
+	/* Something to draw, for a window with a size, and no change of the controls half made. */
 	window = chrome->window;
-	if (!chrome->dirty || window->width == 0U)
+	if (!chrome->dirty || window->width == 0U || chrome->updating)
 		return;
 
 	/* No bar now: one shown before goes with the window's next frame. */
@@ -563,9 +671,10 @@ keiui_chrome_draw(
 		return;
 	}
 
-	/* The picture, and the button clicked since the last one. */
+	/* The picture, and the button or control clicked since the last one. */
 	clicked = CHROME_NO_BUTTON;
-	error = chrome_paint(chrome, buffer, scale, &clicked);
+	pressed = 0U;
+	error = chrome_paint(chrome, buffer, scale, &clicked, &pressed);
 	if (error != 0) {
 		chrome->dirty = 1;
 		return;
@@ -602,6 +711,10 @@ keiui_chrome_draw(
 
 	/* What a click asked for changes the window only once the frame is out. */
 	chrome_act(chrome, clicked);
+
+	/* The program hears of a clicked control last, since it may change the controls. */
+	if (pressed != 0U && chrome->titlebar != NULL)
+		keiui_titlebar_activate(chrome->titlebar, pressed, window->seat, chrome->click_serial);
 }
 
 /* Reports whether the compositor is Keiland's, which draws the title bar itself. */
@@ -632,6 +745,39 @@ chrome_keiland(
 
 	/* Reports what was announced. */
 	return found;
+}
+
+/* Reports whether the program has controls to show: a title bar in the controls mode with at least one. */
+static int
+chrome_controls_shown(
+	const struct keiui_chrome *chrome)
+{
+	/* The menu mode shows the title. */
+	if (chrome->controls_mode != KL_TITLEBAR_CONTROLS || chrome->control_count == 0U)
+		return 0;
+
+	/* The controls. */
+	return 1;
+}
+
+/* Takes a bar's record off the process's list, if it is there. */
+static void
+chrome_list_remove(
+	struct keiui_chrome *chrome)
+{
+	struct keiui_chrome **link;
+
+	/* The link that names it. */
+	(void)pthread_mutex_lock(&chrome_list_lock);
+
+	for (link = &chrome_list; *link != NULL; link = &(*link)->next) {
+		if (*link == chrome) {
+			*link = chrome->next;
+			break;
+		}
+	}
+
+	(void)pthread_mutex_unlock(&chrome_list_lock);
 }
 
 /* Takes the window's sub-compositor, or binds one of the bar's own where the window bound none (a library window); 0 or an errno value. */
@@ -669,6 +815,15 @@ chrome_destroy(
 	struct keiui_chrome *chrome)
 {
 	int index;
+
+	/* The program's title bar, if it still holds one, is refused from now on. */
+	if (chrome->titlebar != NULL)
+		keiui_titlebar_forget(chrome->titlebar);
+	chrome->titlebar = NULL;
+	keiui_chrome_controls_clear(chrome);
+
+	/* The process's list no longer finds it. */
+	chrome_list_remove(chrome);
 
 	/* The pointer, whose events name the surface. */
 	keiui_chrome_pointer_drop(chrome);
@@ -824,27 +979,26 @@ chrome_buffer(
 }
 
 /*
- * Draws the bar into a buffer: its ground, the line under it, the title and
- * the window's buttons, whose click goes to *clicked; 0 or an errno value.
+ * Draws the bar into a buffer: its ground, the line under it, the program's
+ * controls or the title, and the window's buttons.  A clicked button goes to
+ * *clicked and a clicked control's id to *pressed; 0 or an errno value.
  */
 static int
 chrome_paint(
 	struct keiui_chrome *chrome,
 	struct keiui_shm_buffer *buffer,
 	unsigned scale,
-	enum chrome_button *clicked)
+	enum chrome_button *clicked,
+	uint32_t *pressed)
 {
 	struct kl_canvas canvas;
+	struct kl_style style;
 	const struct kl_theme *theme;
 	struct kl_rect line;
-	size_t length;
 	kl_color ink;
 	int width;
 	int rounded;
-	int text_width;
-	int right;
-	int x;
-	int baseline;
+	int controls;
 	int moving;
 	int error;
 
@@ -859,9 +1013,9 @@ chrome_paint(
 	width = (int)chrome->window->width;
 	theme = kl_theme_default();
 
-	/* The ground: rounded at the top of a floating window; a window not focused is tinted as a sidebar (over the ground, which the tint alone would let show through). */
+	/* The ground: rounded at the top of a floating window the bar frames; a window not focused is tinted as a sidebar (over the ground, which the tint alone would let show through). */
 	rounded = 0;
-	if (!chrome->window->maximized && !chrome->tiled)
+	if (!chrome->window->maximized && !chrome->tiled && !chrome->server)
 		rounded = 1;
 
 	/* The focused window's colour, then the tint over it. */
@@ -879,28 +1033,25 @@ chrome_paint(
 	line.height = 1;
 	kl_canvas_fill(&canvas, &line, theme->separator);
 
-	/* The title ends before the buttons, which a framed window's bar does not have. */
-	right = width - CHROME_TITLE_MARGIN;
-	if (!chrome->server)
-		right = chrome_buttons_left(width) - CHROME_BUTTON_EDGE;
-
-	/* The title in the middle, moved left off the buttons, or from the left margin when it does not fit, cut with an ellipsis. */
-	length = strlen(chrome->title);
-	text_width = kl_text_width(&chrome->text, chrome->title, length, CHROME_TITLE_SIZE, 1);
-	x = (width - text_width) / 2;
-	if (x + text_width > right)
-		x = right - text_width;
-	if (x < CHROME_TITLE_MARGIN)
-		x = CHROME_TITLE_MARGIN;
-
-	/* The baseline in the middle of the bar, and the title up to the right end. */
-	baseline = kl_text_center(CHROME_TITLE_SIZE, 0, KEIUI_CHROME_HEIGHT);
-	if (right > x)
-		(void)kl_text_draw_fit(&chrome->text, &canvas, x, baseline, chrome->title, CHROME_TITLE_SIZE, 1, right - x, ink);
+	/* What the widgets draw with. */
+	style.canvas = &canvas;
+	style.text = &chrome->text;
+	style.theme = theme;
+	style.glass = 0;
 
 	/* The widgets of this frame, which a press is told apart from the bare bar by. */
 	chrome->place_count = 0U;
 	kl_ui_begin(chrome->ui, kl_clock_us());
+
+	/* The program's controls, else the title. */
+	controls = chrome_controls_shown(chrome);
+	if (controls) {
+		chrome_controls(chrome, &style, width, pressed);
+	} else {
+		chrome_title_draw(chrome, &canvas, width, ink);
+	}
+
+	/* The window's buttons, where the bar frames the window. */
 	if (!chrome->server)
 		chrome_buttons(chrome, &canvas, theme, width, clicked);
 
@@ -914,6 +1065,204 @@ chrome_paint(
 
 	/* Succeeded: the buffer holds the bar. */
 	return 0;
+}
+
+/* Draws the title in the middle of a bar without controls, ending before the window's buttons. */
+static void
+chrome_title_draw(
+	struct keiui_chrome *chrome,
+	struct kl_canvas *canvas,
+	int width,
+	kl_color ink)
+{
+	size_t length;
+	int text_width;
+	int right;
+	int x;
+	int baseline;
+
+	/* The title ends before the buttons. */
+	right = chrome_buttons_left(width) - CHROME_BUTTON_EDGE;
+
+	/* The title in the middle, moved left off the buttons, or from the left margin when it does not fit, cut with an ellipsis. */
+	length = strlen(chrome->title);
+	text_width = kl_text_width(&chrome->text, chrome->title, length, CHROME_TITLE_SIZE, 1);
+	x = (width - text_width) / 2;
+	if (x + text_width > right)
+		x = right - text_width;
+	if (x < CHROME_TITLE_MARGIN)
+		x = CHROME_TITLE_MARGIN;
+
+	/* The baseline in the middle of the bar, and the title up to the right end. */
+	baseline = kl_text_center(CHROME_TITLE_SIZE, 0, KEIUI_CHROME_HEIGHT);
+	if (right > x)
+		(void)kl_text_draw_fit(&chrome->text, canvas, x, baseline, chrome->title, CHROME_TITLE_SIZE, 1, right - x, ink);
+}
+
+/* Places the program's controls and draws the ones there is room for; a clicked one's id goes to *pressed. */
+static void
+chrome_controls(
+	struct keiui_chrome *chrome,
+	struct kl_style *style,
+	int width,
+	uint32_t *pressed)
+{
+	struct keiui_titlebar_item items[KEIUI_CHROME_CONTROLS];
+	struct chrome_control *control;
+	unsigned index;
+	size_t length;
+	int buttons;
+	int picture;
+	int box;
+
+	/* What the placing needs of each one: a labelled button's width comes from its label. */
+	memset(items, 0, sizeof(items));
+	for (index = 0U; index < chrome->control_count; index++) {
+		control = &chrome->controls[index];
+		items[index].role = control->role;
+		items[index].priority = control->priority;
+		picture = keiui_titlebar_is_picture(control->role);
+		if (!picture) {
+			length = strlen(control->label);
+			items[index].label_width = kl_text_width(&chrome->text, control->label, length, CHROME_LABEL_SIZE, 0);
+		}
+	}
+
+	/* The window's buttons are the bar's where it frames the window. */
+	buttons = 0;
+	if (!chrome->server)
+		buttons = CHROME_BUTTONS_WIDTH;
+
+	keiui_titlebar_place(items, chrome->control_count, width, buttons);
+
+	/* Each one shown, drawn in its place, which a press is not the bare bar's on. */
+	for (index = 0U; index < chrome->control_count; index++) {
+		control = &chrome->controls[index];
+		control->place = items[index].place;
+		control->shown = items[index].shown;
+		if (!control->shown)
+			continue;
+
+		/* Remembered for the pointer. */
+		chrome_place(chrome, &control->place);
+
+		/* A box, or a button. */
+		box = 0;
+		if (control->role == KL_CONTROL_BREADCRUMB || control->role == KL_CONTROL_SEARCH)
+			box = 1;
+		if (box) {
+			chrome_box(chrome, style->canvas, style->theme, control);
+		} else {
+			chrome_control_button(chrome, style, control, pressed);
+		}
+	}
+}
+
+/* Draws a box: its ground, filled from the left as far as a load has come, its edge, and its text (or faint placeholder). */
+static void
+chrome_box(
+	struct keiui_chrome *chrome,
+	struct kl_canvas *canvas,
+	const struct kl_theme *theme,
+	const struct chrome_control *control)
+{
+	const struct kl_rect *place;
+	struct kl_rect loaded;
+	const char *string;
+	kl_color ink;
+	unsigned share;
+	int baseline;
+
+	/* The ground. */
+	place = &control->place;
+	kl_canvas_round(canvas, (float)place->x, (float)place->y, (float)place->width, (float)place->height, theme->control_radius, theme->control);
+
+	/* The load, a share in thousandths plus one (0: none), clipped from the left into the ground's shape. */
+	share = (control->value & KL_BREADCRUMB_PROGRESS_MASK) >> KL_BREADCRUMB_PROGRESS_SHIFT;
+	if (share > 1U) {
+		loaded = *place;
+		loaded.width = (int)((unsigned)place->width * (share - 1U) / 1000U);
+		kl_canvas_clip_push(canvas, &loaded);
+		kl_canvas_round(canvas, (float)place->x, (float)place->y, (float)place->width, (float)place->height, theme->control_radius, theme->selection);
+		kl_canvas_clip_pop(canvas);
+	}
+
+	/* The edge over both. */
+	kl_canvas_round_border(canvas, (float)place->x, (float)place->y, (float)place->width, (float)place->height, theme->control_radius, 1.0f, theme->control_edge);
+
+	/* The text in the main ink (faint on a window not focused), else the placeholder, faint. */
+	string = control->text;
+	ink = theme->text;
+	if (!chrome->active)
+		ink = theme->text_faint;
+	if (string == NULL || string[0] == '\0') {
+		string = control->placeholder;
+		ink = theme->text_faint;
+	}
+
+	/* Cut with an ellipsis when it is longer than the box. */
+	baseline = kl_text_center(CHROME_BOX_SIZE, place->y, place->height);
+	(void)kl_text_draw_fit(&chrome->text, canvas, place->x + CHROME_BOX_INSET, baseline, string, CHROME_BOX_SIZE, 0, place->width - 2 * CHROME_BOX_INSET, ink);
+}
+
+/* Draws a picture or labelled button and notes a click of it; a checked one has a ground. */
+static void
+chrome_control_button(
+	struct keiui_chrome *chrome,
+	struct kl_style *style,
+	const struct chrome_control *control,
+	uint32_t *pressed)
+{
+	const struct kl_rect *place;
+	enum kl_icon icon;
+	unsigned flags;
+	int picture;
+	int clicked;
+
+	/* Faded, and never pressed, when it does nothing now. */
+	place = &control->place;
+	flags = 0U;
+	if (!control->enabled)
+		flags = KL_BUTTON_DISABLED;
+
+	/* A labelled one: the main colour is its ground when checked. */
+	picture = keiui_titlebar_is_picture(control->role);
+	if (!picture) {
+		if (control->checked)
+			flags |= KL_BUTTON_PRIMARY;
+		clicked = keiui_button(chrome->ui, style, CHROME_ID_LABELS, control->id, place, control->label, flags);
+		if (clicked)
+			*pressed = control->id;
+		return;
+	}
+
+	/* The picture of the role. */
+	switch (control->role) {
+	case KL_CONTROL_BACK:
+		icon = KL_ICON_BACK;
+		break;
+	case KL_CONTROL_FORWARD:
+		icon = KL_ICON_FORWARD;
+		break;
+	case KL_CONTROL_HOME:
+		icon = KL_ICON_HOME;
+		break;
+	case KL_CONTROL_UP:
+		icon = KL_ICON_UP;
+		break;
+	default:
+		icon = KL_ICON_REFRESH;
+		break;
+	}
+
+	/* A checked one's ground under the quiet button. */
+	if (control->checked)
+		kl_canvas_round(style->canvas, (float)place->x, (float)place->y, (float)place->width, (float)place->height, style->theme->control_radius, style->theme->selection);
+
+	/* The quiet button, lit only under the pointer or while held. */
+	clicked = kl_icon_button(chrome->ui, style, CHROME_ID_PICTURES, control->id, place, icon, CHROME_PICTURE_SIZE, flags | KL_BUTTON_QUIET);
+	if (clicked)
+		*pressed = control->id;
 }
 
 /* Draws the window's buttons at the bar's right end and hears their clicks. */
@@ -1010,7 +1359,7 @@ chrome_buttons_left(
 	int width)
 {
 	/* The buttons with the gaps between them, from the right end. */
-	return width - CHROME_BUTTON_EDGE - CHROME_BUTTONS * CHROME_BUTTON_SIDE - (CHROME_BUTTONS - 1) * CHROME_BUTTON_GAP;
+	return width - CHROME_BUTTON_EDGE - CHROME_BUTTONS_WIDTH;
 }
 
 /* Keeps the rectangle of a widget of the frame being drawn. */
