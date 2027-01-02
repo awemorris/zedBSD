@@ -2649,7 +2649,7 @@ compositor also surfaces Cloud Storage sync progress, pauses, and error alerts i
 system indicator and its popup when a storage account and `cloudsync` exist.
 
 The clock is part of the same pill as the status icons at the right end of a bar
-and opens the same panel; it opens no application.
+and opens the same popup; it opens no application.
 
 While any program records, the system indicator says so: an orange microphone while a
 microphone's stream runs, a red dot while the sound being played is recorded,
@@ -2666,7 +2666,7 @@ window).
 **The system indicator.** The pill at the right end of the system bar belongs to
 the compositor: the recording marks, the input method's language, removable
 media, Cloud Storage, Bluetooth, the network, the sound and the battery. A press
-anywhere on it, or on the clock, opens one popup, and a second press closes it;
+anywhere on it, the clock included, opens one popup, and a second press closes it;
 no icon has a popup of its own there. The popup is 600 wide (the screen's width
 less 16 where that is narrower) and is divided into pages, so that it is never
 tall:
