@@ -105,6 +105,16 @@ static const char *const list_folders[TEST_LIST_FOLDERS] = { "root", "d1", "d2",
  */
 static int test_failures;
 
+#ifdef CL_TREE_TEST_HOOKS
+/* While set, the tree is refused a wider table of name chains. */
+static int test_refuse_grow;
+
+/* How many times the tree has asked for a wider table. */
+static unsigned long test_grow_calls;
+
+int cl_tree_test_grow(void);
+#endif
+
 #ifdef CL_ARENA_TEST_HOOKS
 /* The request for a new piece to refuse, counted from 1; 0: none. */
 static unsigned long test_refuse_piece;
@@ -139,6 +149,9 @@ static void list_put(struct cl_tree *tree, struct list_model *model, unsigned nu
 static void list_check_one(struct cl_tree *tree, const struct list_model *model, unsigned folder, const char *name, const char *section);
 static void list_check(struct cl_tree *tree, const struct list_model *model, const char *section);
 static void test_service_lists(void);
+static void test_service_narrow(void);
+static void gone_put(struct cl_tree *tree, const char *object, const char *parent, int present);
+static void test_service_gone(void);
 static void expect_named(struct cl_tree *tree, const char *object, const char *name, const char *section);
 #ifdef CL_ARENA_TEST_HOOKS
 static void refuse_name(char *name, unsigned number);
@@ -181,6 +194,8 @@ main(
 	test_tree_given_back();
 	test_service_same_names();
 	test_service_lists();
+	test_service_narrow();
+	test_service_gone();
 #ifdef CL_ARENA_TEST_HOOKS
 	test_tree_refusal();
 	test_tree_reuse();
@@ -1490,6 +1505,101 @@ test_service_lists(void)
 		list_check(tree, model, "lists at random");
 	}
 	cl_tree_free(tree);
+}
+
+#ifdef CL_TREE_TEST_HOOKS
+/*
+ * Refuses the tree a wider table of name chains while the test asks for it.
+ */
+int
+cl_tree_test_grow(void)
+{
+	/* Counts the request whether it is refused or not. */
+	test_grow_calls++;
+
+	/* Reports whether the table is to stay as it is. */
+	return test_refuse_grow;
+}
+#endif
+
+/* Runs the service-list test again with the first small table of name chains kept. */
+static void
+test_service_narrow(void)
+{
+#ifdef CL_TREE_TEST_HOOKS
+	test_grow_calls = 0UL;
+	test_refuse_grow = 1;
+	test_service_lists();
+	test_refuse_grow = 0;
+	if (test_grow_calls == 0UL)
+		fail_msg("service lists", "the tree never asked for a wider table");
+#else
+	printf("cloud-tree: skipped the refused-table run, which needs CL_TREE_TEST_HOOKS\n");
+#endif
+}
+
+/* Puts object under the one name of the gone test in parent, or drops it. */
+static void
+gone_put(
+	struct cl_tree *tree,
+	const char *object,
+	const char *parent,
+	int present)
+{
+	struct cl_item item;
+	int error;
+
+	memset(&item, 0, sizeof(item));
+	item.parent = (char *)parent;
+	item.name = "twin";
+	item.kind = CL_FILE;
+	error = cl_tree_put(tree, object, present != 0 ? &item : NULL, NULL, 0U, NULL);
+	if (error != 0)
+		fail_msg("gone", "a put failed");
+}
+
+/*
+ * A walk whose last object has gone or left the folder ends: with three of a
+ * name, the first given is dropped, moved, or kept only as a folder of another.
+ */
+static void
+test_service_gone(void)
+{
+	static const char *const ids[3] = { "g0", "g1", "g2" };
+	struct cl_tree *tree;
+	const char *object;
+	char first[32];
+	unsigned way;
+	unsigned number;
+	size_t at;
+	int error;
+
+	for (way = 0U; way < 3U; way++) {
+		error = cl_tree_new("root", 1ULL, &tree);
+		if (error != 0) {
+			fail_msg("gone", "tree_new failed");
+			return;
+		}
+		for (number = 0U; number < 3U; number++)
+			gone_put(tree, ids[number], "root", 1);
+		at = 0U;
+		error = cl_tree_service_holder(tree, "root", "TWIN", &at, &object);
+		if (error != 0) {
+			fail_msg("gone", "the walk did not begin");
+			cl_tree_free(tree);
+			return;
+		}
+		snprintf(first, sizeof(first), "%s", object);
+
+		/* The third way leaves the object as a folder that holds another. */
+		if (way == 2U)
+			gone_put(tree, "inner", first, 1);
+		gone_put(tree, first, way == 1U ? "elsewhere" : "root", way == 1U);
+		error = cl_tree_service_holder(tree, "root", "TWIN", &at, &object);
+		if (error != ENOENT)
+			fail_msg("gone", "a walk went on from an object that left");
+		cl_tree_free(tree);
+	}
 }
 
 #ifdef CL_ARENA_TEST_HOOKS
