@@ -10722,12 +10722,12 @@ page_paint_frame_touched(
 		return 1;
 
 	/* Checks the iframe node itself for direct style, layout, or paint changes. */
-	own_mask = DOM_CHANGED_STYLE | DOM_CHANGED_STYLE_SUBTREE | DOM_CHANGED_LAYOUT | DOM_CHANGED_PAINT;
+	own_mask = DOM_CHANGED_STYLE | DOM_CHANGED_STYLE_SUBTREE | DOM_CHANGED_STYLE_DOUBT | DOM_CHANGED_LAYOUT | DOM_CHANGED_PAINT;
 	if ((element->node.change & own_mask) != 0U)
 		return 1;
 
 	/* Checks ancestors for subtree or sibling style changes that can reach the iframe. */
-	ancestor_mask = DOM_CHANGED_STYLE | DOM_CHANGED_STYLE_SUBTREE | DOM_CHANGED_STYLE_SIBLINGS;
+	ancestor_mask = DOM_CHANGED_STYLE | DOM_CHANGED_STYLE_SUBTREE | DOM_CHANGED_STYLE_SIBLINGS | DOM_CHANGED_STYLE_DOUBT;
 	for (node = element->node.parent; node != NULL; node = node->parent) {
 		if ((node->change & ancestor_mask) != 0U)
 			return 1;

@@ -1635,9 +1635,11 @@ struct dom_element *dom_fragment_host(const struct dom_node *node);
 #define DOM_CHANGED_STYLE_TICK		0x800U
 /* Goes with the LAYOUT bit when the node's own box may be another one (its style, its attributes or its state changed, or it came in), not only what is in it (its children or its text). */
 #define DOM_CHANGED_BOX			0x1000U
+/* What a selector asked below the element may have another answer (a style bit): the style engine asks it again, and marks what hangs on it when it has. */
+#define DOM_CHANGED_STYLE_DOUBT		0x2000U
 
 /* The bits a style pass takes (and the ones that mean a node itself needs its style computed again). */
-#define DOM_CHANGED_STYLE_BITS		(DOM_CHANGED_STYLE | DOM_CHANGED_STYLE_SUBTREE | DOM_CHANGED_STYLE_SIBLINGS | DOM_CHANGED_STYLE_TICK)
+#define DOM_CHANGED_STYLE_BITS		(DOM_CHANGED_STYLE | DOM_CHANGED_STYLE_SUBTREE | DOM_CHANGED_STYLE_SIBLINGS | DOM_CHANGED_STYLE_TICK | DOM_CHANGED_STYLE_DOUBT)
 
 /* A node's count of children with bits that went past what it holds: the children are all looked at. */
 #define DOM_CHANGED_UNCOUNTED		0xFFFFU
