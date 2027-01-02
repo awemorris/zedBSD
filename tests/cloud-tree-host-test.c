@@ -124,6 +124,7 @@ static void test_tree_named_scenarios(void);
 static void test_tree_fuzz(uint64_t *rng);
 static void test_order_join_table(void);
 static void test_order_waits_and_early(void);
+static void test_order_look(void);
 static void test_order_queue_simulation(uint64_t *rng);
 static void test_performance(void);
 
@@ -160,6 +161,7 @@ main(
 	test_tree_fuzz(&rng);
 	test_order_join_table();
 	test_order_waits_and_early();
+	test_order_look();
 	test_order_queue_simulation(&rng);
 	test_performance();
 
@@ -1392,6 +1394,84 @@ test_tree_reuse(void)
 	cl_tree_free(tree);
 }
 #endif
+
+/* Changes put before the tree has the object, and an object the service moves while they wait. */
+static void
+test_order_look(void)
+{
+	struct cl_tree *tree;
+	struct cl_order_view view;
+	struct cl_order *order;
+	struct cl_item item;
+	struct cl_edit content;
+	struct cl_edit gone;
+	struct cl_change ch;
+
+	if (cl_tree_new("root", 1ULL, &tree) != 0) {
+		fail_msg("order_look", "tree_new failed");
+		return;
+	}
+	view.at = cl_tree_service_at;
+	view.holder = cl_tree_service_holder;
+	view.inside = cl_tree_service_inside;
+	view.context = tree;
+	if (cl_order_new(&view, &order) != 0) {
+		cl_tree_free(tree);
+		fail_msg("order_look", "order_new failed");
+		return;
+	}
+
+	/* A start: the changes come first, and the tree is empty. */
+	memset(&content, 0, sizeof(content));
+	content.op = CL_CONTENT;
+	content.version = "v2";
+	memset(&ch, 0, sizeof(ch));
+	ch.seq = 1ULL;
+	ch.object = "file";
+	ch.edit = &content;
+	if (cl_order_put(order, &ch) != 0)
+		fail_msg("order_look", "content not put");
+	memset(&gone, 0, sizeof(gone));
+	gone.op = CL_REMOVE;
+	gone.folder = 1;
+	gone.tree = 1;
+	ch.seq = 2ULL;
+	ch.object = "folder";
+	ch.edit = &gone;
+	if (cl_order_put(order, &ch) != 0)
+		fail_msg("order_look", "removal not put");
+
+	/* Then the service's list: the file is in the folder. */
+	memset(&item, 0, sizeof(item));
+	item.kind = CL_FOLDER;
+	item.parent = "root";
+	item.name = "f";
+	(void)cl_tree_put(tree, "folder", &item, NULL, 0U, NULL);
+	item.kind = CL_FILE;
+	item.parent = "folder";
+	item.name = "a";
+	item.version = "v1";
+	(void)cl_tree_put(tree, "file", &item, NULL, 0U, NULL);
+	if (cl_order_look(order, "file") != 0 || cl_order_look(order, "folder") != 0)
+		fail_msg("order_look", "look failed");
+	if (cl_order_waits(order, 2ULL) != 1ULL)
+		fail_msg("order_look", "the removal does not wait for the file inside");
+
+	/* The service moves the file out while both wait. */
+	item.parent = "root";
+	(void)cl_tree_put(tree, "file", &item, NULL, 0U, NULL);
+	if (cl_order_look(order, "file") != 0)
+		fail_msg("order_look", "second look failed");
+	if (cl_order_waits(order, 2ULL) != 0ULL)
+		fail_msg("order_look", "the removal waits for a file that is elsewhere");
+
+	/* Nothing queued, and nothing given. */
+	if (cl_order_look(order, "other") != 0 || cl_order_look(order, "") != EINVAL)
+		fail_msg("order_look", "wrong answer for an object with nothing queued");
+
+	cl_order_free(order);
+	cl_tree_free(tree);
+}
 
 /* Tests folder_became_real, forked_keeps_both, folder_given_up, removed_there_while_written, and rings. */
 static void

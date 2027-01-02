@@ -1569,6 +1569,14 @@ account_refresh_object_locked(
 		error = 0;
 	}
 
+	/*
+	 * Puts the waiting changes where the service has the object now.  They
+	 * are in the order before the first list fills the tree, and the service
+	 * may move the object while they wait.
+	 */
+	if (error == 0 && ch_count > 0U)
+		error = cl_order_look(account->order, object);
+
 	is_open = (account->hooks.open != NULL && account->hooks.open(account->hooks.context, object) != 0) ? 1 : 0;
 
 	/* Renumbers open files changed remotely when no active k/w exists. */
