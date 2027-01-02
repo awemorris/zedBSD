@@ -2011,6 +2011,10 @@ test_inner_weight(const struct browser_fonts *fonts, const char *directory, uint
 	if (view == NULL)
 		return;
 	inner_wheel(view, 200.0f);
+
+	/* The end of the thumb's time paints the page another way once, which is not what is measured here. */
+	pass_time(view, THUMB_MS);
+	quiesce(view);
 	early = 0;
 	late = 0;
 	for (index = 1; index <= 200; index++) {
