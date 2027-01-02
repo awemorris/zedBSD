@@ -1,6 +1,7 @@
 #!/bin/sh
 # Builds and runs the host check of the three top pages of the system
-# indicator's popup (userland/desktop/wayland/status-top.c) and of the two
+# indicator's popup (userland/desktop/wayland/status-top.c, with the display's
+# parts of status-display.c) and of the two
 # names they ask of the network and the sound (network.c, volume.c), under
 # the sanitizers.
 #

@@ -172,6 +172,16 @@ kwl_volume_panel_slide(struct kwl_server *s, unsigned value, unsigned final)
 
 /* Power, input, recording and notifications. */
 const char *kwl_power_menu_strategy_label(void) { return "Balanced"; }
+
+/* The display's parts of the popup (status-display.c) are not part of this check: no page, no tile and no light box. */
+const struct kwl_status_page_ops kwl_status_display_page;
+unsigned kwl_status_display_words(struct kwl_server *s, char *label, size_t label_size, char *words, size_t words_size) { (void)s; (void)label; (void)label_size; (void)words; (void)words_size; return 0U; }
+int32_t kwl_status_display_boxes(struct kwl_server *s, int32_t width, int32_t top, struct kwl_status_rect *light) { (void)s; memset(light, 0, sizeof(*light)); light->y = top; light->height = KWL_STATUS_SLIDER_HEIGHT; return width; }
+void kwl_status_display_light_layout(struct kwl_status_list *list, const struct kwl_status_rect *light) { (void)list; (void)light; }
+void kwl_status_display_light_draw(struct kwl_server *s, struct kwl_list *command, const struct kwl_status_area *area, const struct kwl_status_rect *light) { (void)s; (void)command; (void)area; (void)light; }
+void kwl_status_display_light_act(struct kwl_server *s, const struct kwl_status_item *item) { (void)s; (void)item; }
+void kwl_status_display_light_slide(struct kwl_server *s, const struct kwl_status_item *item, int32_t x, unsigned final) { (void)s; (void)item; (void)x; (void)final; }
+void kwl_status_display_light_wheel(struct kwl_server *s, const struct kwl_status_item *item, int32_t steps) { (void)s; (void)item; (void)steps; }
 int kwl_power_menu_is_open(void) { return stub_power_open; }
 unsigned kwl_power_menu_open_output(void) { return KWL_PLANE_SLOTS; }
 void kwl_power_menu_dismiss(struct kwl_server *s, const char *via) { (void)s; (void)via; stub_power_open = 0; }

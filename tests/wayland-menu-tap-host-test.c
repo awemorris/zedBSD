@@ -127,6 +127,16 @@ void kwl_damage_rect(struct kwl_server *server, int32_t left, int32_t top, int32
 void kwl_online_bar_panel_state(unsigned *usable, unsigned *on, unsigned *alert, char *text, size_t size) { *usable = 1U; *on = 1U; *alert = 0U; (void)snprintf(text, size, "Up to date"); }
 void kwl_volume_panel_state(unsigned *value, unsigned *muted, int *sound) { *value = 50U; *muted = 0U; *sound = 1; }
 void kwl_volume_panel_slide(struct kwl_server *server, unsigned value, unsigned final) { (void)server; (void)value; (void)final; test_slides++; }
+
+/* The display's parts of the popup (status-display.c) are not part of this check: no page, no tile and no light box. */
+const struct kwl_status_page_ops kwl_status_display_page;
+unsigned kwl_status_display_words(struct kwl_server *s, char *label, size_t label_size, char *words, size_t words_size) { (void)s; (void)label; (void)label_size; (void)words; (void)words_size; return 0U; }
+int32_t kwl_status_display_boxes(struct kwl_server *s, int32_t width, int32_t top, struct kwl_status_rect *light) { (void)s; memset(light, 0, sizeof(*light)); light->y = top; light->height = KWL_STATUS_SLIDER_HEIGHT; return width; }
+void kwl_status_display_light_layout(struct kwl_status_list *list, const struct kwl_status_rect *light) { (void)list; (void)light; }
+void kwl_status_display_light_draw(struct kwl_server *s, struct kwl_list *command, const struct kwl_status_area *area, const struct kwl_status_rect *light) { (void)s; (void)command; (void)area; (void)light; }
+void kwl_status_display_light_act(struct kwl_server *s, const struct kwl_status_item *item) { (void)s; (void)item; }
+void kwl_status_display_light_slide(struct kwl_server *s, const struct kwl_status_item *item, int32_t x, unsigned final) { (void)s; (void)item; (void)x; (void)final; }
+void kwl_status_display_light_wheel(struct kwl_server *s, const struct kwl_status_item *item, int32_t steps) { (void)s; (void)item; (void)steps; }
 int kwl_record_panel_is_open(void) { return 0; }
 int kwl_notify_log_showing(void) { return 0; }
 void kwl_system_bar_saved(struct kwl_server *server) { (void)server; }
