@@ -425,6 +425,117 @@ static const struct icon_part icon_parts[GLASS_ICON_COUNT][ICON_PARTS] = {
 		{ ICON_DOT | ICON_CUT, 12.0f, 16.0f, 1.15f, 0.0f, 0.0f, 0.0f },
 		{ ICON_END, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f }
 	},
+	/* Settings: two sliders, each knob a ring cut into its line. */
+	{
+		{ ICON_SEGMENT, 3.5f, 8.0f, 20.5f, 8.0f, 0.0f, 0.0f },
+		{ ICON_HOLE, 15.0f, 8.0f, 3.4f, 0.0f, 0.0f, 0.0f },
+		{ ICON_RING, 15.0f, 8.0f, 2.5f, 0.0f, 0.0f, 0.0f },
+		{ ICON_SEGMENT, 3.5f, 16.0f, 20.5f, 16.0f, 0.0f, 0.0f },
+		{ ICON_HOLE, 9.0f, 16.0f, 3.4f, 0.0f, 0.0f, 0.0f },
+		{ ICON_RING, 9.0f, 16.0f, 2.5f, 0.0f, 0.0f, 0.0f },
+		{ ICON_END, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f }
+	},
+	/* Sun: a ring with eight rays. */
+	{
+		{ ICON_RING, 12.0f, 12.0f, 4.0f, 0.0f, 0.0f, 0.0f },
+		{ ICON_SEGMENT, 12.0f, 2.8f, 12.0f, 5.0f, 0.0f, 0.0f },
+		{ ICON_SEGMENT, 12.0f, 19.0f, 12.0f, 21.2f, 0.0f, 0.0f },
+		{ ICON_SEGMENT, 2.8f, 12.0f, 5.0f, 12.0f, 0.0f, 0.0f },
+		{ ICON_SEGMENT, 19.0f, 12.0f, 21.2f, 12.0f, 0.0f, 0.0f },
+		{ ICON_SEGMENT, 5.5f, 5.5f, 7.05f, 7.05f, 0.0f, 0.0f },
+		{ ICON_SEGMENT, 16.95f, 16.95f, 18.5f, 18.5f, 0.0f, 0.0f },
+		{ ICON_SEGMENT, 5.5f, 18.5f, 7.05f, 16.95f, 0.0f, 0.0f },
+		{ ICON_SEGMENT, 16.95f, 7.05f, 18.5f, 5.5f, 0.0f, 0.0f },
+		{ ICON_END, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f }
+	},
+	/* Monitor: the screen, its neck and its foot. */
+	{
+		{ ICON_FRAME, 2.5f, 4.0f, 21.5f, 17.0f, 2.0f, 0.0f },
+		{ ICON_SEGMENT, 12.0f, 17.0f, 12.0f, 20.5f, 0.0f, 0.0f },
+		{ ICON_SEGMENT, 8.5f, 20.5f, 15.5f, 20.5f, 0.0f, 0.0f },
+		{ ICON_END, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f }
+	},
+	/* Microphone: the capsule, the cradle under it, the stem and the foot. */
+	{
+		{ ICON_BOX, 9.0f, 2.8f, 15.0f, 14.0f, 3.0f, 0.0f },
+		{ ICON_ARC, 12.0f, 11.5f, 6.2f, 0.0f, 180.0f, 0.0f },
+		{ ICON_SEGMENT, 12.0f, 17.7f, 12.0f, 21.0f, 0.0f, 0.0f },
+		{ ICON_SEGMENT, 8.8f, 21.0f, 15.2f, 21.0f, 0.0f, 0.0f },
+		{ ICON_END, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f }
+	},
+	/* Bell: the dome, its sides, the flared lip, the clapper and the knob. */
+	{
+		{ ICON_ARC, 12.0f, 10.0f, 5.5f, 180.0f, 180.0f, 0.0f },
+		{ ICON_SEGMENT, 6.5f, 10.0f, 6.5f, 14.5f, 0.0f, 0.0f },
+		{ ICON_SEGMENT, 17.5f, 10.0f, 17.5f, 14.5f, 0.0f, 0.0f },
+		{ ICON_SEGMENT, 6.5f, 14.5f, 4.5f, 17.5f, 0.0f, 0.0f },
+		{ ICON_SEGMENT, 17.5f, 14.5f, 19.5f, 17.5f, 0.0f, 0.0f },
+		{ ICON_SEGMENT, 4.5f, 17.5f, 19.5f, 17.5f, 0.0f, 0.0f },
+		{ ICON_DOT, 12.0f, 20.3f, 1.7f, 0.0f, 0.0f, 0.0f },
+		{ ICON_SEGMENT, 12.0f, 3.0f, 12.0f, 4.5f, 0.0f, 0.0f },
+		{ ICON_END, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f }
+	},
+	/* Record: a dot in a ring. */
+	{
+		{ ICON_RING, 12.0f, 12.0f, 8.5f, 0.0f, 0.0f, 0.0f },
+		{ ICON_DOT, 12.0f, 12.0f, 4.2f, 0.0f, 0.0f, 0.0f },
+		{ ICON_END, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f }
+	},
+	/* Battery: the case, the charge in it and the cap. */
+	{
+		{ ICON_FRAME, 2.5f, 7.5f, 19.0f, 16.5f, 2.5f, 0.0f },
+		{ ICON_BOX, 5.0f, 10.0f, 13.5f, 14.0f, 0.8f, 0.0f },
+		{ ICON_SEGMENT, 21.5f, 10.8f, 21.5f, 13.2f, 0.0f, 0.0f },
+		{ ICON_END, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f }
+	},
+	/* Lock: the body and the shackle. */
+	{
+		{ ICON_BOX, 5.5f, 11.0f, 18.5f, 20.5f, 2.0f, 0.0f },
+		{ ICON_ARC, 12.0f, 8.5f, 3.6f, 180.0f, 180.0f, 0.0f },
+		{ ICON_SEGMENT, 8.4f, 8.5f, 8.4f, 11.5f, 0.0f, 0.0f },
+		{ ICON_SEGMENT, 15.6f, 8.5f, 15.6f, 11.5f, 0.0f, 0.0f },
+		{ ICON_END, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f }
+	},
+	/* Headphones: the band, its two arms and the two pads. */
+	{
+		{ ICON_ARC, 12.0f, 12.0f, 8.0f, 180.0f, 180.0f, 0.0f },
+		{ ICON_SEGMENT, 4.0f, 12.0f, 4.0f, 15.0f, 0.0f, 0.0f },
+		{ ICON_SEGMENT, 20.0f, 12.0f, 20.0f, 15.0f, 0.0f, 0.0f },
+		{ ICON_BOX, 3.1f, 13.0f, 7.3f, 20.5f, 1.5f, 0.0f },
+		{ ICON_BOX, 16.7f, 13.0f, 20.9f, 20.5f, 1.5f, 0.0f },
+		{ ICON_END, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f }
+	},
+	/* Mouse: the body and the wheel. */
+	{
+		{ ICON_FRAME, 6.5f, 2.8f, 17.5f, 21.2f, 5.5f, 0.0f },
+		{ ICON_SEGMENT, 12.0f, 6.5f, 12.0f, 10.5f, 0.0f, 0.0f },
+		{ ICON_END, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f }
+	},
+	/* Keyboard: the case, four keys and the space bar. */
+	{
+		{ ICON_FRAME, 2.2f, 6.0f, 21.8f, 18.0f, 2.2f, 0.0f },
+		{ ICON_DOT, 6.3f, 10.0f, 1.0f, 0.0f, 0.0f, 0.0f },
+		{ ICON_DOT, 10.1f, 10.0f, 1.0f, 0.0f, 0.0f, 0.0f },
+		{ ICON_DOT, 13.9f, 10.0f, 1.0f, 0.0f, 0.0f, 0.0f },
+		{ ICON_DOT, 17.7f, 10.0f, 1.0f, 0.0f, 0.0f, 0.0f },
+		{ ICON_SEGMENT, 8.0f, 14.3f, 16.0f, 14.3f, 0.0f, 0.0f },
+		{ ICON_END, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f }
+	},
+	/* Phone: the body and the home line. */
+	{
+		{ ICON_FRAME, 6.5f, 2.5f, 17.5f, 21.5f, 2.0f, 0.0f },
+		{ ICON_SEGMENT, 10.7f, 18.3f, 13.3f, 18.3f, 0.0f, 0.0f },
+		{ ICON_END, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f }
+	},
+	/* Power mode: a dial, its needle, the pivot and the two ends. */
+	{
+		{ ICON_ARC, 12.0f, 13.5f, 9.0f, 180.0f, 180.0f, 0.0f },
+		{ ICON_SEGMENT, 12.0f, 13.5f, 16.0f, 8.5f, 0.0f, 0.0f },
+		{ ICON_DOT, 12.0f, 13.5f, 1.9f, 0.0f, 0.0f, 0.0f },
+		{ ICON_SEGMENT, 3.0f, 13.5f, 3.0f, 14.5f, 0.0f, 0.0f },
+		{ ICON_SEGMENT, 21.0f, 13.5f, 21.0f, 14.5f, 0.0f, 0.0f },
+		{ ICON_END, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f }
+	},
 	/* The left desktop: a cat sitting, seen from the front, its two ears, its body, and its tail curled up at the right. */
 	{
 		{ ICON_DOT, 11.0f, 8.8f, 4.4f, 0.0f, 0.0f, 0.0f },
