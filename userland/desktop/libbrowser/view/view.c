@@ -658,6 +658,8 @@ struct browser_view {
 	struct paint_scene *cpu_kept_scene;
 	layout_unit cpu_kept_scroll_y;
 	layout_unit cpu_kept_pin_scroll;
+	layout_unit cpu_kept_roll_y;
+	int cpu_kept_roll_set;
 	/* The frame of another agent the mouse's press went into, which has the mouse while a button is held (0: the page has it). */
 	uint64_t press_frame;
 	/* When the program handed over the input that runs now, which waited for the view's own thread (0: it did not wait). */
@@ -18856,6 +18858,7 @@ view_draw_kept(
 
 	/* Only the part that changed since the picture, or the whole. */
 	partial = view->cpu_kept_scene != NULL && view->cpu_kept_scroll_y == scroll->scroll_y && view->cpu_kept_pin_scroll == scroll->pin_scroll &&
+	    view->cpu_kept_roll_y == scroll->roll_y && view->cpu_kept_roll_set == scroll->roll_set &&
 	    paint_scene_damage(view->cpu_kept_scene, scene, scroll, width, height, &damage);
 	paint_scene_release(view->cpu_kept_scene);
 	view->cpu_kept_scene = NULL;
@@ -18877,6 +18880,8 @@ view_draw_kept(
 	view->cpu_kept_scene = scene;
 	view->cpu_kept_scroll_y = scroll->scroll_y;
 	view->cpu_kept_pin_scroll = scroll->pin_scroll;
+	view->cpu_kept_roll_y = scroll->roll_y;
+	view->cpu_kept_roll_set = scroll->roll_set;
 	return 0;
 }
 

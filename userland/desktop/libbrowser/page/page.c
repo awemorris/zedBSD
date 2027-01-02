@@ -9722,6 +9722,7 @@ page_paint_list_scan(
 		return 0;
 
 	/* Prepares the renderer-matching scroll and root viewport clip rectangle. */
+	memset(&scroll, 0, sizeof(scroll));
 	scroll.scroll_y = scroll_y;
 	scroll.pin_scroll = scroll_y;
 	if (range->use_pins) {
