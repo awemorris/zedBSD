@@ -91,6 +91,7 @@ run_case "$OUT/online-db-smallmax" file_max       file_max
 run_case "$OUT/online-db-oom"      oom            oom
 run_case "$OUT/online-db-hooks"    compact_kill   compact_kill
 run_case "$OUT/online-db-hooks"    faults         faults
+run_case "$OUT/online-db-asan"     churn          churn
 run_case "$OUT/online-db-asan"     concurrent     concurrent
 run_case "$OUT/online-db-tsan"     tsan           tsan
 # Performance printout is informational and does not affect pass/fail.
