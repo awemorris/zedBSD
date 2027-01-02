@@ -1249,17 +1249,6 @@ kwl_glass_button(
 	 * decision); the open panel takes every button.
 	 */
 	open = kwl_status_panel_is_open();
-	if ((cover == NULL || remote) &&
-	    !open &&
-	    !kwl_network_is_open() &&
-	    !kwl_bluetooth_is_open() &&
-	    !kwl_volume_is_open() &&
-	    !kwl_power_menu_is_open() &&
-	    !kwl_cloud_is_open()) {
-		pressed = kwl_online_bar_button(server, button, state);
-		if (pressed)
-			return 1;
-	}
 	if (cover == NULL || remote || open) {
 		pressed = kwl_status_panel_button(server, button, state);
 		if (pressed)

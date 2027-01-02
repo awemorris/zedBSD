@@ -639,15 +639,14 @@ main(int argc, char **argv)
 	check(drawn_icon == GLASS_ICON_CLOUD, "stopped daemon draws cloud icon");
 	check(drawn_icon_color[3] < 0.5f, "stopped daemon icon is pale");
 
-	/* 4. Click icon -> opens status panel (8 rows, Cloud Storage after Bluetooth); Alt+click ignored. */
+	/* 4. A press on the cloud icon, on the status pill, opens the status panel (Cloud Storage after Bluetooth), not the cloud popup. */
 	server.pointer_output = KWL_PLANE_ANCHOR;
 	server.pointer_x = 125;
 	server.pointer_y = 10;
-	stub_alt_held = 1;
-	check(kwl_online_bar_button(&server, KWL_BUTTON_LEFT, 1U) == 0, "Alt+click ignored");
-	stub_alt_held = 0;
-	check(kwl_online_bar_button(&server, KWL_BUTTON_LEFT, 1U) == 1, "left click on icon handled");
-	check(stub_cloud_opens == 1U && stub_cloud_slot == KWL_PLANE_ANCHOR, "left click on icon opens the cloud popup");
+	kwl_status_panel_place(&server, KWL_PLANE_ANCHOR, 100, 0, 200, 300);
+	check(kwl_status_panel_button(&server, KWL_BUTTON_LEFT, 1U) == 1, "left click on the cloud icon handled");
+	check(kwl_status_panel_is_open() == 1 && stub_cloud_opens == 0U, "left click on the cloud icon opens the panel only");
+	kwl_status_panel_dismiss(&server, "test");
 	drawn_rows_count = 0U;
 	cur_row_x = 0;
 	cur_row_y = 0;

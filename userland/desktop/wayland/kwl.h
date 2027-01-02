@@ -3795,14 +3795,12 @@ void kwl_online_bar_set_program(const char *path);
 int kwl_online_bar_width(struct kwl_server *server);
 void kwl_online_bar_tick(struct kwl_server *server);
 void kwl_online_bar_draw_icon(struct kwl_server *server, struct kwl_list *command, int32_t x, int32_t top, const float *ink);
-int kwl_online_bar_button(struct kwl_server *server, uint32_t button, uint32_t state);
 void kwl_online_bar_panel_state(unsigned *usable, unsigned *on, unsigned *alert, char *text, size_t size);
 void kwl_online_bar_panel_switch(struct kwl_server *server);
 void kwl_online_bar_panel_open(struct kwl_server *server, unsigned slot);
 void kwl_online_bar_close(void);
 struct kl_backend_online_status_watch *kwl_online_bar_watch(void);
 int kwl_online_bar_icon_place(unsigned slot, int32_t *x, int32_t *top, int32_t *width);
-int kwl_online_bar_in_icon(struct kwl_server *server, unsigned slot, int32_t x, int32_t y);
 
 /*
  * The second level of Cloud Storage (cloud-bar.c): what a place of its popup

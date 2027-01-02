@@ -2620,9 +2620,10 @@ recordings (the Linux and FreeBSD ports, an older audiod) there is no mark, and
 there is none where there is no bar (the lock and login screens, a full-screen
 window).
 
-**Cloud Storage popup.** The cloud icon, and the Cloud Storage row of the
-status panel, open the popup (`cloud-bar.c`), the second level of the cloud
-controls, in the glass look and the plain one. It shows the accounts (and a
+**Cloud Storage popup.** The Cloud Storage row of the status panel opens the
+popup (`cloud-bar.c`), the second level of the cloud controls, in the glass
+look and the plain one; a press on the cloud icon opens the status panel, as on
+every icon there. It shows the accounts (and a
 button to sign in or to Settings when one needs it), the files that could not
 be synced with the reason, the files being synced and the recent ones, and the
 way to the cloud page of Settings. A failed file's page (with "Back") starts it
