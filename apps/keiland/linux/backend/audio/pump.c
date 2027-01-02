@@ -871,10 +871,12 @@ pump_wake(
 	struct kl_backend_audio_stream *stream)
 {
 	unsigned char byte;
+	ssize_t written;
 
-	/* One byte. */
+	/* One byte.  A write that fails is let go: a full pipe already wakes the pump. */
 	byte = 1U;
-	(void)write(stream->wake[1], &byte, 1U);
+	written = write(stream->wake[1], &byte, 1U);
+	(void)written;
 }
 
 /* Keeps a report for kl_backend_audio_stream_next; the lock is held.  A full queue drops it (a READY's descriptor is closed by its taker). */

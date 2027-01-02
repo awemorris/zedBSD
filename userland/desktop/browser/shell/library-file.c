@@ -290,6 +290,7 @@ library_file_append(
 	ssize_t got;
 	off_t start;
 	char last;
+	int truncated;
 	int descriptor;
 	int status;
 	int error;
@@ -352,8 +353,11 @@ library_file_append(
 
 	/* Writes them; a part written is taken back. */
 	error = library_write_all(descriptor, bytes, total);
-	if (error != 0)
-		(void)ftruncate(descriptor, start);
+	if (error != 0) {
+		/* A cut that fails too leaves the part written; the error reported is still the write's. */
+		truncated = ftruncate(descriptor, start);
+		(void)truncated;
+	}
 
 	/* Frees the joined bytes and closes the file. */
 	free(joined);
