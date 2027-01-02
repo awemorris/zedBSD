@@ -49,6 +49,7 @@
 #define CLOUD_EDGE		8
 #define CLOUD_DROP		6
 #define CLOUD_ROW		44
+#define CLOUD_ACCOUNT		70
 #define CLOUD_HEADER		24
 #define CLOUD_MOVING		40
 #define CLOUD_RECENT		28
@@ -287,6 +288,7 @@ static const struct cloud_failure *cloud_failure_of(const char *account, const c
 static unsigned cloud_is_sent(const char *account, const char *key);
 static const char *cloud_service_name(const struct kl_backend_online_account *account);
 static void cloud_account_problem(const struct kl_backend_online_account *account, const struct kl_backend_online_account_info *info, char *text, size_t room, const char **button);
+static void cloud_account_state(const struct kl_backend_online_account_info *info, char *text, size_t room);
 static const struct kl_backend_online_account_info *cloud_info_of(const char *id);
 static void cloud_bytes(int64_t bytes, char *text, size_t room);
 static void cloud_clock(int64_t seconds, const char *format, char *text, size_t room);
@@ -1057,7 +1059,7 @@ cloud_build_title(
 	cloud_view.cursor += CLOUD_ROW;
 }
 
-/* Builds one account's row: its badge, service, address and what it waits for. */
+/* Builds one account's row: its badge, service and address, and under them always its state now. */
 static void
 cloud_build_account(
 	struct kwl_server *server,
@@ -1067,9 +1069,7 @@ cloud_build_account(
 	struct cloud_element *element;
 	const char *button;
 	const char *letter;
-	char line[224];
-	char problem[160];
-	char number[16];
+	char state[160];
 	unsigned tone;
 	int32_t y;
 	int32_t left;
@@ -1088,33 +1088,33 @@ cloud_build_account(
 		letter = "G";
 	}
 
-	element = cloud_add(CLOUD_BADGE, left, y + 9, 26, 26);
+	element = cloud_add(CLOUD_BADGE, left, y + (CLOUD_ACCOUNT - 26) / 2, 26, 26);
 	if (element != NULL) {
 		element->tone = tone;
 		(void)snprintf(element->text, sizeof(element->text), "%s", letter);
 	}
 
-	/* What the account has to say: a problem, or its address and what is being synced. */
+	/* The service and the address. */
 	info = cloud_info_of(account->id);
 	button = NULL;
-	cloud_account_problem(account, info, problem, sizeof(problem), &button);
+	cloud_account_problem(account, info, state, sizeof(state), &button);
 	width = right - left - 36;
 	if (button != NULL)
 		width -= 100;
-	cloud_text(left + 36, y + 2, 22, width, SIZE_BAR, CLOUD_DARK, cloud_service_name(account));
-	if (problem[0] != '\0') {
-		cloud_text(left + 36, y + 22, 20, width, SIZE_BAR, CLOUD_RED, problem);
-	} else if (info != NULL && info->pending > 0U) {
-		(void)snprintf(number, sizeof(number), "%u", info->pending);
-		(void)kl_tr_format(line, sizeof(line), kl_tr("{1} - syncing {2} items"), account->address, number, (const char *)NULL);
-		cloud_text_middle(server, left + 36, y + 22, 20, width, SIZE_BAR, CLOUD_SOFT, line);
-	} else {
-		cloud_text_middle(server, left + 36, y + 22, 20, width, SIZE_BAR, CLOUD_SOFT, account->address);
+	cloud_text(left + 36, y + 5, 22, width, SIZE_BAR, CLOUD_DARK, cloud_service_name(account));
+	cloud_text_middle(server, left + 36, y + 25, 20, width, SIZE_BAR, CLOUD_SOFT, account->address);
+
+	/* Its state: a problem, or else what it does or when it last synced. */
+	tone = CLOUD_RED;
+	if (state[0] == '\0') {
+		tone = CLOUD_SOFT;
+		cloud_account_state(info, state, sizeof(state));
 	}
+	cloud_text(left + 36, y + 45, 20, width, SIZE_BAR, tone, state);
 
 	if (button != NULL)
-		(void)cloud_button(server, right, y, CLOUD_ROW, button, CLOUD_STYLE_PLAIN, KWL_CLOUD_SIGN_IN, account->id, "");
-	cloud_view.cursor += CLOUD_ROW;
+		(void)cloud_button(server, right, y, CLOUD_ACCOUNT, button, CLOUD_STYLE_PLAIN, KWL_CLOUD_SIGN_IN, account->id, "");
+	cloud_view.cursor += CLOUD_ACCOUNT;
 }
 
 /* Builds the files that could not be synced: the heading with "try all", the rows and how many more. */
@@ -2104,6 +2104,10 @@ cloud_account_problem(
 		return;
 	}
 
+	/* A stopped account says that it is off, not what it met before. */
+	if (info != NULL && info->paused != 0)
+		return;
+
 	word = NULL;
 	if (strcmp(phase, "denied") == 0)
 		word = ol_word_find("denied");
@@ -2121,6 +2125,59 @@ cloud_account_problem(
 
 	if (strcmp(phase, "offline") == 0)
 		(void)snprintf(text, room, "%s", kl_tr("Offline"));
+}
+
+/* Says what an account without a problem does now, or when it last synced; never empty. */
+static void
+cloud_account_state(
+	const struct kl_backend_online_account_info *info,
+	char *text,
+	size_t room)
+{
+	char number[16];
+	char today[16];
+	char when[16];
+	int same;
+
+	/* The daemon has not taken the account up, or still reads its own record of it. */
+	if (info == NULL || (info->last == 0 && strcmp(info->phase, "waiting") == 0 && info->paused == 0 && info->pending == 0U)) {
+		(void)snprintf(text, room, "%s", kl_tr("Getting ready"));
+		return;
+	}
+
+	/* The account is being removed from the daemon. */
+	if (strcmp(info->phase, "held") == 0 || strcmp(info->phase, "keeping") == 0) {
+		(void)snprintf(text, room, "%s", kl_tr("Getting ready to remove"));
+		return;
+	}
+
+	/* Stopped, with what waits for it, or under way. */
+	(void)snprintf(number, sizeof(number), "%u", info->pending);
+	if (info->paused != 0 || strcmp(info->phase, "paused") == 0) {
+		(void)snprintf(text, room, "%s", kl_tr("Off"));
+		if (info->pending > 0U)
+			(void)kl_tr_format(text, room, kl_tr("Off - {1} changes waiting"), number, (const char *)NULL);
+		return;
+	}
+	if (info->pending > 0U) {
+		(void)kl_tr_format(text, room, kl_tr("Syncing {1} items"), number, (const char *)NULL);
+		return;
+	}
+	if (strcmp(info->phase, "syncing") == 0) {
+		(void)snprintf(text, room, "%s", kl_tr("Syncing..."));
+		return;
+	}
+
+	/* At rest: a sync of today by its time, another day's by its date, as Settings says it. */
+	(void)snprintf(text, room, "%s", kl_tr("Up to date"));
+	cloud_clock(info->last, "%Y-%m-%d", when, sizeof(when));
+	if (when[0] == '\0')
+		return;
+	cloud_clock((int64_t)time(NULL), "%Y-%m-%d", today, sizeof(today));
+	same = strcmp(when, today);
+	if (same == 0)
+		cloud_clock(info->last, "%H:%M", when, sizeof(when));
+	(void)kl_tr_format(text, room, kl_tr("Up to date \xc2\xb7 Last synced {1}"), when, (const char *)NULL);
 }
 
 /* Gives what the daemon says of an account, NULL when it says nothing. */
