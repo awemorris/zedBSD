@@ -953,6 +953,9 @@ struct read_sink_buf {
 	uint8_t *data;
 	size_t cap;
 	size_t got;
+	unsigned heard;		/* how often the line told of bytes */
+	unsigned heard_first;	/* and how often before the sink's first bytes */
+	uint64_t heard_done;	/* the last it told */
 };
 
 static int
@@ -961,11 +964,25 @@ read_sink_cb(void *context, uint64_t offset, const void *bytes, size_t length)
 	struct read_sink_buf *buf;
 
 	buf = (struct read_sink_buf *)context;
+	if (buf->got == 0U)
+		buf->heard_first = buf->heard;
 	if (offset + length > buf->cap)
 		return ENOSPC;
 	memcpy(buf->data + offset, bytes, length);
 	buf->got += length;
 	return 0;
+}
+
+/* Counts what a line tells while bytes arrive. */
+static void
+read_hear_cb(void *context, uint64_t done, uint64_t total)
+{
+	struct read_sink_buf *buf;
+
+	(void)total;
+	buf = (struct read_sink_buf *)context;
+	buf->heard++;
+	buf->heard_done = done;
 }
 
 struct rate_wait_arg {
@@ -985,6 +1002,7 @@ rate_wait_worker(void *arg)
 
 	rw = (struct rate_wait_arg *)arg;
 	CHECK(ol_http_open(g_ca_file, &http) == 0);
+	memset(&line, 0, sizeof(line));
 	line.session = rw->env->session;
 	line.http = http;
 	line.cancel = NULL;
@@ -1094,6 +1112,38 @@ test_4_mark_read_space_errors_and_host_isolation(void)
 	CHECK(out.kind == OL_DONE);
 	ol_outcome_clear(&out);
 	CHECK(rbuf.got == 100U && memcmp(rbuf.data, expect, 100U) == 0);
+
+	/* The line tells of the bytes as they arrive, before the sink gets them all at once. */
+	{
+		static char put[300000];
+		struct read_sink_buf large;
+		struct cl_item big;
+		int length;
+
+		length = snprintf(put, sizeof(put), "{\"op\":\"put_file\",\"id\":\"R_LARGE\",\"parent\":\"0AR\",\"name\":\"large.bin\",\"content\":\"%0262144d\"}", 0);
+		CHECK(length > 0 && (size_t)length < sizeof(put));
+		ctrl_post(g_main_ctrl, "/change", put);
+		memset(&big, 0, sizeof(big));
+		memset(&out, 0, sizeof(out));
+		env.acct->remote->item(env.gd, &env.line, "R_LARGE", &big, &out);
+		CHECK(out.kind == OL_DONE && big.size == 262144ULL);
+		ol_outcome_clear(&out);
+
+		memset(&large, 0, sizeof(large));
+		large.cap = 262144U;
+		large.data = malloc(large.cap);
+		CHECK(large.data != NULL);
+		env.line.progress = read_hear_cb;
+		env.line.progress_context = &large;
+		env.acct->remote->read(env.gd, &env.line, "R_LARGE", &big, 0ULL, big.size, read_sink_cb, &large, &out);
+		env.line.progress = NULL;
+		CHECK(out.kind == OL_DONE && large.got == 262144U);
+		CHECK(large.heard_first >= 2U && large.heard_done == big.size);
+		free(large.data);
+		ol_outcome_clear(&out);
+		cl_item_clear(&big);
+		ctrl_post(g_main_ctrl, "/change", "{\"op\":\"trash\",\"id\":\"R_LARGE\"}");
+	}
 
 	/* 0-byte read sends zero HTTP requests. */
 	{
@@ -3119,6 +3169,7 @@ tsan_worker_fn(void *arg)
 
 	wa = (struct tsan_worker_arg *)arg;
 	CHECK(ol_http_open(g_ca_file, &http) == 0);
+	memset(&line, 0, sizeof(line));
 	line.session = wa->env->session;
 	line.http = http;
 	line.cancel = NULL;

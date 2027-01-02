@@ -241,23 +241,23 @@ msg	Calendar	Calendario
 msg	Phone	Teléfono
 # userland/desktop/locale/settings.keys:129, userland/desktop/settings/page-notifications.c:96
 msg	Browser	Navegador
-# userland/desktop/locale/settings.keys:131, userland/desktop/settings/page-input.c:364
+# userland/desktop/locale/settings.keys:131, userland/desktop/settings/page-input.c:365
 msg	Output Device	Dispositivo de salida
-# userland/desktop/locale/settings.keys:132, userland/desktop/settings/page-input.c:396
+# userland/desktop/locale/settings.keys:132, userland/desktop/settings/page-input.c:397
 msg	Input Device	Dispositivo de entrada
-# userland/desktop/locale/settings.keys:133, userland/desktop/settings/page-input.c:365
+# userland/desktop/locale/settings.keys:133, userland/desktop/settings/page-input.c:366
 msg	Sound service	Servicio de sonido
-# userland/desktop/locale/settings.keys:134, userland/desktop/settings/page-bluetooth.c:779, userland/desktop/settings/page-input.c:367
+# userland/desktop/locale/settings.keys:134, userland/desktop/settings/page-bluetooth.c:779, userland/desktop/settings/page-input.c:368
 msg	Device	Dispositivo
-# userland/desktop/locale/settings.keys:135, userland/desktop/settings/page-input.c:367
+# userland/desktop/locale/settings.keys:135, userland/desktop/settings/page-input.c:368
 msg	No output devices	Sin dispositivos de salida
-# userland/desktop/locale/settings.keys:136, userland/desktop/settings/page-input.c:398
+# userland/desktop/locale/settings.keys:136, userland/desktop/settings/page-input.c:399
 msg	No input devices	Sin dispositivos de entrada
-# userland/desktop/locale/settings.keys:137, userland/desktop/settings/page-input.c:430
+# userland/desktop/locale/settings.keys:137, userland/desktop/settings/page-input.c:431
 msg	Audio Format	Formato de audio
-# userland/desktop/locale/settings.keys:138, userland/desktop/settings/page-input.c:432
+# userland/desktop/locale/settings.keys:138, userland/desktop/settings/page-input.c:433
 msg	Format	Formato
-# userland/desktop/locale/settings.keys:139, userland/desktop/settings/page-input.c:432
+# userland/desktop/locale/settings.keys:139, userland/desktop/settings/page-input.c:433
 msg	No audio formats	Sin formatos de audio
 # userland/desktop/locale/settings.keys:141
 msg	Chinese (Pinyin)	Chino (Pinyin)
@@ -1493,15 +1493,15 @@ msg	Online	En línea
 msg	Opaque windows	Ventanas opacas
 # userland/desktop/settings/page-home.c:283
 msg	{1} available	{1} disponibles
-# userland/desktop/settings/page-home.c:294, userland/desktop/settings/page-input.c:340, userland/desktop/settings/page-network.c:408
+# userland/desktop/settings/page-home.c:294, userland/desktop/settings/page-input.c:341, userland/desktop/settings/page-network.c:408
 msg	Not available on this desktop	No disponible en este escritorio
 # userland/desktop/settings/page-home.c:296
 msg	No sound service	Sin servicio de sonido
-# userland/desktop/settings/page-home.c:298, userland/desktop/settings/page-input.c:342
+# userland/desktop/settings/page-home.c:298, userland/desktop/settings/page-input.c:343
 msg	Running, no sound output	En ejecución, sin salida de audio
-# userland/desktop/settings/page-home.c:300, userland/desktop/settings/page-input.c:311
+# userland/desktop/settings/page-home.c:300, userland/desktop/settings/page-input.c:312
 msg	Muted	Silenciado
-# userland/desktop/settings/page-home.c:302, userland/desktop/settings/page-input.c:303
+# userland/desktop/settings/page-home.c:302, userland/desktop/settings/page-input.c:304
 msg	Volume	Volumen
 # userland/desktop/settings/page-home.c:304
 msg	Sound service running	Servicio de sonido en marcha
@@ -1517,72 +1517,76 @@ msg	No Wi-Fi radio	Sin dispositivo Wi-Fi
 msg	Searching	Buscando
 # userland/desktop/settings/page-home.c:385
 msg	On, not connected	Activado, sin conexión
-# userland/desktop/settings/page-input.c:136, userland/desktop/settings/page-input.c:162
+# userland/desktop/settings/page-input.c:137, userland/desktop/settings/page-input.c:163
 msg	Pointer	Puntero
-# userland/desktop/settings/page-input.c:136
-msg	The content moves the way the wheel turns.	El contenido se mueve en la dirección de la rueda.
 # userland/desktop/settings/page-input.c:137
+msg	The content moves the way the wheel turns.	El contenido se mueve en la dirección de la rueda.
+# userland/desktop/settings/page-input.c:138
 msg	These apply to a mouse. A touch pad has its own page; a touch screen or a tablet places the pointer where it is touched.	Se aplican al ratón. El panel táctil tiene su propia página; la pantalla táctil coloca el puntero donde se toca.
-# userland/desktop/settings/page-input.c:162
+# userland/desktop/settings/page-input.c:163
 msg	The content moves with two fingers, as on a phone.	El contenido se mueve con dos dedos, como en un teléfono.
-# userland/desktop/settings/page-input.c:164
+# userland/desktop/settings/page-input.c:165
 msg	Gestures	Gestos
-# userland/desktop/settings/page-input.c:165
+# userland/desktop/settings/page-input.c:166
 msg	Click	Clic
-# userland/desktop/settings/page-input.c:165
+# userland/desktop/settings/page-input.c:166
 msg	Tap with one finger	Tocar con un dedo
-# userland/desktop/settings/page-input.c:166
+# userland/desktop/settings/page-input.c:167
 msg	Scroll	Desplazar
-# userland/desktop/settings/page-input.c:166
+# userland/desktop/settings/page-input.c:167
 msg	Move two fingers	Mover dos dedos
-# userland/desktop/settings/page-input.c:167
+# userland/desktop/settings/page-input.c:168
 msg	Switch windows	Cambiar de ventana
-# userland/desktop/settings/page-input.c:167
+# userland/desktop/settings/page-input.c:168
 msg	Tap with three fingers	Tocar con tres dedos
-# userland/desktop/settings/page-input.c:168
+# userland/desktop/settings/page-input.c:169
 msg	Wiseview, the desktop	Wiseview, el escritorio
-# userland/desktop/settings/page-input.c:168
+# userland/desktop/settings/page-input.c:169
 msg	Two fingers in from an edge; at the top, hold first	Dos dedos desde un borde; arriba, mantener primero
-# userland/desktop/settings/page-input.c:196
+# userland/desktop/settings/page-input.c:197
 msg	Key Repeat	Repetición de teclas
-# userland/desktop/settings/page-input.c:208
+# userland/desktop/settings/page-input.c:209
 msg	Modifier Keys	Teclas modificadoras
-# userland/desktop/settings/page-input.c:212
-msg	Ctrl Caps Swapping	Intercambio Ctrl / Bloq Mayús
 # userland/desktop/settings/page-input.c:213
+msg	Ctrl Caps Swapping	Intercambio Ctrl / Bloq Mayús
+# userland/desktop/settings/page-input.c:214
 msg	Swap Left Ctrl and Caps Lock	Intercambiar Ctrl izquierdo y Bloq Mayús
-# userland/desktop/settings/page-input.c:218
-msg	Alt Super Swapping	Intercambio Alt / Super
 # userland/desktop/settings/page-input.c:219
+msg	Alt Super Swapping	Intercambio Alt / Super
+# userland/desktop/settings/page-input.c:220
 msg	Swap Alt and Super	Intercambiar Alt y Super
-# userland/desktop/settings/page-input.c:228
+# userland/desktop/settings/page-input.c:229
 msg	Applications started from now on repeat keys this way.	Las aplicaciones iniciadas desde ahora repetirán las teclas así.
-# userland/desktop/settings/page-input.c:258
+# userland/desktop/settings/page-input.c:259
 msg	Keyboard Layout	Distribución del teclado
-# userland/desktop/settings/page-input.c:306
+# userland/desktop/settings/page-input.c:307
 msg	Output volume	Volumen de salida
-# userland/desktop/settings/page-input.c:323, userland/desktop/settings/page-input.c:323
+# userland/desktop/settings/page-input.c:324, userland/desktop/settings/page-input.c:324
 msg	Quiet	Bajo
-# userland/desktop/settings/page-input.c:324, userland/desktop/settings/page-input.c:324, userland/desktop/settings/page-input.c:325
+# userland/desktop/settings/page-input.c:325, userland/desktop/settings/page-input.c:325, userland/desktop/settings/page-input.c:326
 msg	Loud	Alto
-# userland/desktop/settings/page-input.c:331
-msg	Mute	Silenciar
 # userland/desktop/settings/page-input.c:332
+msg	Mute	Silenciar
+# userland/desktop/settings/page-input.c:333
 msg	No sound plays while it is on.	No se reproduce sonido mientras está activado.
-# userland/desktop/settings/page-input.c:338
+# userland/desktop/settings/page-input.c:339
 msg	Not running	Detenido
-# userland/desktop/settings/page-input.c:344, userland/desktop/settings/page-remote-desktop.c:97, userland/desktop/settings/page-sharing.c:92
+# userland/desktop/settings/page-input.c:345, userland/desktop/settings/page-remote-desktop.c:97, userland/desktop/settings/page-sharing.c:92
 msg	Running	En ejecución
-# userland/desktop/settings/page-input.c:469
+# userland/desktop/settings/page-input.c:470
 msg	The system bar's volume icon changes the same volume.	El icono de volumen de la barra del sistema cambia el mismo volumen.
-# userland/desktop/settings/page-input.c:471
+# userland/desktop/settings/page-input.c:472
 msg	The sound is set from this desktop's own settings.	El sonido se configura desde los ajustes de este escritorio.
-# userland/desktop/settings/page-input.c:473
+# userland/desktop/settings/page-input.c:474
 msg	The volume can be changed when the sound service runs with a sound output.	El volumen se puede cambiar cuando el servicio de sonido funciona con una salida.
-# userland/desktop/settings/page-input.c:645
+# userland/desktop/settings/page-input.c:646
 msg	{1} a second	{1} por segundo
-# userland/desktop/settings/page-input.c:651
+# userland/desktop/settings/page-input.c:652
 msg	{1} ms	{1} ms
+# userland/desktop/settings/page-input.c:823
+msg	Speaker	
+# userland/desktop/settings/page-input.c:826
+msg	Microphone	
 # userland/desktop/settings/page-languages.c:113
 msg	Input method	Método de entrada
 # userland/desktop/settings/page-languages.c:113
@@ -2405,6 +2409,3 @@ msg	This desktop cannot change the wired settings.	Este escritorio no puede camb
 msg	Another network change is under way. Try again in a moment.	Hay otro cambio de red en curso. Inténtelo de nuevo en un momento.
 # userland/desktop/settings/wired.c:270
 msg	The settings could not be applied.	No se pudieron aplicar los ajustes.
-
-# Not asked for by the source any more (kept for a text that comes back):
-# msg	Not synced yet	Aún sin sincronizar

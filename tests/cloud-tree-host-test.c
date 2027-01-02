@@ -35,6 +35,12 @@
 #define TEST_LIST_FOLDERS	6U
 #define TEST_LIST_BECOME	120U
 #define TEST_LIST_STEPS		2000U
+#define TEST_NUMBER_SERVICE	80U
+#define TEST_NUMBER_SLOTS	40U
+#define TEST_NUMBER_NEW		4096U
+#define TEST_NUMBER_STEPS	10000U
+#define TEST_NUMBER_GONE	64U
+#define TEST_NUMBER_START	7ULL
 
 /*
  * Simulated object state used by the slow rebuild-from-scratch reference model.
@@ -97,6 +103,41 @@ struct list_model {
 	const char *name;		/* NULL: the service gave none */
 };
 
+/* The moves the number test counts, each of which must happen. */
+enum numbers_kind {
+	NUMBERS_RENUMBERED,
+	NUMBERS_TAKEN,
+	NUMBERS_TAKEN_ALREADY,
+	NUMBERS_FORKED,
+	NUMBERS_REKEYED,
+	NUMBERS_MERGED,
+	NUMBERS_KINDS
+};
+
+/*
+ * What the number test's model knows of one id.
+ */
+struct number_record {
+	int exists;		/* the tree holds an object under this id */
+	int present;		/* the object is to be seen */
+	uint64_t node;		/* its number; 0: none */
+	unsigned alias;		/* 0: none; else one more than the id this one became */
+};
+
+/*
+ * The number test's model: every id ever used, the ids now in the slots of
+ * those made here, and the numbers lately lost.
+ */
+struct number_model {
+	struct number_record ids[TEST_NUMBER_SERVICE + TEST_NUMBER_NEW];
+	unsigned slots[TEST_NUMBER_SLOTS];
+	unsigned made;			/* ids made here so far */
+	uint32_t next;			/* the low half of the next number */
+	uint64_t gone[TEST_NUMBER_GONE];
+	unsigned gone_at;
+	unsigned long done[NUMBERS_KINDS];
+};
+
 /* The folders of the service-list test; the first is the top. */
 static const char *const list_folders[TEST_LIST_FOLDERS] = { "root", "d1", "d2", "d3", "d4", "big-real" };
 
@@ -106,7 +147,7 @@ static const char *const list_folders[TEST_LIST_FOLDERS] = { "root", "d1", "d2",
 static int test_failures;
 
 #ifdef CL_TREE_TEST_HOOKS
-/* While set, the tree is refused a wider table of name chains. */
+/* While set, the tree is refused a wider table of chains. */
 static int test_refuse_grow;
 
 /* How many times the tree has asked for a wider table. */
@@ -140,6 +181,8 @@ static void ref_solve_world(struct ref_world *w);
 static void test_tree_rules(void);
 static void test_tree_texts(void);
 static void test_tree_given_back(void);
+static void loop_put(struct cl_tree *tree, const char *object, const char *parent, unsigned op, uint64_t seq, int stored);
+static void test_tree_loop_became(unsigned op);
 static void same_name(char *name, const char *base, unsigned number);
 static unsigned same_count(struct cl_tree *tree, const char *name, unsigned char *found);
 static void same_check(struct cl_tree *tree, unsigned renamed, unsigned dropped, const char *section);
@@ -154,6 +197,23 @@ static void test_service_lists(void);
 static void test_service_narrow(void);
 static void gone_put(struct cl_tree *tree, const char *object, const char *parent, int present);
 static void test_service_gone(void);
+static void numbers_id(unsigned index, char *id);
+static unsigned numbers_resolve(const struct number_model *model, unsigned index);
+static uint64_t numbers_next(struct number_model *model);
+static void numbers_gone(struct number_model *model, uint64_t number);
+static unsigned numbers_live(const struct number_model *model, unsigned at);
+static int numbers_holder(const struct number_model *model, uint64_t number);
+static void numbers_expect(struct cl_tree *tree, const struct number_model *model, uint64_t number);
+static void numbers_expect_id(struct cl_tree *tree, const struct number_model *model, unsigned asked);
+static void numbers_check(struct cl_tree *tree, const struct number_model *model, uint64_t *rng);
+static unsigned numbers_pick(const struct number_model *model, uint64_t *rng);
+static void numbers_put(struct cl_tree *tree, struct number_model *model, unsigned index, uint64_t *rng);
+static void numbers_renumber(struct cl_tree *tree, struct number_model *model, unsigned asked);
+static void numbers_take(struct cl_tree *tree, struct number_model *model, unsigned asked, uint64_t *rng);
+static void numbers_forked(struct cl_tree *tree, struct number_model *model, unsigned asked, unsigned other);
+static void numbers_became(struct cl_tree *tree, struct number_model *model, uint64_t *rng);
+static void test_tree_numbers(void);
+static void test_tree_numbers_narrow(void);
 static void expect_named(struct cl_tree *tree, const char *object, const char *name, const char *section);
 #ifdef CL_ARENA_TEST_HOOKS
 static void refuse_name(char *name, unsigned number);
@@ -195,10 +255,14 @@ main(
 	test_tree_rules();
 	test_tree_texts();
 	test_tree_given_back();
+	test_tree_loop_became(CL_MOVE);
+	test_tree_loop_became(CL_MAKE);
 	test_service_same_names();
 	test_service_lists();
 	test_service_narrow();
 	test_service_gone();
+	test_tree_numbers();
+	test_tree_numbers_narrow();
 #ifdef CL_ARENA_TEST_HOOKS
 	test_tree_refusal();
 	test_tree_reuse();
@@ -1029,6 +1093,114 @@ test_tree_given_back(void)
 	cl_tree_free(tree);
 }
 
+/* Puts a folder that a change made here has in parent; stored: the service has it too, in the top. */
+static void
+loop_put(
+	struct cl_tree *tree,
+	const char *object,
+	const char *parent,
+	unsigned op,
+	uint64_t seq,
+	int stored)
+{
+	struct cl_item item;
+	struct cl_edit edits[2];
+	struct cl_change changes[2];
+	size_t count;
+	int error;
+
+	/* What the service has. */
+	memset(&item, 0, sizeof(item));
+	item.parent = "root";
+	item.name = (char *)object;
+	item.kind = CL_FOLDER;
+	item.version = "v1";
+
+	/* A folder the service does not have is made here first. */
+	memset(edits, 0, sizeof(edits));
+	memset(changes, 0, sizeof(changes));
+	count = 0U;
+	if (stored == 0) {
+		edits[count].op = CL_MAKE;
+		edits[count].folder = 1;
+		edits[count].parent = op == CL_MAKE ? (char *)parent : "root";
+		edits[count].name = (char *)object;
+		edits[count].modified = -1;
+		changes[count].seq = seq;
+		count++;
+	}
+
+	/* A move is a change of its own, after the making. */
+	if (op == CL_MOVE) {
+		edits[count].op = CL_MOVE;
+		edits[count].parent = (char *)parent;
+		edits[count].modified = -1;
+		changes[count].seq = seq + 1U;
+		count++;
+	}
+	changes[0].object = object;
+	changes[0].edit = &edits[0];
+	changes[1].object = object;
+	changes[1].edit = &edits[1];
+	error = cl_tree_put(tree, object, stored != 0 ? &item : NULL, changes, count, NULL);
+	if (error != 0)
+		fail_msg("loop became", "put failed");
+}
+
+/*
+ * Checks a folder made here that lies in a loop of folders when it turns out to
+ * be one the service has already told of.  The tree remembers the folders of a
+ * loop to look at them again, and must not remember the one that is gone.
+ */
+static void
+test_tree_loop_became(
+	unsigned op)
+{
+	struct cl_tree *tree;
+	struct cl_item item;
+	struct cl_seen seen;
+	int error;
+
+	error = cl_tree_new("root", 1ULL, &tree);
+	if (error != 0) {
+		fail_msg("loop became", "tree_new failed");
+		return;
+	}
+
+	/* Two folders lie in each other, the one that will go by the later change. */
+	loop_put(tree, "new-other", "new-gone", op, 10ULL, 0);
+	loop_put(tree, "new-gone", "new-other", op, 20ULL, 0);
+
+	/* The service tells of the folder before its making is answered. */
+	memset(&item, 0, sizeof(item));
+	item.parent = "root";
+	item.name = "real";
+	item.kind = CL_FOLDER;
+	item.version = "v1";
+	error = cl_tree_put(tree, "real", &item, NULL, 0U, NULL);
+	if (error != 0)
+		fail_msg("loop became", "put of the real folder failed");
+	error = cl_tree_became(tree, "new-gone", "real");
+	if (error != 0)
+		fail_msg("loop became", "the merge failed");
+	chains_check(tree, "loop became");
+
+	/* A folder that comes next may take the place of the one that is gone. */
+	loop_put(tree, "next", "real", CL_MOVE, 30ULL, 1);
+	loop_put(tree, "last", "next", CL_MOVE, 40ULL, 1);
+	chains_check(tree, "loop after");
+
+	/* The loop is open: the other folder lies in the real one, which is in the top. */
+	expect_named(tree, "real", "real", "loop became");
+	error = cl_tree_get(tree, "new-other", &seen);
+	if (error != 0 || strcmp(seen.parent, "real") != 0)
+		fail_msg("loop became", "the other folder is not in the real one");
+	error = cl_tree_get(tree, "last", &seen);
+	if (error != 0 || strcmp(seen.parent, "next") != 0)
+		fail_msg("loop became", "a later folder is not where it was moved");
+	cl_tree_free(tree);
+}
+
 /* Tests the texts a tree keeps: names shared with the shown ones, versions and URLs. */
 static void
 test_tree_texts(void)
@@ -1219,7 +1391,7 @@ same_count(
 	return count;
 }
 
-/* Checks that the tree's chains of names are linked both ways. */
+/* Checks that the tree's chains of names, identifiers and node numbers are whole. */
 static void
 chains_check(
 	const struct cl_tree *tree,
@@ -1230,7 +1402,7 @@ chains_check(
 
 	broken = cl_tree_test_chains(tree);
 	if (broken != 0)
-		fail_msg(section, "a chain of names is broken");
+		fail_msg(section, "a chain of the tree is broken");
 #else
 	static int said;
 
@@ -1539,7 +1711,7 @@ test_service_lists(void)
 
 #ifdef CL_TREE_TEST_HOOKS
 /*
- * Refuses the tree a wider table of name chains while the test asks for it.
+ * Refuses the tree a wider table of chains while the test asks for it.
  */
 int
 cl_tree_test_grow(void)
@@ -1639,6 +1811,518 @@ test_service_gone(void)
 			fail_msg("gone", "a walk went on from an object that left");
 		cl_tree_free(tree);
 	}
+}
+
+/* Writes the id of index: the service's first, then those made here. */
+static void
+numbers_id(
+	unsigned index,
+	char *id)
+{
+	if (index < TEST_NUMBER_SERVICE)
+		snprintf(id, 32U, "t%u", index);
+	else
+		snprintf(id, 32U, "new-%u", index - TEST_NUMBER_SERVICE);
+}
+
+/* Follows what an id became to the id it means now. */
+static unsigned
+numbers_resolve(
+	const struct number_model *model,
+	unsigned index)
+{
+	while (model->ids[index].alias != 0U)
+		index = model->ids[index].alias - 1U;
+	return index;
+}
+
+/* Gives the next number of this run. */
+static uint64_t
+numbers_next(
+	struct number_model *model)
+{
+	uint64_t number;
+
+	/* The start is the high half; the low half counts up. */
+	number = (TEST_NUMBER_START << 32) | (uint64_t)model->next;
+	model->next++;
+	return number;
+}
+
+/* Keeps a number that an object has just lost, to be asked about later. */
+static void
+numbers_gone(
+	struct number_model *model,
+	uint64_t number)
+{
+	if (number == 0ULL)
+		return;
+	model->gone[model->gone_at % TEST_NUMBER_GONE] = number;
+	model->gone_at++;
+}
+
+/*
+ * The ids that can hold an object: every id of the service and the id in each
+ * slot.  An id that left a slot means another one, which is among these.
+ */
+static unsigned
+numbers_live(
+	const struct number_model *model,
+	unsigned at)
+{
+	if (at < TEST_NUMBER_SERVICE)
+		return at;
+	return model->slots[at - TEST_NUMBER_SERVICE];
+}
+
+/* Finds the object that holds number; -1: none. */
+static int
+numbers_holder(
+	const struct number_model *model,
+	uint64_t number)
+{
+	unsigned index;
+	unsigned at;
+
+	for (at = 0U; at < TEST_NUMBER_SERVICE + TEST_NUMBER_SLOTS; at++) {
+		index = numbers_live(model, at);
+		if (model->ids[index].exists != 0 && model->ids[index].node == number)
+			return (int)index;
+	}
+	return -1;
+}
+
+/* Checks the answer for one number: the object to be seen that holds it, or none. */
+static void
+numbers_expect(
+	struct cl_tree *tree,
+	const struct number_model *model,
+	uint64_t number)
+{
+	struct cl_seen seen;
+	char id[32];
+	int holder;
+	int error;
+	int differs;
+
+	holder = numbers_holder(model, number);
+	error = cl_tree_node(tree, number, &seen);
+	if (holder < 0 || model->ids[holder].present == 0) {
+		if (error != ENOENT)
+			fail_msg("numbers", "a number with nothing to be seen is found");
+		return;
+	}
+	if (error != 0) {
+		fail_msg("numbers", "a number of an object is not found");
+		return;
+	}
+	numbers_id((unsigned)holder, id);
+	differs = strcmp(seen.object, id);
+	if (differs != 0)
+		fail_msg("numbers", "a number gives another object");
+}
+
+/* Checks the answer for an id, which may be one that became another. */
+static void
+numbers_expect_id(
+	struct cl_tree *tree,
+	const struct number_model *model,
+	unsigned asked)
+{
+	struct cl_seen seen;
+	char id[32];
+	unsigned index;
+	int error;
+	int differs;
+
+	index = numbers_resolve(model, asked);
+	numbers_id(asked, id);
+	error = cl_tree_get(tree, id, &seen);
+	if (model->ids[index].exists == 0 || model->ids[index].present == 0) {
+		if (error != ENOENT)
+			fail_msg("numbers", "an object not to be seen is found");
+		return;
+	}
+	if (error != 0) {
+		fail_msg("numbers", "an object is not found");
+		return;
+	}
+	numbers_id(index, id);
+	differs = strcmp(seen.object, id);
+	if (differs != 0 || seen.node != model->ids[index].node)
+		fail_msg("numbers", "an object has another id or number");
+}
+
+/* Asks about every number held, those lately lost, and every id that may hold an object. */
+static void
+numbers_check(
+	struct cl_tree *tree,
+	const struct number_model *model,
+	uint64_t *rng)
+{
+	struct cl_seen seen;
+	unsigned index;
+	unsigned at;
+	size_t count;
+	int error;
+
+	count = 0U;
+	for (at = 0U; at < TEST_NUMBER_SERVICE + TEST_NUMBER_SLOTS; at++) {
+		index = numbers_live(model, at);
+		numbers_expect_id(tree, model, index);
+		if (model->ids[index].exists != 0 && model->ids[index].node != 0ULL)
+			numbers_expect(tree, model, model->ids[index].node);
+		if (model->ids[index].present != 0)
+			count++;
+	}
+	for (at = 0U; at < TEST_NUMBER_GONE; at++) {
+		if (model->gone[at] != 0ULL)
+			numbers_expect(tree, model, model->gone[at]);
+	}
+
+	/* A few ids that have left their slot. */
+	for (at = 0U; at < 4U; at++)
+		numbers_expect_id(tree, model, TEST_NUMBER_SERVICE + (unsigned)(rng_next(rng) % model->made));
+
+	/* The top keeps number 1, and the count is of the objects to be seen. */
+	error = cl_tree_node(tree, 1ULL, &seen);
+	if (error != 0 || cl_tree_count(tree) != count)
+		fail_msg("numbers", "the top or the count is wrong");
+	chains_check(tree, "numbers");
+}
+
+/* Picks an id: most of the service's and of the slots, some of those that left. */
+static unsigned
+numbers_pick(
+	const struct number_model *model,
+	uint64_t *rng)
+{
+	uint64_t roll;
+
+	roll = rng_next(rng) % 100U;
+	if (roll < 55U)
+		return (unsigned)(rng_next(rng) % TEST_NUMBER_SERVICE);
+	if (roll < 92U)
+		return model->slots[rng_next(rng) % TEST_NUMBER_SLOTS];
+	return TEST_NUMBER_SERVICE + (unsigned)(rng_next(rng) % model->made);
+}
+
+/* Puts an object as it is at the service or made here, or drops all that is known of it. */
+static void
+numbers_put(
+	struct cl_tree *tree,
+	struct number_model *model,
+	unsigned index,
+	uint64_t *rng)
+{
+	struct cl_item item;
+	struct cl_edit edit;
+	struct cl_change change;
+	struct number_record *record;
+	char id[32];
+	char name[32];
+	int present;
+	int error;
+
+	numbers_id(index, id);
+	snprintf(name, sizeof(name), "name-%u", index);
+	present = rng_next(rng) % 10U < 7U;
+	if (present == 0) {
+		error = cl_tree_put(tree, id, NULL, NULL, 0U, NULL);
+	} else if (index < TEST_NUMBER_SERVICE) {
+		memset(&item, 0, sizeof(item));
+		item.parent = "root";
+		item.name = name;
+		item.kind = CL_FILE;
+		error = cl_tree_put(tree, id, &item, NULL, 0U, NULL);
+	} else {
+		memset(&edit, 0, sizeof(edit));
+		edit.op = CL_MAKE;
+		edit.parent = "root";
+		edit.name = name;
+		edit.version = "v1";
+		memset(&change, 0, sizeof(change));
+		change.seq = (uint64_t)index + 1ULL;
+		change.object = id;
+		change.edit = &edit;
+		error = cl_tree_put(tree, id, NULL, &change, 1U, NULL);
+	}
+	if (error != 0)
+		fail_msg("numbers", "a put failed");
+
+	/* An id that became another is not touched. */
+	record = &model->ids[index];
+	if (record->alias != 0U)
+		return;
+	if (present == 0) {
+		numbers_gone(model, record->node);
+		record->exists = 0;
+		record->present = 0;
+		record->node = 0ULL;
+		return;
+	}
+	record->exists = 1;
+	record->present = 1;
+	if (record->node == 0ULL)
+		record->node = numbers_next(model);
+}
+
+/* Gives an object a new number. */
+static void
+numbers_renumber(
+	struct cl_tree *tree,
+	struct number_model *model,
+	unsigned asked)
+{
+	struct number_record *record;
+	char id[32];
+	int wanted;
+	int error;
+
+	numbers_id(asked, id);
+	record = &model->ids[numbers_resolve(model, asked)];
+	wanted = ENOENT;
+	if (record->exists != 0 && record->present != 0)
+		wanted = 0;
+	error = cl_tree_renumber(tree, id);
+	if (error != wanted)
+		fail_msg("numbers", "renumber answered wrongly");
+	if (wanted != 0)
+		return;
+	numbers_gone(model, record->node);
+	record->node = numbers_next(model);
+	model->done[NUMBERS_RENUMBERED]++;
+}
+
+/* Moves onto an object a number held, lost, not yet given, or of another run. */
+static void
+numbers_take(
+	struct cl_tree *tree,
+	struct number_model *model,
+	unsigned asked,
+	uint64_t *rng)
+{
+	struct number_record *record;
+	uint64_t number;
+	uint64_t roll;
+	unsigned index;
+	unsigned from;
+	char id[32];
+	int holder;
+	int wanted;
+	int error;
+
+	roll = rng_next(rng) % 100U;
+	if (roll < 40U) {
+		from = numbers_live(model, (unsigned)(rng_next(rng) % (TEST_NUMBER_SERVICE + TEST_NUMBER_SLOTS)));
+		number = model->ids[from].node;
+	} else if (roll < 70U) {
+		number = model->gone[rng_next(rng) % TEST_NUMBER_GONE];
+	} else if (roll < 85U) {
+		number = (TEST_NUMBER_START << 32) | (uint64_t)(model->next + (uint32_t)(rng_next(rng) % 5U));
+	} else if (roll < 97U) {
+		number = ((TEST_NUMBER_START - 1ULL) << 32) | (2ULL + rng_next(rng) % 40ULL);
+	} else {
+		number = rng_next(rng) % 2U;
+	}
+
+	numbers_id(asked, id);
+	index = numbers_resolve(model, asked);
+	record = &model->ids[index];
+	holder = numbers_holder(model, number);
+	if (number <= 1ULL)
+		wanted = EINVAL;
+	else if (holder >= 0 && (unsigned)holder != index)
+		wanted = EEXIST;
+	else
+		wanted = 0;
+	error = cl_tree_take(tree, id, number);
+	if (error != wanted)
+		fail_msg("numbers", "take answered wrongly");
+	if (wanted == EEXIST)
+		model->done[NUMBERS_TAKEN_ALREADY]++;
+	if (wanted != 0)
+		return;
+	record->exists = 1;
+	if (record->node == number)
+		return;
+	numbers_gone(model, record->node);
+	record->node = number;
+	if (number >> 32 == TEST_NUMBER_START && (uint32_t)number >= model->next)
+		model->next = (uint32_t)number + 1U;
+	model->done[NUMBERS_TAKEN]++;
+}
+
+/* Lets another object take an object's number, which gets a new one. */
+static void
+numbers_forked(
+	struct cl_tree *tree,
+	struct number_model *model,
+	unsigned asked,
+	unsigned other)
+{
+	struct number_record *record;
+	struct number_record *fresh;
+	char id[32];
+	char second[32];
+	int wanted;
+	int error;
+
+	numbers_id(asked, id);
+	numbers_id(other, second);
+	record = &model->ids[numbers_resolve(model, asked)];
+	fresh = &model->ids[numbers_resolve(model, other)];
+	wanted = 0;
+	if (record == fresh)
+		wanted = EINVAL;
+	else if (record->exists == 0 || record->node == 0ULL)
+		wanted = ENOENT;
+	error = cl_tree_forked(tree, id, second);
+	if (error != wanted)
+		fail_msg("numbers", "forked answered wrongly");
+	if (wanted != 0)
+		return;
+	numbers_gone(model, fresh->node);
+	fresh->exists = 1;
+	fresh->node = record->node;
+	record->node = numbers_next(model);
+	model->done[NUMBERS_FORKED]++;
+}
+
+/* Makes an id made here become another, and gives its slot a new id most times. */
+static void
+numbers_became(
+	struct cl_tree *tree,
+	struct number_model *model,
+	uint64_t *rng)
+{
+	struct number_record *record;
+	struct number_record *target;
+	unsigned slot;
+	unsigned from;
+	unsigned to;
+	unsigned final;
+	char id[32];
+	char second[32];
+	int wanted;
+	int error;
+
+	slot = (unsigned)(rng_next(rng) % TEST_NUMBER_SLOTS);
+	from = model->slots[slot];
+	if (rng_next(rng) % 10U == 0U)
+		from = TEST_NUMBER_SERVICE + (unsigned)(rng_next(rng) % model->made);
+	to = numbers_pick(model, rng);
+	numbers_id(from, id);
+	numbers_id(to, second);
+
+	/* An id cannot become itself or what is already it; a second time must agree. */
+	record = &model->ids[from];
+	final = numbers_resolve(model, to);
+	wanted = 0;
+	if (from == to || final == from)
+		wanted = EINVAL;
+	else if (record->alias != 0U && numbers_resolve(model, from) != final)
+		wanted = EINVAL;
+	error = cl_tree_became(tree, id, second);
+	if (error != wanted)
+		fail_msg("numbers", "became answered wrongly");
+	if (wanted != 0 || record->alias != 0U)
+		return;
+
+	/* The object goes to an id with none, or hands its number to one that has none. */
+	record->alias = to + 1U;
+	target = &model->ids[final];
+	if (record->exists != 0) {
+		if (target->exists == 0) {
+			target->exists = 1;
+			target->present = record->present;
+			target->node = record->node;
+			model->done[NUMBERS_REKEYED]++;
+		} else if (target->node == 0ULL) {
+			target->node = record->node;
+		} else {
+			numbers_gone(model, record->node);
+			model->done[NUMBERS_MERGED]++;
+		}
+		record->exists = 0;
+		record->present = 0;
+		record->node = 0ULL;
+	}
+	if (model->slots[slot] == from && model->made < TEST_NUMBER_NEW && rng_next(rng) % 5U != 0U) {
+		model->slots[slot] = TEST_NUMBER_SERVICE + model->made;
+		model->made++;
+	}
+}
+
+/*
+ * Mixes take, renumber, forked and became at random, with puts that make and
+ * drop the objects, and compares every number with a plain model after each step.
+ */
+static void
+test_tree_numbers(void)
+{
+	static struct number_model model;
+	struct cl_tree *tree;
+	uint64_t rng;
+	uint64_t roll;
+	unsigned asked;
+	unsigned step;
+	unsigned at;
+	int error;
+
+	error = cl_tree_new("root", TEST_NUMBER_START, &tree);
+	if (error != 0) {
+		fail_msg("numbers", "tree_new failed");
+		return;
+	}
+	memset(&model, 0, sizeof(model));
+	model.next = 2U;
+	for (at = 0U; at < TEST_NUMBER_SLOTS; at++)
+		model.slots[at] = TEST_NUMBER_SERVICE + at;
+	model.made = TEST_NUMBER_SLOTS;
+
+	rng = 0x1d0f5eed4e0bULL;
+	for (step = 0U; step < TEST_NUMBER_STEPS && test_failures == 0; step++) {
+		roll = rng_next(&rng) % 100U;
+		if (roll < 38U) {
+			asked = numbers_pick(&model, &rng);
+			numbers_put(tree, &model, asked, &rng);
+		} else if (roll < 50U) {
+			numbers_renumber(tree, &model, numbers_pick(&model, &rng));
+		} else if (roll < 70U) {
+			asked = numbers_pick(&model, &rng);
+			numbers_take(tree, &model, asked, &rng);
+		} else if (roll < 83U) {
+			asked = numbers_pick(&model, &rng);
+			numbers_forked(tree, &model, asked, numbers_pick(&model, &rng));
+		} else {
+			numbers_became(tree, &model, &rng);
+		}
+		numbers_check(tree, &model, &rng);
+	}
+
+	/* Every kind of move happened. */
+	for (at = 0U; at < NUMBERS_KINDS; at++) {
+		if (model.done[at] == 0UL)
+			fail_msg("numbers", "a kind of move never happened");
+	}
+	cl_tree_free(tree);
+}
+
+/* Runs the number test again with the first small tables of chains kept. */
+static void
+test_tree_numbers_narrow(void)
+{
+#ifdef CL_TREE_TEST_HOOKS
+	test_grow_calls = 0UL;
+	test_refuse_grow = 1;
+	test_tree_numbers();
+	test_refuse_grow = 0;
+	if (test_grow_calls == 0UL)
+		fail_msg("numbers", "the tree never asked for a wider table");
+#else
+	printf("cloud-tree: skipped the refused-table number run, which needs CL_TREE_TEST_HOOKS\n");
+#endif
 }
 
 #ifdef CL_ARENA_TEST_HOOKS

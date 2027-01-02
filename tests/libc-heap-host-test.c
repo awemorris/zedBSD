@@ -154,6 +154,7 @@ static void test_out_of_memory(void);
 static void test_small_blocks_past_the_brk(void);
 static void test_thread_cache_with_segments(void);
 static void test_thread_cache_realloc(void);
+static void test_thread_cache_roomy_holes(void);
 static void test_trim(void);
 static void test_random_operations(void);
 static unsigned random_next(unsigned *state);
@@ -185,6 +186,7 @@ main(void)
 	test_small_blocks_past_the_brk();
 	test_thread_cache_with_segments();
 	test_thread_cache_realloc();
+	test_thread_cache_roomy_holes();
 	test_trim();
 	test_random_operations();
 
@@ -1537,7 +1539,8 @@ test_small_blocks_past_the_brk(void)
 static void
 test_thread_cache_with_segments(void)
 {
-	enum { COUNT = 6000 };
+	/* One more than a multiple of eight, so that the cache holds blocks when the heap is validated. */
+	enum { COUNT = 6001 };
 	static uint8_t *blocks[COUNT];
 	size_t index;
 	size_t limit;
@@ -1639,6 +1642,97 @@ test_thread_cache_realloc(void)
 	__libc_heap_thread_exit();
 	CHECK(heap_allocator_validate(&heap));
 	CHECK(heap_allocator_current(&heap) == 0);
+	fake_use_cache = 0;
+}
+
+/*
+ * Small blocks are given from many free places a little larger than they are,
+ * too little larger to be split: most requests do not take the lock, the heap
+ * does not grow while there are such places, and a block keeps the place's
+ * room, is judged when it is freed twice, and serves a request of the place's
+ * size afterwards.
+ *
+ * The count is one more than a multiple of eight, so that the cache still holds
+ * blocks when the heap is validated: its count of bytes in use is exact only
+ * once the thread's change was given to it.
+ */
+static void
+test_thread_cache_roomy_holes(void)
+{
+	enum { HOLES = 801, HOLE_SIZE = 160, WALL_SIZE = 32, BLOCK_SIZE = 128 };
+	static uint8_t *holes[HOLES];
+	static uint8_t *walls[HOLES];
+	static uint8_t *blocks[HOLES];
+	size_t index;
+	size_t hole;
+	size_t grown;
+	size_t in_holes;
+	unsigned long locks;
+	uint8_t *block;
+
+	/* Lays out the places, each with a block in use after it, and frees them past the cache. */
+	fake_use_cache = 1;
+	fake_start((size_t)16 << 20);
+	for (index = 0; index < HOLES; index++) {
+		holes[index] = heap_allocator_alloc(&heap, HOLE_SIZE);
+		walls[index] = heap_allocator_alloc(&heap, WALL_SIZE);
+		CHECK(holes[index] != NULL && walls[index] != NULL);
+		if (holes[index] == NULL || walls[index] == NULL)
+			return;
+	}
+	for (index = 0; index < HOLES; index++)
+		heap_allocator_free(&heap, holes[index]);
+	CHECK(heap_allocator_validate(&heap));
+
+	/* Asks for as many smaller blocks: one request in eight takes the lock, and no memory is added. */
+	grown = fake.brk_size;
+	locks = fake_locks;
+	for (index = 0; index < HOLES; index++) {
+		blocks[index] = heap_alloc_active(BLOCK_SIZE);
+		CHECK(blocks[index] != NULL);
+		if (blocks[index] == NULL)
+			return;
+		fake_fill(blocks[index], BLOCK_SIZE, (unsigned)index);
+	}
+	CHECK(fake_locks - locks <= HOLES / 8U + 1U);
+	CHECK(fake.brk_size == grown);
+	CHECK(heap_allocator_validate(&heap));
+
+	/* Each block lies in one of the places, holds what was written, and counts the bytes asked for. */
+	in_holes = 0;
+	for (index = 0; index < HOLES; index++) {
+		for (hole = 0; hole < HOLES; hole++) {
+			if (holes[hole] == blocks[index])
+				in_holes++;
+		}
+		CHECK(fake_verify(blocks[index], BLOCK_SIZE, (unsigned)index));
+		CHECK(heap_usable_size_active(blocks[index]) == BLOCK_SIZE);
+	}
+	CHECK(in_holes == HOLES);
+
+	/* A block grows to the place's size where it is, and comes back for a request of that size. */
+	locks = fake_locks;
+	block = heap_realloc_active(blocks[1], HOLE_SIZE);
+	CHECK(block == blocks[1]);
+	heap_free_active(blocks[1]);
+	block = heap_alloc_active(HOLE_SIZE);
+	CHECK(block == blocks[1]);
+	CHECK(fake_locks == locks);
+
+	/* A second free of a block is counted as an error and changes nothing. */
+	heap_free_active(blocks[0]);
+	heap_free_active(blocks[0]);
+	CHECK(heap_allocator_error_count(&heap) == 1);
+
+	/* Nothing is left in use once all is given back. */
+	for (index = 1; index < HOLES; index++)
+		heap_free_active(blocks[index]);
+	for (index = 0; index < HOLES; index++)
+		heap_free_active(walls[index]);
+	__libc_heap_thread_exit();
+	CHECK(heap_allocator_validate(&heap));
+	CHECK(heap_allocator_current(&heap) == 0);
+	CHECK(heap_allocator_error_count(&heap) == 1);
 	fake_use_cache = 0;
 }
 

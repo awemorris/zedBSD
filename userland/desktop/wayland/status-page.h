@@ -130,6 +130,7 @@ extern const struct kwl_status_page_ops kwl_status_news_alone_page;	/* status-to
 extern const struct kwl_status_page_ops kwl_status_wifi_page;		/* network.c */
 extern const struct kwl_status_page_ops kwl_status_bluetooth_page;	/* bluetooth-bar.c */
 extern const struct kwl_status_page_ops kwl_status_power_page;		/* power-menu.c */
+extern const struct kwl_status_page_ops kwl_status_sound_page;		/* volume.c */
 extern const struct kwl_status_page_ops kwl_status_display_page;	/* status-display.c */
 
 /*

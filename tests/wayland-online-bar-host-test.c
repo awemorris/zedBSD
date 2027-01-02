@@ -261,10 +261,11 @@ kl_tr_format(char *out, size_t size, const char *pattern, ...)
 int kwl_input_alt_held(const struct kwl_server *server) { (void)server; return stub_alt_held; }
 int kwl_network_is_open(void) { return 0; }
 
-/* The Wi-Fi page is the network's and is not opened here. */
+/* The Wi-Fi page is the network's and the Sound page the volume's; neither is opened here. */
 const struct kwl_status_page_ops kwl_status_wifi_page;
 const struct kwl_status_page_ops kwl_status_bluetooth_page;
 const struct kwl_status_page_ops kwl_status_power_page;
+const struct kwl_status_page_ops kwl_status_sound_page;
 
 /* The display's parts of the popup (status-display.c) are not part of this check: no page, no tile and no light box. */
 const struct kwl_status_page_ops kwl_status_display_page;

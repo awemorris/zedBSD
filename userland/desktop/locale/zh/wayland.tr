@@ -855,7 +855,7 @@ msg	Full resolution ({1} × {2})	原始分辨率（{1} × {2}）
 msg	Screen Recording	屏幕录制
 # userland/desktop/wayland/record-panel.c:1277
 msg	System sound	系统声音
-# userland/desktop/wayland/record-panel.c:1279
+# userland/desktop/wayland/record-panel.c:1279, userland/desktop/wayland/volume.c:1995, userland/desktop/wayland/volume.c:2230
 msg	Microphone	麦克风
 # userland/desktop/wayland/record-panel.c:1413
 ctx	record	Screen	屏幕
@@ -961,25 +961,25 @@ msg	Sleep was cancelled: a network change is waiting to be confirmed.	已取消�
 msg	Sleep was cancelled: Wi-Fi was busy.	已取消睡眠：Wi-Fi 正忙。
 # userland/desktop/wayland/sleep.c:800
 msg	Sleep	睡眠
-# userland/desktop/wayland/status-display.c:185, userland/desktop/wayland/status-display.c:429, userland/desktop/wayland/status-display.c:524
+# userland/desktop/wayland/status-display.c:189, userland/desktop/wayland/status-display.c:433, userland/desktop/wayland/status-display.c:528
 msg	Display	
-# userland/desktop/wayland/status-display.c:187
+# userland/desktop/wayland/status-display.c:191
 msg	Scale {1}%	
-# userland/desktop/wayland/status-display.c:312, userland/desktop/wayland/status-display.c:789
+# userland/desktop/wayland/status-display.c:316, userland/desktop/wayland/status-display.c:793
 msg	Brightness	
-# userland/desktop/wayland/status-display.c:552, userland/desktop/wayland/status-display.c:754
+# userland/desktop/wayland/status-display.c:556, userland/desktop/wayland/status-display.c:758
 msg	The brightness of this display cannot be changed here.	
-# userland/desktop/wayland/status-display.c:818
+# userland/desktop/wayland/status-display.c:822
 msg	Scale	
-# userland/desktop/wayland/status-display.c:829
+# userland/desktop/wayland/status-display.c:833
 msg	The scale could not be changed.	
-# userland/desktop/wayland/status-display.c:950
+# userland/desktop/wayland/status-display.c:967
 msg	This display only supports 100% scale.	
-# userland/desktop/wayland/status-display.c:952
+# userland/desktop/wayland/status-display.c:969
 msg	Scale is controlled by the primary display while mirroring.	
-# userland/desktop/wayland/status-display.c:954
+# userland/desktop/wayland/status-display.c:971
 msg	The scale cannot be changed while a mode change or game is active.	
-# userland/desktop/wayland/status-display.c:957
+# userland/desktop/wayland/status-display.c:974
 msg	This display is not currently shown.	
 # userland/desktop/wayland/status-frame.c:176
 msg	The microphone is in use	麦克风正在使用中
@@ -995,7 +995,7 @@ msg	Notifications	通知
 msg	More	
 # userland/desktop/wayland/status-top.c:596, userland/desktop/wayland/status-top.c:1128
 msg	Cloud	
-# userland/desktop/wayland/status-top.c:637, userland/desktop/wayland/volume.c:1739
+# userland/desktop/wayland/status-top.c:637, userland/desktop/wayland/volume.c:1790
 msg	Input	输入
 # userland/desktop/wayland/status-top.c:638
 msg	Press to change	
@@ -1007,7 +1007,7 @@ msg	Saving the recording…	正在保存录制内容…
 msg	Press to stop	
 # userland/desktop/wayland/status-top.c:964
 msg	No sound	无声音
-# userland/desktop/wayland/status-top.c:966, userland/desktop/wayland/volume.c:764
+# userland/desktop/wayland/status-top.c:966, userland/desktop/wayland/volume.c:817
 msg	Muted	已静音
 # userland/desktop/wayland/status-top.c:985
 msg	Volume	
@@ -1017,15 +1017,23 @@ plural	{1} notification	{1} notifications	{1} 条通知
 msg	The PIN was set	已设置 PIN 码
 # userland/desktop/wayland/system.c:1526
 msg	If this was not you, look at Sign-in in Settings.	如果不是您本人操作，请在“设置”的“登录方式”中查看。
-# userland/desktop/wayland/volume.c:759, userland/desktop/wayland/volume.c:1595
+# userland/desktop/wayland/volume.c:812, userland/desktop/wayland/volume.c:1646, userland/desktop/wayland/volume.c:1910
 msg	Sound	声音
-# userland/desktop/wayland/volume.c:786
+# userland/desktop/wayland/volume.c:839
 msg	Mute	静音
-# userland/desktop/wayland/volume.c:793, userland/desktop/wayland/volume.c:1594
+# userland/desktop/wayland/volume.c:846, userland/desktop/wayland/volume.c:1645, userland/desktop/wayland/volume.c:2009
 msg	Sound service is not running	音频服务未运行
-# userland/desktop/wayland/volume.c:795, userland/desktop/wayland/volume.c:1592
+# userland/desktop/wayland/volume.c:848, userland/desktop/wayland/volume.c:1643, userland/desktop/wayland/volume.c:2011
 msg	No sound output	无音频输出
-# userland/desktop/wayland/volume.c:835
+# userland/desktop/wayland/volume.c:888
 msg	Sound Settings...	声音设置...
-# userland/desktop/wayland/volume.c:1738
+# userland/desktop/wayland/volume.c:1789
 msg	Output	输出
+# userland/desktop/wayland/volume.c:1990
+msg	Output Device	
+# userland/desktop/wayland/volume.c:1991
+msg	No output	
+# userland/desktop/wayland/volume.c:1996
+msg	No microphone	
+# userland/desktop/wayland/volume.c:2227
+msg	Speaker	

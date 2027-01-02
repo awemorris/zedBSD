@@ -735,7 +735,7 @@ place_open(
 	if (place == TEST_PLACE_CLOUD)
 		return kwl_cloud_is_open();
 	if (place == TEST_PLACE_SOUND)
-		return kwl_volume_is_open();
+		return kwl_status_panel_showing(KWL_STATUS_SOUND);
 	return kwl_status_panel_showing(KWL_STATUS_POWER);
 }
 
@@ -744,7 +744,7 @@ static int
 place_is_page(
 	enum test_place place)
 {
-	return place == TEST_PLACE_WIFI || place == TEST_PLACE_BLUETOOTH || place == TEST_PLACE_BATTERY;
+	return place == TEST_PLACE_WIFI || place == TEST_PLACE_BLUETOOTH || place == TEST_PLACE_SOUND || place == TEST_PLACE_BATTERY;
 }
 
 /* A tap on a place of the status panel opens its menu, and a touch after it moves on without closing it. */
@@ -913,7 +913,7 @@ main(void)
 	test_row_stays(TEST_PLACE_WIFI, "Wi-Fi page");
 	test_row_stays(TEST_PLACE_BLUETOOTH, "bluetooth page");
 	test_row_stays(TEST_PLACE_CLOUD, "cloud popup");
-	test_row_stays(TEST_PLACE_SOUND, "volume popup");
+	test_row_stays(TEST_PLACE_SOUND, "sound page");
 	test_row_stays(TEST_PLACE_BATTERY, "power mode page");
 
 	/* The result. */

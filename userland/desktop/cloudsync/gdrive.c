@@ -113,7 +113,7 @@ static int gdrive_check_id_key(const char *id);
 static unsigned gdrive_classify_common(const struct ol_call *call, const struct ol_reply *reply, const char *word, unsigned kind);
 static unsigned gdrive_classify_read(const struct ol_call *call, const struct ol_reply *reply, const char *word, unsigned kind);
 static int gdrive_is_unsafe_word(const char *word);
-static void gdrive_call(const struct cl_gdrive *gd, struct ol_session *session, struct ol_http *http, struct ol_cancel *cancel, const char *method, const char *url, unsigned flags, unsigned cost, unsigned (*classify)(const struct ol_call *, const struct ol_reply *, const char *, unsigned), int64_t range_start, int64_t range_end, uint64_t output_max, struct ol_outcome *outcome);
+static void gdrive_call(const struct cl_gdrive *gd, struct cl_line *line, const char *method, const char *url, unsigned flags, unsigned cost, unsigned (*classify)(const struct ol_call *, const struct ol_reply *, const char *, unsigned), int64_t range_start, int64_t range_end, uint64_t output_max, struct ol_outcome *outcome);
 static int gdrive_parse_file(struct mj_value *file_obj, char id_out[1025], struct cl_item *item_out, int *omit_out, int *trashed_out);
 static int gdrive_encode_full_mark(const char *start_tok, const char *page_tok, char **out);
 static int gdrive_encode_changes_mark(const char *changes_tok, char **out);
@@ -612,9 +612,7 @@ gdrive_is_unsafe_word(
 static void
 gdrive_call(
 	const struct cl_gdrive *gd,
-	struct ol_session *session,
-	struct ol_http *http,
-	struct ol_cancel *cancel,
+	struct cl_line *line,
 	const char *method,
 	const char *url,
 	unsigned flags,
@@ -636,12 +634,14 @@ gdrive_call(
 	call.request.range_start = range_start;
 	call.request.range_end = range_end;
 	call.request.output_max = output_max;
-	call.request.cancel = cancel;
+	call.request.cancel = line->cancel;
+	call.request.progress = line->progress;
+	call.request.context = line->progress_context;
 	call.flags = flags;
 	call.cost = cost;
 	call.classify = classify != NULL ? classify : gdrive_classify_common;
 
-	ol_session_call(session, http, &call, outcome);
+	ol_session_call(line->session, line->http, &call, outcome);
 }
 
 /*
@@ -1041,9 +1041,7 @@ gdrive_fetch_start_token(
 	}
 
 	gdrive_call(gd,
-		    line->session,
-		    line->http,
-		    line->cancel,
+		    line,
 		    "GET",
 		    url,
 		    0U,
@@ -1234,9 +1232,7 @@ gdrive_page_full(
 	free(path_buf);
 
 	gdrive_call(gd,
-		    line->session,
-		    line->http,
-		    line->cancel,
+		    line,
 		    "GET",
 		    url,
 		    call_flags,
@@ -1474,9 +1470,7 @@ gdrive_page_changes(
 	free(path_buf);
 
 	gdrive_call(gd,
-		    line->session,
-		    line->http,
-		    line->cancel,
+		    line,
 		    "GET",
 		    url,
 		    OL_CALL_MARK,
@@ -1718,9 +1712,7 @@ gdrive_root(
 	}
 
 	gdrive_call(gd,
-		    line->session,
-		    line->http,
-		    line->cancel,
+		    line,
 		    "GET",
 		    url,
 		    0U,
@@ -1846,9 +1838,7 @@ gdrive_item(
 	free(path_buf);
 
 	gdrive_call(gd,
-		    line->session,
-		    line->http,
-		    line->cancel,
+		    line,
 		    "GET",
 		    url,
 		    0U,
@@ -2034,9 +2024,7 @@ gdrive_child(
 		free(path_buf);
 
 		gdrive_call(gd,
-			    line->session,
-			    line->http,
-			    line->cancel,
+			    line,
 			    "GET",
 			    url,
 			    0U,
@@ -2246,9 +2234,7 @@ gdrive_empty(
 	free(path_buf);
 
 	gdrive_call(gd,
-		    line->session,
-		    line->http,
-		    line->cancel,
+		    line,
 		    "GET",
 		    url,
 		    0U,
@@ -2363,9 +2349,7 @@ gdrive_read(
 	free(path_buf);
 
 	gdrive_call(gd,
-		    line->session,
-		    line->http,
-		    line->cancel,
+		    line,
 		    "GET",
 		    url,
 		    0U,
@@ -2439,9 +2423,7 @@ gdrive_space(
 	}
 
 	gdrive_call(gd,
-		    line->session,
-		    line->http,
-		    line->cancel,
+		    line,
 		    "GET",
 		    url,
 		    0U,
@@ -2967,7 +2949,7 @@ gdrive_take_id(
 		return ENOMEM;
 	}
 	ol_outcome_clear(outcome);
-	gdrive_call(gd, line->session, line->http, line->cancel, "GET", url, 0U,
+	gdrive_call(gd, line, "GET", url, 0U,
 		    GDRIVE_COST_GET, gdrive_classify_common, -1, -1, 0U, outcome);
 	free(url);
 	if (outcome->kind != OL_DONE)
@@ -3034,7 +3016,7 @@ gdrive_folder_gone(
 		return ENOMEM;
 	}
 	ol_outcome_clear(outcome);
-	gdrive_call(gd, line->session, line->http, line->cancel, "GET", url, 0U,
+	gdrive_call(gd, line, "GET", url, 0U,
 		    GDRIVE_COST_GET, gdrive_classify_common, -1, -1, 0U, outcome);
 	free(url);
 	if (outcome->kind == OL_MISSING) {

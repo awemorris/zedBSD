@@ -1027,17 +1027,17 @@ case_one(
 
 	/*
 	 * The right: the light's track at 10, 40, 288 wide; the scale from 72,
-	 * its steps 40 below at 112, four across ((308 - 20 + 8) / 72) and a fifth
-	 * on a second row 42 below: 72 + 40 + 42 + 34 = 188.
+	 * its five steps 40 below at 112 in one row, each (288 - 4 x 6) / 5 = 52
+	 * wide: 72 + 40 + 34 = 146.
 	 */
 	lay(1U);
 	check(test_list.count == 6U, "the track and five steps");
 	check(item_is(0U, "brightness", 10, 40, 288, 28), "the light's track");
 	check(test_list.items[0].flags == (KWL_STATUS_ITEM_SLIDER | KWL_STATUS_ITEM_WHEEL), "a slider that takes the wheel");
-	check(item_is(1U, "scale", 10, 112, 64, 34) && item_is(2U, "scale", 82, 112, 64, 34) && item_is(4U, "scale", 226, 112, 64, 34), "the first row of steps");
-	check(item_is(5U, "scale", 10, 154, 64, 34), "the fifth on the next row");
+	check(item_is(1U, "scale", 10, 112, 52, 34) && item_is(2U, "scale", 68, 112, 52, 34) && item_is(4U, "scale", 184, 112, 52, 34), "the row of steps");
+	check(item_is(5U, "scale", 242, 112, 52, 34), "the fifth in the same row");
 	check(test_list.items[3].index == 180U && test_list.items[3].radius == 10, "a step names its 120ths, with its corner");
-	check(test_list.height == 188, "188 high");
+	check(test_list.height == 146, "146 high");
 
 	/* Drawn at 100, 200. */
 	draw(1U);
@@ -1045,15 +1045,15 @@ case_one(
 	check(coloured(text_at("78%", 374.0f, 227.0f), kwl_status_soft), "the light at the right end");
 	check(icon_at(GLASS_ICON_MONITOR, 110.0f, 281.0f) && text_at("Scale", 140.0f, 297.0f) != NULL, "the monitor and Scale");
 	check(coloured(text_at("150%", 366.0f, 297.0f), kwl_status_soft), "the scale now at the right end");
-	check(accent(solid_at(254.0f, 312.0f, 64.0f, 34.0f), KWL_ACCENT_FILL, 1.0f) && accent(text_at("150%", 286.0f, 334.0f), KWL_ACCENT_INK, 1.0f), "the step now: the fill and its ink");
-	check(accent(solid_at(110.0f, 312.0f, 64.0f, 34.0f), KWL_ACCENT_FILL, 0.14f) && coloured(text_at("100%", 142.0f, 334.0f), kwl_status_ink), "another step: pale, with ink");
-	check(text_at("200%", 142.0f, 376.0f) != NULL, "the fifth step on the next row");
+	check(accent(solid_at(226.0f, 312.0f, 52.0f, 34.0f), KWL_ACCENT_FILL, 1.0f) && accent(text_at("150%", 252.0f, 334.0f), KWL_ACCENT_INK, 1.0f), "the step now: the fill and its ink");
+	check(accent(solid_at(110.0f, 312.0f, 52.0f, 34.0f), KWL_ACCENT_FILL, 0.14f) && coloured(text_at("100%", 136.0f, 334.0f), kwl_status_ink), "another step: pale, with ink");
+	check(text_at("200%", 368.0f, 334.0f) != NULL, "the fifth step in the same row");
 
 	/* The one now under the pointer is not darkened; another is. */
 	test_server.pointer_x = 120;
 	test_server.pointer_y = 320;
 	draw(1U);
-	check(accent(solid_at(110.0f, 312.0f, 64.0f, 34.0f), KWL_ACCENT_FILL, 0.24f), "the step under the pointer");
+	check(accent(solid_at(110.0f, 312.0f, 52.0f, 34.0f), KWL_ACCENT_FILL, 0.24f), "the step under the pointer");
 }
 
 /* Two displays: the other chosen, and gone again. */
@@ -1111,7 +1111,7 @@ case_no_light(
 	reset();
 	test_light_error = ENOTSUP;
 	lay(1U);
-	check(test_list.count == 5U && item_is(0U, "scale", 10, 96, 64, 34) && test_list.height == 172, "the words instead of the track");
+	check(test_list.count == 5U && item_is(0U, "scale", 10, 96, 52, 34) && test_list.height == 130, "the words instead of the track");
 	draw(1U);
 	check(text_at("The brightness of this display", 110.0f, 227.0f) != NULL && !text_has("Brightness"), "no light shown");
 }
@@ -1125,12 +1125,12 @@ case_steps(
 	int32_t height;
 	int good;
 
-	/* Four a row: one row ends at 72 + 40 + 34 = 146, two at 188. */
+	/* Four a row, and five share one: one row ends at 72 + 40 + 34 = 146, two at 188. */
 	for (steps = 1U; steps <= KWL_SCALE_STEPS; steps++) {
 		reset();
 		display_put(0U, "pci:0:edp:1", "Built-in display", 1U, steps);
 		lay(1U);
-		height = steps <= 4U ? 146 : 188;
+		height = steps <= 5U ? 146 : 188;
 		good = test_list.count == 1U + steps && test_list.height == height;
 		check(good, "the steps' count and height");
 	}
@@ -1191,14 +1191,14 @@ case_scale(
 	lay(1U);
 	press_step(120U);
 	lay(1U);
-	check(item_is(1U, "scale", 10, 134, 64, 34) && test_list.height == 210, "the steps move down");
+	check(item_is(1U, "scale", 10, 134, 52, 34) && test_list.height == 168, "the steps move down");
 	draw(1U);
 	check(coloured(text_at("The scale could not be changed.", 110.0f, 328.0f), kwl_status_warning), "the failure said");
 
 	/* Opened again, it is not said. */
 	kwl_status_display_page.opened(&test_server);
 	lay(1U);
-	check(item_is(1U, "scale", 10, 112, 64, 34) && test_list.height == 188, "opened again without it");
+	check(item_is(1U, "scale", 10, 112, 52, 34) && test_list.height == 146, "opened again without it");
 }
 
 /* A drag and the wheel over the light. */

@@ -1155,6 +1155,7 @@ model_read(
 	uint64_t avail;
 	uint64_t done;
 	uint64_t piece;
+	int64_t trickled;
 	int has_fault;
 	int waited;
 	int cancelled;
@@ -1165,6 +1166,7 @@ model_read(
 	/* Takes a copy of the bytes, so that the sink runs without the model's lock. */
 	(void)pthread_mutex_lock(&m->lock);
 	m->read_count++;
+	m->read_length = length;
 	it = model_find_id_locked(m, id);
 	if (it == NULL || model_is_trashed_locked(m, it) != 0) {
 		(void)pthread_mutex_unlock(&m->lock);
@@ -1212,6 +1214,24 @@ model_read(
 	if (has_fault != 0 && flt.kind == CL_MODEL_FAULT_WRONG_BYTE &&
 	    flt.cut_mid_bytes >= offset && flt.cut_mid_bytes - offset < avail)
 		copy[flt.cut_mid_bytes - offset] ^= 1U;
+
+	/* A slow line: some bytes every 30 seconds, kept until all are there. */
+	for (trickled = 0; has_fault != 0 && trickled < flt.trickle_ms; trickled += 30000) {
+		m->advance_clock(30000);
+		if (line != NULL && line->progress != NULL)
+			line->progress(line->progress_context, (uint64_t)trickled, avail);
+
+		/* Long enough for a watchdog to look. */
+		(void)usleep(250000U);
+		cancelled = 0;
+		if (line != NULL && line->cancel != NULL)
+			cancelled = ol_cancel_is_set(line->cancel);
+		if (cancelled != 0) {
+			free(copy);
+			outcome->kind = OL_CANCELLED;
+			return;
+		}
+	}
 
 	/* A slow service: waits before the first byte until a cancel. */
 	if (has_fault != 0 && flt.delay_ms > 0) {

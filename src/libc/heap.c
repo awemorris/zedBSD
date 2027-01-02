@@ -45,8 +45,11 @@
  * wait on each other for most of the time an allocation takes.  A class
  * keeps at most HEAP_CACHE_DEPTH blocks; a fuller one gives half of them
  * back under one hold of the lock, and an empty one takes
- * HEAP_CACHE_REFILL new blocks under one hold.  A thread's blocks go back
- * to the heap when the thread exits.
+ * HEAP_CACHE_REFILL new blocks under one hold.  A new block may have a
+ * little more room than its class, when the heap gave a free block whose
+ * rest is too small for a block of its own; once used and freed, it waits
+ * in the class of its own capacity.  A thread's blocks go back to the heap
+ * when the thread exits.
  */
 #define HEAP_CACHE_LARGEST 512U
 #define HEAP_CACHE_CLASSES (HEAP_CACHE_LARGEST / HEAP_ALIGNMENT)
@@ -2642,13 +2645,12 @@ cache_take(
 				continue;
 			}
 
-			/* A block with more room than the class goes back. */
-			if (block->capacity != capacity) {
-				heap_allocator_free(heap, payload);
-				continue;
-			}
-
-			/* The others wait in the class, counting no bytes. */
+			/*
+			 * The others wait in the class, counting no bytes.  One
+			 * with more room than the class, too little to split off,
+			 * waits too: given back, it would be the heap's first
+			 * choice again, and the class would stay empty.
+			 */
 			cache->bytes_delta -= (long)block->used;
 			block->used = HEAP_CACHED_USED;
 			block->next_free = cache->head[class_index];

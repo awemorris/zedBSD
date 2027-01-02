@@ -66,8 +66,9 @@ enum display_action {
  * The page's right pane: its words' inset from the card's edge, the icons and
  * where the names start, the height of the light's part and the baseline of
  * its words, the track's top, the baseline of the scale's name and the top of
- * the steps in the scale's part, a step's button, the gap between them, a
- * wrapped line's height and the most lines of it.
+ * the steps in the scale's part, a step's button, the gap between them, the
+ * number of steps that share one row, the least width and the gap they do it
+ * with, a wrapped line's height and the most lines of it.
  */
 #define DISPLAY_INSET		10
 #define DISPLAY_ICON		20
@@ -81,6 +82,9 @@ enum display_action {
 #define DISPLAY_STEP_WIDTH	64
 #define DISPLAY_STEP_HEIGHT	34
 #define DISPLAY_STEP_GAP	8
+#define DISPLAY_STEP_ROW	5U
+#define DISPLAY_STEP_LEAST	44
+#define DISPLAY_STEP_ROW_GAP	6
 #define DISPLAY_STEP_RADIUS	10
 #define DISPLAY_LINE		22
 #define DISPLAY_LINES		3
@@ -117,8 +121,8 @@ static int32_t display_light_height(struct kwl_server *server, int light, int32_
 static void display_keep_light(void *context, struct kwl_timer *timer);
 static void display_draw_light(struct kwl_server *server, struct kwl_list *command, const struct kwl_status_area *area);
 static void display_draw_scale(struct kwl_server *server, struct kwl_list *command, const struct kwl_status_area *area, const struct kwl_display_brief *brief, int32_t top);
-static void display_draw_step(struct kwl_server *server, struct kwl_list *command, int32_t x, int32_t y, unsigned scale120, unsigned current);
-static void display_step_place(int32_t width, int32_t top, unsigned index, struct kwl_status_rect *rect);
+static void display_draw_step(struct kwl_server *server, struct kwl_list *command, const struct kwl_status_rect *place, unsigned scale120, unsigned current);
+static void display_step_place(int32_t width, int32_t top, unsigned count, unsigned index, struct kwl_status_rect *rect);
 static int32_t display_scale_height(struct kwl_server *server, const struct kwl_display_brief *brief, int32_t width);
 static const char *display_reason(unsigned why);
 static unsigned display_wrap(struct kwl_server *server, const char *text, int32_t width, size_t *start, size_t *length);
@@ -482,7 +486,7 @@ display_page_layout(
 	/* The scale's steps, while it can be chosen. */
 	if (brief->why == 0U) {
 		for (step = 0U; step < brief->offered_count; step++) {
-			display_step_place(width, top + DISPLAY_SCALE_STEPS, step, &place);
+			display_step_place(width, top + DISPLAY_SCALE_STEPS, brief->offered_count, step, &place);
 			if (display_view.failed)
 				place.y += DISPLAY_LINE;
 			error = kwl_status_list_add(list, DISPLAY_ACT_SCALE, brief->offered[step], "scale", place.x, place.y, place.width, place.height);
@@ -839,8 +843,10 @@ display_draw_scale(
 
 	/* The steps. */
 	for (step = 0U; step < brief->offered_count; step++) {
-		display_step_place(area->width, steps, step, &place);
-		display_draw_step(server, command, area->x + place.x, area->y + place.y, brief->offered[step], brief->current);
+		display_step_place(area->width, steps, brief->offered_count, step, &place);
+		place.x += area->x;
+		place.y += area->y;
+		display_draw_step(server, command, &place, brief->offered[step], brief->current);
 	}
 }
 
@@ -849,8 +855,7 @@ static void
 display_draw_step(
 	struct kwl_server *server,
 	struct kwl_list *command,
-	int32_t x,
-	int32_t y,
+	const struct kwl_status_rect *place,
 	unsigned scale120,
 	unsigned current)
 {
@@ -861,10 +866,10 @@ display_draw_step(
 	unsigned kept;
 
 	/* The ground is the fill for the one now, and a pale one that darkens under the pointer for another. */
-	kwl_hover_probe(server, x, y, DISPLAY_STEP_WIDTH, DISPLAY_STEP_HEIGHT);
+	kwl_hover_probe(server, place->x, place->y, place->width, place->height);
 	alpha = 0.14f;
-	if (server->pointer_x >= x && server->pointer_x < x + DISPLAY_STEP_WIDTH &&
-	    server->pointer_y >= y && server->pointer_y < y + DISPLAY_STEP_HEIGHT)
+	if (server->pointer_x >= place->x && server->pointer_x < place->x + place->width &&
+	    server->pointer_y >= place->y && server->pointer_y < place->y + place->height)
 		alpha = 0.24f;
 	memcpy(words, kwl_status_ink, sizeof(words));
 	if (scale120 == current) {
@@ -875,7 +880,7 @@ display_draw_step(
 	/* The button. */
 	kwl_accent_colour(server, server->dark, KWL_ACCENT_FILL, alpha, ground);
 	kept = kwl_accent_as_is(server);
-	glass_draw_solid(server, command, (float)x, (float)y, (float)DISPLAY_STEP_WIDTH, (float)DISPLAY_STEP_HEIGHT, (float)DISPLAY_STEP_RADIUS, ground);
+	glass_draw_solid(server, command, (float)place->x, (float)place->y, (float)place->width, (float)place->height, (float)DISPLAY_STEP_RADIUS, ground);
 	kwl_accent_done(server, kept);
 
 	/* Its percent in the middle; the accent's ink is drawn as it is. */
@@ -883,19 +888,31 @@ display_draw_step(
 	kept = server->keep_colours;
 	if (scale120 == current)
 		kept = kwl_accent_as_is(server);
-	glass_draw_text_centred(server, command, SIZE_BAR, x + DISPLAY_STEP_WIDTH / 2, y + DISPLAY_STEP_HEIGHT / 2 + 5, word, DISPLAY_STEP_WIDTH, words);
+	glass_draw_text_centred(server, command, SIZE_BAR, place->x + place->width / 2, place->y + place->height / 2 + 5, word, place->width, words);
 	kwl_accent_done(server, kept);
 }
 
-/* Places one step of the scale in the rows the pane's width holds, from a top. */
+/* Places one step of the scale, from a top: five share one row when they fit it, and any other number takes as many rows as the width asks. */
 static void
 display_step_place(
 	int32_t width,
 	int32_t top,
+	unsigned count,
 	unsigned index,
 	struct kwl_status_rect *rect)
 {
 	unsigned across;
+	int32_t fifth;
+
+	/* The usual five, each a fifth of the row. */
+	fifth = (width - 2 * DISPLAY_INSET - ((int32_t)DISPLAY_STEP_ROW - 1) * DISPLAY_STEP_ROW_GAP) / (int32_t)DISPLAY_STEP_ROW;
+	if (count == DISPLAY_STEP_ROW && fifth >= DISPLAY_STEP_LEAST) {
+		rect->x = DISPLAY_INSET + (int32_t)index * (fifth + DISPLAY_STEP_ROW_GAP);
+		rect->y = top;
+		rect->width = fifth;
+		rect->height = DISPLAY_STEP_HEIGHT;
+		return;
+	}
 
 	/* As many a row as fit within the inset, at least one. */
 	across = (unsigned)((width - 2 * DISPLAY_INSET + DISPLAY_STEP_GAP) / (DISPLAY_STEP_WIDTH + DISPLAY_STEP_GAP));
@@ -932,7 +949,7 @@ display_scale_height(
 
 	/* The bottom of the last step. */
 	if (brief->offered_count > 0U) {
-		display_step_place(width, 0, brief->offered_count - 1U, &place);
+		display_step_place(width, 0, brief->offered_count, brief->offered_count - 1U, &place);
 		height += place.y + place.height;
 	}
 
