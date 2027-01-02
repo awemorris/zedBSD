@@ -142,7 +142,7 @@ ml_services_draw(
 
 	/* Where the services' rows lead, when there is one beside IMAP's. */
 	if (count > 1U) {
-		words = kl_tr("The others sign in under Online Accounts in Settings. The account then appears here.");
+		words = kl_tr("The others sign in under Cloud in Settings. The account then appears here.");
 		if (view->asked)
 			words = kl_tr("Finish signing in in Settings. The account appears here by itself.");
 		y = services_note(style, words, x, y - gap + step, width, step);

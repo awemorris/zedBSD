@@ -44,7 +44,7 @@ msg	The time zone of this computer.
 msg	Users
 msg	Accounts on this computer.
 msg	The accounts you use for mail, calendars and files.
-msg	Online Accounts
+msg	Cloud
 msg	Updates
 msg	Keep {1} up to date.
 msg	About
@@ -102,7 +102,7 @@ msg	How you type, and the language of the desktop's words.
 msg	Your time zone
 msg	The time for everyone on this computer.
 msg	Add your accounts
-msg	Use your mail, calendars and files here. You can also add accounts later, under Online Accounts in Settings.
+msg	Use your mail, calendars and files here. You can also add accounts later, under Cloud in Settings.
 msg	Keys to know
 msg	{1} is quick to use from the keyboard.
 msg	You are all set

@@ -82,7 +82,7 @@ msg	Accounts on this computer.	Cuentas en este equipo.
 # userland/desktop/locale/settings.keys:45
 msg	The accounts you use for mail, calendars and files.	Las cuentas que usa para el correo, los calendarios y los archivos.
 # userland/desktop/locale/settings.keys:46
-msg	Online Accounts	Cuentas en línea
+msg	Cloud	Nube
 # userland/desktop/locale/settings.keys:47
 msg	Updates	Actualizaciones
 # userland/desktop/locale/settings.keys:48
@@ -132,7 +132,7 @@ msg	The time for everyone on this computer.	La hora para todos los que usan este
 # userland/desktop/locale/settings.keys:73
 msg	Add your accounts	Añada sus cuentas
 # userland/desktop/locale/settings.keys:74
-msg	Use your mail, calendars and files here. You can also add accounts later, under Online Accounts in Settings.	Use aquí su correo, sus calendarios y sus archivos. También puede añadir cuentas más tarde, en «Cuentas en línea» de Ajustes.
+msg	Use your mail, calendars and files here. You can also add accounts later, under Cloud in Settings.	Use aquí su correo, sus calendarios y sus archivos. También puede añadir cuentas más tarde, en «Nube» de Ajustes.
 # userland/desktop/locale/settings.keys:75
 msg	Keys to know	Teclas útiles
 # userland/desktop/locale/settings.keys:76
@@ -1588,9 +1588,9 @@ msg	Log in with	Iniciar sesión con
 # userland/desktop/settings/page-sharing.c:121
 msg	Cloud storage	Almacenamiento en la nube
 # userland/desktop/settings/page-sharing.c:122
-msg	The cloud accounts are under Online Accounts.	Las cuentas de la nube están en «Cuentas en línea».
+msg	The cloud accounts are on the Cloud page.	Las cuentas de la nube están en la página «Nube».
 # userland/desktop/settings/page-sharing.c:123
-msg	Open Online Accounts	Abrir Cuentas en línea
+msg	Open Cloud	Abrir «Nube»
 # userland/desktop/settings/page-sharing.c:160, userland/desktop/settings/page-sharing.c:240
 msg	This desktop cannot change Remote Login.	Este escritorio no puede cambiar el inicio de sesión remoto.
 # userland/desktop/settings/page-sharing.c:234

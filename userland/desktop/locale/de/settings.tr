@@ -82,7 +82,7 @@ msg	Accounts on this computer.	Konten auf diesem Computer.
 # userland/desktop/locale/settings.keys:45
 msg	The accounts you use for mail, calendars and files.	Die Konten, die Sie für Mail, Kalender und Dateien verwenden.
 # userland/desktop/locale/settings.keys:46
-msg	Online Accounts	Online-Accounts
+msg	Cloud	Cloud
 # userland/desktop/locale/settings.keys:47
 msg	Updates	Aktualisierungen
 # userland/desktop/locale/settings.keys:48
@@ -132,7 +132,7 @@ msg	The time for everyone on this computer.	Die Uhrzeit für alle, die diesen Co
 # userland/desktop/locale/settings.keys:73
 msg	Add your accounts	Konten hinzufügen
 # userland/desktop/locale/settings.keys:74
-msg	Use your mail, calendars and files here. You can also add accounts later, under Online Accounts in Settings.	Verwenden Sie hier Ihre E-Mails, Kalender und Dateien. Konten können Sie auch später in den Einstellungen unter „Online-Accounts“ hinzufügen.
+msg	Use your mail, calendars and files here. You can also add accounts later, under Cloud in Settings.	Verwenden Sie hier Ihre E-Mails, Kalender und Dateien. Konten können Sie auch später in den Einstellungen unter „Cloud“ hinzufügen.
 # userland/desktop/locale/settings.keys:75
 msg	Keys to know	Wichtige Tasten
 # userland/desktop/locale/settings.keys:76
@@ -1588,9 +1588,9 @@ msg	Log in with	Anmelden mit
 # userland/desktop/settings/page-sharing.c:121
 msg	Cloud storage	Cloud-Speicher
 # userland/desktop/settings/page-sharing.c:122
-msg	The cloud accounts are under Online Accounts.	Die Cloud-Konten finden Sie unter „Online-Accounts“.
+msg	The cloud accounts are on the Cloud page.	Die Cloud-Konten finden Sie auf der Seite „Cloud“.
 # userland/desktop/settings/page-sharing.c:123
-msg	Open Online Accounts	Online-Accounts öffnen
+msg	Open Cloud	„Cloud“ öffnen
 # userland/desktop/settings/page-sharing.c:160, userland/desktop/settings/page-sharing.c:240
 msg	This desktop cannot change Remote Login.	Dieser Desktop kann die entfernte Anmeldung nicht ändern.
 # userland/desktop/settings/page-sharing.c:234
