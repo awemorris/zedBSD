@@ -14,6 +14,10 @@
  * A chunk is at most 8 MiB on unit boundaries.  A program that reads on from
  * where the last request or chunk ended gets the next chunk read ahead.
  *
+ * Many files asked for at once (cl_fetch_ask) wait in a queue; a thread of its
+ * own starts the next one while few are being fetched, so that only a few are
+ * open at a time.
+ *
  * A file the user asked for that no program has open is a content of its own
  * (a job) that the kernel does not know, written with pwrite; an OPEN of it
  * takes the job over, and a RELEASE of a content that the user asked for
@@ -36,6 +40,7 @@
 
 #include <errno.h>
 #include <pthread.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <syslog.h>
@@ -59,6 +64,8 @@
 #define FETCH_RECORD_BYTES	(64ULL * 1024ULL * 1024ULL)	/* how often the present parts are recorded */
 #define FETCH_READ_BYTES	65536U			/* the pieces a file is read in for its hash */
 #define FETCH_HASH_STEP		(1024ULL * 1024ULL)	/* hashed between looks at whether to stop */
+#define FETCH_ASKED_REST_MS	30000LL			/* after there was no room for one more file asked for */
+#define FETCH_ASKED_FIRST	64U			/* the queue's first room */
 
 /*
  * One request that waits for units of a content.
@@ -112,6 +119,15 @@ struct fetch_worker {
 };
 
 /*
+ * A node among the ones waiting and the ones asked now, to find those asked
+ * twice.
+ */
+struct fetch_asked {
+	uint64_t node;
+	size_t at;			/* its place: the waiting ones first */
+};
+
+/*
  * The threads of one account.
  */
 struct cl_fetch {
@@ -123,6 +139,19 @@ struct cl_fetch {
 	int closing;
 	int started;			/* how many threads run */
 	int watching;
+
+	/* The files asked for that wait; all under mount->lock. */
+	struct cl_fetch_ask *asked;	/* the ones waiting are [asked_at, asked_at + asked_count), the earliest first */
+	size_t asked_at;
+	size_t asked_count;
+	size_t asked_room;
+	int (*begin)(void *context, struct cl_fetch *fetch, const char *object);
+	char account[33];		/* what begin is given */
+	int held;			/* none begins */
+	int64_t rest_until;		/* none begins before this (monotonic ms) */
+	uint64_t taken_back;		/* counts cl_fetch_unask: one taken off is not put back */
+	pthread_t feeder;
+	int feeding;
 };
 
 /*
@@ -157,6 +186,14 @@ struct fetch_sink {
 
 static void *fetch_thread(void *argument);
 static void *fetch_watch(void *argument);
+static void *fetch_feed(void *argument);
+static int fetch_feed_one(struct cl_fetch *fetch, const struct cl_fetch_ask *ask, int (*begin)(void *context, struct cl_fetch *fetch, const char *object), const char *account);
+static void fetch_nap_locked(struct cl_fetch *fetch);
+static size_t fetch_jobs_locked(const struct cl_mount *mount);
+static int fetch_ask_append_locked(struct cl_fetch *fetch, const struct cl_fetch_ask *asks, size_t count);
+static void fetch_ask_return_locked(struct cl_fetch *fetch, const struct cl_fetch_ask *ask);
+static int fetch_ask_compare(const void *left, const void *right);
+static int fetch_node_compare(const void *left, const void *right);
 static struct cl_open *fetch_pick_locked(struct cl_fetch *fetch, int number);
 static int fetch_free_locked(const struct cl_open *open_content);
 static struct cl_fetch_want *fetch_first_locked(const struct cl_open *open_content, int whole);
@@ -243,6 +280,13 @@ cl_fetch_open(
 		if (error == 0)
 			made->watching = 1;
 	}
+
+	/* Starts the thread that starts the files asked for. */
+	if (error == 0) {
+		error = pthread_create(&made->feeder, NULL, fetch_feed, made);
+		if (error == 0)
+			made->feeding = 1;
+	}
 	if (error != 0) {
 		cl_fetch_close(made);
 		return error;
@@ -288,6 +332,8 @@ cl_fetch_close(
 		(void)pthread_join(fetch->workers[index].thread, NULL);
 	if (fetch->watching != 0)
 		(void)pthread_join(fetch->watchdog, NULL);
+	if (fetch->feeding != 0)
+		(void)pthread_join(fetch->feeder, NULL);
 
 	/* Whatever still waits is told it was cancelled. */
 	for (;;) {
@@ -323,7 +369,9 @@ cl_fetch_close(
 		cl_mount_content_finish(mount, open_content);
 	}
 
+	/* The files asked for that never began are dropped. */
 	(void)pthread_cond_destroy(&fetch->work);
+	free(fetch->asked);
 	free(fetch);
 }
 
@@ -500,6 +548,165 @@ cl_fetch_whole(
 
 	/* Succeeded: done is called when every byte is there. */
 	return 0;
+}
+
+/*
+ * Queues files to be fetched whole.  begin is called for each in turn, on a
+ * thread of fetch, and asks cl_fetch_whole for it; a file that waits already
+ * is not queued again.  Nothing is queued when memory is short.
+ */
+int
+cl_fetch_ask(
+	struct cl_fetch *fetch,
+	const struct cl_fetch_ask *asks,
+	size_t count,
+	int (*begin)(void *context, struct cl_fetch *fetch, const char *object),
+	const char *account)
+{
+	struct cl_mount *mount;
+	int error;
+
+	/* Refuses missing arguments. */
+	if (fetch == NULL || begin == NULL || account == NULL)
+		return EINVAL;
+	if (count == 0U)
+		return 0;
+	if (asks == NULL)
+		return EINVAL;
+	mount = fetch->mount;
+
+	(void)pthread_mutex_lock(&mount->lock);
+
+	/* A closing fetcher takes no more. */
+	error = ECANCELED;
+	if (fetch->closing == 0)
+		error = fetch_ask_append_locked(fetch, asks, count);
+	if (error == 0) {
+		fetch->begin = begin;
+		(void)snprintf(fetch->account, sizeof(fetch->account), "%s", account);
+		(void)pthread_cond_broadcast(&fetch->work);
+	}
+
+	(void)pthread_mutex_unlock(&mount->lock);
+
+	if (error != 0)
+		return error;
+
+	/* Succeeded: they wait. */
+	return 0;
+}
+
+/*
+ * Takes files off the queue: the ones of the count nodes, or every one when
+ * nodes is NULL.  What began already goes on.
+ */
+void
+cl_fetch_unask(
+	struct cl_fetch *fetch,
+	const uint64_t *nodes,
+	size_t count)
+{
+	struct cl_mount *mount;
+	struct cl_fetch_ask *item;
+	uint64_t *sorted;
+	void *found;
+	size_t each;
+	size_t kept;
+	size_t at;
+
+	/* Nothing to take off. */
+	if (fetch == NULL)
+		return;
+	mount = fetch->mount;
+
+	/* The nodes in order, to be looked up; without memory each is looked for in turn. */
+	sorted = NULL;
+	if (nodes != NULL && count != 0U && count <= SIZE_MAX / sizeof(*sorted))
+		sorted = malloc(count * sizeof(*sorted));
+	if (sorted != NULL) {
+		memcpy(sorted, nodes, count * sizeof(*sorted));
+		qsort(sorted, count, sizeof(*sorted), fetch_node_compare);
+	}
+
+	(void)pthread_mutex_lock(&mount->lock);
+
+	/* The others move to the front of the queue, in their order. */
+	fetch->taken_back++;
+	kept = 0U;
+	for (at = 0U; at < fetch->asked_count && nodes != NULL; at++) {
+		item = &fetch->asked[fetch->asked_at + at];
+		found = NULL;
+		if (sorted != NULL) {
+			found = bsearch(&item->node, sorted, count, sizeof(*sorted), fetch_node_compare);
+		} else {
+			for (each = 0U; each < count && found == NULL; each++) {
+				if (nodes[each] == item->node)
+					found = item;
+			}
+		}
+		if (found != NULL)
+			continue;
+		fetch->asked[fetch->asked_at + kept] = *item;
+		kept++;
+	}
+	fetch->asked_count = kept;
+
+	(void)pthread_mutex_unlock(&mount->lock);
+
+	free(sorted);
+}
+
+/*
+ * Holds the queue (held 1), or lets it go on (held 0).  What began already
+ * goes on either way.
+ */
+void
+cl_fetch_hold(
+	struct cl_fetch *fetch,
+	int held)
+{
+	struct cl_mount *mount;
+
+	/* Without a fetcher there is no queue. */
+	if (fetch == NULL)
+		return;
+	mount = fetch->mount;
+
+	(void)pthread_mutex_lock(&mount->lock);
+
+	/* Wakes the feeder only for a change. */
+	if (fetch->held != (held != 0)) {
+		fetch->held = held != 0;
+		(void)pthread_cond_broadcast(&fetch->work);
+	}
+
+	(void)pthread_mutex_unlock(&mount->lock);
+}
+
+/*
+ * Lets no file of the queue begin for a while, as when there is no network.
+ * A longer rest under way stays.
+ */
+void
+cl_fetch_rest(
+	struct cl_fetch *fetch,
+	int64_t milliseconds)
+{
+	struct cl_mount *mount;
+	int64_t until;
+
+	/* Without a fetcher there is no queue. */
+	if (fetch == NULL)
+		return;
+	mount = fetch->mount;
+
+	(void)pthread_mutex_lock(&mount->lock);
+
+	until = cl_account_mono_now(mount->account) + milliseconds;
+	if (until > fetch->rest_until)
+		fetch->rest_until = until;
+
+	(void)pthread_mutex_unlock(&mount->lock);
 }
 
 /*
@@ -750,6 +957,9 @@ fetch_thread(
 			(void)pthread_mutex_unlock(&mount->lock);
 			cl_mount_content_finish(mount, open_content);
 			(void)pthread_mutex_lock(&mount->lock);
+
+			/* A job left: the next file asked for may begin. */
+			(void)pthread_cond_broadcast(&fetch->work);
 		}
 	}
 
@@ -765,7 +975,6 @@ fetch_watch(
 	struct cl_fetch *fetch;
 	struct cl_mount *mount;
 	struct fetch_worker *worker;
-	struct timespec until;
 	int64_t now;
 	int index;
 
@@ -783,18 +992,262 @@ fetch_watch(
 			ol_cancel_set(worker->cancel);
 		}
 
-		/* Looks again in a tenth of a second, or when woken. */
-		(void)clock_gettime(CLOCK_MONOTONIC, &until);
-		until.tv_nsec += 100000000L;
-		if (until.tv_nsec >= 1000000000L) {
-			until.tv_sec++;
-			until.tv_nsec -= 1000000000L;
-		}
-		(void)pthread_cond_timedwait(&fetch->work, &mount->lock, &until);
+		fetch_nap_locked(fetch);
 	}
 
 	(void)pthread_mutex_unlock(&mount->lock);
 	return NULL;
+}
+
+/*
+ * Starts the files asked for, the earliest first, while few are being
+ * fetched.  It holds no content and no lock while it asks for one.
+ */
+static void *
+fetch_feed(
+	void *argument)
+{
+	struct cl_fetch *fetch;
+	struct cl_mount *mount;
+	struct cl_fetch_ask ask;
+	int (*begin)(void *context, struct cl_fetch *fetch, const char *object);
+	char account[33];
+	uint64_t taken_back;
+	int64_t now;
+	size_t jobs;
+	int error;
+
+	fetch = argument;
+	mount = fetch->mount;
+	(void)pthread_mutex_lock(&mount->lock);
+
+	while (fetch->closing == 0) {
+		/* Nothing to start. */
+		if (fetch->asked_count == 0U || fetch->held != 0) {
+			(void)pthread_cond_wait(&fetch->work, &mount->lock);
+			continue;
+		}
+
+		/* Not yet: resting, or enough files are being fetched. */
+		now = cl_account_mono_now(mount->account);
+		jobs = fetch_jobs_locked(mount);
+		if (now < fetch->rest_until || jobs >= CL_FETCH_ASKED_JOBS) {
+			fetch_nap_locked(fetch);
+			continue;
+		}
+
+		/* The first in line, and what begins it. */
+		ask = fetch->asked[fetch->asked_at];
+		fetch->asked_at++;
+		fetch->asked_count--;
+		taken_back = fetch->taken_back;
+		begin = fetch->begin;
+		memcpy(account, fetch->account, sizeof(account));
+		(void)pthread_mutex_unlock(&mount->lock);
+
+		error = fetch_feed_one(fetch, &ask, begin, account);
+
+		(void)pthread_mutex_lock(&mount->lock);
+
+		/* No room for one more file now: this one waits first in line. */
+		if (error == ENOSPC || error == EMFILE || error == ENFILE) {
+			fetch->rest_until = cl_account_mono_now(mount->account) + FETCH_ASKED_REST_MS;
+			if (fetch->taken_back == taken_back)
+				fetch_ask_return_locked(fetch, &ask);
+		}
+	}
+
+	(void)pthread_mutex_unlock(&mount->lock);
+	return NULL;
+}
+
+/* Begins one file asked for; one gone from the tree is dropped. */
+static int
+fetch_feed_one(
+	struct cl_fetch *fetch,
+	const struct cl_fetch_ask *ask,
+	int (*begin)(void *context, struct cl_fetch *fetch, const char *object),
+	const char *account)
+{
+	struct cl_mount *mount;
+	struct cl_seen seen;
+	char object[1025];
+	char context[33];
+	int error;
+
+	/* What the file is now. */
+	mount = fetch->mount;
+	cl_account_lock(mount->account);
+	error = cl_tree_node(mount->account->tree, ask->node, &seen);
+	if (error == 0)
+		(void)snprintf(object, sizeof(object), "%s", seen.object);
+	cl_account_unlock(mount->account);
+	if (error != 0)
+		return 0;
+
+	/* begin takes the account id, which is its own to change. */
+	(void)snprintf(context, sizeof(context), "%s", account);
+	error = begin(context, fetch, object);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: it began. */
+	return 0;
+}
+
+/* Waits for a change, a tenth of a second at most, with mount->lock held. */
+static void
+fetch_nap_locked(
+	struct cl_fetch *fetch)
+{
+	struct timespec until;
+
+	(void)clock_gettime(CLOCK_MONOTONIC, &until);
+	until.tv_nsec += 100000000L;
+	if (until.tv_nsec >= 1000000000L) {
+		until.tv_sec++;
+		until.tv_nsec -= 1000000000L;
+	}
+	(void)pthread_cond_timedwait(&fetch->work, &fetch->mount->lock, &until);
+}
+
+/* How many files are fetched with no program holding them open, with mount->lock held. */
+static size_t
+fetch_jobs_locked(
+	const struct cl_mount *mount)
+{
+	const struct cl_open *job;
+	size_t count;
+
+	count = 0U;
+	for (job = mount->jobs; job != NULL; job = job->next)
+		count++;
+	return count;
+}
+
+/* Appends the files that do not wait already, with mount->lock held. */
+static int
+fetch_ask_append_locked(
+	struct cl_fetch *fetch,
+	const struct cl_fetch_ask *asks,
+	size_t count)
+{
+	struct cl_fetch_ask *grown;
+	struct fetch_asked *sorted;
+	unsigned char *twice;
+	size_t waiting;
+	size_t all;
+	size_t room;
+	size_t at;
+
+	/* Room first, so that nothing is added when memory is short. */
+	waiting = fetch->asked_count;
+	if (count > SIZE_MAX / 2U / sizeof(*sorted) - waiting)
+		return ENOMEM;
+	all = waiting + count;
+	if (waiting != 0U && fetch->asked_at != 0U)
+		memmove(fetch->asked, fetch->asked + fetch->asked_at, waiting * sizeof(*fetch->asked));
+	fetch->asked_at = 0U;
+	if (all > fetch->asked_room) {
+		room = fetch->asked_room == 0U ? FETCH_ASKED_FIRST : fetch->asked_room;
+		while (room < all)
+			room *= 2U;
+		grown = realloc(fetch->asked, room * sizeof(*grown));
+		if (grown == NULL)
+			return ENOMEM;
+		fetch->asked = grown;
+		fetch->asked_room = room;
+	}
+
+	/* The waiting ones and the new ones, sorted by node and then by place. */
+	sorted = malloc(all * sizeof(*sorted));
+	twice = calloc(all, 1U);
+	if (sorted == NULL || twice == NULL) {
+		free(sorted);
+		free(twice);
+		return ENOMEM;
+	}
+	for (at = 0U; at < all; at++) {
+		sorted[at].node = at < waiting ? fetch->asked[at].node : asks[at - waiting].node;
+		sorted[at].at = at;
+	}
+	qsort(sorted, all, sizeof(*sorted), fetch_ask_compare);
+
+	/* Every one after the first of its node is there twice. */
+	for (at = 1U; at < all; at++) {
+		if (sorted[at].node == sorted[at - 1U].node)
+			twice[sorted[at].at] = 1U;
+	}
+	for (at = 0U; at < count; at++) {
+		if (twice[waiting + at] != 0U)
+			continue;
+		fetch->asked[fetch->asked_count] = asks[at];
+		fetch->asked_count++;
+	}
+	free(sorted);
+	free(twice);
+
+	/* Succeeded: they wait. */
+	return 0;
+}
+
+/* Puts one back first in line, with mount->lock held. */
+static void
+fetch_ask_return_locked(
+	struct cl_fetch *fetch,
+	const struct cl_fetch_ask *ask)
+{
+	struct cl_fetch_ask *grown;
+
+	/* Its place was left free unless more were asked meanwhile. */
+	if (fetch->asked_at == 0U) {
+		if (fetch->asked_count == fetch->asked_room) {
+			grown = realloc(fetch->asked, (fetch->asked_room + 1U) * sizeof(*grown));
+			if (grown == NULL)
+				return;
+			fetch->asked = grown;
+			fetch->asked_room++;
+		}
+		memmove(fetch->asked + 1, fetch->asked, fetch->asked_count * sizeof(*fetch->asked));
+		fetch->asked_at = 1U;
+	}
+	fetch->asked_at--;
+	fetch->asked[fetch->asked_at] = *ask;
+	fetch->asked_count++;
+}
+
+/* The order of two nodes asked: by node, then by place. */
+static int
+fetch_ask_compare(
+	const void *left,
+	const void *right)
+{
+	const struct fetch_asked *one;
+	const struct fetch_asked *two;
+
+	one = left;
+	two = right;
+	if (one->node != two->node)
+		return one->node < two->node ? -1 : 1;
+	if (one->at != two->at)
+		return one->at < two->at ? -1 : 1;
+	return 0;
+}
+
+/* The order of two node numbers. */
+static int
+fetch_node_compare(
+	const void *left,
+	const void *right)
+{
+	const uint64_t *one;
+	const uint64_t *two;
+
+	one = left;
+	two = right;
+	if (*one != *two)
+		return *one < *two ? -1 : 1;
+	return 0;
 }
 
 /*
