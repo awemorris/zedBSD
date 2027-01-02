@@ -47,6 +47,7 @@ PLAIN_FLAGS="$COMMON_FLAGS -O2"
 	"$CLOUD/engine.c" \
 	"$CLOUD/store.c" \
 	"$CLOUD/tree.c" \
+	"$CLOUD/arena.c" \
 	"$CLOUD/order.c" \
 	"$CLOUD/item.c" \
 	"$CLOUD/ranges.c" \
@@ -82,6 +83,7 @@ PLAIN_FLAGS="$COMMON_FLAGS -O2"
 	"$CLOUD/engine.c" \
 	"$CLOUD/store.c" \
 	"$CLOUD/tree.c" \
+	"$CLOUD/arena.c" \
 	"$CLOUD/order.c" \
 	"$CLOUD/item.c" \
 	"$CLOUD/ranges.c" \
@@ -117,6 +119,7 @@ PLAIN_FLAGS="$COMMON_FLAGS -O2"
 	"$CLOUD/engine.c" \
 	"$CLOUD/store.c" \
 	"$CLOUD/tree.c" \
+	"$CLOUD/arena.c" \
 	"$CLOUD/order.c" \
 	"$CLOUD/item.c" \
 	"$CLOUD/ranges.c" \

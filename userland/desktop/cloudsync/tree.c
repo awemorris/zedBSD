@@ -11,6 +11,7 @@
  */
 
 #include "userland/desktop/cloudsync/tree.h"
+#include "userland/desktop/cloudsync/arena.h"
 #include "userland/desktop/cloudsync/names.h"
 
 #include <errno.h>
@@ -75,9 +76,9 @@ struct tree_stage {
 	int64_t item_modified;
 	int64_t item_created;
 	int item_read_only;
-	char *item_name;
-	char *item_version;
-	char *item_url;
+	uint32_t item_name;
+	uint32_t item_version;
+	uint32_t item_url;
 	struct tree_obj *svc_parent_obj;
 	struct tree_edit *edits;
 	size_t edit_count;
@@ -103,7 +104,7 @@ struct tree_svc_slot {
  * node in the tree.
  */
 struct tree_obj_slot {
-	char *key;
+	const char *key;
 	uint64_t hash;
 	struct tree_obj *obj;
 	int state;	/* 0: empty, 1: occupied, 2: tombstone */
@@ -132,16 +133,21 @@ struct tree_name_slot {
  */
 struct tree_cache_work {
 	struct tree_obj *obj;
+	const char *object;
 	char base_name[256];
 	char final_name[256];
 };
 
 /*
  * Single tracked object (or parent/replacement placeholder) in the cloud tree.
+ *
+ * It is a record of the tree's arena and stays where it is until it is freed.
+ * A record given back reads its number as 0.
  */
 struct tree_obj {
-	char *object;
 	uint64_t node;
+	uint32_t number;		/* its own in the arena; 0: a free one */
+	uint32_t object;		/* the texts are numbers of the arena's */
 	uint64_t put_gen;
 
 	/* Stored remote snapshot, local edits, and active write. */
@@ -152,9 +158,9 @@ struct tree_obj {
 	int64_t item_modified;
 	int64_t item_created;
 	int item_read_only;
-	char *item_name;
-	char *item_version;
-	char *item_url;
+	uint32_t item_name;
+	uint32_t item_version;
+	uint32_t item_url;
 	struct tree_obj *svc_parent_obj;
 	size_t svc_parent_idx;
 	struct tree_obj **svc_children;
@@ -212,7 +218,7 @@ struct tree_obj {
 	struct tree_obj *shown_prev;
 	struct tree_obj *shown_next;
 	size_t shown_children_count;
-	char *shown_name;
+	uint32_t shown_name;		/* the stored name's own number while they are the same text */
 
 	struct tree_obj **cache;
 	size_t cache_count;
@@ -224,6 +230,7 @@ struct tree_obj {
  * Complete visible cloud tree state, indexes, and identity mapping tables.
  */
 struct cl_tree {
+	struct cl_arena *arena;		/* the objects and their texts */
 	char *root_id;
 	struct tree_obj *root;
 	uint64_t start;
@@ -266,6 +273,10 @@ struct cl_tree {
 
 static char *tree_strdup(const char *text);
 static char *tree_strdup_opt(const char *text, int *error);
+static const char *tree_text(const struct cl_tree *tree, uint32_t number);
+static void tree_item_name_set(struct cl_tree *tree, struct tree_obj *obj, uint32_t name);
+static void tree_item_text_set(struct cl_tree *tree, uint32_t *field, uint32_t text);
+static void tree_shown_name_set(struct cl_tree *tree, struct tree_obj *obj, uint32_t name);
 static uint64_t tree_hash_str(const char *text);
 static uint64_t tree_hash_folded(const char *text);
 static uint64_t tree_hash_svc_key(const struct tree_obj *parent, const char *folded);
@@ -289,11 +300,12 @@ static int tree_svc_name_add(struct cl_tree *tree, struct tree_obj *parent, cons
 static void tree_svc_name_remove(struct cl_tree *tree, struct tree_obj *parent, const char *name, struct tree_obj *obj);
 static int tree_svc_child_add(struct tree_obj *parent, struct tree_obj *child);
 static void tree_svc_child_remove(struct tree_obj *parent, struct tree_obj *child);
+static int tree_obj_new(struct cl_tree *tree, const char *key, struct tree_obj **out);
 static int tree_obj_ensure(struct cl_tree *tree, const char *key, struct tree_obj **out);
-static void tree_free_stage(struct tree_stage *stage);
+static void tree_free_stage(struct cl_tree *tree, struct tree_stage *stage);
 static void tree_free_edits(struct tree_edit *edits, size_t count);
 static void tree_free_write(struct tree_write *write_rec);
-static void tree_free_obj(struct tree_obj *obj);
+static void tree_free_obj(struct cl_tree *tree, struct tree_obj *obj);
 static int tree_edit_cmp(const void *a, const void *b);
 static int tree_stage_input(struct cl_tree *tree, const struct cl_item *item, const struct cl_change *changes, size_t count, const struct cl_write *write, struct tree_stage *stage);
 static void tree_eff_attach(struct tree_obj *parent, struct tree_obj *child);
@@ -312,8 +324,8 @@ static int tree_push_unique(struct tree_obj ***list, size_t *count, size_t *cap,
 static void tree_recompute_placement(struct cl_tree *tree, struct tree_obj *obj);
 static int tree_propagate_subtree(struct cl_tree *tree, struct tree_obj *root_sub);
 static int tree_cache_work_cmp(const void *a, const void *b);
-static int tree_cache_ptr_cmp(const void *a, const void *b);
-static int tree_build_folder_cache(struct tree_obj *folder);
+static int tree_cache_final_cmp(const void *a, const void *b);
+static int tree_build_folder_cache(struct cl_tree *tree, struct tree_obj *folder);
 static void tree_fill_seen(const struct cl_tree *tree, const struct tree_obj *obj, struct cl_seen *seen);
 static int tree_alloc_node(struct cl_tree *tree, struct tree_obj *obj);
 static void tree_try_gc_obj(struct cl_tree *tree, struct tree_obj *obj);
@@ -350,19 +362,18 @@ cl_tree_new(
 	created->next_seq = 2U;
 	created->again_gen = 1ULL;
 
-	/* Initializes the root object node and maps its identifier and node 1. */
-	root_obj = calloc(1U, sizeof(*root_obj));
-	if (root_obj == NULL) {
-		free(created->root_id);
-		free(created);
-		return ENOMEM;
+	/* Makes the place the objects and their texts are kept in. */
+	error = cl_arena_new(sizeof(struct tree_obj), &created->arena);
+	if (error != 0) {
+		cl_tree_free(created);
+		return error;
 	}
-	root_obj->object = tree_strdup(root);
-	if (root_obj->object == NULL) {
-		free(root_obj);
-		free(created->root_id);
-		free(created);
-		return ENOMEM;
+
+	/* Initializes the root object node and maps its identifier and node 1. */
+	error = tree_obj_new(created, root, &root_obj);
+	if (error != 0) {
+		cl_tree_free(created);
+		return error;
 	}
 	root_obj->node = 1ULL;
 	root_obj->has_entry = 1;
@@ -444,20 +455,20 @@ cl_tree_put(
 	memset(&stage, 0, sizeof(stage));
 	error = tree_stage_input(tree, item, changes, count, write, &stage);
 	if (error != 0) {
-		tree_free_stage(&stage);
+		tree_free_stage(tree, &stage);
 		return error;
 	}
 
 	/* Ensures the object node exists and reserves index slots for mutation. */
 	error = tree_obj_ensure(tree, object, &obj);
 	if (error != 0) {
-		tree_free_stage(&stage);
+		tree_free_stage(tree, &stage);
 		return error;
 	}
-	if (stage.has_item != 0 && stage.svc_parent_obj != NULL && stage.item_name != NULL) {
+	if (stage.has_item != 0 && stage.svc_parent_obj != NULL && stage.item_name != 0U) {
 		error = tree_svc_map_grow(tree, tree->svc_used + 1U);
 		if (error != 0) {
-			tree_free_stage(&stage);
+			tree_free_stage(tree, &stage);
 			tree_try_gc_obj(tree, obj);
 			return error;
 		}
@@ -487,15 +498,15 @@ cl_tree_put(
 			free(old_eff_name);
 			free(old_eff_ver);
 			free(old_eff_url);
-			tree_free_stage(&stage);
+			tree_free_stage(tree, &stage);
 			return ENOMEM;
 		}
 	}
 
 	/* Removes the previous service index entry before replacing item fields. */
 	if (obj->has_item != 0 && obj->svc_parent_obj != NULL) {
-		if (obj->item_name != NULL)
-			tree_svc_name_remove(tree, obj->svc_parent_obj, obj->item_name, obj);
+		if (obj->item_name != 0U)
+			tree_svc_name_remove(tree, obj->svc_parent_obj, tree_text(tree, obj->item_name), obj);
 		tree_svc_child_remove(obj->svc_parent_obj, obj);
 	}
 
@@ -506,9 +517,6 @@ cl_tree_put(
 	} else if (old_has_item == 0 && stage.has_item != 0) {
 		tree->service_item_count++;
 	}
-	free(obj->item_name);
-	free(obj->item_version);
-	free(obj->item_url);
 	tree_free_edits(obj->edits, obj->edit_count);
 	tree_free_write(obj->write_rec);
 
@@ -518,9 +526,9 @@ cl_tree_put(
 	obj->item_modified = stage.item_modified;
 	obj->item_created = stage.item_created;
 	obj->item_read_only = stage.item_read_only;
-	obj->item_name = stage.item_name;
-	obj->item_version = stage.item_version;
-	obj->item_url = stage.item_url;
+	tree_item_name_set(tree, obj, stage.item_name);
+	tree_item_text_set(tree, &obj->item_version, stage.item_version);
+	tree_item_text_set(tree, &obj->item_url, stage.item_url);
 	obj->svc_parent_obj = stage.svc_parent_obj;
 	obj->edits = stage.edits;
 	obj->edit_count = stage.edit_count;
@@ -531,8 +539,8 @@ cl_tree_put(
 	/* Inserts the updated service item into parent and case-folded name indexes. */
 	if (obj->has_item != 0 && obj->svc_parent_obj != NULL) {
 		error = tree_svc_child_add(obj->svc_parent_obj, obj);
-		if (error == 0 && obj->item_name != NULL)
-			error = tree_svc_name_add(tree, obj->svc_parent_obj, obj->item_name, obj);
+		if (error == 0 && obj->item_name != 0U)
+			error = tree_svc_name_add(tree, obj->svc_parent_obj, tree_text(tree, obj->item_name), obj);
 		if (error != 0) {
 			free(old_eff_name);
 			free(old_eff_ver);
@@ -641,7 +649,7 @@ cl_tree_find(
 
 	/* Rebuilds the folder's disambiguated name cache if dirty. */
 	if (folder->cache_dirty != 0) {
-		error = tree_build_folder_cache(folder);
+		error = tree_build_folder_cache(tree, folder);
 		if (error != 0)
 			return error;
 	}
@@ -651,7 +659,7 @@ cl_tree_find(
 	high = folder->cache_count;
 	while (low < high) {
 		mid = low + (high - low) / 2U;
-		cmp = strcmp(folder->cache[mid]->shown_name, name);
+		cmp = strcmp(tree_text(tree, folder->cache[mid]->shown_name), name);
 		if (cmp == 0) {
 			tree_fill_seen(tree, folder->cache[mid], seen);
 			return 0;
@@ -691,7 +699,7 @@ cl_tree_get(
 
 	/* Ensures the parent folder's disambiguated shown names are current. */
 	if (obj->shown_parent != NULL && obj->shown_parent->cache_dirty != 0) {
-		error = tree_build_folder_cache(obj->shown_parent);
+		error = tree_build_folder_cache(tree, obj->shown_parent);
 		if (error != 0)
 			return error;
 	}
@@ -724,7 +732,7 @@ cl_tree_node(
 
 	/* Ensures the parent folder's disambiguated shown names are current. */
 	if (obj->shown_parent != NULL && obj->shown_parent->cache_dirty != 0) {
-		error = tree_build_folder_cache(obj->shown_parent);
+		error = tree_build_folder_cache(tree, obj->shown_parent);
 		if (error != 0)
 			return error;
 	}
@@ -800,7 +808,7 @@ cl_tree_take(
 	if (strcmp(resolved, tree->root_id) == 0)
 		return EINVAL;
 	holder = tree_node_find(tree, node);
-	if (holder != NULL && strcmp(holder->object, resolved) != 0)
+	if (holder != NULL && strcmp(tree_text(tree, holder->object), resolved) != 0)
 		return EEXIST;
 
 	/* Ensures an object record exists and binds node to it. */
@@ -856,7 +864,7 @@ cl_tree_became(
 	struct tree_obj *next;
 	struct tree_obj *repl;
 	struct tree_obj *seeds[2];
-	char *new_obj_str;
+	uint32_t new_object;
 	size_t idx;
 	int error;
 
@@ -892,17 +900,19 @@ cl_tree_became(
 
 	/* Re-keys obj_from directly to final_to when final_to has no entry yet. */
 	if (obj_to == NULL) {
-		new_obj_str = tree_strdup(final_to);
-		if (new_obj_str == NULL)
-			return ENOMEM;
+		error = cl_arena_text(tree->arena, final_to, &new_object);
+		if (error != 0)
+			return error;
 		error = tree_obj_map_grow(tree, tree->obj_used + 1U);
 		if (error != 0) {
-			free(new_obj_str);
+			cl_arena_drop(tree->arena, new_object);
 			return error;
 		}
+
+		/* The old key leaves the table before its text is given back. */
 		tree_obj_remove_key(tree, from);
-		free(obj_from->object);
-		obj_from->object = new_obj_str;
+		cl_arena_drop(tree->arena, obj_from->object);
+		obj_from->object = new_object;
 		(void)tree_obj_insert(tree, obj_from);
 		if (obj_from->shown_parent != NULL)
 			tree_mark_folder_dirty(obj_from->shown_parent, 1);
@@ -937,13 +947,13 @@ cl_tree_became(
 	/* Moves all service children and updates their case-folded service index keys. */
 	for (idx = obj_from->svc_children_count; idx > 0U; idx--) {
 		child = obj_from->svc_children[idx - 1U];
-		if (child->item_name != NULL)
-			tree_svc_name_remove(tree, obj_from, child->item_name, child);
+		if (child->item_name != 0U)
+			tree_svc_name_remove(tree, obj_from, tree_text(tree, child->item_name), child);
 		tree_svc_child_remove(obj_from, child);
 		child->svc_parent_obj = obj_to;
 		error = tree_svc_child_add(obj_to, child);
-		if (error == 0 && child->item_name != NULL)
-			error = tree_svc_name_add(tree, obj_to, child->item_name, child);
+		if (error == 0 && child->item_name != 0U)
+			error = tree_svc_name_add(tree, obj_to, tree_text(tree, child->item_name), child);
 		if (error != 0)
 			return error;
 	}
@@ -971,15 +981,15 @@ cl_tree_became(
 		tree->visible_count--;
 	}
 	if (obj_from->has_item != 0 && obj_from->svc_parent_obj != NULL) {
-		if (obj_from->item_name != NULL)
-			tree_svc_name_remove(tree, obj_from->svc_parent_obj, obj_from->item_name, obj_from);
+		if (obj_from->item_name != 0U)
+			tree_svc_name_remove(tree, obj_from->svc_parent_obj, tree_text(tree, obj_from->item_name), obj_from);
 		tree_svc_child_remove(obj_from->svc_parent_obj, obj_from);
 		tree->service_item_count--;
 	}
 	tree_eff_detach(obj_from);
 	tree_repl_detach(obj_from);
 	tree_obj_remove_key(tree, from);
-	tree_free_obj(obj_from);
+	tree_free_obj(tree, obj_from);
 
 	/* Recomputes placement across obj_to's updated subtree. */
 	seeds[0] = obj_to;
@@ -1083,7 +1093,7 @@ cl_tree_each(
 
 	/* Rebuilds the folder's sorted visible cache if dirty. */
 	if (folder->cache_dirty != 0) {
-		error = tree_build_folder_cache(folder);
+		error = tree_build_folder_cache(tree, folder);
 		if (error != 0)
 			return error;
 	}
@@ -1190,7 +1200,7 @@ cl_tree_path(
 			return ELOOP;
 		}
 		if (cur->shown_parent != NULL && cur->shown_parent->cache_dirty != 0) {
-			error = tree_build_folder_cache(cur->shown_parent);
+			error = tree_build_folder_cache(tree, cur->shown_parent);
 			if (error != 0) {
 				free(stack);
 				return error;
@@ -1220,7 +1230,7 @@ cl_tree_path(
 	for (idx = depth; idx > 0U; idx--) {
 		const char *part;
 
-		part = stack[idx - 1U]->shown_name;
+		part = tree_text(tree, stack[idx - 1U]->shown_name);
 		if (part == NULL)
 			part = "";
 		name_len = strlen(part);
@@ -1359,18 +1369,15 @@ cl_tree_again_end(
 		}
 		if (obj->has_item != 0) {
 			if (obj->svc_parent_obj != NULL) {
-				if (obj->item_name != NULL)
-					tree_svc_name_remove(tree, obj->svc_parent_obj, obj->item_name, obj);
+				if (obj->item_name != 0U)
+					tree_svc_name_remove(tree, obj->svc_parent_obj, tree_text(tree, obj->item_name), obj);
 				tree_svc_child_remove(obj->svc_parent_obj, obj);
 			}
 			tree->service_item_count--;
 		}
-		free(obj->item_name);
-		free(obj->item_version);
-		free(obj->item_url);
-		obj->item_name = NULL;
-		obj->item_version = NULL;
-		obj->item_url = NULL;
+		tree_item_name_set(tree, obj, 0U);
+		tree_item_text_set(tree, &obj->item_version, 0U);
+		tree_item_text_set(tree, &obj->item_url, 0U);
 		obj->svc_parent_obj = NULL;
 		obj->has_item = 0;
 		tree_free_edits(obj->edits, obj->edit_count);
@@ -1429,7 +1436,7 @@ cl_tree_free(
 	/* Releases every object node stored in the object hash map. */
 	for (idx = 0U; idx < tree->obj_cap; idx++) {
 		if (tree->obj_map[idx].state == 1)
-			tree_free_obj(tree->obj_map[idx].obj);
+			tree_free_obj(tree, tree->obj_map[idx].obj);
 	}
 	free(tree->obj_map);
 	free(tree->node_map);
@@ -1454,6 +1461,7 @@ cl_tree_free(
 	free(tree->suppressed_objs);
 	free(tree->ring_objs);
 	free(tree->root_id);
+	cl_arena_free(tree->arena);
 	free(tree);
 }
 
@@ -1482,8 +1490,10 @@ cl_tree_service_at(
 		return ENOENT;
 
 	/* Returns the stored service parent identifier and raw service name. */
-	*parent = obj->svc_parent_obj != NULL ? obj->svc_parent_obj->object : NULL;
-	*name = obj->item_name;
+	*parent = NULL;
+	if (obj->svc_parent_obj != NULL)
+		*parent = tree_text(tree, obj->svc_parent_obj->object);
+	*name = tree_text(tree, obj->item_name);
 
 	/* Succeeded: located object in the service list. */
 	return 0;
@@ -1540,7 +1550,7 @@ cl_tree_service_holder(
 			free(folded);
 			if (*at >= slot->count)
 				return ENOENT;
-			*object = slot->items[*at]->object;
+			*object = tree_text(tree, slot->items[*at]->object);
 			(*at)++;
 			return 0;
 		}
@@ -1572,7 +1582,7 @@ cl_tree_service_inside(
 		return ENOENT;
 
 	/* Delivers the next direct child id in the service list. */
-	*object = folder_obj->svc_children[*at]->object;
+	*object = tree_text(tree, folder_obj->svc_children[*at]->object);
 	(*at)++;
 
 	/* Succeeded: delivered one direct service child. */
@@ -1609,6 +1619,87 @@ tree_strdup_opt(
 	if (copy == NULL)
 		*error = ENOMEM;
 	return copy;
+}
+
+/* Reads a text of the arena's by its number; NULL for 0. */
+static const char *
+tree_text(
+	const struct cl_tree *tree,
+	uint32_t number)
+{
+	const char *text;
+
+	/* The bytes stay where they are until the number is dropped. */
+	text = cl_arena_read(tree->arena, number);
+	return text;
+}
+
+/* Puts a new stored name in place; the shown name keeps the old text if it is the same one. */
+static void
+tree_item_name_set(
+	struct cl_tree *tree,
+	struct tree_obj *obj,
+	uint32_t name)
+{
+	const char *held;
+	const char *given;
+	int differs;
+
+	/* A name of the same bytes keeps the number it has, and the new copy goes back. */
+	held = tree_text(tree, obj->item_name);
+	given = tree_text(tree, name);
+	if (held != NULL && given != NULL) {
+		differs = strcmp(held, given);
+		if (differs == 0) {
+			cl_arena_drop(tree->arena, name);
+			return;
+		}
+	}
+
+	/* The old text goes back unless the shown name still uses it, which then owns it. */
+	if (obj->item_name != obj->shown_name)
+		cl_arena_drop(tree->arena, obj->item_name);
+	obj->item_name = name;
+}
+
+/* Puts a new stored text in a field that has no other user, keeping the number of the same bytes. */
+static void
+tree_item_text_set(
+	struct cl_tree *tree,
+	uint32_t *field,
+	uint32_t text)
+{
+	const char *held;
+	const char *given;
+	int differs;
+
+	/* A text of the same bytes keeps the number it has, so that a listing does not move it. */
+	held = tree_text(tree, *field);
+	given = tree_text(tree, text);
+	if (held != NULL && given != NULL) {
+		differs = strcmp(held, given);
+		if (differs == 0) {
+			cl_arena_drop(tree->arena, text);
+			return;
+		}
+	}
+
+	/* The old text goes back and the field takes the new one. */
+	cl_arena_drop(tree->arena, *field);
+	*field = text;
+}
+
+/* Puts a new shown name in place. */
+static void
+tree_shown_name_set(
+	struct cl_tree *tree,
+	struct tree_obj *obj,
+	uint32_t name)
+{
+	/* A shown name of its own goes back; the stored name's is left to it. */
+	if (obj->shown_name != obj->item_name)
+		cl_arena_drop(tree->arena, obj->shown_name);
+	obj->shown_name = name;
 }
 
 /* Computes FNV-1a 64-bit hash over a NUL-terminated string. */
@@ -1885,6 +1976,7 @@ tree_obj_insert(
 	struct cl_tree *tree,
 	struct tree_obj *obj)
 {
+	const char *key;
 	uint64_t hash;
 	size_t mask;
 	size_t pos;
@@ -1895,7 +1987,10 @@ tree_obj_insert(
 	error = tree_obj_map_grow(tree, tree->obj_used + 1U);
 	if (error != 0)
 		return error;
-	hash = tree_hash_str(obj->object);
+
+	/* The table keeps a pointer to the object's own text, which does not move. */
+	key = tree_text(tree, obj->object);
+	hash = tree_hash_str(key);
 	mask = tree->obj_cap - 1U;
 	pos = (size_t)hash & mask;
 	tomb = 0U;
@@ -1909,7 +2004,7 @@ tree_obj_insert(
 				pos = tomb;
 			else
 				tree->obj_used++;
-			tree->obj_map[pos].key = obj->object;
+			tree->obj_map[pos].key = key;
 			tree->obj_map[pos].hash = hash;
 			tree->obj_map[pos].obj = obj;
 			tree->obj_map[pos].state = 1;
@@ -1919,9 +2014,9 @@ tree_obj_insert(
 		if (slot->state == 2 && have_tomb == 0) {
 			tomb = pos;
 			have_tomb = 1;
-		} else if (slot->state == 1 && slot->hash == hash && strcmp(slot->key, obj->object) == 0) {
+		} else if (slot->state == 1 && slot->hash == hash && strcmp(slot->key, key) == 0) {
 			slot->obj = obj;
-			slot->key = obj->object;
+			slot->key = key;
 			return 0;
 		}
 		pos = (pos + 1U) & mask;
@@ -2313,6 +2408,37 @@ tree_svc_child_remove(
 	parent->svc_children_count--;
 }
 
+/* Takes a record of zeroes from the arena for the identifier. */
+static int
+tree_obj_new(
+	struct cl_tree *tree,
+	const char *key,
+	struct tree_obj **out)
+{
+	struct tree_obj *obj;
+	uint32_t number;
+	int error;
+
+	/* Takes the record; it stays where it is until it is given back. */
+	*out = NULL;
+	error = cl_arena_take(tree->arena, &number);
+	if (error != 0)
+		return error;
+	obj = cl_arena_at(tree->arena, number);
+	obj->number = number;
+
+	/* Keeps the identifier with it. */
+	error = cl_arena_text(tree->arena, key, &obj->object);
+	if (error != 0) {
+		cl_arena_give(tree->arena, number);
+		return error;
+	}
+
+	/* Succeeded: the object is not in any table yet. */
+	*out = obj;
+	return 0;
+}
+
 /* Looks up key in tree->obj_map or allocates a placeholder tree_obj for it. */
 static int
 tree_obj_ensure(
@@ -2329,20 +2455,14 @@ tree_obj_ensure(
 		*out = obj;
 		return 0;
 	}
-	obj = calloc(1U, sizeof(*obj));
-	if (obj == NULL)
-		return ENOMEM;
-	obj->object = tree_strdup(key);
-	if (obj->object == NULL) {
-		free(obj);
-		return ENOMEM;
-	}
+	error = tree_obj_new(tree, key, &obj);
+	if (error != 0)
+		return error;
 	obj->cache_dirty = 1;
 	obj->changed = 1ULL;
 	error = tree_obj_insert(tree, obj);
 	if (error != 0) {
-		free(obj->object);
-		free(obj);
+		tree_free_obj(tree, obj);
 		return error;
 	}
 	*out = obj;
@@ -2352,11 +2472,12 @@ tree_obj_ensure(
 /* Releases all allocations owned by a failed staging buffer. */
 static void
 tree_free_stage(
+	struct cl_tree *tree,
 	struct tree_stage *stage)
 {
-	free(stage->item_name);
-	free(stage->item_version);
-	free(stage->item_url);
+	cl_arena_drop(tree->arena, stage->item_name);
+	cl_arena_drop(tree->arena, stage->item_version);
+	cl_arena_drop(tree->arena, stage->item_url);
 	tree_free_edits(stage->edits, stage->edit_count);
 	tree_free_write(stage->write_rec);
 	memset(stage, 0, sizeof(*stage));
@@ -2398,20 +2519,26 @@ tree_free_write(
 /* Frees all memory owned by a single tree_obj. */
 static void
 tree_free_obj(
+	struct cl_tree *tree,
 	struct tree_obj *obj)
 {
 	if (obj == NULL)
 		return;
-	free(obj->object);
-	free(obj->item_name);
-	free(obj->item_version);
-	free(obj->item_url);
 	free(obj->svc_children);
 	tree_free_edits(obj->edits, obj->edit_count);
 	tree_free_write(obj->write_rec);
-	free(obj->shown_name);
 	free(obj->cache);
-	free(obj);
+
+	/* The shown name is a text of its own only when it is not the stored one. */
+	if (obj->shown_name != obj->item_name)
+		cl_arena_drop(tree->arena, obj->shown_name);
+	cl_arena_drop(tree->arena, obj->item_name);
+	cl_arena_drop(tree->arena, obj->item_version);
+	cl_arena_drop(tree->arena, obj->item_url);
+	cl_arena_drop(tree->arena, obj->object);
+
+	/* The record is used again for the next object. */
+	cl_arena_give(tree->arena, obj->number);
 }
 
 /* Orders copied edits by ascending sequence number. */
@@ -2455,11 +2582,11 @@ tree_stage_input(
 		stage->item_modified = item->modified;
 		stage->item_created = item->created;
 		stage->item_read_only = item->read_only;
-		stage->item_name = tree_strdup_opt(item->name, &error);
+		error = cl_arena_text(tree->arena, item->name, &stage->item_name);
 		if (error == 0)
-			stage->item_version = tree_strdup_opt(item->version, &error);
+			error = cl_arena_text(tree->arena, item->version, &stage->item_version);
 		if (error == 0)
-			stage->item_url = tree_strdup_opt(item->url, &error);
+			error = cl_arena_text(tree->arena, item->url, &stage->item_url);
 		if (error != 0)
 			return error;
 		if (item->parent != NULL && item->parent[0] != '\0') {
@@ -2728,9 +2855,9 @@ tree_compute_overlay(
 		obj->eff_modified = obj->item_modified;
 		obj->eff_created = obj->item_created;
 		obj->eff_read_only = obj->item_read_only;
-		obj->eff_name = obj->item_name;
-		obj->eff_version = obj->item_version;
-		obj->eff_url = obj->item_url;
+		obj->eff_name = tree_text(tree, obj->item_name);
+		obj->eff_version = tree_text(tree, obj->item_version);
+		obj->eff_url = tree_text(tree, obj->item_url);
 		eff_parent = obj->svc_parent_obj;
 	}
 
@@ -3365,21 +3492,21 @@ tree_cache_work_cmp(
 		return -1;
 	if (left->obj->eff_created > right->obj->eff_created)
 		return 1;
-	return strcmp(left->obj->object, right->obj->object);
+	return strcmp(left->object, right->object);
 }
 
-/* Sorts cached visible child pointers by ascending final shown name. */
+/* Sorts folder entries by ascending final shown name. */
 static int
-tree_cache_ptr_cmp(
+tree_cache_final_cmp(
 	const void *a,
 	const void *b)
 {
-	const struct tree_obj *const *left;
-	const struct tree_obj *const *right;
+	const struct tree_cache_work *left;
+	const struct tree_cache_work *right;
 
-	left = (const struct tree_obj *const *)a;
-	right = (const struct tree_obj *const *)b;
-	return strcmp((*left)->shown_name, (*right)->shown_name);
+	left = (const struct tree_cache_work *)a;
+	right = (const struct tree_cache_work *)b;
+	return strcmp(left->final_name, right->final_name);
 }
 
 /* Inserts name into the temporary disambiguation set, reporting 1 if newly claimed. */
@@ -3435,6 +3562,7 @@ tree_name_set_has(
 /* Builds and caches the disambiguated, sorted visible child array for folder. */
 static int
 tree_build_folder_cache(
+	struct cl_tree *tree,
 	struct tree_obj *folder)
 {
 	size_t count;
@@ -3444,7 +3572,11 @@ tree_build_folder_cache(
 	size_t used_cap;
 	struct tree_obj *child;
 	size_t idx;
-	char **new_names;
+	size_t undo;
+	uint32_t *new_names;
+	const char *stored;
+	int differs;
+	int error;
 
 	count = folder->shown_children_count;
 	if (count == 0U) {
@@ -3476,7 +3608,8 @@ tree_build_folder_cache(
 		char shown_buf[256];
 
 		work[idx].obj = child;
-		cl_name_shown(child->eff_name != NULL ? child->eff_name : "", child->object, shown_buf);
+		work[idx].object = tree_text(tree, child->object);
+		cl_name_shown(child->eff_name != NULL ? child->eff_name : "", work[idx].object, shown_buf);
 		if (child->eff_kind == CL_DOCUMENT || child->eff_kind == CL_SHORTCUT)
 			cl_name_link(shown_buf, work[idx].base_name);
 		else
@@ -3508,7 +3641,7 @@ tree_build_folder_cache(
 			continue;
 		claimed = 0;
 		for (step = 0U; step < 3U; step++) {
-			cl_name_numbered(work[idx].base_name, work[idx].obj->object, digit_steps[step], cand);
+			cl_name_numbered(work[idx].base_name, work[idx].object, digit_steps[step], cand);
 			if (tree_name_set_has(used, used_cap, cand) == 0) {
 				memcpy(work[idx].final_name, cand, strlen(cand) + 1U);
 				(void)tree_name_set_claim(used, used_cap, work[idx].final_name);
@@ -3517,7 +3650,7 @@ tree_build_folder_cache(
 			}
 		}
 		if (claimed == 0) {
-			cl_name_numbered(work[idx].base_name, work[idx].obj->object, 16U, cand16);
+			cl_name_numbered(work[idx].base_name, work[idx].object, 16U, cand16);
 			for (seq = 2U; ; seq++) {
 				char num_tag[24];
 
@@ -3532,27 +3665,37 @@ tree_build_folder_cache(
 		}
 	}
 
-	/* Duplicates final shown names before committing to child objects. */
+	/* Takes every final name, the stored name's own text where they are the same, before changing any child. */
 	for (idx = 0U; idx < count; idx++) {
-		new_names[idx] = tree_strdup(work[idx].final_name);
-		if (new_names[idx] == NULL) {
-			size_t j;
-
-			for (j = 0U; j < idx; j++)
-				free(new_names[j]);
+		stored = tree_text(tree, work[idx].obj->item_name);
+		differs = 1;
+		if (stored != NULL)
+			differs = strcmp(stored, work[idx].final_name);
+		if (differs == 0) {
+			new_names[idx] = work[idx].obj->item_name;
+			continue;
+		}
+		error = cl_arena_text(tree->arena, work[idx].final_name, &new_names[idx]);
+		if (error != 0) {
+			/* Gives back the copies already made; the stored names stay. */
+			for (undo = 0U; undo < idx; undo++) {
+				if (new_names[undo] != work[undo].obj->item_name)
+					cl_arena_drop(tree->arena, new_names[undo]);
+			}
 			free(new_names);
 			free(work);
 			free(cache);
 			free(used);
-			return ENOMEM;
+			return error;
 		}
 	}
-	for (idx = 0U; idx < count; idx++) {
-		free(work[idx].obj->shown_name);
-		work[idx].obj->shown_name = new_names[idx];
+	for (idx = 0U; idx < count; idx++)
+		tree_shown_name_set(tree, work[idx].obj, new_names[idx]);
+
+	/* Lists the children in the byte order of their final names. */
+	qsort(work, count, sizeof(*work), tree_cache_final_cmp);
+	for (idx = 0U; idx < count; idx++)
 		cache[idx] = work[idx].obj;
-	}
-	qsort(cache, count, sizeof(*cache), tree_cache_ptr_cmp);
 
 	free(folder->cache);
 	folder->cache = cache;
@@ -3586,9 +3729,13 @@ tree_fill_seen(
 		return;
 	}
 	seen->node = obj->node;
-	seen->object = obj->object;
-	seen->parent = obj->shown_parent != NULL ? obj->shown_parent->object : NULL;
-	seen->name = obj->shown_name != NULL ? obj->shown_name : "";
+	seen->object = tree_text(tree, obj->object);
+	seen->parent = NULL;
+	if (obj->shown_parent != NULL)
+		seen->parent = tree_text(tree, obj->shown_parent->object);
+	seen->name = tree_text(tree, obj->shown_name);
+	if (seen->name == NULL)
+		seen->name = "";
 	seen->kind = obj->eff_kind;
 	seen->size = obj->eff_size;
 	seen->modified = obj->eff_modified;
@@ -3645,6 +3792,6 @@ tree_try_gc_obj(
 		tree_node_remove(tree, obj->node);
 		obj->node = 0ULL;
 	}
-	tree_obj_remove_key(tree, obj->object);
-	tree_free_obj(obj);
+	tree_obj_remove_key(tree, tree_text(tree, obj->object));
+	tree_free_obj(tree, obj);
 }

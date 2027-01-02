@@ -79,6 +79,7 @@ for mode_spec in "address,undefined:all:work-asan" "thread:tsan:work-tsan"; do
 		"$CLOUD/engine.c" \
 		"$CLOUD/store.c" \
 		"$CLOUD/tree.c" \
+		"$CLOUD/arena.c" \
 		"$CLOUD/order.c" \
 		"$CLOUD/item.c" \
 		"$CLOUD/ranges.c" \

@@ -82,6 +82,7 @@ mutate() {
 	    "$dir/userland/desktop/cloudsync/engine.c" \
 	    "$dir/userland/desktop/cloudsync/store.c" \
 	    "$dir/userland/desktop/cloudsync/tree.c" \
+	    "$dir/userland/desktop/cloudsync/arena.c" \
 	    "$dir/userland/desktop/cloudsync/order.c" \
 	    "$dir/userland/desktop/cloudsync/item.c" \
 	    "$dir/userland/desktop/cloudsync/ranges.c" \

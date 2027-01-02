@@ -24,6 +24,7 @@ FLAGS="-std=c11 -D_DEFAULT_SOURCE -O2 -g -Wall -Wextra -Werror"
 "$CC" $FLAGS -I"$ROOT" \
 	"$ROOT/tests/cloud-tree-host-test.c" \
 	"$ROOT/userland/desktop/cloudsync/tree.c" \
+	"$ROOT/userland/desktop/cloudsync/arena.c" \
 	"$ROOT/userland/desktop/cloudsync/order.c" \
 	"$ROOT/userland/desktop/cloudsync/names.c" \
 	"$ROOT/userland/desktop/cloudsync/item.c" \

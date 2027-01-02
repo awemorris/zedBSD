@@ -34,6 +34,7 @@ mutate() {
 	if ! "$CC" -std=c11 -D_DEFAULT_SOURCE -O2 -Wall -Wextra -I"$dir" \
 	    "$dir/tests/cloud-tree-host-test.c" \
 	    "$dir/userland/desktop/cloudsync/tree.c" \
+	    "$dir/userland/desktop/cloudsync/arena.c" \
 	    "$dir/userland/desktop/cloudsync/order.c" \
 	    "$dir/userland/desktop/cloudsync/names.c" \
 	    "$dir/userland/desktop/cloudsync/item.c" \
