@@ -234,6 +234,8 @@ kl_menu_remove(
 	more = 1;
 	while (more) {
 		more = 0;
+
+		/* One pass over the items marks the children of those marked so far. */
 		for (index = 0; index < menu->count; index++) {
 			/* An item already marked is passed. */
 			if (doomed[index])
