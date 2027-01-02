@@ -2,12 +2,14 @@
 # Rows that come into and go out of a long list, as it is scrolled, put the
 # answers of the :has() of the elements above them in doubt: what hangs on an
 # answer that stays is not styled again, and what hangs on one that changes is.
-# Three pages are run:
+# Four pages are run:
 #   told: an answer that was told once, and then altered where it is not followed;
 #   changes: a thousand random steps of one to four changes each (rows, classes,
 #     attributes, focus, moves, sheets, shadow trees, long runs of siblings), the
 #     styles after each compared with the selectors asked anew, and with the same
 #     page with so many :has() that every style is computed again each time;
+#   hover: rows that come, go and are scrolled under a pointer that does not move,
+#     compared in the same two ways;
 #   rows: a deep page whose list takes in and puts out rows, where the count of
 #     the styles computed is compared with the page without a :has().
 # Last line: browser-css-has-rows-host-test: PASS or FAIL.
@@ -192,6 +194,111 @@ console.log('done');
 </script>
 HTML
 
+# Writes the page of the rows under a still pointer, with the count of :has() that nothing comes near.
+hover_page() {
+	cat > "$work/$1.html" <<HTML
+<!DOCTYPE html>
+<script>const extra = $2;</script>
+HTML
+	cat >> "$work/$1.html" <<'HTML'
+<style>
+body { margin: 0 }
+#list { width: 300px; height: 200px; overflow-y: scroll; overflow-anchor: none }
+#list > div { height: 30px }
+#list > .c { height: 50px }
+i { display: inline-block; width: 200px; height: 20px }
+</style>
+<div id="outer" class="a"><div id="list" class="a"></div><p id="beside" class="b"><i>x</i></p></div>
+<script>
+/* Each rule gives a property of its own, which is not inherited. */
+const selectors = [
+	'.a:has(:hover)', '.a:has(> :hover) .b', '.a:has(.b:hover)', '.a:has(.b:hover) ~ .b i', '#outer:has(i:hover) .c', '.b:has(:hover)',
+	'.a:has(> .c:hover + .b)', '.b:has(+ :hover)', '.b:has(~ .c:hover) i', '.a:not(:has(:hover))', '.a:not(:has(:hover)) ~ .b', '.a:has(> :hover:last-child)',
+	'.a:has(> .b:nth-child(2):hover)', '.a:has(:focus-visible:hover)', '.a:has([data-x]:hover)', 'body:has(.c:hover > i:hover) .b', '.a:has(:is(.b :hover)) .c'
+];
+let text = selectors.map((selector, index) => '@property --r' + index + ' { syntax: "*"; inherits: false; initial-value: 0 }\n' +
+    selector + ' { --r' + index + ': 1 }\n').join('');
+for (let i = 0; i < extra; i++)
+	text += '.n' + i + ':has(> .m' + i + ') .k { color: red }\n';
+const style = document.createElement('style');
+style.textContent = text;
+document.head.append(style);
+
+let seed = 5;
+const random = limit => (seed = (seed * 1103515245 + 12345) % 2147483648, Math.floor(seed / 65536) % limit);
+const list = document.getElementById('list');
+const row = () => {
+	const one = document.createElement('div');
+	one.className = ['b', 'c', 'b c', ''][random(4)];
+	one.innerHTML = '<i>x</i>';
+	if (random(3) === 0)
+		one.dataset.x = '1';
+	return one;
+};
+const at = () => list.children[random(list.children.length)], under = () => list.querySelector(':scope > :hover');
+for (let i = 0; i < 20; i++)
+	list.append(row());
+
+/* What a virtual list does as it is scrolled, and what takes the element under the pointer away. */
+const changes = [
+	() => { list.firstElementChild.remove(); list.append(row()); },
+	() => { list.lastElementChild.remove(); list.prepend(row()); },
+	() => { list.scrollTop = random(12) * 30; },
+	() => { const one = under(); if (one) one.remove(); },
+	() => { const one = under(); if (one) one.replaceWith(row()); },
+	() => { const one = under(); if (one) one.innerHTML = '<i>y</i>'; },
+	() => at().before(row()),
+	() => at().classList.toggle('b'),
+	() => { const one = under(); if (one) one.toggleAttribute('data-x'); },
+	() => { const one = under(); if (one) { one.tabIndex = 0; one.focus({ focusVisible: true }); } },
+	() => { const one = under(); if (one) list.append(one); },
+	() => { list.hidden = !list.hidden; }
+];
+let failures = 0, hovers = new Set();
+const frame = () => new Promise(done => requestAnimationFrame(() => setTimeout(done, 0)));
+const settled = () => { const one = document.elementFromPoint(100, 70); return one.matches(':hover') && one.querySelector(':hover') === null; };
+addEventListener('mousemove', async () => {
+	for (let step = 0; step < 150; step++) {
+		for (let i = random(3); i >= 0; i--)
+			changes[random(changes.length)]();
+		while (list.children.length > 24)
+			list.lastElementChild.remove();
+		while (list.children.length < 12)
+			list.append(row());
+
+		/* The styles as the change left them, and after the frames that put the pointer over what came under it. */
+		for (const when of ['at once', 'later']) {
+			const marks = [];
+			for (const element of document.body.querySelectorAll('*')) {
+				if (element.localName === 'script')
+					continue;
+				const computed = getComputedStyle(element);
+				let mark = '';
+				selectors.forEach((selector, index) => {
+					const have = computed.getPropertyValue('--r' + index).trim(), want = element.matches(selector) ? '1' : '0';
+					mark += have;
+					if (have !== want && failures++ < 10)
+						console.log('FAIL step ' + step + ' ' + when + ' ' + selector + ' has ' + have + ', wants ' + want);
+				});
+				marks.push(mark);
+			}
+			if (under())
+				hovers.add(under());
+			console.log('styles ' + step + ' ' + marks.join(' '));
+			if (when === 'at once') {
+				await frame();
+				for (let waits = 0; waits < 60 && settled() === false; waits++)
+					await frame();
+			}
+		}
+	}
+	console.log((failures || hovers.size < 30 ? 'FAIL ' : 'PASS ') + hovers.size + ' rows came under the pointer, ' + failures + ' styles not as the selectors match');
+	console.log('done');
+}, { once: true });
+</script>
+HTML
+}
+
 # Writes the page of the list; with 1, its sheet has the :has() of an app's frame.
 rows_page() {
 	cat > "$work/$1.html" <<HTML
@@ -248,14 +355,16 @@ console.log('done');
 HTML
 }
 
-# Runs a page; its styles go to PAGE.styles and the count of the styles computed to PAGE.count.
+# Runs a page, with the options that follow its name; its styles go to PAGE.styles and the count of the styles computed to PAGE.count.
 run() {
-	BROWSER_LAYOUT_CACHE_STATS=1 timeout 300 "$browser" --run --width=800 --height=600 "$work/$1.html" >"$work/$1.log" 2>&1
-	sed -n 's/.*\(styles [0-9][0-9]* [01 ]*\)$/\1/p' "$work/$1.log" >"$work/$1.styles"
-	sed -n 's/^layout-cache:.* styles=\([0-9]*\).*/\1/p' "$work/$1.log" | tail -1 >"$work/$1.count"
-	grep -E 'PASS |FAIL ' "$work/$1.log"
-	grep -q 'done$' "$work/$1.log" || { echo "$name: $1 did not end"; failed=1; }
-	if grep -q 'FAIL ' "$work/$1.log"; then
+	page=$1
+	shift
+	BROWSER_LAYOUT_CACHE_STATS=1 timeout 300 "$browser" --run --width=800 --height=600 "$@" "$work/$page.html" >"$work/$page.log" 2>&1
+	sed -n 's/.*\(styles [0-9][0-9]* [01 ]*\)$/\1/p' "$work/$page.log" >"$work/$page.styles"
+	sed -n 's/^layout-cache:.* styles=\([0-9]*\).*/\1/p' "$work/$page.log" | tail -1 >"$work/$page.count"
+	grep -E 'PASS |FAIL ' "$work/$page.log"
+	grep -q 'done$' "$work/$page.log" || { echo "$name: $page did not end"; failed=1; }
+	if grep -q 'FAIL ' "$work/$page.log"; then
 		failed=1
 	fi
 }
@@ -274,6 +383,13 @@ for seed in 1 2; do
 	[ "$lines" -eq 1000 ] || { echo "$name: $lines steps told"; failed=1; }
 	cmp "$work/changes-$seed.styles" "$work/every-$seed.styles" || failed=1
 done
+
+# The rows under the pointer, in the same two ways.
+hover_page hover 1100
+hover_page hover-every 66000
+run hover --threads --settle-ms=20000 --steps=move:100,70
+run hover-every --threads --settle-ms=60000 --steps=move:100,70
+cmp "$work/hover.styles" "$work/hover-every.styles" || failed=1
 
 # The list: the styles of the rows, and not of the 1700 elements of the frame at each step.
 rows_page plain 0

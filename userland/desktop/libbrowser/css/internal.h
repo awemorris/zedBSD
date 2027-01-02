@@ -1609,6 +1609,7 @@ struct css_property_rule {
 #define CSS_HAS_COUNTED		0x1000U	/* an :nth-child(of S), which the change of a sibling, before or after, can alter */
 #define CSS_HAS_OUTER		0x2000U	/* an :is(), :where(), :not() or :nth-child(of) inside :has() has a complex selector: anchor may be below or on the changed element */
 #define CSS_HAS_DIR		0x8000U	/* :dir(), which the text and the dir of any element above the one it is asked of decide */
+#define CSS_HAS_SUBJECT		0x10000U	/* the anchor is the element its rule styles: nothing else matches otherwise when the answer changes */
 #define CSS_HAS_OUTER_SIBLING	0x4000U	/* that inner complex selector joins siblings (+ or ~): anchor may also be in or below a following sibling */
 
 /* One name a :has() argument looks at: a tag (the element's local name), a class, an id or an attribute (all atoms). */
