@@ -171,7 +171,9 @@ cl_account_attach(
 	struct cl_store *store)
 {
 	struct cl_order_view view;
+	struct ol_db_changes changes;
 	uint64_t start_epoch;
+	int taken;
 	int error;
 
 	/* Validates required handles. */
@@ -201,8 +203,24 @@ cl_account_attach(
 		return error;
 	}
 
-	/* Marks rebuild needed and runs the first full population under the lock. */
+	/*
+	 * Drops the news of the commits up to here, which the first population
+	 * reads in any case: a new watcher says that everything changed, and the
+	 * next lock would read the whole table again.  A commit made from here
+	 * on is told anew, and one the population has read already is applied
+	 * once more, which changes nothing.
+	 */
 	(void)pthread_mutex_lock(&account->lock);
+	for (;;) {
+		taken = ol_db_watch_take(account->watch, &changes);
+		if (taken == 0)
+			break;
+
+		/* Lets go of the keys. */
+		ol_db_changes_clear(&changes);
+	}
+
+	/* Marks rebuild needed and runs the first full population under the lock. */
 	account->rebuild_needed = 1;
 	error = account_rebuild_locked(account);
 	(void)pthread_mutex_unlock(&account->lock);
