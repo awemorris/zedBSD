@@ -15,6 +15,7 @@
 #ifndef CLOUDSYNC_RUN_H
 #define CLOUDSYNC_RUN_H
 
+#include "userland/desktop/cloudsync/remote.h"
 #include "userland/desktop/libonline/daemon.h"
 
 #include <stddef.h>
@@ -44,6 +45,14 @@ struct cl_run_view {
 	int paused;			/* the account was paused when the view was taken */
 };
 
+/* One call for the stream's: the account held against its end while the service is asked. */
+struct cl_run_stream {
+	struct cl_run_view view;
+	struct cl_line line;		/* cancel: made and freed by the caller before the first begin and after close; http: made by the first begin, freed by close */
+	struct cl_run_stream *next;
+	int ended;			/* the account ends: the call was cancelled for it */
+};
+
 const struct ol_service *cl_services(size_t *count);	/* services.c: where each service is */
 
 int cl_run_begin(struct ol_worker *worker);		/* a kind's functions; see ol_daemon_kind */
@@ -63,6 +72,11 @@ int cl_run_mounts(struct mj_value *answer);		/* {"mounts":[...]}: from any threa
  */
 int cl_run_each(int (*each)(void *context, struct cl_run_view *view), void *context);
 int cl_run_leaving(const struct cl_run_view *view);	/* 1 once the account is being taken away or ends */
+
+int cl_run_stream_begin(struct cl_run_stream *use, const char *id);	/* ENETDOWN: no such account now, or its fetches are closed */
+void cl_run_stream_end(struct cl_run_stream *use);
+void cl_run_stream_close(struct cl_run_stream *use);			/* not between begin and end */
+void cl_run_stream_changed(struct cl_run_stream *use);			/* between begin and end: the service has another version than the tree, so a round is wanted */
 void cl_run_no_room(const struct cl_run_view *view, int no_room);	/* STATUS says a fetch stopped for want of room, or no more */
 
 /*
