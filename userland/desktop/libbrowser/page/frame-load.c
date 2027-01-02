@@ -104,6 +104,9 @@ struct frame_load {
 	int initiated;
 	/* The response was refused for a frame (a header forbids it), and an empty document stands in its place. */
 	int blocked;
+
+	/* The sandboxing flags its response's headers set (BIND_SANDBOX_*). */
+	unsigned response_sandbox;
 	/* The URL the request asked for (empty for a blank or srcdoc document), to tell a redirect's end from it. */
 	struct wb_buffer requested;
 	/* The URL of the redirect that the request's rules refused (empty when none did): it was not followed. */
@@ -3480,11 +3483,11 @@ frame_load_note_policies(
 	int same;
 	int error;
 
-	/* Any other document has a response (a blank or srcdoc one has no URL here). */
+	/* Any other document has a response (a blank or srcdoc one has no URL here; a javascript: URL may leave a blank one). */
 	parent = load->element->node.document->view;
 	if (parent == NULL)
 		return 0;
-	inherits = load->blank || load->srcdoc || bind_csp_url_inherits(location);
+	inherits = load->blank || load->srcdoc || load->script || bind_csp_url_inherits(location);
 	if (!inherits)
 		return 0;
 
@@ -4900,7 +4903,9 @@ frame_load_answered(
 {
 	struct frame_load *load;
 
+	/* The sandbox comes first: what the other headers ask for is judged under it. */
 	load = context;
+	bind_window_sandbox_add(made, load->response_sandbox);
 	return page_policy_install(made, load->response.status, (const char *)load->response.headers.data, load->response.headers.length,
 	    wb_buffer_string(&load->response.url));
 }
@@ -5384,6 +5389,13 @@ frame_load_activate(
 		carried = load->inherited;
 		if (choice.pdf)
 			carried = NULL;
+
+		/* A document no response gives its policies is never shown without those it takes. */
+		if (ready == NULL && carried == NULL && !choice.pdf && !load->blocked) {
+			error = EINVAL;
+			goto release_roots;
+		}
+		load->response_sandbox = policy;
 		error = bind_frame_install(parent, load->element, document, load->initiated ? &load->initiator : NULL,
 		    load->blocked || choice.pdf || opaque, carried, ready, load, &window);
 		if (load->made)
@@ -5391,8 +5403,9 @@ frame_load_activate(
 		if (error != 0)
 			goto release_roots;
 
-		/* The sandbox its headers set joins its frame's, before its scripts run. */
-		bind_window_sandbox_add(window, policy);
+		/* The sandbox of a document that had no headers to read joins its frame's, before its scripts run. */
+		if (ready == NULL)
+			bind_window_sandbox_add(window, policy);
 
 		/* The directive of its URL, before its scripts run (a framed document is never scrolled by it). */
 		if (load->text_directive != NULL) {

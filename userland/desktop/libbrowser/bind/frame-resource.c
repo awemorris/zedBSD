@@ -1220,17 +1220,31 @@ bind_container_take(
 	struct bind_window *made,
 	const char *carried)
 {
+	struct wb_buffer url;
 	const char *line;
 	const char *stop;
+	int differs;
 	int error;
 
 	error = bind_csp_take(made, carried);
 	if (error != 0)
 		return error;
 
-	/* A document at a URL of its own resolves against that. */
-	if (made->document->resource_url != NULL && !vm_string_equal_ascii(made->document->resource_url, "about:srcdoc"))
-		return 0;
+	/* A document at a URL of its own resolves against that; one at an about: URL (a blank, srcdoc or javascript: one) has none to resolve against. */
+	if (made->document->resource_url != NULL) {
+		wb_buffer_init(&url);
+		error = vm_string_to_utf8(made->document->resource_url, &url);
+		differs = 0;
+		if (error == 0)
+			differs = strncmp(wb_buffer_string(&url), "about:", 6U);
+		wb_buffer_release(&url);
+		if (error != 0)
+			return error;
+		if (differs != 0)
+			return 0;
+	}
+
+	/* The base and the referrer policy, a line each. */
 	for (line = carried; *line != '\0'; line = stop + 1) {
 		stop = strchr(line, '\n');
 		if (stop == NULL)
