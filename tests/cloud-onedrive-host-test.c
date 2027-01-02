@@ -655,6 +655,8 @@ test_table_and_pagination(void)
 	char q_exp[65];
 	char big_id[700];
 	char cmd[2048];
+	char address[2201];
+	char large[4096];
 	struct cl_seen seen;
 	unsigned i;
 	static const uint8_t sample_bytes[] = "OneDrive sample content bytes!";
@@ -911,6 +913,26 @@ test_table_and_pagination(void)
 	CHECK(cl_tree_get(env.acct->tree, "K0000", &seen) == 0);
 	CHECK(cl_tree_get(env.acct->tree, "K0999", &seen) == 0);
 	CHECK(cl_tree_count(env.acct->tree) >= 1000U);
+	cl_account_unlock(env.acct);
+	od_env_close(&env);
+	check_zero_auth_leaks();
+
+	/* Verifies a page of long addresses whose reply is larger than the usual limit of a body. */
+	memset(address, 'n', sizeof(address) - 1U);
+	address[sizeof(address) - 1U] = '\0';
+	reset_server(NULL);
+	ctrl_call("POST", "/change", "{\"op\":\"config\",\"business\":false,\"page_size\":500}", NULL);
+	for (i = 0U; i < 500U; i++) {
+		(void)snprintf(large, sizeof(large),
+			       "{\"op\":\"put\",\"id\":\"L%04u\",\"parent\":\"R1\",\"name\":\"large_%04u.txt\",\"kind\":\"file\",\"content\":\"x\",\"webUrl\":\"%s\"}",
+			       i, i, address);
+		ctrl_call("POST", "/change", large, NULL);
+	}
+	od_env_open(&env, "t1_large_page", 1);
+	env_round_ok(&env);
+	cl_account_lock(env.acct);
+	CHECK(cl_tree_get(env.acct->tree, "L0000", &seen) == 0);
+	CHECK(cl_tree_get(env.acct->tree, "L0499", &seen) == 0);
 	cl_account_unlock(env.acct);
 	od_env_close(&env);
 	check_zero_auth_leaks();
