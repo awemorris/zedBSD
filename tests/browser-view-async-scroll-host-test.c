@@ -2427,6 +2427,23 @@ roll_quiet(struct browser_view *view)
 	quiesce(view);
 }
 
+/* Waits until the view shows the page of a file, and then its frames. */
+static void
+roll_arrive(struct browser_view *view, const char *file)
+{
+	const char *url;
+	double end;
+
+	end = now_ms() + DONE_LIMIT_MS;
+	do {
+		browser_view_process(view);
+		url = browser_view_url(view);
+		usleep(2000);
+	} while ((url == NULL || strstr(url, file) == NULL) && now_ms() < end);
+	check(url != NULL && strstr(url, file) != NULL, "roll: the view arrives at the page");
+	roll_quiet(view);
+}
+
 /* Reads the scroller's place from the page (the r key writes it as the title). */
 static int
 roll_place_of(struct browser_view *view)
@@ -2685,10 +2702,12 @@ test_roll_left(const struct browser_fonts *fonts, const char *directory, const c
 	if (strcmp(name, "navigate") == 0 || strcmp(name, "back") == 0)
 		check(browser_view_load(view, other) == 0, "roll navigate: loads");
 	roll_quiet(view);
+	if (strcmp(name, "navigate") == 0)
+		roll_arrive(view, "roll-other.html");
 	if (strcmp(name, "back") == 0) {
+		roll_arrive(view, "roll-other.html");
 		check(browser_view_go(view, -1) == 0, "roll back: goes back");
-		usleep(100000);
-		roll_quiet(view);
+		roll_arrive(view, "roll-back.html");
 	}
 	check(render(view, a) == 0, "roll: the quiet frame is drawn");
 	browser_view_destroy(view);
@@ -2709,10 +2728,12 @@ test_roll_left(const struct browser_fonts *fonts, const char *directory, const c
 	if (strcmp(name, "navigate") == 0 || strcmp(name, "back") == 0)
 		check(browser_view_load(view, other) == 0, "roll navigate: loads");
 	roll_quiet(view);
+	if (strcmp(name, "navigate") == 0)
+		roll_arrive(view, "roll-other.html");
 	if (strcmp(name, "back") == 0) {
+		roll_arrive(view, "roll-other.html");
 		check(browser_view_go(view, -1) == 0, "roll back: goes back");
-		usleep(100000);
-		roll_quiet(view);
+		roll_arrive(view, "roll-back.html");
 	}
 	check(render(view, b) == 0, "roll: the reference frame is drawn");
 	roll_same(a, b, name, "the picture comes to the page's");
